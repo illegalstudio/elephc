@@ -158,9 +158,9 @@ pub(super) fn lower_mixed_array_slice_aarch64(
     let done_label = ctx.next_label("mixed_array_slice_done");
     ctx.load_value_to_reg(array, "x0")?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp x0, #5");                                      // detect a hash payload, whose string keys survive the slice
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                      // detect a hash payload, whose string keys survive the slice
     ctx.emitter.instruction(&format!("b.eq {}", hash_label));                   // slice hash payloads by insertion position
-    ctx.emitter.instruction("cmp x0, #4");                                      // require an indexed-array payload before slicing the Mixed cell
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // require an indexed-array payload before slicing the Mixed cell
     ctx.emitter.instruction(&format!("b.ne {}", empty_label));                  // return an empty slice for non-array Mixed payloads
     ctx.emitter.instruction(&format!("cbz x1, {}", empty_label));               // return an empty slice for null array payloads
     if keys_may_be_kept {
@@ -169,9 +169,8 @@ pub(super) fn lower_mixed_array_slice_aarch64(
     }
     ctx.emitter.instruction("mov x0, x1");                                      // pass the unboxed indexed-array payload to the Mixed conversion helper
     abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.instruction("ldr x1, [x0, #-8]");                               // load indexed-array metadata before Mixed-slot conversion
-    ctx.emitter.instruction("lsr x1, x1, #8");                                  // move the runtime value_type tag into the low bits
-    ctx.emitter.instruction("and x1, x1, #0x7f");                               // isolate the indexed-array value_type tag
+    elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
     abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
     slice_owned_mixed_payload(ctx, offset, length)?;
     normalize_indexed_array_result(ctx, "array_slice", &PhpType::Mixed, result_elem_ty)?;
@@ -212,9 +211,9 @@ pub(super) fn lower_mixed_array_slice_x86_64(
     let done_label = ctx.next_label("mixed_array_slice_done");
     ctx.load_value_to_reg(array, "rax")?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp rax, 5");                                      // detect a hash payload, whose string keys survive the slice
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                      // detect a hash payload, whose string keys survive the slice
     ctx.emitter.instruction(&format!("je {}", hash_label));                     // slice hash payloads by insertion position
-    ctx.emitter.instruction("cmp rax, 4");                                      // require an indexed-array payload before slicing the Mixed cell
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // require an indexed-array payload before slicing the Mixed cell
     ctx.emitter.instruction(&format!("jne {}", empty_label));                   // return an empty slice for non-array Mixed payloads
     ctx.emitter.instruction("test rdi, rdi");                                   // verify the unboxed indexed-array payload is present
     ctx.emitter.instruction(&format!("je {}", empty_label));                    // return an empty slice for null array payloads
@@ -226,9 +225,8 @@ pub(super) fn lower_mixed_array_slice_x86_64(
     ctx.emitter.instruction("mov rax, rdi");                                    // retain an independent source owner before consuming conversion
     abi::emit_call_label(ctx.emitter, "__rt_incref");
     ctx.emitter.instruction("mov rdi, rax");                                    // pass the retained array to the consuming conversion helper
-    ctx.emitter.instruction("mov rsi, QWORD PTR [rdi - 8]");                    // load indexed-array metadata before Mixed-slot conversion
-    ctx.emitter.instruction("shr rsi, 8");                                      // move the runtime value_type tag into the low bits
-    ctx.emitter.instruction("and rsi, 0x7f");                                   // isolate the indexed-array value_type tag
+    elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rdi");
+    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "rsi", "rsi");
     abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
     slice_owned_mixed_payload(ctx, offset, length)?;
     normalize_indexed_array_result(ctx, "array_slice", &PhpType::Mixed, result_elem_ty)?;
@@ -321,16 +319,15 @@ pub(super) fn lower_mixed_array_splice_aarch64(
     ctx.load_value_to_reg(array, "x0")?;
     abi::emit_push_reg(ctx.emitter, "x0");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp x0, #4");                                      // require an indexed-array payload before splicing the Mixed cell
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // require an indexed-array payload before splicing the Mixed cell
     ctx.emitter.instruction(&format!("b.ne {}", drop_label));                   // return an empty removed-elements array for non-array Mixed payloads
     ctx.emitter.instruction(&format!("cbz x1, {}", drop_label));                // return an empty removed-elements array for null array payloads
     ctx.emitter.instruction("mov x0, x1");                                      // pass the unboxed indexed-array payload to the Mixed conversion helper
-    ctx.emitter.instruction("ldr x1, [x0, #-8]");                               // load indexed-array metadata before Mixed-slot conversion
-    ctx.emitter.instruction("lsr x1, x1, #8");                                  // move the runtime value_type tag into the low bits
-    ctx.emitter.instruction("and x1, x1, #0x7f");                               // isolate the indexed-array value_type tag
+    elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
     abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
     abi::emit_pop_reg(ctx.emitter, "x10");
-    ctx.emitter.instruction("str x0, [x10, #8]");                               // publish the converted unique array back into the Mixed cell
+    elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x0", "x10");
     abi::emit_push_reg(ctx.emitter, "x0");
     materialize_mixed_slice_args(ctx, offset, length, "array_splice")?;
     abi::emit_call_label(ctx.emitter, "__rt_array_splice_refcounted");
@@ -356,16 +353,15 @@ pub(super) fn lower_mixed_array_splice_x86_64(
     ctx.load_value_to_reg(array, "rax")?;
     abi::emit_push_reg(ctx.emitter, "rax");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp rax, 4");                                      // require an indexed-array payload before splicing the Mixed cell
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // require an indexed-array payload before splicing the Mixed cell
     ctx.emitter.instruction(&format!("jne {}", drop_label));                    // return an empty removed-elements array for non-array Mixed payloads
     ctx.emitter.instruction("test rdi, rdi");                                   // verify the unboxed indexed-array payload is present
     ctx.emitter.instruction(&format!("je {}", drop_label));                     // return an empty removed-elements array for null array payloads
-    ctx.emitter.instruction("mov rsi, QWORD PTR [rdi - 8]");                    // load indexed-array metadata before Mixed-slot conversion
-    ctx.emitter.instruction("shr rsi, 8");                                      // move the runtime value_type tag into the low bits
-    ctx.emitter.instruction("and rsi, 0x7f");                                   // isolate the indexed-array value_type tag
+    elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rdi");
+    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "rsi", "rsi");
     abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
     abi::emit_pop_reg(ctx.emitter, "r10");
-    ctx.emitter.instruction("mov QWORD PTR [r10 + 8], rax");                    // publish the converted unique array back into the Mixed cell
+    elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "rax", "r10");
     abi::emit_push_reg(ctx.emitter, "rax");
     materialize_mixed_slice_args(ctx, offset, length, "array_splice")?;
     abi::emit_call_label(ctx.emitter, "__rt_array_splice_refcounted");
@@ -405,11 +401,11 @@ pub(super) fn allocate_empty_mixed_array_result(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

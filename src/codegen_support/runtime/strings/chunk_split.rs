@@ -19,6 +19,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_chunk_split` runtime helper.
 ///
@@ -66,7 +67,7 @@ pub fn emit_chunk_split(emitter: &mut Emitter) {
     emitter.instruction("mul x12, x9, x5");                                     // total separator bytes in the finished result
     emitter.instruction("adds x0, x2, x12");                                    // result size = subject length + total separator bytes
     emitter.instruction("b.cs __rt_chunk_split_size_overflow");                 // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the split result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the split result
     emitter.instruction("mov x13, x0");                                         // destination cursor
     emitter.instruction("str x0, [sp, #40]");                                   // save the result start for the published pointer
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed subject pointer and remaining length
@@ -107,7 +108,7 @@ pub fn emit_chunk_split(emitter: &mut Emitter) {
 
     emitter.instruction("ldr x1, [sp, #40]");                                   // return the split string start pointer
     emitter.instruction("sub x2, x13, x1");                                     // the written byte count is the result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the chunk_split helper frame
     emitter.instruction("ret");                                                 // return the split string as a PHP string pair
@@ -154,7 +155,7 @@ fn emit_chunk_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jc __rt_chunk_split_size_overflow_linux_x86_64");      // reject a wrapped size instead of reserving a too-small destination
     emitter.instruction("add rax, QWORD PTR [rbp - 40]");                       // result size = subject length + total separator bytes
     emitter.instruction("jc __rt_chunk_split_size_overflow_linux_x86_64");      // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the split result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the split result
     emitter.instruction("mov r9, rax");                                         // destination cursor
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save the result start for the published pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // reload the borrowed subject pointer as a read cursor
@@ -200,7 +201,7 @@ fn emit_chunk_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // return the split string start pointer
     emitter.instruction("mov rdx, r9");                                         // copy the destination cursor into the length scratch register
     emitter.instruction("sub rdx, rax");                                        // the written byte count is the result length
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 80");                                         // release the chunk_split spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the split string as a PHP string pair

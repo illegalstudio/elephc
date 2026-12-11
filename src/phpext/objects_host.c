@@ -1,23 +1,19 @@
 /* Zend allocations and destructors occur only while the native image is parked. */
 static ep_object_value *ep_object_host_value(ep_call *call)
 {
-    ep_object_request *request = EP_GLOBAL(objects);
-    ep_object_value *value = calloc(1, sizeof(*value));
+    ep_object_value *value = ep_push_object_value(EP_GLOBAL(objects), call ? call->object_identity : 0);
     if (!value) { zend_error_noreturn(E_ERROR, "PHP extension host object storage allocation failed"); }
-    value->owner = call ? call->object_identity : 0;
-    ZVAL_UNDEF(&value->value);
-    value->next = request->values;
-    request->values = value;
     return value;
 }
 
 /* A failed host allocation cannot leave a catchable, partially published native graph. */
 static void ep_object_attach(ep_call *call, ep_object_lease *lease, zend_object *object)
 {
-    if (!ep_object_index_put(call, &lease->request->wrappers, (uintptr_t)object, lease)) {
-        zend_error_noreturn(E_ERROR, "%s", call->error);
+    const char *error = ep_bind_object_wrapper(lease, object);
+    if (error) {
+        call->error = error;
+        zend_error_noreturn(E_ERROR, "%s", error);
     }
-    lease->wrapper = object;
     object->handlers = &ep_object_handlers;
     ep_objects_note_publication(call);
 }
@@ -80,10 +76,7 @@ static void ep_objects_replace_properties(ep_call *call)
                     ZEND_REF_DEL_TYPE_SOURCE(Z_REF_P(slot), property);
                 }
             }
-            zval old;
-            ZVAL_COPY_VALUE(&old, target);
-            ZVAL_COPY_VALUE(target, &value->value);
-            ZVAL_COPY_VALUE(&value->value, &old);
+            ep_swap_staged_object_value(value, target);
             Z_PROP_FLAG_P(slot) = change->initialized[i] ? 0 : IS_PROP_UNINIT;
         }
         ep_objects_note_publication(call);
@@ -96,16 +89,14 @@ static void ep_objects_replace_roots(ep_call *call)
     for (ep_object_change *change = call->object_changes; change; change = change->next) {
         ep_object_lease *lease = change->lease;
         if (change->root_known && change->rooted && !lease->native_root && lease->wrapper) {
-            GC_ADDREF(lease->wrapper);
-            lease->native_root = true;
+            ep_retain_object_wrapper_root(lease);
         }
     }
     for (ep_object_change *change = call->object_changes; change; change = change->next) {
         ep_object_lease *lease = change->lease;
         if (change->root_known && !change->rooted && lease->native_root) {
             ep_object_value *value = ep_object_host_value(call);
-            ZVAL_OBJ(&value->value, lease->wrapper);
-            lease->native_root = false;
+            ep_stage_object_wrapper_root(lease, value);
         }
     }
 }
@@ -141,14 +132,8 @@ static void ep_objects_sweep(void)
         lease = next;
     }
     ep_object_request *request = EP_GLOBAL(objects);
-    if (!request->native.count) {
-        free(request->native.entries);
-        memset(&request->native, 0, sizeof(request->native));
-    }
-    if (!request->wrappers.count) {
-        free(request->wrappers.entries);
-        memset(&request->wrappers, 0, sizeof(request->wrappers));
-    }
+    ep_object_index_discard_empty(&request->native);
+    ep_object_index_discard_empty(&request->wrappers);
 }
 
 /* Pop and free each node before user WeakMap/destructor callbacks can reenter or bailout. */
@@ -156,19 +141,7 @@ static void ep_objects_retire(uint64_t identity)
 {
     ep_object_request *request = EP_GLOBAL(objects);
     if (!request) { return; }
-    request->retiring++;
-    for (;;) {
-        ep_object_value **cursor = &request->values;
-        while (*cursor && (*cursor)->owner != identity) { cursor = &(*cursor)->next; }
-        if (!*cursor) { break; }
-        ep_object_value *value = *cursor;
-        *cursor = value->next;
-        zval retired;
-        ZVAL_COPY_VALUE(&retired, &value->value);
-        free(value);
-        if (!Z_ISUNDEF(retired)) { zval_ptr_dtor(&retired); }
-    }
-    request->retiring--;
+    ep_retire_object_values(request, identity);
     ep_objects_sweep();
 }
 
@@ -185,21 +158,7 @@ static void ep_objects_break(ep_call *call)
 /* Fatal teardown never calls Zend destructors, whose request storage may already be gone. */
 static void ep_objects_abandon(ep_object_request *request)
 {
-    if (!request) { return; }
-    for (ep_object_lease *lease = request->leases; lease;) {
-        ep_object_lease *next = lease->next;
-        if (lease->wrapper) { lease->wrapper->handlers = zend_get_std_object_handlers(); }
-        free(lease);
-        lease = next;
-    }
-    for (ep_object_value *value = request->values; value;) {
-        ep_object_value *next = value->next;
-        free(value);
-        value = next;
-    }
-    free(request->native.entries);
-    free(request->wrappers.entries);
-    free(request);
+    if (request) { ep_drop_object_request(request, zend_get_std_object_handlers()); }
 }
 
 /* Surviving PHP objects keep their standard properties after a native infrastructure failure. */
@@ -212,21 +171,17 @@ static void ep_objects_finish_broken(void)
         if (!lease->wrapper) { continue; }
         if (lease->native_root) {
             ep_object_value *value = ep_object_host_value(NULL);
-            ZVAL_OBJ(&value->value, lease->wrapper);
-            lease->native_root = false;
+            ep_stage_object_wrapper_root(lease, value);
         }
-        zend_object *wrapper = lease->wrapper;
-        wrapper->handlers = zend_get_std_object_handlers();
-        ep_object_index_remove(&request->wrappers, (uintptr_t)wrapper);
-        lease->wrapper = NULL;
+        lease->wrapper->handlers = zend_get_std_object_handlers();
+        ep_unbind_object_wrapper(lease);
     }
     while (request->leases) { ep_object_unlink(request->leases); }
     /* Keep request reachable until every possible destructor has finished. */
     while (request->values) { ep_objects_retire(request->values->owner); }
     ep_objects_abandon(request);
     EP_GLOBAL(objects) = NULL;
-    free(EP_GLOBAL(snapshot));
-    EP_GLOBAL(snapshot) = NULL;
+    ep_state_drop_image(&EP_GLOBAL(snapshot));
 }
 
 /* Keep native roots through parked Fiber unwinds, then release them before Zend's final GC. */
@@ -237,8 +192,7 @@ static void ep_objects_shutdown(void)
     for (ep_object_lease *lease = request->leases; lease; lease = lease->next) {
         if (lease->native_root && lease->wrapper) {
             ep_object_value *value = ep_object_host_value(NULL);
-            ZVAL_OBJ(&value->value, lease->wrapper);
-            lease->native_root = false;
+            ep_stage_object_wrapper_root(lease, value);
         }
     }
     ep_objects_retire(0);

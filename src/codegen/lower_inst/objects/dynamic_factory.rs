@@ -322,13 +322,13 @@ pub(super) fn emit_dynamic_new_mixed_class_string(ctx: &mut FunctionContext<'_>,
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // runtime tag 1 means the dynamic factory argument is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the dynamic factory argument is a string
             ctx.emitter.instruction(&format!("b.eq {}", string_label));         // continue only when the boxed factory argument is a class-string
             emit_dynamic_new_fatal(ctx, required_parent);
             ctx.emitter.label(&string_label);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // runtime tag 1 means the dynamic factory argument is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the dynamic factory argument is a string
             ctx.emitter.instruction(&format!("je {}", string_label));           // continue only when the boxed factory argument is a class-string
             emit_dynamic_new_fatal(ctx, required_parent);
             ctx.emitter.label(&string_label);

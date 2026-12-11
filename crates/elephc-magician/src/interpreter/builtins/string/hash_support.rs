@@ -223,7 +223,7 @@ pub(in crate::interpreter) fn eval_hash_live_context(
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
     let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
-    if context.stream_resources().has_hash_context(id) {
+    if context.resource_context(id).stream_resources().has_hash_context(id) {
         return Ok(id);
     }
     eval_throw_type_error(
@@ -406,11 +406,9 @@ pub(in crate::interpreter) fn eval_builtin_hash_extended(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated_args = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated_args.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_hash_extended_values_result(name, &evaluated_args, context, values)
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, context, _, values| {
+        eval_hash_extended_values_result(name, operands, context, values)
+    })
 }
 
 /// Dispatches an `ext/hash` call over already evaluated arguments.

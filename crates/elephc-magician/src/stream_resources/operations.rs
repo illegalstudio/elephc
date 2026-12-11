@@ -40,6 +40,26 @@ impl EvalStreamResources {
         })
     }
 
+    /// Reports whether this resource's canonical cell owns its local storage.
+    pub(crate) fn has_resource_finalizer(&self, id: i64) -> bool {
+        match self.resource_types.get(&id).copied() {
+            Some("stream") => true,
+            Some("stream-context") => self.default_stream_context != Some(id),
+            _ => false,
+        }
+    }
+
+    /// Detaches a retired resource's context options and forgets its exhausted PHP identity.
+    pub(crate) fn retire_resource_metadata(&mut self, id: i64) -> Option<RuntimeCellHandle> {
+        self.forget_resource_type(id);
+        self.stream_contexts.remove(&id).and_then(|context| context.options.take_optional())
+    }
+
+    /// Once the canonical cell encodes the closed PHP id, the old payload needs no type entry.
+    pub(crate) fn forget_resource_type(&mut self, id: i64) {
+        self.resource_types.remove(&id);
+    }
+
     /// Removes a stream resource from the table, closing its file handle.
     pub(crate) fn close(&mut self, id: i64) -> bool {
         let mut closed = false;
@@ -49,7 +69,6 @@ impl EvalStreamResources {
             ok = stream.finalize_on_close();
         }
         closed = closed
-            || self.user_wrapper_streams.remove(&id).is_some()
             || self.filter_resources.remove(&id)
             || self.socket_listeners.remove(&id).is_some();
         self.socket_names.remove(&id);
@@ -70,7 +89,7 @@ impl EvalStreamResources {
     /// tables (`EVAL_RESOURCE_PAYLOAD_BASE + n`), so negating it the way the compiled side
     /// does would break every builtin that later resolves the handle. Their close state
     /// therefore lives in the tables instead — `close()`, `pclose()` and
-    /// `close_directory()` REMOVE the entry, and `take_next_id()` never reuses a payload —
+    /// `close_directory()` REMOVE the entry, and Memoir never reuses a payload,
     /// so "handed out and now in no table" is exactly "closed". That is what lets
     /// `var_dump()` and `get_resource_type()` rename a closed eval resource to `Unknown`,
     /// as PHP 8.5.6 does.
@@ -81,18 +100,16 @@ impl EvalStreamResources {
     /// table to `EvalStreamResources` must break this function's compile rather than
     /// silently mislabel the resources it holds.
     ///
-    /// `stream_contexts` and `hash_contexts` are consulted even though no close path ever
-    /// removes them, which keeps them permanently live — the behaviour eval `hash_init()`
-    /// has today, where the interpreter still hands back a resource although the compiled
-    /// side models a `HashContext` as an object. `curl_easy_handles` (curl feature only)
+    /// Stream contexts and hashes stay live until canonical cell retirement or an explicit
+    /// finalizer. `curl_easy_handles` (curl feature only)
     /// is the same shape for the same reason: `curl_close()` is a documented PHP 8 no-op,
     /// so a curl handle id never leaves this table before `EvalStreamResources::drop`.
     pub(crate) fn is_live(&self, id: i64) -> bool {
         let EvalStreamResources {
             chunk_sizes: _,
+            default_directory: _,
             default_stream_context: _,
             disabled_builtin_stream_wrappers: _,
-            next_id: _,
             socket_names: _,
             user_stream_wrapper_classes: _,
             user_stream_wrappers: _,
@@ -106,6 +123,7 @@ impl EvalStreamResources {
             streams,
             user_wrapper_directories,
             user_wrapper_streams,
+            active_wrapper_operations: _,
             #[cfg(feature = "curl")]
             curl_easy_handles,
             #[cfg(feature = "curl")]
@@ -164,7 +182,7 @@ impl EvalStreamResources {
 
     /// Allocates an eval-local stream filter resource handle.
     pub(crate) fn open_filter_resource(&mut self) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.filter_resources.insert(id);
         self.resource_types.insert(id, "stream filter");
         id
@@ -231,7 +249,7 @@ impl EvalStreamResources {
         unsafe {
             // The table owns the opaque handle and this mutable borrow gives the
             // crypto call exclusive access for the duration of the update.
-            elephc_crypto::elephc_crypto_update(context.handle, data.as_ptr(), data.len());
+            elephc_crypto::elephc_crypto_update(context.as_ptr(), data.as_ptr(), data.len());
         }
         true
     }
@@ -240,21 +258,20 @@ impl EvalStreamResources {
     pub(crate) fn stream_context_options(&self, id: i64) -> Option<RuntimeCellHandle> {
         self.stream_contexts
             .get(&id)
-            .and_then(|context| context.options)
-            .map(RuntimeCellHandle::borrowed)
+            .filter(|context| !context.options.is_empty())
+            .map(|context| context.options.borrowed())
     }
 
-    /// Replaces persisted options for a stream context resource.
-    pub(crate) fn set_stream_context_options(
+    /// Publishes already-owned options and returns the detached preceding owner.
+    pub(crate) fn replace_stream_context_options(
         &mut self,
         id: i64,
         options: Option<RuntimeCellHandle>,
-    ) -> bool {
+    ) -> Result<Option<RuntimeCellHandle>, Option<RuntimeCellHandle>> {
         let Some(context) = self.stream_contexts.get_mut(&id) else {
-            return false;
+            return Err(options);
         };
-        context.options = options;
-        true
+        Ok(context.options.replace(options))
     }
 
     /// Reads one stream line up to a limit, newline, or custom delimiter.
@@ -438,27 +455,39 @@ impl EvalStreamResources {
         let context = self.hash_contexts.remove(&id)?;
         let mut output = [0_u8; 64];
         let len = unsafe {
-            // `elephc_crypto_final` digests a clone and leaves the handle alive for its
-            // owner. The table entry was just removed, so this is the last owner and the
-            // handle is freed here; `Drop` only frees the contexts still in the table.
-            let len = elephc_crypto::elephc_crypto_final(context.handle, output.as_mut_ptr());
-            elephc_crypto::elephc_crypto_free(context.handle);
-            len
+            // Crypto finalizes a clone. The detached record still owns the original.
+            elephc_crypto::elephc_crypto_final(context.as_ptr(), output.as_mut_ptr())
         };
         eval_hash_digest_bytes(len, &output)
     }
 
-    /// Clones an incremental hash context into a new resource id.
-    pub(crate) fn copy_hash_context(&mut self, id: i64) -> Option<i64> {
+    /// Checks whether an id-less eval box owns a foreign handle.
+    #[cfg(not(test))]
+    pub(crate) fn owns_inert_handle(&self, id: i64) -> bool {
+        if self.hash_contexts.contains_key(&id) { return true; }
+        #[cfg(feature = "curl")]
+        {
+            self.curl_easy_handles.contains_key(&id)
+                || self.curl_multi_handles.contains_key(&id)
+                || self.curl_share_handles.contains_key(&id)
+        }
+        #[cfg(not(feature = "curl"))]
+        false
+    }
+
+    /// Retires an unfinalized crypto handle when its final PHP cell owner disappears.
+    pub(crate) fn retire_hash_context(&mut self, id: i64) -> bool {
+        self.hash_contexts.remove(&id).is_some()
+    }
+
+    /// Clones an incremental hash record before publishing it in the requesting activation.
+    pub(crate) fn clone_hash_context(&self, id: i64) -> Option<EvalHashContext> {
         let context = self.hash_contexts.get(&id)?;
         let handle = unsafe {
             // elephc-crypto returns a deep clone with independent ownership.
-            elephc_crypto::elephc_crypto_clone(context.handle)
+            elephc_crypto::elephc_crypto_clone(context.as_ptr())
         };
-        if handle.is_null() {
-            return None;
-        }
-        Some(self.insert_hash_context(EvalHashContext { handle }))
+        EvalHashContext::new(handle)
     }
 
     /// Truncates a stream to the requested byte length.
@@ -499,18 +528,6 @@ impl EvalStreamResources {
         }
     }
 
-    /// Copies bytes between two streams and returns the copied byte count.
-    pub(crate) fn copy_to_stream(
-        &mut self,
-        from: i64,
-        to: i64,
-        length: Option<usize>,
-        offset: Option<i64>,
-    ) -> Option<usize> {
-        let bytes = self.get_contents(from, length, offset)?;
-        self.write(to, &bytes)
-    }
-
     /// Returns metadata fields used by PHP `stream_get_meta_data()`.
     pub(crate) fn meta_data(&self, id: i64) -> Option<EvalStreamMetaData> {
         if let Some(stream) = self.streams.get(&id) {
@@ -544,7 +561,7 @@ mod tests {
     #[test]
     fn a_filter_resource_is_live_only_between_its_open_and_close() {
         let mut resources = EvalStreamResources::default();
-        let unused = resources.take_next_id();
+        let unused = reserve_eval_resource_payload();
         assert!(!resources.is_live(unused));
 
         let id = resources.open_filter_resource();
@@ -574,7 +591,9 @@ mod tests {
     #[test]
     fn a_stream_context_stays_live_because_nothing_closes_one() {
         let mut resources = EvalStreamResources::default();
-        let id = resources.insert_stream_context(EvalStreamContext { options: None });
+        let id = resources.insert_stream_context(EvalStreamContext {
+            options: RuntimeOwnerSlot::default(),
+        });
         assert!(resources.is_live(id));
     }
 }

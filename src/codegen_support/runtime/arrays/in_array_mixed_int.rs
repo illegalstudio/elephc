@@ -34,7 +34,7 @@ pub fn emit_in_array_mixed_int(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #24]");                                   // save the integer needle across cell-unbox calls
     emitter.instruction("str x2, [sp, #32]");                                   // save whether PHP strict comparison was requested
     emitter.instruction("cbz x0, __rt_in_array_mixed_int_false");               // a null-container pointer has no matching elements
-    emitter.instruction("ldr x9, [x0]");                                        // load the source indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // load the source indexed-array logical length
     emitter.instruction("str x9, [sp, #8]");                                    // preserve the logical length across nested runtime calls
     emitter.instruction("str xzr, [sp, #16]");                                  // initialize the scan cursor at index zero
 
@@ -45,26 +45,27 @@ pub fn emit_in_array_mixed_int(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // check whether every boxed slot has been visited
     emitter.instruction("b.ge __rt_in_array_mixed_int_false");                  // return false after exhausting the source array
     emitter.instruction("ldr x10, [sp]");                                       // reload the source indexed-array pointer
-    emitter.instruction("add x10, x10, #24");                                   // advance from the header to the boxed Mixed slot region
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // load the borrowed Mixed-cell pointer at the current index
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x10", "x9", "x0", "x11",
+    );
     emitter.instruction("bl __rt_mixed_unbox");                                 // unbox the cell into runtime tag x0 and payload words x1/x2
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the strict-comparison flag
     emitter.instruction("cbnz x9, __rt_in_array_mixed_int_strict");             // strict membership requires an integer tag and identical payload
-    emitter.instruction("cmp x0, #0");                                          // does the cell hold an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // does the cell hold an integer?
     emitter.instruction("b.eq __rt_in_array_mixed_int_compare_int");            // integers compare directly with the integer needle
-    emitter.instruction("cmp x0, #2");                                          // does the cell hold a floating-point number?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // does the cell hold a floating-point number?
     emitter.instruction("b.eq __rt_in_array_mixed_int_compare_float");          // floats compare numerically after widening the needle
-    emitter.instruction("cmp x0, #1");                                          // does the cell hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // does the cell hold a string?
     emitter.instruction("b.eq __rt_in_array_mixed_int_compare_string");         // strings participate only when they are complete numeric strings
-    emitter.instruction("cmp x0, #3");                                          // does the cell hold a boolean?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // does the cell hold a boolean?
     emitter.instruction("b.eq __rt_in_array_mixed_int_compare_bool");           // booleans compare against the needle's PHP truthiness
-    emitter.instruction("cmp x0, #8");                                          // does the cell hold PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // does the cell hold PHP null?
     emitter.instruction("b.eq __rt_in_array_mixed_int_compare_null");           // null loosely equals only an integer zero needle
     emitter.instruction("b __rt_in_array_mixed_int_next");                      // arrays, hashes, objects, and resources do not equal an integer
 
     // -- strict integer equality --
     emitter.label("__rt_in_array_mixed_int_strict");
-    emitter.instruction("cmp x0, #0");                                          // strict equality first requires the runtime integer tag
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // strict equality first requires the runtime integer tag
     emitter.instruction("b.ne __rt_in_array_mixed_int_next");                   // every non-integer cell fails strict membership
 
     emitter.label("__rt_in_array_mixed_int_compare_int");
@@ -138,7 +139,7 @@ fn emit_in_array_mixed_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save whether PHP strict comparison was requested
     emitter.instruction("test rdi, rdi");                                       // check whether the source is a null-container pointer
     emitter.instruction("je __rt_in_array_mixed_int_false_x86");                // a null-container pointer has no matching elements
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the source indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rax", "rdi"); // load the source indexed-array logical length
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the logical length across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // initialize the scan cursor at index zero
 
@@ -148,25 +149,27 @@ fn emit_in_array_mixed_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 16]");                       // check whether every boxed slot has been visited
     emitter.instruction("jge __rt_in_array_mixed_int_false_x86");               // return false after exhausting the source array
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer
-    emitter.instruction("mov rax, QWORD PTR [rax + rcx * 8 + 24]");             // load the borrowed Mixed-cell pointer at the current index
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "rax", "rcx", "rax", "r10",
+    );
     emitter.instruction("call __rt_mixed_unbox");                               // unbox the cell into runtime tag rax and payload words rdi/rdx
     emitter.instruction("cmp QWORD PTR [rbp - 40], 0");                         // was PHP strict comparison requested?
     emitter.instruction("jne __rt_in_array_mixed_int_strict_x86");              // strict membership requires an integer tag and identical payload
-    emitter.instruction("cmp rax, 0");                                          // does the cell hold an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // does the cell hold an integer?
     emitter.instruction("je __rt_in_array_mixed_int_compare_int_x86");          // integers compare directly with the integer needle
-    emitter.instruction("cmp rax, 2");                                          // does the cell hold a floating-point number?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // does the cell hold a floating-point number?
     emitter.instruction("je __rt_in_array_mixed_int_compare_float_x86");        // floats compare numerically after widening the needle
-    emitter.instruction("cmp rax, 1");                                          // does the cell hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // does the cell hold a string?
     emitter.instruction("je __rt_in_array_mixed_int_compare_string_x86");       // strings participate only when they are complete numeric strings
-    emitter.instruction("cmp rax, 3");                                          // does the cell hold a boolean?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // does the cell hold a boolean?
     emitter.instruction("je __rt_in_array_mixed_int_compare_bool_x86");         // booleans compare against the needle's PHP truthiness
-    emitter.instruction("cmp rax, 8");                                          // does the cell hold PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // does the cell hold PHP null?
     emitter.instruction("je __rt_in_array_mixed_int_compare_null_x86");         // null loosely equals only an integer zero needle
     emitter.instruction("jmp __rt_in_array_mixed_int_next_x86");                // arrays, hashes, objects, and resources do not equal an integer
 
     // -- strict integer equality --
     emitter.label("__rt_in_array_mixed_int_strict_x86");
-    emitter.instruction("cmp rax, 0");                                          // strict equality first requires the runtime integer tag
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // strict equality first requires the runtime integer tag
     emitter.instruction("jne __rt_in_array_mixed_int_next_x86");                // every non-integer cell fails strict membership
 
     emitter.label("__rt_in_array_mixed_int_compare_int_x86");

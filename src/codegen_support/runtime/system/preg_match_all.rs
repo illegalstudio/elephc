@@ -8,6 +8,7 @@
 //! Key details:
 //! - Regex helpers preserve PHP PCRE-flavored inputs for PCRE2 and must preserve match array construction.
 
+use elephc_memoir::buffers::offset_pairs;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Every supported target preserves the original subject and absolute capture offsets.
@@ -62,7 +63,7 @@ pub(crate) fn emit_preg_match_all(emitter: &mut Emitter) {
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pair_off = match_slot_count_off + 8;
-    let pattern_ptr_off = match_pair_off + 16;
+    let pattern_ptr_off = match_pair_off + offset_pairs::PAIR_SIZE;
     let pattern_len_off = pattern_ptr_off + 8;
     let subject_ptr_off = pattern_len_off + 8;
     let subject_len_off = subject_ptr_off + 8;
@@ -130,9 +131,9 @@ pub(crate) fn emit_preg_match_all(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [sp, #{}]", current_pos_off));        // reload the search cursor
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass the original subject for offset matching
     emitter.instruction("sub x9, x9, x1");                                      // compute the absolute starting offset
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "x3", "x9");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_len_off));        // load the complete C-string subject length
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "x3", "x9");
     emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute without exposing PCRE2-owned layouts
     emitter.instruction("cbnz x0, __rt_preg_match_all_done");                   // no more matches
@@ -170,7 +171,7 @@ fn emit_preg_match_all_linux_x86_64(emitter: &mut Emitter) {
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pair_off = match_slot_count_off + 8;
-    let subject_ptr_off = match_pair_off + 16;
+    let subject_ptr_off = match_pair_off + offset_pairs::PAIR_SIZE;
     let subject_len_off = subject_ptr_off + 8;
     let flags_off = subject_len_off + 8;
     let pattern_cstr_off = flags_off + 8;
@@ -227,11 +228,11 @@ fn emit_preg_match_all_linux_x86_64(emitter: &mut Emitter) {
         &format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)
     );
     emitter.instruction("sub r9, rsi");                                         // compute the absolute starting offset
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "rcx", "r9");
     emitter.instruction(                                                        // load the complete C-string subject length
         &format!("mov r9, QWORD PTR [rsp + {}]", subject_len_off)
     );
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "rcx", "r9");
     emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute without exposing PCRE2-owned layouts
     emitter.instruction("test eax, eax");                                       // did regexec() find another match at or after the current cursor?

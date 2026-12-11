@@ -69,9 +69,8 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov w9, w0");                                          // x9 = the pipe descriptor
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PopenFiles, "x9", "x10");
     emitter.instruction("ldr x11, [sp, #24]");                                  // reload the FILE*
-    emitter.instruction("str x11, [x10]");                                      // _popen_files[fd] = FILE*
+    fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "x9", "x11", "x10");
     emitter.instruction("mov x0, x9");                                          // return the pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the frame
@@ -135,9 +134,8 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov r9d, eax");                                        // r9 = the pipe descriptor
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PopenFiles, "r9", "r10");
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the FILE*
-    emitter.instruction("mov QWORD PTR [r10], r11");                            // _popen_files[fd] = FILE*
+    fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "r9", "r11", "r10");
     emitter.instruction("mov rax, r9");                                         // return the pipe descriptor
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

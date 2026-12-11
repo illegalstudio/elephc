@@ -226,15 +226,15 @@ pub(super) fn emit_scope_extras(
             ctx.load_value_to_reg(callable, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             if let Some(label) = &string_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_STRING)); // classify a scope-private static method name
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::STRING); // classify a scope-private static method name
                 abi::emit_branch_if_equal_wide(ctx.emitter, label);             // try the scope's own static method names
             }
             if let Some(label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_INDEXED_ARRAY)); // classify a callable array
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INDEXED_ARRAY); // classify a callable array
                 abi::emit_branch_if_equal_wide(ctx.emitter, label);             // try the scope's own instance and static methods
             }
             if let Some(label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_OBJECT)); // classify an invokable object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::OBJECT); // classify an invokable object
                 abi::emit_branch_if_equal_wide(ctx.emitter, label);             // try a scope-visible non-public __invoke
             }
         }
@@ -242,15 +242,15 @@ pub(super) fn emit_scope_extras(
             ctx.load_value_to_reg(callable, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             if let Some(label) = &string_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_STRING)); // classify a scope-private static method name
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::STRING); // classify a scope-private static method name
                 ctx.emitter.instruction(&format!("je {}", label));              // try the scope's own static method names
             }
             if let Some(label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_INDEXED_ARRAY)); // classify a callable array
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INDEXED_ARRAY); // classify a callable array
                 ctx.emitter.instruction(&format!("je {}", label));              // try the scope's own instance and static methods
             }
             if let Some(label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_OBJECT)); // classify an invokable object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::OBJECT); // classify an invokable object
                 ctx.emitter.instruction(&format!("je {}", label));              // try a scope-visible non-public __invoke
             }
         }
@@ -322,14 +322,14 @@ pub(super) fn emit_scope_extras(
             abi::emit_jump(ctx.emitter, &static_selected_label);
             ctx.emitter.label(&next_label);
         }
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
         abi::emit_jump(ctx.emitter, &public_label);
         ctx.emitter.label(&static_selected_label);
         if policy.fresh_closure {
             emit_fresh_closure_from_persistent_descriptor(ctx);
         }
         ctx.emitter.label(&selected_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedSelectorStorage::BYTES);
         abi::emit_jump(ctx.emitter, done_label);
     }
 
@@ -362,10 +362,10 @@ pub(super) fn emit_scope_extras(
             abi::emit_jump(ctx.emitter, &selected_label);
         }
         ctx.emitter.label(&object_miss);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
         abi::emit_jump(ctx.emitter, &public_label);
         ctx.emitter.label(&selected_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+        abi::emit_release_temporary_stack(ctx.emitter, MixedValueStorage::BYTES);
         abi::emit_jump(ctx.emitter, done_label);
     }
 

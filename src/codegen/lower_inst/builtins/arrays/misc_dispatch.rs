@@ -406,15 +406,12 @@ pub(super) fn emit_convert_indexed_to_hash(ctx: &mut FunctionContext<'_>) {
 /// Lowers a two-input hash builtin: materializes both operands (converting scalar indexed inputs to
 /// owned hashes), calls `runtime_label`, then releases any converted temporaries.
 ///
-/// `mode` is loaded into the third argument register for `array_diff_assoc` (0) /
-/// `array_intersect_assoc` (1). The result hash pointer is left in the integer result register.
-/// Mirrors the legacy two-hash choreography but sources operands from EIR values.
+/// The result hash pointer is left in the integer result register.
 pub(super) fn lower_two_hash_arg_builtin(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     name: &str,
     runtime_label: &str,
-    mode: Option<i64>,
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 2)?;
     let first = expect_operand(inst, 0)?;
@@ -442,16 +439,10 @@ pub(super) fn lower_two_hash_arg_builtin(
             Arch::AArch64 => {
                 ctx.emitter.instruction("mov x1, x0");                          // second hash pointer into the second argument register
                 abi::emit_pop_reg(ctx.emitter, "x0");
-                if let Some(m) = mode {
-                    ctx.emitter.instruction(&format!("mov x2, #{}", m));        // mode selector into the third argument register
-                }
             }
             Arch::X86_64 => {
                 ctx.emitter.instruction("mov rsi, rax");                        // second hash pointer into the second SysV argument register
                 abi::emit_pop_reg(ctx.emitter, "rdi");
-                if let Some(m) = mode {
-                    ctx.emitter.instruction(&format!("mov edx, {}", m));        // mode selector into the third SysV argument register
-                }
             }
         }
         abi::emit_call_label(ctx.emitter, runtime_label);
@@ -464,9 +455,6 @@ pub(super) fn lower_two_hash_arg_builtin(
         Arch::AArch64 => {
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // first hash pointer kept on the stack for freeing
             ctx.emitter.instruction("ldr x1, [sp]");                            // second hash pointer kept on the stack for freeing
-            if let Some(m) = mode {
-                ctx.emitter.instruction(&format!("mov x2, #{}", m));            // mode selector into the third argument register
-            }
             abi::emit_call_label(ctx.emitter, runtime_label);
             ctx.emitter.instruction("str x0, [sp, #-16]!");                     // spill the result; stack holds [result, h2, h1]
             if conv1 {
@@ -483,9 +471,6 @@ pub(super) fn lower_two_hash_arg_builtin(
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");           // first hash pointer kept on the stack for freeing
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // second hash pointer kept on the stack for freeing
-            if let Some(m) = mode {
-                ctx.emitter.instruction(&format!("mov edx, {}", m));            // mode selector into the third SysV argument register
-            }
             abi::emit_call_label(ctx.emitter, runtime_label);
             ctx.emitter.instruction("sub rsp, 16");                             // reserve a slot for the result
             ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // spill the result; stack holds [result, h2, h1]
@@ -508,7 +493,7 @@ pub(super) fn lower_two_hash_arg_builtin(
 
 /// Lowers `array_replace()` (right-wins hash merge of two hashes).
 pub(crate) fn lower_array_replace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_two_hash_arg_builtin(ctx, inst, "array_replace", "__rt_array_replace", None)
+    lower_two_hash_arg_builtin(ctx, inst, "array_replace", "__rt_array_replace")
 }
 
 /// Lowers `array_replace_recursive()` (recursive right-wins hash merge).
@@ -521,7 +506,6 @@ pub(crate) fn lower_array_replace_recursive(
         inst,
         "array_replace_recursive",
         "__rt_array_replace_recursive",
-        None,
     )
 }
 
@@ -530,13 +514,7 @@ pub(crate) fn lower_array_diff_assoc(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_two_hash_arg_builtin(
-        ctx,
-        inst,
-        "array_diff_assoc",
-        "__rt_assoc_diff_intersect",
-        Some(0),
-    )
+    lower_hash_comparison(ctx, inst, "array_diff_assoc", false, "__rt_assoc_diff_intersect")
 }
 
 /// Lowers `array_intersect_assoc()` via the shared associative diff/intersect helper (mode 1 = intersect).
@@ -544,13 +522,33 @@ pub(crate) fn lower_array_intersect_assoc(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_two_hash_arg_builtin(
-        ctx,
-        inst,
-        "array_intersect_assoc",
-        "__rt_assoc_diff_intersect",
-        Some(1),
-    )
+    lower_hash_comparison(ctx, inst, "array_intersect_assoc", true, "__rt_assoc_diff_intersect")
+}
+
+/// Passes borrowed operands and their physical shape to the guarded runtime comparison.
+pub(super) fn lower_hash_comparison(
+    ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str, intersect: bool, runtime: &str,
+) -> Result<()> {
+    use elephc_memoir::values::hash_comparison::INDEXED_INPUT_BITS;
+
+    super::super::ensure_arg_count(inst, name, 2)?;
+    let first = expect_operand(inst, 0)?;
+    let second = expect_operand(inst, 1)?;
+    let mut flags = i64::from(intersect);
+    for (value, bit) in [first, second].into_iter().zip(INDEXED_INPUT_BITS) {
+        flags |= i64::from(two_hash_operand_needs_conversion(ctx.value_php_type(value)?, name)?) << bit;
+    }
+
+    let result = abi::int_result_reg(ctx.emitter);
+    let target = ctx.emitter.target;
+    ctx.load_value_to_reg(first, result)?;
+    abi::emit_push_reg(ctx.emitter, result);
+    ctx.load_value_to_reg(second, result)?;
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 1), result);
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 0));
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), flags);
+    abi::emit_call_label(ctx.emitter, runtime);
+    store_if_result(ctx, inst)
 }
 
 /// Lowers `array_merge_recursive()` (recursive merge with scalar collisions combined into lists).
@@ -563,6 +561,5 @@ pub(crate) fn lower_array_merge_recursive(
         inst,
         "array_merge_recursive",
         "__rt_array_merge_recursive",
-        None,
     )
 }

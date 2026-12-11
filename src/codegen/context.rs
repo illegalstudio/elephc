@@ -15,6 +15,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use elephc_memoir::reference_cells::local_state::LocalState;
+
 use crate::codegen::{abi, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::codegen::data_section::DataSection;
 use crate::codegen::emit::Emitter;
@@ -37,6 +39,7 @@ use super::{CodegenIrError, Result};
 
 mod machine_layout;
 pub(super) mod operand_owners;
+#[cfg(test)]
 mod ref_cell_state;
 mod eval_reference_snapshots;
 
@@ -74,7 +77,7 @@ pub(crate) struct FunctionContext<'a> {
     /// Numeric locals whose every writer uses physically selected frame storage.
     pub(super) numeric_frame_only_slots: HashSet<LocalSlotId>,
     pub(super) numeric_values: HashSet<ValueId>,
-    ref_cell_state_offsets: HashMap<LocalSlotId, usize>,
+    ref_cell_states: HashMap<LocalSlotId, LocalState>,
     local_analysis: LocalSlotAnalysis,
     callable_reachability: CallableReachabilityAnalysis,
     /// Runtime names a declared-`callable` conversion may resolve when provenance is open
@@ -245,7 +248,7 @@ impl<'a> FunctionContext<'a> {
             numeric_local_slots: layout.numeric_local_slots,
             numeric_frame_only_slots: layout.numeric_frame_only_slots,
             numeric_values: layout.numeric_values,
-            ref_cell_state_offsets: layout.ref_cell_state_offsets,
+            ref_cell_states: layout.ref_cell_states,
             local_analysis: layout.local_analysis,
             callable_reachability,
             declared_callable_candidates: None,
@@ -362,7 +365,7 @@ impl<'a> FunctionContext<'a> {
                 abi::load_at_offset(self.emitter, destination, offset);
             }
             LocalSlotRepresentation::Dynamic => {
-                let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+                let state = self.dynamic_ref_cell_state(slot)?;
                 let ref_cell = self.next_label("dynamic_local_address_ref_cell");
                 let done = self.next_label("dynamic_local_address_done");
                 let result_reg = abi::int_result_reg(self.emitter);
@@ -371,21 +374,7 @@ impl<'a> FunctionContext<'a> {
                 } else {
                     result_reg
                 };
-                abi::load_at_offset(self.emitter, state_reg, state_offset);
-                match self.emitter.target.arch {
-                    Arch::AArch64 => {
-                        self.emitter.instruction(                               // select the aliased storage address after runtime promotion
-                            &format!("cbnz {}, {}", state_reg, ref_cell)
-                        );
-                    }
-                    Arch::X86_64 => {
-                        self.emitter.instruction(                               // test the slot's runtime representation flag
-                            &format!("test {}, {}", state_reg, state_reg)
-                        );
-                        self.emitter
-                            .instruction(&format!("jne {}", ref_cell));           // select the aliased storage address after runtime promotion
-                    }
-                }
+                state.emit_branch_if_attached(self.emitter, state_reg, &ref_cell);
                 abi::emit_frame_slot_address(self.emitter, destination, offset);
                 self.emit_branch(&done);
                 self.emitter.label(&ref_cell);
@@ -505,6 +494,15 @@ impl<'a> FunctionContext<'a> {
             .locals
             .get(slot.as_raw() as usize)
             .map(|metadata| metadata.php_type.codegen_repr())
+            .ok_or_else(|| CodegenIrError::missing_entry("local slot", slot.as_raw()))
+    }
+
+    /// Returns the physical EIR representation reserved for a local slot.
+    pub(super) fn local_ir_type(&self, slot: LocalSlotId) -> Result<crate::ir::IrType> {
+        self.function
+            .locals
+            .get(slot.as_raw() as usize)
+            .map(|metadata| metadata.ir_type)
             .ok_or_else(|| CodegenIrError::missing_entry("local slot", slot.as_raw()))
     }
 
@@ -672,8 +670,8 @@ impl<'a> FunctionContext<'a> {
     }
 
     /// Returns the frame flag that records whether this slot currently stores a cell pointer.
-    pub(super) fn ref_cell_state_offset(&self, slot: LocalSlotId) -> Option<usize> {
-        self.ref_cell_state_offsets.get(&slot).copied()
+    pub(super) fn ref_cell_state(&self, slot: LocalSlotId) -> Option<LocalState> {
+        self.ref_cell_states.get(&slot).copied()
     }
 
     /// Returns the distinct frame offsets of checked numeric cells, sorted ascending.
@@ -687,9 +685,9 @@ impl<'a> FunctionContext<'a> {
         offsets
     }
 
-    /// Returns the required runtime representation flag offset for one dynamic local slot.
-    fn dynamic_ref_cell_state_offset(&self, slot: LocalSlotId) -> Result<usize> {
-        self.ref_cell_state_offset(slot).ok_or_else(|| {
+    /// Returns the required runtime reference-state word for one dynamic local slot.
+    fn dynamic_ref_cell_state(&self, slot: LocalSlotId) -> Result<LocalState> {
+        self.ref_cell_state(slot).ok_or_else(|| {
             CodegenIrError::invalid_module(format!(
                 "dynamic ref-cell slot {} has no representation flag",
                 slot.as_raw()
@@ -706,9 +704,8 @@ impl<'a> FunctionContext<'a> {
     pub(super) fn mark_promoted_ref_cell(&mut self, slot: LocalSlotId) {
         self.release_counted_ref_binding(slot);
         self.current_inst_promoted_ref_cells.insert(slot);
-        if let Some(offset) = self.ref_cell_state_offset(slot) {
-            abi::emit_load_int_immediate(self.emitter, abi::int_result_reg(self.emitter), 1);
-            abi::store_at_offset(self.emitter, abi::int_result_reg(self.emitter), offset);
+        if let Some(state) = self.ref_cell_state(slot) {
+            state.emit_mark_borrowed(self.emitter);
         }
     }
 
@@ -716,8 +713,8 @@ impl<'a> FunctionContext<'a> {
     pub(super) fn unmark_promoted_ref_cell(&mut self, slot: LocalSlotId) {
         self.release_counted_ref_binding(slot);
         self.current_inst_promoted_ref_cells.remove(&slot);
-        if let Some(offset) = self.ref_cell_state_offset(slot) {
-            abi::emit_store_zero_to_local_slot(self.emitter, offset);
+        if let Some(state) = self.ref_cell_state(slot) {
+            state.emit_mark_raw(self.emitter);
         }
     }
 
@@ -728,15 +725,11 @@ impl<'a> FunctionContext<'a> {
 
     /// Drops this local's counted ownership of a managed reference cell.
     pub(super) fn release_counted_ref_binding(&mut self, slot: LocalSlotId) {
-        let Some(state_offset) = self.ref_cell_state_offset(slot) else {
+        let Some(state) = self.ref_cell_state(slot) else {
             return;
         };
         let done = self.next_label("counted_ref_release_done");
-        ref_cell_state::emit_release_counted_ref_binding(
-            self.emitter,
-            state_offset,
-            &done,
-        );
+        state.emit_release_counted(self.emitter, &done);
     }
 
     /// Installs a hash entry's managed reference cell as this local's explicit ref provenance.
@@ -751,24 +744,13 @@ impl<'a> FunctionContext<'a> {
         slot: LocalSlotId,
         cell_address_reg: &str,
     ) -> Result<()> {
-        let state_offset = self.ref_cell_state_offset(slot).ok_or_else(|| {
+        let state = self.ref_cell_state(slot).ok_or_else(|| {
             CodegenIrError::invalid_module(format!(
                 "hash-entry ref slot {} has no runtime state word",
                 slot.as_raw()
             ))
         })?;
-        abi::store_at_offset_scratch(
-            self.emitter,
-            cell_address_reg,
-            state_offset,
-            abi::tertiary_scratch_reg(self.emitter),
-        );
-        abi::emit_reg_move(
-            self.emitter,
-            abi::int_result_reg(self.emitter),
-            cell_address_reg,
-        );
-        abi::emit_call_label(self.emitter, "__rt_incref");
+        state.emit_bind_counted(self.emitter, cell_address_reg);
         self.record_promoted_ref_cell(slot);
         Ok(())
     }
@@ -784,46 +766,16 @@ impl<'a> FunctionContext<'a> {
             return Ok(());
         }
         self.release_counted_ref_binding(target);
-        let target_offset = self.ref_cell_state_offset(target).ok_or_else(|| {
+        let target_state = self.ref_cell_state(target).ok_or_else(|| {
             CodegenIrError::invalid_module(format!(
                 "reference alias target slot {} has no runtime state word",
                 target.as_raw()
             ))
         })?;
-        let source_offset = self.ref_cell_state_offset(source);
+        let source_state = self.ref_cell_state(source);
         let ordinary = self.next_label("alias_ref_cell_state_ordinary");
         let done = self.next_label("alias_ref_cell_state_done");
-        match self.emitter.target.arch {
-            Arch::AArch64 => {
-                if let Some(source_offset) = source_offset {
-                    abi::load_at_offset(self.emitter, "x9", source_offset);
-                    self.emitter.instruction("cmp x9, #1");                     // does the source carry a managed reference cell address?
-                    self.emitter.instruction(&format!("b.ls {ordinary}"));      // raw and ordinary reference sources propagate the sentinel only
-                    abi::store_at_offset_scratch(self.emitter, "x9", target_offset, "x11");
-                    abi::emit_reg_move(self.emitter, "x0", "x9");
-                    abi::emit_call_label(self.emitter, "__rt_incref");
-                    self.emitter.instruction(&format!("b {done}"));             // keep the cell address as explicit target provenance
-                }
-                self.emitter.label(&ordinary);
-                abi::emit_load_int_immediate(self.emitter, "x9", 1);
-                abi::store_at_offset_scratch(self.emitter, "x9", target_offset, "x11");
-            }
-            Arch::X86_64 => {
-                if let Some(source_offset) = source_offset {
-                    abi::load_at_offset(self.emitter, "r10", source_offset);
-                    self.emitter.instruction("cmp r10, 1");                     // does the source carry a managed reference cell address?
-                    self.emitter.instruction(&format!("jbe {ordinary}"));       // raw and ordinary reference sources propagate the sentinel only
-                    abi::store_at_offset_scratch(self.emitter, "r10", target_offset, "r11");
-                    abi::emit_reg_move(self.emitter, "rax", "r10");
-                    abi::emit_call_label(self.emitter, "__rt_incref");
-                    self.emitter.instruction(&format!("jmp {done}"));           // keep the cell address as explicit target provenance
-                }
-                self.emitter.label(&ordinary);
-                abi::emit_load_int_immediate(self.emitter, "r10", 1);
-                abi::store_at_offset_scratch(self.emitter, "r10", target_offset, "r11");
-            }
-        }
-        self.emitter.label(&done);
+        target_state.emit_alias(self.emitter, source_state, &ordinary, &done);
         self.record_promoted_ref_cell(target);
         Ok(())
     }
@@ -862,7 +814,7 @@ impl<'a> FunctionContext<'a> {
         if !may_observe_ref_cell {
             return LocalSlotRepresentation::Raw;
         }
-        if self.ref_cell_state_offset(slot).is_some() {
+        if self.ref_cell_state(slot).is_some() {
             LocalSlotRepresentation::Dynamic
         } else {
             LocalSlotRepresentation::RefCell
@@ -948,25 +900,11 @@ impl<'a> FunctionContext<'a> {
             LocalSlotRepresentation::Raw => self.load_raw_local_to_result(slot),
             LocalSlotRepresentation::RefCell => self.load_ref_cell_local_to_result(slot),
             LocalSlotRepresentation::Dynamic => {
-                let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+                let state = self.dynamic_ref_cell_state(slot)?;
                 let ref_cell = self.next_label("dynamic_local_load_ref_cell");
                 let done = self.next_label("dynamic_local_load_done");
                 let state_reg = abi::secondary_scratch_reg(self.emitter);
-                abi::load_at_offset(self.emitter, state_reg, state_offset);
-                match self.emitter.target.arch {
-                    Arch::AArch64 => {
-                        self.emitter.instruction(                               // select ref-cell loading after a runtime promotion
-                            &format!("cbnz {}, {}", state_reg, ref_cell)
-                        );
-                    }
-                    Arch::X86_64 => {
-                        self.emitter.instruction(                               // test the slot's runtime representation flag
-                            &format!("test {}, {}", state_reg, state_reg)
-                        );
-                        self.emitter
-                            .instruction(&format!("jne {}", ref_cell));           // select ref-cell loading after a runtime promotion
-                    }
-                }
+                state.emit_branch_if_attached(self.emitter, state_reg, &ref_cell);
                 self.load_raw_local_to_result(slot)?;
                 self.emit_branch(&done);
                 self.emitter.label(&ref_cell);
@@ -994,25 +932,14 @@ impl<'a> FunctionContext<'a> {
             return Ok(());
         }
         let payload_ty = self.ref_cell_payload_type(slot)?;
-        let Some(state_offset) = self.ref_cell_state_offset(slot) else {
+        let Some(state) = self.ref_cell_state(slot) else {
             self.own_eval_ref_cell_snapshot_to_mixed(slot, &payload_ty)?;
             return Ok(());
         };
         let ref_cell = self.next_label("eval_snapshot_load_ref_cell");
         let done = self.next_label("eval_snapshot_load_done");
         let state_reg = abi::secondary_scratch_reg(self.emitter);
-        abi::load_at_offset(self.emitter, state_reg, state_offset);
-        match self.emitter.target.arch {
-            Arch::AArch64 => {
-                self.emitter
-                    .instruction(&format!("cbnz {state_reg}, {ref_cell}")); // attached aliases snapshot their physical cell payload
-            }
-            Arch::X86_64 => {
-                self.emitter
-                    .instruction(&format!("test {state_reg}, {state_reg}")); // inspect the authoritative eval-time representation flag
-                self.emitter.instruction(&format!("jne {ref_cell}"));           // attached aliases snapshot their physical cell payload
-            }
-        }
+        state.emit_branch_if_attached(self.emitter, state_reg, &ref_cell);
         self.load_raw_local_to_result(slot)?;
         self.own_loaded_eval_snapshot_as_mixed(&storage_ty);
         self.emit_branch(&done);
@@ -1127,7 +1054,12 @@ impl<'a> FunctionContext<'a> {
 
     /// Stores an SSA value into an addressable local slot.
     pub(super) fn store_value_to_local(&mut self, slot: LocalSlotId, value: ValueId) -> Result<()> {
-        self.store_value_to_local_as(slot, value, RefCellStorePrevious::Retire)
+        self.store_value_to_local_as(slot, value, RefCellStorePrevious::Retire, false)
+    }
+
+    /// Publishes an acquired local owner before retiring the prior frame or ref-cell owner.
+    pub(super) fn replace_value_in_local(&mut self, slot: LocalSlotId, value: ValueId) -> Result<()> {
+        self.store_value_to_local_as(slot, value, RefCellStorePrevious::RetireAcquired, true)
     }
 
     /// Republishes a container a mutating runtime helper may have relocated.
@@ -1140,7 +1072,7 @@ impl<'a> FunctionContext<'a> {
         slot: LocalSlotId,
         value: ValueId,
     ) -> Result<()> {
-        self.store_value_to_local_as(slot, value, RefCellStorePrevious::Keep)
+        self.store_value_to_local_as(slot, value, RefCellStorePrevious::Keep, false)
     }
 
     /// Identifies a borrowed concrete container read from an unpromoted boxed reference local.
@@ -1200,33 +1132,20 @@ impl<'a> FunctionContext<'a> {
         slot: LocalSlotId,
         value: ValueId,
         previous: RefCellStorePrevious,
+        replace_raw_owner: bool,
     ) -> Result<()> {
         match self.local_slot_representation(slot) {
-            LocalSlotRepresentation::Raw => self.store_value_to_raw_local(slot, value),
+            LocalSlotRepresentation::Raw => self.store_value_to_raw_local_as(slot, value, replace_raw_owner),
             LocalSlotRepresentation::RefCell => {
                 self.store_value_to_ref_cell_local(slot, value, previous)
             }
             LocalSlotRepresentation::Dynamic => {
-                let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+                let state = self.dynamic_ref_cell_state(slot)?;
                 let ref_cell = self.next_label("dynamic_local_store_ref_cell");
                 let done = self.next_label("dynamic_local_store_done");
                 let state_reg = abi::secondary_scratch_reg(self.emitter);
-                abi::load_at_offset(self.emitter, state_reg, state_offset);
-                match self.emitter.target.arch {
-                    Arch::AArch64 => {
-                        self.emitter.instruction(                               // select ref-cell storage after a runtime promotion
-                            &format!("cbnz {}, {}", state_reg, ref_cell)
-                        );
-                    }
-                    Arch::X86_64 => {
-                        self.emitter.instruction(                               // test the slot's runtime representation flag
-                            &format!("test {}, {}", state_reg, state_reg)
-                        );
-                        self.emitter
-                            .instruction(&format!("jne {}", ref_cell));           // select ref-cell storage after a runtime promotion
-                    }
-                }
-                self.store_value_to_raw_local(slot, value)?;
+                state.emit_branch_if_attached(self.emitter, state_reg, &ref_cell);
+                self.store_value_to_raw_local_as(slot, value, replace_raw_owner)?;
                 self.emit_branch(&done);
                 self.emitter.label(&ref_cell);
                 self.store_value_to_ref_cell_local(slot, value, previous)?;
@@ -1265,6 +1184,13 @@ impl<'a> FunctionContext<'a> {
         &mut self,
         slot: LocalSlotId,
         value: ValueId,
+    ) -> Result<()> {
+        self.store_value_to_raw_local_as(slot, value, false)
+    }
+
+    /// Materializes the replacement first so a failed conversion leaves the old owner published.
+    fn store_value_to_raw_local_as(
+        &mut self, slot: LocalSlotId, value: ValueId, replace_owner: bool,
     ) -> Result<()> {
         let source_ty = self.load_value_to_result(value)?;
         let target_ty = self.local_php_type(slot)?;
@@ -1308,7 +1234,25 @@ impl<'a> FunctionContext<'a> {
         }
         coerce_current_result_for_target_store(self.emitter, &source_ty, &target_ty)?;
         let offset = self.local_offset(slot)?;
-        self.store_current_result_at_offset(&target_ty, offset);
+        let ty = target_ty.codegen_repr();
+        if replace_owner && (ty == PhpType::Str || abi::refcount_release_helper(&ty).is_some()) {
+            if ty == PhpType::Str {
+                elephc_memoir::symbol_owners::emit_publish_owner(
+                    self.emitter,
+                    |emitter, previous| abi::load_at_offset(emitter, previous, offset),
+                    |emitter| {
+                        let (ptr, len) = abi::string_result_regs(emitter);
+                        abi::store_at_offset(emitter, ptr, offset);
+                        abi::store_at_offset(emitter, len, offset - 8);
+                    },
+                );
+            } else {
+                elephc_memoir::symbol_owners::emit_publish_frame_owner(self.emitter, offset);
+            }
+            super::lower_inst::local_stores::retire_displaced_local_owner(self, slot, &ty)?;
+        } else {
+            self.store_current_result_at_offset(&target_ty, offset);
+        }
         Ok(())
     }
 
@@ -1374,7 +1318,9 @@ impl<'a> FunctionContext<'a> {
             && self.value_is_released_later(value)
             && self.local_php_type(slot)?.codegen_repr() == PhpType::Mixed
             && self.value_php_type(value)?.codegen_repr() != PhpType::Mixed;
-        if self.needs_borrowed_container_lease(slot, value)? {
+        // The ordinary store sees the later EIR release and boxes with a retain.
+        // Move the lease into the slot here because only a successful call reaches that release.
+        if owed || self.needs_borrowed_container_lease(slot, value)? {
             self.store_owned_container_to_raw_local(slot, value)?;
         } else {
             self.store_value_to_local(slot, value)?;
@@ -1439,25 +1385,11 @@ impl<'a> FunctionContext<'a> {
                 self.store_current_result_to_ref_cell_local(slot, &target_ty)
             }
             LocalSlotRepresentation::Dynamic => {
-                let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+                let state = self.dynamic_ref_cell_state(slot)?;
                 let ref_cell = self.next_label("dynamic_current_store_ref_cell");
                 let done = self.next_label("dynamic_current_store_done");
                 let state_reg = abi::secondary_scratch_reg(self.emitter);
-                abi::load_at_offset(self.emitter, state_reg, state_offset);
-                match self.emitter.target.arch {
-                    Arch::AArch64 => {
-                        self.emitter.instruction(                               // select ref-cell storage after a runtime promotion
-                            &format!("cbnz {}, {}", state_reg, ref_cell)
-                        );
-                    }
-                    Arch::X86_64 => {
-                        self.emitter.instruction(                               // test the slot's runtime representation flag
-                            &format!("test {}, {}", state_reg, state_reg)
-                        );
-                        self.emitter
-                            .instruction(&format!("jne {}", ref_cell));           // select ref-cell storage after a runtime promotion
-                    }
-                }
+                state.emit_branch_if_attached(self.emitter, state_reg, &ref_cell);
                 let offset = self.local_offset(slot)?;
                 self.store_current_result_at_offset(&target_ty, offset);
                 self.emit_branch(&done);
@@ -1490,23 +1422,11 @@ impl<'a> FunctionContext<'a> {
             }
             LocalSlotRepresentation::RefCell => self.release_ref_cell_value(slot, &ty)?,
             LocalSlotRepresentation::Dynamic => {
-                let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+                let state = self.dynamic_ref_cell_state(slot)?;
                 let ref_cell = self.next_label("refcounted_writeback_release_ref_cell");
                 let done = self.next_label("refcounted_writeback_release_done");
                 let state_reg = abi::secondary_scratch_reg(self.emitter);
-                abi::load_at_offset(self.emitter, state_reg, state_offset);
-                match self.emitter.target.arch {
-                    Arch::AArch64 => {
-                        self.emitter
-                            .instruction(&format!("cbnz {}, {}", state_reg, ref_cell)); // release through the promoted ref-cell when active
-                    }
-                    Arch::X86_64 => {
-                        self.emitter
-                            .instruction(&format!("test {}, {}", state_reg, state_reg)); // inspect the local's runtime representation
-                        self.emitter
-                            .instruction(&format!("jne {}", ref_cell));                  // release through the promoted ref-cell when active
-                    }
-                }
+                state.emit_branch_if_attached(self.emitter, state_reg, &ref_cell);
                 let offset = self.local_offset(slot)?;
                 super::frame::emit_owned_local_cleanup(self, slot, offset, &ty);
                 self.emit_branch(&done);
@@ -1577,7 +1497,7 @@ impl<'a> FunctionContext<'a> {
         let name = self.global_name_data(data)?.to_string();
         let symbol = crate::names::ir_global_symbol(&name);
         let ty = self.value_php_type(value)?;
-        self.data.add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
+        self.data.add_value_storage(symbol.clone(), &ty);
         self.load_value_to_result(value)?;
         abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);
         Ok(())
@@ -1763,6 +1683,11 @@ impl<'a> FunctionContext<'a> {
             .instruction(inst)
             .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
         if matches!(inst.op, Op::LoadLocal | Op::LoadStaticLocal) {
+            if self.function.instructions.iter().any(|inst| {
+                inst.op == Op::Release && inst.operands.first().copied() == Some(value)
+            }) {
+                return Ok(false);
+            }
             let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
                 return Ok(false);
             };

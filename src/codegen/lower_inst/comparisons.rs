@@ -307,7 +307,7 @@ fn emit_mixed_null_identity(ctx: &mut FunctionContext<'_>, value: ValueId, is_eq
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // runtime tag 8 means the boxed value is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the boxed value is PHP null
             if is_equal {
                 ctx.emitter.instruction("cset x0, eq");                         // === null holds exactly for the null tag
             } else {
@@ -315,7 +315,7 @@ fn emit_mixed_null_identity(ctx: &mut FunctionContext<'_>, value: ValueId, is_eq
             }
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // runtime tag 8 means the boxed value is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the boxed value is PHP null
             if is_equal {
                 ctx.emitter.instruction("sete al");                             // === null holds exactly for the null tag
             } else {
@@ -340,11 +340,8 @@ fn materialize_value_as_mixed(
     }
     match ty {
         PhpType::Void | PhpType::Never => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                crate::codegen::sentinels::NULL_SENTINEL,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
         }
         _ => {
             ctx.load_value_to_result(value)?;
@@ -561,12 +558,12 @@ fn emit_mixed_numeric_object_compare(
     let checked = ctx.next_label("mixed_numeric_object_checked");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #10");                             // ordinary objects already have PHP object identity
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                             // ordinary objects already have PHP object identity
             ctx.emitter.instruction(&format!("b.ne {checked}"));                // only callable descriptors need their object handle checked
             crate::codegen_support::callable_descriptor::emit_require_object_handle(ctx.emitter, "x1", non_object);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 10");                             // ordinary objects already have PHP object identity
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                             // ordinary objects already have PHP object identity
             ctx.emitter.instruction(&format!("jne {checked}"));                 // only callable descriptors need their object handle checked
             crate::codegen_support::callable_descriptor::emit_require_object_handle(ctx.emitter, "rdi", non_object);
         }
@@ -575,7 +572,7 @@ fn emit_mixed_numeric_object_compare(
     let kind = i64::from(*numeric_ty == PhpType::Float);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #10");                             // callable descriptors use the fixed Closure spelling
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                             // callable descriptors use the fixed Closure spelling
             ctx.emitter.instruction("cset x3, eq");                             // select Closure metadata before replacing the runtime tag
             ctx.emitter.instruction("mov x0, x1");                              // borrow the unboxed object for its class name
             abi::emit_load_int_immediate(ctx.emitter, "x1", kind);
@@ -585,7 +582,7 @@ fn emit_mixed_numeric_object_compare(
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rsi", kind);
             ctx.emitter.instruction("xor edx, edx");                            // allow the warning helper to discover an eval owner context
-            ctx.emitter.instruction("cmp rax, 10");                             // callable descriptors use the fixed Closure spelling
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                             // callable descriptors use the fixed Closure spelling
             ctx.emitter.instruction("sete cl");                                 // select Closure metadata without inspecting its descriptor
             ctx.emitter.instruction("movzx ecx, cl");                           // normalize the Closure class selector
             abi::emit_call_label(ctx.emitter, "__rt_sprintf_warn_object_numeric_x64");
@@ -651,35 +648,35 @@ fn emit_mixed_numeric_tag_dispatch(
 ) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // check whether the mixed payload is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // check whether the mixed payload is a string
             ctx.emitter.instruction(&format!("b.eq {}", string_label));         // use PHP numeric-string comparison for string payloads
-            ctx.emitter.instruction("cmp x0, #3");                              // check whether the mixed payload is a boolean
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // check whether the mixed payload is a boolean
             ctx.emitter.instruction(&format!("b.eq {}", bool_label));           // use PHP truthiness comparison for boolean payloads
-            ctx.emitter.instruction("cmp x0, #4");                              // check whether the mixed payload is an indexed array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // check whether the mixed payload is an indexed array
             ctx.emitter.instruction(&format!("b.eq {}", non_scalar_label));     // arrays are never loosely equal to numeric operands
-            ctx.emitter.instruction("cmp x0, #5");                              // check whether the mixed payload is an associative array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // check whether the mixed payload is an associative array
             ctx.emitter.instruction(&format!("b.eq {}", non_scalar_label));     // hashes are never loosely equal to numeric operands
-            ctx.emitter.instruction("cmp x0, #6");                              // check whether the mixed payload is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT); // check whether the mixed payload is an object
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // objects convert to one and emit PHP's numeric warning
-            ctx.emitter.instruction("cmp x0, #10");                             // check whether the mixed payload is a Closure descriptor
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                             // check whether the mixed payload is a Closure descriptor
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // Closure values convert to one with their class warning
-            ctx.emitter.instruction("cmp x0, #9");                              // check whether the mixed payload is a resource
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // check whether the mixed payload is a resource
             ctx.emitter.instruction(&format!("b.eq {}", resource_label));       // resources compare through their PHP display id
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // check whether the mixed payload is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // check whether the mixed payload is a string
             ctx.emitter.instruction(&format!("je {}", string_label));           // use PHP numeric-string comparison for string payloads
-            ctx.emitter.instruction("cmp rax, 3");                              // check whether the mixed payload is a boolean
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // check whether the mixed payload is a boolean
             ctx.emitter.instruction(&format!("je {}", bool_label));             // use PHP truthiness comparison for boolean payloads
-            ctx.emitter.instruction("cmp rax, 4");                              // check whether the mixed payload is an indexed array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // check whether the mixed payload is an indexed array
             ctx.emitter.instruction(&format!("je {}", non_scalar_label));       // arrays are never loosely equal to numeric operands
-            ctx.emitter.instruction("cmp rax, 5");                              // check whether the mixed payload is an associative array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // check whether the mixed payload is an associative array
             ctx.emitter.instruction(&format!("je {}", non_scalar_label));       // hashes are never loosely equal to numeric operands
-            ctx.emitter.instruction("cmp rax, 6");                              // check whether the mixed payload is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT); // check whether the mixed payload is an object
             ctx.emitter.instruction(&format!("je {}", object_label));           // objects convert to one and emit PHP's numeric warning
-            ctx.emitter.instruction("cmp rax, 10");                             // check whether the mixed payload is a Closure descriptor
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                             // check whether the mixed payload is a Closure descriptor
             ctx.emitter.instruction(&format!("je {}", object_label));           // Closure values convert to one with their class warning
-            ctx.emitter.instruction("cmp rax, 9");                              // check whether the mixed payload is a resource
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                              // check whether the mixed payload is a resource
             ctx.emitter.instruction(&format!("je {}", resource_label));         // resources compare through their PHP display id
         }
     }
@@ -1179,7 +1176,7 @@ fn load_ordering_triple(
         (Arch::AArch64, PhpType::Float) => {
             ctx.emitter.instruction("fmov x1, d0");                             // the float bits become the triple's low word
             ctx.emitter.instruction("mov x2, xzr");                             // floats never use the high word
-            ctx.emitter.instruction("mov x0, #2");                              // runtime tag 2 = float
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // runtime tag 2 = float
         }
         (Arch::AArch64, scalar) => {
             ctx.emitter.instruction("mov x1, x0");                              // the scalar payload becomes the triple's low word
@@ -1197,7 +1194,7 @@ fn load_ordering_triple(
         (Arch::X86_64, PhpType::Float) => {
             ctx.emitter.instruction("movq rdi, xmm0");                          // the float bits become the triple's low word
             ctx.emitter.instruction("xor edx, edx");                            // floats never use the high word
-            ctx.emitter.instruction("mov eax, 2");                              // runtime tag 2 = float
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::FLOAT);                              // runtime tag 2 = float
         }
         (Arch::X86_64, scalar) => {
             ctx.emitter.instruction("mov rdi, rax");                            // the scalar payload becomes the triple's low word

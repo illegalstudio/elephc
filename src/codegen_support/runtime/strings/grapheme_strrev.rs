@@ -11,6 +11,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the grapheme-aware string reversal runtime helper for the active target.
 ///
@@ -36,15 +37,10 @@ pub fn emit_grapheme_strrev(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // establish the grapheme_strrev frame pointer
     emitter.instruction("stp x1, x2, [sp]");                                    // save the source pointer and length
     emitter.instruction("mov x0, x2");                                          // the reversed result has exactly the source length
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_concat_buf"); // classify the reservation by its arena offset
-    emitter.instruction("sub x10, x0, x9");                                     // compute the candidate scratch offset
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x11", emitter.concat_capacity as i64); // load the arena capacity
-    emitter.instruction("cmp x10, x11");                                        // is the reservation outside the scratch window?
-    emitter.instruction("b.lo __rt_grapheme_strrev_mark_done");                 // scratch reservations need no transient header
-    emitter.instruction(&format!("mov x9, #{}", crate::codegen_support::sentinels::CONCAT_TEMP_HEAP_KIND)); // mark the heap block as transferable
-    emitter.instruction("str x9, [x0, #-8]");                                   // let persistence adopt the reservation
-    emitter.label("__rt_grapheme_strrev_mark_done");
+    concat_scratch::emit_reserve(emitter);                                      // reserve concat scratch or owned heap storage
+    elephc_memoir::strings::concat_scratch::emit_mark_reserved_result_temporary(
+        emitter, "__rt_grapheme_strrev_mark_done", ["r8", "r9", "r10"],
+    );
     emitter.instruction("str x0, [sp, #16]");                                   // save the result start for the published pointer
     emitter.instruction("mov x9, x0");                                          // destination cursor
     emitter.instruction("mov x10, x9");                                         // preserve destination start for the returned string pointer
@@ -104,7 +100,7 @@ pub fn emit_grapheme_strrev(emitter: &mut Emitter) {
     emitter.label("__rt_grapheme_strrev_done");
     emitter.instruction("ldr x1, [sp, #16]");                                   // return pointer to the reversed string
     emitter.instruction("ldr x2, [sp, #8]");                                    // return the unchanged source byte length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);                          // advance the scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local decoder-call frame
     emitter.instruction("ret");                                                 // return the reversed string in x1/x2
@@ -246,16 +242,10 @@ fn emit_grapheme_strrev_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbx, rax");                                        // keep the source string pointer stable across decoder calls
     emitter.instruction("mov r12, rdx");                                        // keep the source string length stable across decoder calls
     emitter.instruction("mov rax, r12");                                        // the reversed result has exactly the source length
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_concat_buf"); // classify the reservation by its arena offset
-    emitter.instruction("mov r9, rax");                                         // copy the reservation before deriving its offset
-    emitter.instruction("sub r9, r8");                                          // compute the candidate scratch offset
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "r10", emitter.concat_capacity as i64); // load the arena capacity
-    emitter.instruction("cmp r9, r10");                                         // is the reservation outside the scratch window?
-    emitter.instruction("jb __rt_grapheme_strrev_mark_done_x");                 // scratch reservations need no transient header
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "r8", crate::codegen_support::sentinels::x86_64_heap_kind_word(crate::codegen_support::sentinels::CONCAT_TEMP_HEAP_KIND) as i64); // materialize the transferable heap kind
-    emitter.instruction("mov QWORD PTR [rax - 8], r8");                         // let persistence adopt the reservation
-    emitter.label("__rt_grapheme_strrev_mark_done_x");
+    concat_scratch::emit_reserve(emitter);                                      // reserve concat scratch or owned heap storage
+    elephc_memoir::strings::concat_scratch::emit_mark_reserved_result_temporary(
+        emitter, "__rt_grapheme_strrev_mark_done_x", ["r8", "r9", "r10"],
+    );
     emitter.instruction("mov r13, rax");                                        // destination cursor
     emitter.instruction("mov r14, rax");                                        // preserve destination start for the returned string pointer
     emitter.instruction("mov rcx, r12");                                        // scan_end = source length in bytes
@@ -312,7 +302,7 @@ fn emit_grapheme_strrev_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_grapheme_strrev_done_x");
     emitter.instruction("mov rax, r14");                                        // return pointer to the reversed string
     emitter.instruction("mov rdx, r12");                                        // return the unchanged source byte length
-    emitter.instruction("call __rt_concat_publish");                            // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);                          // advance the scratch offset only for scratch-backed results
     emitter.instruction("mov rax, r14");                                        // return pointer to the reversed string
     emitter.instruction("mov rdx, r12");                                        // return the unchanged source byte length
     emitter.instruction("pop r15");                                             // restore callee-saved cluster-end storage

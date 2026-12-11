@@ -8,8 +8,9 @@
 //! - Raw string arguments borrow the owned input; boxed arguments transfer to context cleanup.
 //! - Blocked and unknown classes remain incomplete objects without running user hooks.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::runtime::data::SerializableReturnAbi;
+use elephc_memoir::{FrameOffset, interop::serializable, values::incomplete_object};
 
 /// Emits C payload dispatch while leaving O property parsing on its existing path.
 pub(super) fn emit_body(emitter: &mut Emitter) {
@@ -56,8 +57,8 @@ pub(super) fn emit_body(emitter: &mut Emitter) {
     let (lo, hi) = if arm { ("x1", "x2") } else { ("rdi", "rsi") };
     abi::load_at_offset(emitter, lo, pointer);
     abi::load_at_offset(emitter, hi, length);
-    abi::emit_load_int_immediate(emitter, result, 1);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, data);
     abi::store_at_offset(emitter, result, pointer);
     abi::emit_call_label(emitter, "__rt_unserialize_defer_data");
@@ -81,10 +82,10 @@ pub(super) fn emit_body(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_unser_custom_done");
     emitter.label("__rt_unser_custom_incomplete");
     abi::emit_load_int_immediate(emitter, arg0, 0);
-    abi::emit_load_int_immediate(emitter, arg1, 7);
+    elephc_memoir::emit_load_value_tag(emitter, arg1, elephc_memoir::ValueTag::MIXED);
     abi::emit_call_label(emitter, "__rt_hash_new");
     abi::load_at_offset(emitter, scratch, object);
-    abi::emit_store_to_address(emitter, result, scratch, 24);
+    incomplete_object::emit_store_property_hash(emitter, result, scratch);
     emitter.label("__rt_unser_custom_done");
     abi::emit_jump(emitter, "__rt_unser_at_obj_box");
     emitter.label("__rt_unser_custom_ordinary");
@@ -97,32 +98,9 @@ fn emit_retire_result(emitter: &mut Emitter, object: usize, pointer: usize, valu
     abi::store_at_offset(emitter, result, value);
     abi::store_at_offset(emitter, string_pointer, pointer);
     load_class_entry(emitter, object, "_class_serializable_unserialize_return_abi");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{}", SerializableReturnAbi::Null as u8)); // void hydration has no returned owner
-            emitter.instruction("b.eq __rt_unser_custom_return_retired");       // ignore an ordinary void return
-            emitter.instruction(&format!("cmp x0, #{}", SerializableReturnAbi::Scalar as u8)); // scalar returns carry no lifetime state
-            emitter.instruction("b.eq __rt_unser_custom_return_retired");       // ignore a tentative scalar return
-            emitter.instruction(&format!("cmp x0, #{}", SerializableReturnAbi::TaggedScalar as u8)); // nullable integers carry no heap ownership
-            emitter.instruction("b.eq __rt_unser_custom_return_retired");       // ignore either inline scalar arm
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {}", SerializableReturnAbi::Null as u8)); // void hydration has no returned owner
-            emitter.instruction("je __rt_unser_custom_return_retired");         // ignore an ordinary void return
-            emitter.instruction(&format!("cmp rax, {}", SerializableReturnAbi::Scalar as u8)); // scalar returns carry no lifetime state
-            emitter.instruction("je __rt_unser_custom_return_retired");         // ignore a tentative scalar return
-            emitter.instruction(&format!("cmp rax, {}", SerializableReturnAbi::TaggedScalar as u8)); // nullable integers carry no heap ownership
-            emitter.instruction("je __rt_unser_custom_return_retired");         // ignore either inline scalar arm
-        }
-    }
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_unser_custom_return_string");
-    abi::load_at_offset(emitter, result, value);
-    abi::emit_call_label(emitter, "__rt_decref_any");
-    abi::emit_jump(emitter, "__rt_unser_custom_return_retired");
-    emitter.label("__rt_unser_custom_return_string");
-    abi::load_at_offset(emitter, result, pointer);
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
-    emitter.label("__rt_unser_custom_return_retired");
+    serializable::emit_retire_hydration_result(
+        emitter, FrameOffset::new(pointer), FrameOffset::new(value),
+    );
 }
 
 /// Loads a class-indexed entry using the parser's live raw receiver.
@@ -130,7 +108,7 @@ fn load_class_entry(emitter: &mut Emitter, object: usize, table: &str) {
     let result = abi::int_result_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
     abi::load_at_offset(emitter, result, object);
-    abi::emit_load_from_address(emitter, result, result, 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, result, result);
     abi::emit_symbol_address(emitter, scratch, table);
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction("ldr x0, [x10, x0, lsl #3]"),      // select the legacy deserializer or argument representation

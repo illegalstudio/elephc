@@ -51,15 +51,5 @@ fn eval_curl_version_result(
     if json.is_empty() {
         return values.bool_value(false);
     }
-    let json_cell = values.string_bytes_value(&json)?;
-    let associative = values.bool_value(true)?;
-    let decoded = crate::interpreter::builtins::json::eval_json_decode_values_result(
-        &[json_cell, associative],
-        context,
-        values,
-    )?;
-    if !values.is_array_like(decoded)? {
-        return values.bool_value(false);
-    }
-    Ok(decoded)
+    eval_curl_json_array(&json, context, values)
 }

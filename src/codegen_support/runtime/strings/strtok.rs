@@ -13,74 +13,30 @@
 //! - Status 1 = a token was returned, 0 = PHP `false`, 2 = `false` because no string was
 //!   ever supplied, which is the case PHP warns about; the caller raises that warning.
 //! - The tokenized string lives between calls, as php-src keeps it per request: the helper
-//!   owns a heap copy in `_strtok_ptr`/`_strtok_len`, the resume offset in `_strtok_pos`, and
-//!   `_strtok_active` says whether a string is held. A new string releases the previous copy.
+//!   borrows a persisted subject and resume offset from Memoir.
 //! - As in php-src, leading delimiters are skipped, the token ends at the next delimiter and
 //!   the scan resumes one byte past it; when only delimiters are left the string is forgotten,
 //!   while running off the end keeps it, so later calls return `false` without a warning.
 //! - The token is copied to concat scratch: the held copy can be released by the next call
 //!   while an earlier token is still in use.
-//! - `__rt_strtok_release` drops the held copy and clears `_strtok_active`, which is php-src's
+//! - `__rt_strtok_release` forgets the held copy, which is php-src's
 //!   request shutdown for the tokenizer. Program exit calls it so the copy is not reported
 //!   as a leak, and a web worker calls it between requests, before the arena that holds the
 //!   copy is reset. It takes no arguments and returns nothing.
 //! - The delimiters become a 256-bit membership bitmap in the helper's frame.
 
-use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::tokenizer_state;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_strtok` and `__rt_strtok_release` for the active target.
 pub fn emit_strtok(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_strtok_linux_x86_64(emitter);
-        emit_strtok_release_linux_x86_64(emitter);
-        return;
+    match emitter.target.arch {
+        Arch::AArch64 => emit_strtok_aarch64(emitter),
+        Arch::X86_64 => emit_strtok_linux_x86_64(emitter),
     }
-    emit_strtok_aarch64(emitter);
-    emit_strtok_release_aarch64(emitter);
-}
-
-/// Emits the AArch64 `__rt_strtok_release` helper, which forgets the held string.
-fn emit_strtok_release_aarch64(e: &mut Emitter) {
-    let p = "__rt_strtok_release";
-    e.blank();
-    e.comment("--- runtime: strtok_release ---");
-    e.label_global(p);
-    e.instruction("stp x29, x30, [sp, #-16]!");                                 // save the frame pointer and return address
-    e.instruction("mov x29, sp");                                               // establish the helper frame pointer
-    abi::emit_symbol_address(e, "x9", "_strtok_active");
-    e.instruction("ldr x10, [x9]");                                             // is a string held?
-    e.instruction(&format!("cbz x10, {p}_done"));                               // nothing to release
-    e.instruction("str xzr, [x9]");                                             // no string is held from now on
-    abi::emit_symbol_address(e, "x9", "_strtok_ptr");
-    e.instruction("ldr x0, [x9]");                                              // the held copy
-    e.instruction("bl __rt_heap_free_safe");                                    // release it
-    e.label(&format!("{p}_done"));
-    e.instruction("ldp x29, x30, [sp], #16");                                   // restore the frame pointer and return address
-    e.instruction("ret");                                                       // return to the caller
-}
-
-/// Emits the x86_64 SysV `__rt_strtok_release` helper, which forgets the held string.
-fn emit_strtok_release_linux_x86_64(e: &mut Emitter) {
-    let p = "__rt_strtok_release";
-    let x = "_linux_x86_64";
-    e.blank();
-    e.comment("--- runtime: strtok_release ---");
-    e.label_global(p);
-    e.instruction("push rbp");                                                  // preserve the caller frame pointer and align the stack
-    e.instruction("mov rbp, rsp");                                              // establish the helper frame
-    abi::emit_symbol_address(e, "r9", "_strtok_active");
-    e.instruction("mov r10, QWORD PTR [r9]");                                   // is a string held?
-    e.instruction("test r10, r10");                                             // test the flag
-    e.instruction(&format!("jz {p}_done{x}"));                                  // nothing to release
-    e.instruction("mov QWORD PTR [r9], 0");                                     // no string is held from now on
-    abi::emit_symbol_address(e, "r9", "_strtok_ptr");
-    e.instruction("mov rax, QWORD PTR [r9]");                                   // the held copy
-    e.instruction("call __rt_heap_free_safe");                                  // release it
-    e.label(&format!("{p}_done{x}"));
-    e.instruction("pop rbp");                                                   // restore the caller frame pointer
-    e.instruction("ret");                                                       // return to the caller
+    tokenizer_state::emit_shutdown(emitter);
 }
 
 /// Emits the AArch64 `__rt_strtok` helper.
@@ -103,38 +59,10 @@ fn emit_strtok_aarch64(e: &mut Emitter) {
     e.instruction("mov x20, x4");                                               // delimiter list length
     e.instruction(&format!("cbz x0, {p}_state"));                               // no new string: resume the held one
 
-    // -- take a private copy of the new string and drop the previous one --
-    e.instruction("bl __rt_str_persist");                                       // own a heap copy of the new string
-    e.instruction("mov x21, x1");                                               // the copy's pointer
-    e.instruction("mov x22, x2");                                               // its length
-    abi::emit_symbol_address(e, "x9", "_strtok_active");
-    e.instruction("ldr x10, [x9]");                                             // is an earlier string still held?
-    e.instruction(&format!("cbz x10, {p}_store"));                              // nothing to release
-    abi::emit_symbol_address(e, "x9", "_strtok_ptr");
-    e.instruction("ldr x0, [x9]");                                              // the earlier copy
-    e.instruction("bl __rt_heap_free_safe");                                    // release it
-    e.label(&format!("{p}_store"));
-    abi::emit_symbol_address(e, "x9", "_strtok_ptr");
-    e.instruction("str x21, [x9]");                                             // hold the new copy
-    abi::emit_symbol_address(e, "x9", "_strtok_len");
-    e.instruction("str x22, [x9]");                                             // and its length
-    abi::emit_symbol_address(e, "x9", "_strtok_pos");
-    e.instruction("str xzr, [x9]");                                             // tokenizing starts at its first byte
-    abi::emit_symbol_address(e, "x9", "_strtok_active");
-    e.instruction("mov x10, #1");                                               // a string is held from now on
-    e.instruction("str x10, [x9]");                                             // record it
+    tokenizer_state::emit_replace(e, "x21", "x22", &format!("{p}_store"));
 
-    // -- load the tokenizer state --
     e.label(&format!("{p}_state"));
-    abi::emit_symbol_address(e, "x9", "_strtok_active");
-    e.instruction("ldr x10, [x9]");                                             // is a string held?
-    e.instruction(&format!("cbz x10, {p}_inactive"));                           // no: the caller warns
-    abi::emit_symbol_address(e, "x9", "_strtok_ptr");
-    e.instruction("ldr x21, [x9]");                                             // held string pointer
-    abi::emit_symbol_address(e, "x9", "_strtok_len");
-    e.instruction("ldr x22, [x9]");                                             // held string length
-    abi::emit_symbol_address(e, "x9", "_strtok_pos");
-    e.instruction("ldr x23, [x9]");                                             // resume offset
+    tokenizer_state::emit_borrow(e, "x21", "x22", "x23", &format!("{p}_inactive"));
     e.instruction("cmp x23, x22");                                              // was the end already reached?
     e.instruction(&format!("b.hs {p}_false"));                                  // then there is no token
 
@@ -167,10 +95,7 @@ fn emit_strtok_aarch64(e: &mut Emitter) {
     e.instruction("add x23, x23, #1");                                          // skip the delimiter
     e.instruction("cmp x23, x22");                                              // are bytes left?
     e.instruction(&format!("b.lo {p}_skip"));                                   // test the next one
-    e.instruction("mov x0, x21");                                               // only delimiters were left: the held copy
-    e.instruction("bl __rt_heap_free_safe");                                    // is released
-    abi::emit_symbol_address(e, "x9", "_strtok_active");
-    e.instruction("str xzr, [x9]");                                             // and forgotten
+    tokenizer_state::emit_release_active(e);
     e.instruction(&format!("b {p}_false"));                                     // there is no token
 
     // -- find the end of the token --
@@ -191,10 +116,9 @@ fn emit_strtok_aarch64(e: &mut Emitter) {
     // -- record the resume offset and copy the token out --
     e.label(&format!("{p}_found"));
     e.instruction("add x10, x24, #1");                                          // resume one byte past the delimiter
-    abi::emit_symbol_address(e, "x9", "_strtok_pos");
-    e.instruction("str x10, [x9]");                                             // record the resume offset
+    tokenizer_state::emit_save_position(e, "x10");
     e.instruction("sub x0, x24, x23");                                          // token length
-    e.instruction("bl __rt_concat_reserve");                                    // reserve the result
+    concat_scratch::emit_reserve(e);                    // reserve the result
     e.instruction("mov x1, x0");                                                // result pointer
     e.instruction("sub x2, x24, x23");                                          // result length
     e.instruction("add x9, x21, x23");                                          // token source
@@ -207,7 +131,7 @@ fn emit_strtok_aarch64(e: &mut Emitter) {
     e.instruction("add x10, x10, #1");                                          // next byte
     e.instruction(&format!("b {p}_copy"));                                      // keep copying
     e.label(&format!("{p}_publish"));
-    e.instruction("bl __rt_concat_publish");                                    // publish the token
+    concat_scratch::emit_publish_reservation(e);        // publish the token
     e.instruction("mov x0, #1");                                                // status: a token was returned
     e.instruction(&format!("b {p}_return"));                                    // restore and return
 
@@ -248,41 +172,12 @@ fn emit_strtok_linux_x86_64(e: &mut Emitter) {
     e.instruction("test r8, r8");                                               // does the call supply a new string?
     e.instruction(&format!("jz {p}_state{x}"));                                 // no: resume the held one
 
-    // -- take a private copy of the new string and drop the previous one --
     e.instruction("mov rax, rdi");                                              // new string pointer
     e.instruction("mov rdx, rsi");                                              // new string length
-    e.instruction("call __rt_str_persist");                                     // own a heap copy of the new string
-    e.instruction("mov r13, rax");                                              // the copy's pointer
-    e.instruction("mov r14, rdx");                                              // its length
-    abi::emit_symbol_address(e, "r9", "_strtok_active");
-    e.instruction("mov r10, QWORD PTR [r9]");                                   // is an earlier string still held?
-    e.instruction("test r10, r10");                                             // test the flag
-    e.instruction(&format!("jz {p}_store{x}"));                                 // nothing to release
-    abi::emit_symbol_address(e, "r9", "_strtok_ptr");
-    e.instruction("mov rax, QWORD PTR [r9]");                                   // the earlier copy
-    e.instruction("call __rt_heap_free_safe");                                  // release it
-    e.label(&format!("{p}_store{x}"));
-    abi::emit_symbol_address(e, "r9", "_strtok_ptr");
-    e.instruction("mov QWORD PTR [r9], r13");                                   // hold the new copy
-    abi::emit_symbol_address(e, "r9", "_strtok_len");
-    e.instruction("mov QWORD PTR [r9], r14");                                   // and its length
-    abi::emit_symbol_address(e, "r9", "_strtok_pos");
-    e.instruction("mov QWORD PTR [r9], 0");                                     // tokenizing starts at its first byte
-    abi::emit_symbol_address(e, "r9", "_strtok_active");
-    e.instruction("mov QWORD PTR [r9], 1");                                     // a string is held from now on
+    tokenizer_state::emit_replace(e, "r13", "r14", &format!("{p}_store{x}"));
 
-    // -- load the tokenizer state --
     e.label(&format!("{p}_state{x}"));
-    abi::emit_symbol_address(e, "r9", "_strtok_active");
-    e.instruction("mov r10, QWORD PTR [r9]");                                   // is a string held?
-    e.instruction("test r10, r10");                                             // test the flag
-    e.instruction(&format!("jz {p}_inactive{x}"));                              // no: the caller warns
-    abi::emit_symbol_address(e, "r9", "_strtok_ptr");
-    e.instruction("mov r13, QWORD PTR [r9]");                                   // held string pointer
-    abi::emit_symbol_address(e, "r9", "_strtok_len");
-    e.instruction("mov r14, QWORD PTR [r9]");                                   // held string length
-    abi::emit_symbol_address(e, "r9", "_strtok_pos");
-    e.instruction("mov r15, QWORD PTR [r9]");                                   // resume offset
+    tokenizer_state::emit_borrow(e, "r13", "r14", "r15", &format!("{p}_inactive{x}"));
     e.instruction("cmp r15, r14");                                              // was the end already reached?
     e.instruction(&format!("jae {p}_false{x}"));                                // then there is no token
 
@@ -317,10 +212,7 @@ fn emit_strtok_linux_x86_64(e: &mut Emitter) {
     e.instruction("add r15, 1");                                                // skip the delimiter
     e.instruction("cmp r15, r14");                                              // are bytes left?
     e.instruction(&format!("jb {p}_skip{x}"));                                  // test the next one
-    e.instruction("mov rax, r13");                                              // only delimiters were left: the held copy
-    e.instruction("call __rt_heap_free_safe");                                  // is released
-    abi::emit_symbol_address(e, "r9", "_strtok_active");
-    e.instruction("mov QWORD PTR [r9], 0");                                     // and forgotten
+    tokenizer_state::emit_release_active(e);
     e.instruction(&format!("jmp {p}_false{x}"));                                // there is no token
 
     // -- find the end of the token --
@@ -342,11 +234,10 @@ fn emit_strtok_linux_x86_64(e: &mut Emitter) {
     // -- record the resume offset and copy the token out --
     e.label(&format!("{p}_found{x}"));
     e.instruction("lea r10, [rbx + 1]");                                        // resume one byte past the delimiter
-    abi::emit_symbol_address(e, "r9", "_strtok_pos");
-    e.instruction("mov QWORD PTR [r9], r10");                                   // record the resume offset
+    tokenizer_state::emit_save_position(e, "r10");
     e.instruction("mov rax, rbx");                                              // token end
     e.instruction("sub rax, r15");                                              // token length
-    e.instruction("call __rt_concat_reserve");                                  // reserve the result
+    concat_scratch::emit_reserve(e);                    // reserve the result
     e.instruction("lea rsi, [r13 + r15]");                                      // token source
     e.instruction("mov rdx, rbx");                                              // token end
     e.instruction("sub rdx, r15");                                              // result length
@@ -359,7 +250,7 @@ fn emit_strtok_linux_x86_64(e: &mut Emitter) {
     e.instruction("add r10, 1");                                                // next byte
     e.instruction(&format!("jmp {p}_copy{x}"));                                 // keep copying
     e.label(&format!("{p}_publish{x}"));
-    e.instruction("call __rt_concat_publish");                                  // publish the token
+    concat_scratch::emit_publish_reservation(e);        // publish the token
     e.instruction("mov ecx, 1");                                                // status: a token was returned
     e.instruction(&format!("jmp {p}_return{x}"));                               // restore and return
 
@@ -387,7 +278,7 @@ mod tests {
     /// Verifies both targets hold the string in the tokenizer globals and report the three statuses.
     #[test]
     fn strtok_is_emitted_on_all_targets() {
-        for name in ["macos-aarch64", "linux-x86_64"] {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).expect("supported target");
             let mut emitter = Emitter::new(target);
             emit_strtok(&mut emitter);
@@ -404,7 +295,7 @@ mod tests {
     /// Verifies both targets emit the shutdown helper that clears the flag and frees the copy.
     #[test]
     fn strtok_release_is_emitted_on_all_targets() {
-        for name in ["macos-aarch64", "linux-x86_64"] {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).expect("supported target");
             let mut emitter = Emitter::new(target);
             emit_strtok(&mut emitter);

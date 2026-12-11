@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
 
+use elephc_memoir::callables::callback_environment;
 use super::*;
 
 /// Destination shape an `array_map()` lowering builds.
@@ -252,11 +253,7 @@ pub(super) fn lower_array_map_callable_array_descriptor_callback(
 
 /// Releases a one-slot descriptor callback env while preserving the runtime result.
 pub(super) fn release_descriptor_callback_env_preserving_result(ctx: &mut FunctionContext<'_>) {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-    callable_descriptor::emit_release_current_descriptor(ctx.emitter);
-    abi::emit_pop_reg(ctx.emitter, result_reg);
+    callback_environment::emit_release_descriptor_preserving_result(ctx.emitter);
 }
 
 /// Resolves a capture-free closure literal behind transparent ownership wrappers.
@@ -422,45 +419,9 @@ fn emit_direct_closure_wrapper(
         ctx.emitter.end_out_of_line(scope);
         return label;
     }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the boxed input and result slots
-            ctx.emitter.instruction("stp x29, x30, [sp, #16]");                 // preserve the caller frame across the closure call
-            ctx.emitter.instruction("add x29, sp, #16");                        // establish a stable frame base
-            crate::codegen_support::emit_box_current_value_as_mixed(
-                ctx.emitter,
-                element,
-            );
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // keep the owned input box across the closure call
-            ctx.emitter.instruction(&format!("bl {closure_symbol}"));           // invoke the closure body directly
-            ctx.emitter.instruction("str x0, [sp, #8]");                        // keep the owned Mixed result
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the owned input box
-            ctx.emitter.instruction("bl __rt_decref_mixed");                    // retire the temporary argument box
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the owned Mixed result
-            ctx.emitter.instruction("ldp x29, x30, [sp, #16]");                 // restore the caller frame
-            ctx.emitter.instruction("add sp, sp, #32");                         // release the wrapper frame
-            ctx.emitter.instruction("ret");                                     // return the closure result to the map helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("push rbp");                                // preserve the caller frame across the closure call
-            ctx.emitter.instruction("mov rbp, rsp");                            // establish a stable frame base
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve the boxed input and result slots
-            ctx.emitter.instruction("mov rax, rdi");                            // move the raw element into the boxing result register
-            crate::codegen_support::emit_box_current_value_as_mixed(
-                ctx.emitter,
-                element,
-            );
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // keep the owned input box across the closure call
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the boxed cell as the closure parameter
-            ctx.emitter.instruction(&format!("call {closure_symbol}"));         // invoke the closure body directly
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 16], rax");           // keep the owned Mixed result
-            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");            // reload the owned input box
-            ctx.emitter.instruction("call __rt_decref_mixed");                  // retire the temporary argument box
-            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 16]");           // return the owned Mixed result
-            ctx.emitter.instruction("leave");                                   // restore the caller frame
-            ctx.emitter.instruction("ret");                                     // return the closure result to the map helper
-        }
-    }
+    callback_environment::emit_boxed_input_wrapper(ctx.emitter, closure_symbol, |emitter| {
+        crate::codegen_support::emit_box_current_value_as_mixed(emitter, element);
+    });
     ctx.emitter.end_out_of_line(scope);
     label
 }
@@ -498,7 +459,7 @@ pub(super) fn reserve_descriptor_callback_env(
     ctx: &mut FunctionContext<'_>,
     callback: ValueId,
 ) -> Result<usize> {
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    callback_environment::emit_reserve_one_slot(ctx.emitter);
     let callback_ty = ctx.load_value_to_result(callback)?;
     if callback_ty != PhpType::Callable {
         return Err(CodegenIrError::invalid_module(format!(
@@ -506,15 +467,8 @@ pub(super) fn reserve_descriptor_callback_env(
             callback_ty
         )));
     }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp]");                            // store the runtime callable descriptor for the descriptor callback wrapper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // store the runtime callable descriptor for the descriptor callback wrapper
-        }
-    }
-    Ok(16)
+    callback_environment::emit_store_entry(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    Ok(callback_environment::SLOT_BYTES)
 }
 
 /// Calls a descriptor-backed array callback runtime using a callable descriptor value.
@@ -607,19 +561,9 @@ pub(super) fn reserve_descriptor_callback_env_from_reg(
     ctx: &mut FunctionContext<'_>,
     descriptor_reg: &str,
 ) -> usize {
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter
-                .instruction(&format!("str {}, [sp]", descriptor_reg)); // store the selected runtime string descriptor for the descriptor callback wrapper
-        }
-        Arch::X86_64 => {
-            ctx.emitter
-                .instruction(&format!("mov QWORD PTR [rsp], {}", descriptor_reg));
-            // store the selected runtime string descriptor for the descriptor callback wrapper
-        }
-    }
-    16
+    callback_environment::emit_reserve_one_slot(ctx.emitter);
+    callback_environment::emit_store_entry(ctx.emitter, descriptor_reg);
+    callback_environment::SLOT_BYTES
 }
 
 /// Emits a fatal diagnostic for runtime callback names that do not resolve to descriptors.

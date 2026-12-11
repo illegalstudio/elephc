@@ -9,7 +9,7 @@ sidebar:
 
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
-| [`closedir()`](./io/closedir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
+| [`closedir()`](./io/closedir.md) | `(resource $dir_handle = null): void` | `void` | ✓ | ✓ |
 | [`diskfreespace()`](./io/diskfreespace.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
 | [`fclose()`](./io/fclose.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`fdatasync()`](./io/fdatasync.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
@@ -75,7 +75,7 @@ sidebar:
 | [`ob_list_handlers()`](./io/ob_list_handlers.md) | `(): array` | `array` | ✓ | ✓ |
 | [`ob_start()`](./io/ob_start.md) | `(mixed $callback = null, int $chunk_size = 0, int $flags = 112): bool` | `bool` | ✓ | ✓ |
 | [`opendir()`](./io/opendir.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
-| [`readdir()`](./io/readdir.md) | `(resource $dir_handle): mixed` | `mixed` | ✓ | ✓ |
+| [`readdir()`](./io/readdir.md) | `(resource $dir_handle = null): mixed` | `mixed` | ✓ | ✓ |
 | [`readline()`](./io/readline.md) | `(?string $prompt = null): string|false` | `string|false` | ✓ | ✓ |
 | [`readline_add_history()`](./io/readline_add_history.md) | `(string $prompt): bool` | `bool` | ✓ | ✓ |
 | [`readline_callback_handler_install()`](./io/readline_callback_handler_install.md) | `(string $prompt, mixed $callback): bool` | `bool` | ✓ | ✓ |
@@ -90,7 +90,7 @@ sidebar:
 | [`readline_redisplay()`](./io/readline_redisplay.md) | `(): void` | `void` | ✓ | ✓ |
 | [`readline_write_history()`](./io/readline_write_history.md) | `(?string $filename = null): bool` | `bool` | ✓ | ✓ |
 | [`rewind()`](./io/rewind.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
-| [`rewinddir()`](./io/rewinddir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
+| [`rewinddir()`](./io/rewinddir.md) | `(resource $dir_handle = null): void` | `void` | ✓ | ✓ |
 | [`sem_acquire()`](./io/sem_acquire.md) | `(SysvSemaphore $semaphore, bool $non_blocking = false): bool` | `bool` | ✓ | ✓ |
 | [`sem_get()`](./io/sem_get.md) | `(int $key, int $max_acquire = 1, int $permissions = 438, bool $auto_release = true): SysvSemaphore|false` | `SysvSemaphore|false` | ✓ | ✓ |
 | [`sem_release()`](./io/sem_release.md) | `(SysvSemaphore $semaphore): bool` | `bool` | ✓ | ✓ |

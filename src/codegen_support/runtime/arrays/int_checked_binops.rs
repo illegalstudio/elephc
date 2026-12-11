@@ -13,6 +13,7 @@
 //! - Each entry point is fully self-contained (no cross-function local-label branches)
 //!   to survive macOS `.subsections_via_symbols` dead-stripping.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
 
@@ -112,20 +113,16 @@ fn emit_aarch64_overflow(emitter: &mut Emitter, label: &str, opcode: i64, oob_la
         }
         _ => unreachable!(),
     }
-    emitter.instruction("fmov x1, d0");                                         // move the double bits into the Mixed helper payload register
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction(&format!("b {}_done", label));                          // restore the helper frame and return the boxed result
 }
 
 /// Emits the in-range integer boxing path for one AArch64 checked helper.
 fn emit_aarch64_box_int(emitter: &mut Emitter, _label: &str, box_label: &str) {
     emitter.label(box_label);
-    emitter.instruction("mov x1, x0");                                          // move the integer result into the Mixed helper payload register
-    emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the integer result into a Mixed cell
+    // Box the integer result into a Mixed cell
+    mixed_boxing::emit_scalar(emitter, elephc_memoir::ValueTag::INT);
 }
 
 /// Emits the frame-restore and return epilogue for one AArch64 checked helper.
@@ -212,10 +209,8 @@ fn emit_x86_64_overflow(emitter: &mut Emitter, label: &str, opcode: i64, oob_lab
         }
         _ => unreachable!(),
     }
-    emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the Mixed helper payload register
-    emitter.instruction("xor rsi, rsi");                                        // double payloads do not use a high word
-    emitter.instruction("mov rax, 2");                                          // runtime tag 2 = double
-    emitter.instruction("call __rt_mixed_from_value");                          // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction(&format!("jmp {}_done", label));                        // restore the helper frame and return the boxed result
 }
 
@@ -224,8 +219,8 @@ fn emit_x86_64_box_int(emitter: &mut Emitter, _label: &str, box_label: &str, res
     emitter.label(box_label);
     emitter.instruction(&format!("mov rdi, {}", result_reg));                   // move the integer result into the Mixed helper payload register
     emitter.instruction("xor rsi, rsi");                                        // integer payloads do not use a high word
-    emitter.instruction("mov rax, 0");                                          // runtime tag 0 = integer
-    emitter.instruction("call __rt_mixed_from_value");                          // box the integer result into a Mixed cell
+    // Box the integer result into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
 }
 
 /// Emits the frame-restore and return epilogue for one x86_64 checked helper.

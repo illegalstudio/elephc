@@ -178,6 +178,26 @@ mod tests {
         }
     }
 
+    /// The bridge row stride and all three cell words must reach the boxing ABI in order.
+    #[test]
+    fn curl_bridge_arguments_use_memoir_cell_layout_on_all_targets() {
+        let arm = ["mov x12, #24", "mul x13, x9, x12", "add x11, x11, x13",
+            "ldr x0, [x11, #0]", "ldr x1, [x11, #8]", "ldr x2, [x11, #16]",
+            "bl __rt_mixed_from_value"];
+        let x86 = ["imul rax, r9, 24", "add r11, rax", "mov rdi, QWORD PTR [r11 + 8]",
+            "mov rsi, QWORD PTR [r11 + 16]", "mov rax, QWORD PTR [r11 + 0]",
+            "call __rt_mixed_from_value"];
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let asm = runtime_for(target);
+            let body = helper_body(&asm, "__rt_curl_invoke_callback");
+            let instructions: Vec<_> = body.lines().map(|line| {
+                line.split_once("//").map_or(line, |(instruction, _)| instruction).trim()
+            }).collect();
+            let expected = if target == "linux-x86_64" { &x86[..] } else { &arm[..] };
+            assert!(instructions.windows(expected.len()).any(|window| window == expected), "{target}");
+        }
+    }
+
     /// The runtime object never names an `elephc_curl_*` symbol: the bridge is reached
     /// only through the null-by-default slots, which a curl-free program never publishes.
     ///

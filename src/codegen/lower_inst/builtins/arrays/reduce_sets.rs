@@ -219,32 +219,31 @@ pub(crate) fn lower_array_merge(ctx: &mut FunctionContext<'_>, inst: &Instructio
 pub(crate) fn lower_array_diff(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     // PHP preserves the first operand's keys; use the key-preserving hash set operation with
     // the helper's diff mode.
-    super::misc_dispatch::lower_two_hash_arg_builtin(
+    super::misc_dispatch::lower_hash_comparison(
         ctx,
         inst,
         "array_diff",
-        "__rt_array_intersect_hash",
-        Some(1),
+        false,
+        "__rt_array_diff_hash",
     )
 }
 
 /// Lowers `array_intersect()`.
 ///
-/// Associative first operands preserve their string and sparse integer keys, so they use the
-/// hash helper rather than the indexed slot walker. Indexed operands keep the pointer-slot
-/// helpers (including the boxed-Mixed dispatch).
+/// The hash-selection helper preserves string and sparse integer keys. Representation flags
+/// let Memoir project indexed inputs under the same ownership guards as the comparison.
 pub(crate) fn lower_array_intersect(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     // PHP preserves the first operand's keys, including sparse integer keys from a packed
     // source. Convert both operands to hashes and use the key-preserving helper.
-    super::misc_dispatch::lower_two_hash_arg_builtin(
+    super::misc_dispatch::lower_hash_comparison(
         ctx,
         inst,
         "array_intersect",
+        true,
         "__rt_array_intersect_hash",
-        Some(0),
     )
 }
 

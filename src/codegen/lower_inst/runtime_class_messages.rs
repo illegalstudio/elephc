@@ -64,10 +64,18 @@ pub(super) fn emit_class_name_lookup(
 ) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x9, [{}]", object_reg));          // load the receiver's runtime class id
+            elephc_memoir::values::object_storage::emit_load_class_id(
+                emitter,
+                "x9",
+                object_reg,
+            );
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("mov r9, QWORD PTR [{}]", object_reg)); // load the receiver's runtime class id
+            elephc_memoir::values::object_storage::emit_load_class_id(
+                emitter,
+                "r9",
+                object_reg,
+            );
         }
     }
     emit_class_name_table_read(emitter, fallback, fallback_label, done_label);
@@ -83,24 +91,20 @@ fn emit_class_name_table_read(
     let (name_ptr_reg, name_len_reg) = abi::string_result_regs(emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x10", "_class_name_count");
-            emitter.instruction("ldr x10, [x10]");                              // load the dense class-name table bound
+            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10"); // load the dense class-name table bound without clobbering x9
             emitter.instruction("cmp x9, x10");                                 // validate the class id before indexing metadata
             emitter.instruction(&format!("b.hs {}", fallback_label));           // ids outside the table use the static fallback name
-            abi::emit_symbol_address(emitter, "x10", "_class_name_entries");
-            emitter.instruction("lsl x11, x9, #4");                             // scale the class id to the 16-byte class-name row
-            emitter.instruction("add x10, x10, x11");                           // address the receiver's class-name metadata row
-            emitter.instruction(&format!("ldr {}, [x10]", name_ptr_reg));       // borrow the class-name pointer
-            emitter.instruction(&format!("ldr {}, [x10, #8]", name_len_reg));   // borrow the class-name byte length
+            elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x10");
+            elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x10", "x10", "x9", "x11");
+            elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, name_ptr_reg, name_len_reg, "x10");
         }
         Arch::X86_64 => {
-            emitter.instruction("mov r10, QWORD PTR [rip + _class_name_count]"); // load the dense class-name table bound
+            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r10"); // load the dense class-name table bound without clobbering r9
             emitter.instruction("cmp r9, r10");                                 // validate the class id before indexing metadata
             emitter.instruction(&format!("jae {}", fallback_label));            // ids outside the table use the static fallback name
-            emitter.instruction("lea r10, [rip + _class_name_entries]");        // materialize the class-name metadata table base
-            emitter.instruction("shl r9, 4");                                   // scale the class id to the 16-byte class-name row
-            emitter.instruction(&format!("mov {}, QWORD PTR [r10 + r9]", name_ptr_reg)); // borrow the class-name pointer
-            emitter.instruction(&format!("mov {}, QWORD PTR [r10 + r9 + 8]", name_len_reg)); // borrow the class-name byte length
+            elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
+            elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r9", "r11");
+            elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, name_ptr_reg, name_len_reg, "r10");
         }
     }
     abi::emit_jump(emitter, done_label);
@@ -134,9 +138,13 @@ pub(in crate::codegen::lower_inst) fn emit_concat_static_suffix(
 ) {
     let (right_ptr, right_len) = concat_right_operand_regs(ctx.emitter);
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// The register pair the suppressible-diagnostic helpers read their fragment from.
@@ -224,6 +232,22 @@ mod tests {
                 asm.contains(".L_fallback"),
                 "{name}: an out-of-range class id must reach the static fallback, got `{asm}`"
             );
+            if target.arch == Arch::AArch64 {
+                let (_, after_class_id) = asm
+                    .split_once("ldr x9, [x0]")
+                    .unwrap_or_else(|| panic!("{name}: the lookup must load the class id: {asm}"));
+                let (count_load, _) = after_class_id
+                    .split_once("cmp x9, x10")
+                    .unwrap_or_else(|| panic!("{name}: the lookup must compare the class id: {asm}"));
+                assert!(
+                    count_load.contains("ldr x10, [x10]"),
+                    "{name}: the class-name count must be loaded through its destination: {asm}"
+                );
+                assert!(
+                    !count_load.contains("x9"),
+                    "{name}: loading the class-name count clobbered the class id: {asm}"
+                );
+            }
         }
     }
 }

@@ -63,13 +63,7 @@ macro_rules! impl_collection_call_ops {
         index: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         let value = Self::handle(unsafe { __elephc_eval_value_array_get(array.as_ptr(), index.as_ptr()) })?;
-        if self.is_reference(value)? {
-            let result = self.copy_value(value);
-            self.release(value)?;
-            result
-        } else {
-            Ok(value)
-        }
+        crate::runtime_hooks::owner_frames::detach_container_read_owner(value, self)
     }
 
     /// Retains the stored boxed slot for argument binding without detaching its reference identity.
@@ -102,13 +96,7 @@ macro_rules! impl_collection_call_ops {
     /// Copies an insertion-order element without conflating numeric string and integer keys.
     fn array_iter_value(&mut self, array: RuntimeCellHandle, position: usize) -> Result<RuntimeCellHandle, EvalStatus> {
         let value = Self::handle(unsafe { __elephc_eval_value_array_iter_value(array.as_ptr(), position as u64) })?;
-        if self.is_reference(value)? {
-            let result = self.copy_value(value);
-            self.release(value)?;
-            result
-        } else {
-            Ok(value)
-        }
+        crate::runtime_hooks::owner_frames::detach_container_read_owner(value, self)
     }
 
     /// Detaches the array's boxed value while retaining its payload for ordinary COW writes.
@@ -142,20 +130,20 @@ macro_rules! impl_collection_call_ops {
         array: RuntimeCellHandle,
         index: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let mut output = std::ptr::null_mut();
+        let mut output = elephc_memoir::runtime_owner_out::RuntimeOwnerInOut::default();
         let status = unsafe {
             __elephc_eval_spl_storage_write_v1(
                 0,
                 array.as_ptr(),
                 index.as_ptr(),
-                (&mut output as *mut *mut RuntimeCell).cast(),
+                output.as_mut_ptr().cast(),
             )
         };
         if status == 1 {
             return Err(EvalStatus::UnsupportedConstruct);
         }
         self.handle_native_cleanup_status(status)?;
-        Self::handle(output)
+        output.finish().0.ok_or(EvalStatus::RuntimeFatal)
     }
 
     /// Mutates an attached child array through the same exception-contained native ABI.
@@ -254,14 +242,14 @@ macro_rules! impl_collection_call_ops {
         &mut self,
         object_identity: u64,
         property: &str,
-        node: &mut [u64; 4],
+        node: std::pin::Pin<&elephc_memoir::owner_layout::MagicSetGuard>,
     ) -> Result<bool, EvalStatus> {
         Ok(unsafe {
             __elephc_eval_magic_set_guard_push(
                 object_identity,
                 property.as_ptr(),
                 property.len() as u64,
-                node.as_mut_ptr(),
+                node.as_ptr(),
             ) != 0
         })
     }
@@ -269,9 +257,9 @@ macro_rules! impl_collection_call_ops {
     /// Unlinks the eval-owned node before its Rust stack storage leaves scope.
     fn native_magic_set_guard_pop(
         &mut self,
-        node: &mut [u64; 4],
+        node: std::pin::Pin<&elephc_memoir::owner_layout::MagicSetGuard>,
     ) -> Result<(), EvalStatus> {
-        unsafe { __elephc_eval_magic_set_guard_pop(node.as_mut_ptr()); }
+        unsafe { __elephc_eval_magic_set_guard_pop(node.as_ptr()); }
         Ok(())
     }
 
@@ -282,22 +270,14 @@ macro_rules! impl_collection_call_ops {
         property: &str,
     ) -> Result<bool, EvalStatus> {
         let (scope_ptr, scope_len) = self.current_class_scope_abi();
-        let mut throwable = std::ptr::null_mut();
+        let mut throwable = elephc_memoir::runtime_owner_out::RuntimeOwnerInOut::default();
         let unset = unsafe {
             __elephc_eval_value_typed_property_unset(
                 object.as_ptr(), property.as_ptr(), property.len() as u64, scope_ptr, scope_len,
-                &mut throwable,
+                throwable.as_mut_ptr(),
             )
         };
-        if throwable.is_null() {
-            return Ok(unset != 0);
-        }
-        let throwable = RuntimeCellHandle::from_raw(throwable);
-        if let Err(status) = self.schedule_pending_throw(throwable) {
-            self.release(throwable)?;
-            return Err(status);
-        }
-        Err(EvalStatus::UncaughtThrowable)
+        self.finish_native_throw_output(unset != 0, throwable)
     }
 
     /// Reads an AOT static property through the generated user helper.

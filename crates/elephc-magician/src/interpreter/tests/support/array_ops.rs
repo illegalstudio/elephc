@@ -86,14 +86,7 @@ impl FakeOps {
         index: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         let result = self.runtime_array_get_preserving_references(array, index)?;
-        if !self.is_reference(result)? { return Ok(result); }
-        let copied = self.copy_value(result);
-        let released = self.release(result);
-        match (copied, released) {
-            (Err(status), _) => Err(status),
-            (Ok(value), Err(status)) => { let _ = self.release(value); Err(status) }
-            (Ok(value), Ok(())) => Ok(value),
-        }
+        crate::runtime_hooks::owner_frames::detach_container_read_owner(result, self)
     }
 
     /// Reads a fake stored cell without discarding persistent reference identity.

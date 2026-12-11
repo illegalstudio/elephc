@@ -171,11 +171,11 @@ fn require_boxed_indexed_multisort_array(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // only packed PHP array payloads fit the supported key model
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // only packed PHP array payloads fit the supported key model
             ctx.emitter.instruction(&format!("b.eq {valid}"));                  // continue after validating the runtime layout
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // only packed PHP array payloads fit the supported key model
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // only packed PHP array payloads fit the supported key model
             ctx.emitter.instruction(&format!("je {valid}"));                    // continue after validating the runtime layout
         }
     }
@@ -207,7 +207,11 @@ fn prepare_boxed_multisort_receiver(
     );
     abi::emit_call_label(ctx.emitter, "__rt_array_ensure_unique");
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    super::boxed_mutation::install_boxed_array_payload(ctx, array, 4)?;
+    super::boxed_mutation::install_boxed_array_payload(
+        ctx,
+        array,
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+    )?;
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     Ok(())
 }
@@ -249,14 +253,7 @@ fn load_boxed_array_payload(
 ) -> Result<()> {
     let register = abi::int_arg_reg_name(ctx.emitter.target, argument);
     ctx.load_value_to_reg(array, register)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("ldr {register}, [{register}, #8]")); // borrow the normalized packed payload from its unique cell
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("mov {register}, QWORD PTR [{register} + 8]")); // borrow the normalized packed payload from its unique cell
-        }
-    }
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, register, register);
     Ok(())
 }
 

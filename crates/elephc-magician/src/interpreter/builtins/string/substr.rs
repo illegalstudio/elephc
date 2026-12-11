@@ -25,15 +25,17 @@ pub(in crate::interpreter) fn eval_builtin_substr(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value, offset] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let offset = eval_expr(offset, context, scope, values)?;
-            eval_substr_result(value, offset, None, values)
+            with_eval_operands(&[value, offset], context, scope, values, |operands, _, _, values| {
+                eval_substr_result(operands[0], operands[1], None, values)
+            })
         }
         [value, offset, length] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let offset = eval_expr(offset, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            eval_substr_result(value, offset, Some(length), values)
+            with_eval_operands(&[value, offset, length], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let offset = operands[1];
+                let length = operands[2];
+                eval_substr_result(value, offset, Some(length), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

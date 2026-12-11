@@ -11,6 +11,35 @@
 use super::*;
 use crate::support::compile_and_run_with_heap_debug;
 
+/// Retires indexed and associative tallies if a PHP warning handler interrupts construction.
+#[test]
+fn test_array_count_values_warning_retires_partial_tallies_on_throw() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function(int $_severity, string $_message): bool {
+    gc_collect_cycles();
+    throw new RuntimeException("count");
+});
+try {
+    array_count_values(["first", false]);
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+try {
+    array_count_values(["a" => "first", "b" => false]);
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+restore_error_handler();
+echo "done";
+"#,
+    );
+    assert_eq!(output.stdout, "count|count|done");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Tests `array_fill(start_index, num, value)` — creates a 3-element array indexed from 0,
 /// all initialized to 42, then accesses elements via integer index.
 #[test]

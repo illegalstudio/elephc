@@ -66,20 +66,20 @@ pub(super) fn emit_boxed_implode_array_type_guard(
 
     ctx.load_value_to_result(array)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_on_gettype_mixed_tag(ctx, 4, &is_array);
-    emit_branch_on_gettype_mixed_tag(ctx, 5, &is_array);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::INDEXED_ARRAY, &is_array);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::ASSOC_ARRAY, &is_array);
     if matches!(inst.immediate, Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::PositionalImplode))) {
         super::super::exceptions::emit_type_error(ctx, &overload_error);
         ctx.emitter.label(&is_array);
         return Ok(());
     }
-    emit_branch_on_gettype_mixed_tag(ctx, 0, &int_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 2, &float_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 3, &bool_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 6, &object_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 10, &callable_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::INT, &int_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::STRING, &string_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::FLOAT, &float_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::BOOL, &bool_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::OBJECT, &object_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::RESOURCE, &resource_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::CALLABLE, &callable_case);
     // Mixed unboxing canonicalizes null container sentinels to PHP's null tag.
     if single && strict {
         emit_implode_type_error(ctx, name, prefix, "null");
@@ -212,7 +212,11 @@ fn emit_implode_stringable_separator(ctx: &mut FunctionContext<'_>, array: Value
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_tostring_count", 0);
-            ctx.emitter.instruction("ldr x9, [x1]");                            // read the class id after the symbol helper has used x9 as scratch
+            elephc_memoir::values::object_storage::emit_load_class_id(
+                ctx.emitter,
+                "x9",
+                "x1",
+            );
             ctx.emitter.instruction("cmp x9, x10");                             // reject synthetic and out-of-range class ids before indexing
             ctx.emitter.instruction(&format!("b.hs {}", intrinsic));            // an unknown class has no callable native hook
             abi::emit_symbol_address(ctx.emitter, "x10", "_class_tostring_ptrs");
@@ -244,10 +248,10 @@ fn emit_implode_stringable_separator(ctx: &mut FunctionContext<'_>, array: Value
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("ldr x0, [x1]");                        // test the receiver's actual class for intrinsic Throwable conversion
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x0", "x1");
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction("mov rdi, QWORD PTR [rdi]");            // test the receiver's actual class for intrinsic Throwable conversion
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "rdi", "rdi");
             }
         }
         abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), interface_id as i64);
@@ -278,11 +282,10 @@ fn emit_implode_object_type_error(ctx: &mut FunctionContext<'_>, name: &str, pre
     abi::emit_push_reg_pair(ctx.emitter, ptr, len);
     emit_implode_error_concat_prefix(ctx, &format!("{name}(): {prefix}"));
     emit_implode_error_concat_suffix(ctx, " given");
-    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_pop_reg_pair(ctx.emitter, ptr, len);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    elephc_memoir::strings::owned_handoff::emit_retire_stacked_bytes_preserving_result(
+        ctx.emitter,
+        elephc_memoir::strings::owned_handoff::PreservedResult::String,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_type_error_from_string_result(ctx);
 }
@@ -305,9 +308,13 @@ fn emit_implode_error_concat_prefix(ctx: &mut FunctionContext<'_>, prefix: &str)
 fn emit_implode_error_concat_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
     let (right_ptr, right_len) = implode_concat_right_operand_regs(ctx);
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// The register pair `__rt_concat` reads its right operand from.

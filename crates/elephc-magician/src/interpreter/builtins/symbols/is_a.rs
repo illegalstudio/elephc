@@ -16,6 +16,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use super::super::collection_builder::with_collection_cells;
 
 /// Evaluates direct `is_a(...)` calls over eval boxed object cells and class strings.
 pub(in crate::interpreter) fn eval_is_a_declared_call(
@@ -75,7 +76,7 @@ pub(in crate::interpreter) fn eval_is_a_relation_result(
     let resolved_target_class = context
         .resolve_class_like_name(target_class)
         .unwrap_or_else(|| target_class.to_string());
-    let is_object = values.type_tag(object_or_class)? == 6;
+    let is_object = values.type_tag(object_or_class)? == EVAL_TAG_OBJECT;
     let exclude_self = name == "is_subclass_of";
     let result = if is_object {
         dynamic_object_is_a(
@@ -201,16 +202,14 @@ fn eval_interface_runtime_parent_names(
 }
 
 /// Returns generated/AOT interface names visible for one class-like symbol.
-fn eval_runtime_class_interface_names(
+fn eval_runtime_class_interface_names<V: RuntimeValueOps>(
     class_name: &str,
-    values: &mut impl RuntimeValueOps,
+    values: &mut V,
 ) -> Result<Vec<String>, EvalStatus> {
     let names_array = values.reflection_class_interface_names(class_name)?;
-    let names = eval_string_array_to_vec(names_array, values);
-    let released = values.release(names_array);
-    let names = names?;
-    released?;
-    Ok(names)
+    crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+        names_array, values, |values, array| eval_string_array_to_vec(array, values), V::release,
+    )
 }
 
 /// Copies a runtime string array into Rust-owned names.
@@ -221,15 +220,11 @@ fn eval_string_array_to_vec(
     let len = values.array_len(array)?;
     let mut result = Vec::with_capacity(len);
     for position in 0..len {
-        let key = values.int(position as i64)?;
-        let value = values.array_get(array, key);
-        let released_key = values.release(key);
-        let value = value?;
-        let bytes = values.string_bytes(value);
-        let released_value = values.release(value);
-        released_key?;
-        let bytes = bytes?;
-        released_value?;
+        let bytes = with_collection_cells(values, |values, owners| {
+            let key = owners.stage(values.int(position as i64)?);
+            let value = owners.stage(values.array_get(array, key.borrowed())?);
+            values.string_bytes(value.borrowed())
+        })?;
         result.push(String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?);
     }
     Ok(result)

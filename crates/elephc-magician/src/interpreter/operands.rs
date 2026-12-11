@@ -9,7 +9,55 @@
 //! - Cleanup runs on failed argument evaluation and failed operations as well as success.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, host_owner_frame_hooks, with_consumed_runtime_cell,
+    with_replaced_runtime_cell, with_runtime_owners,
+};
+
+use elephc_memoir::runtime_owner_frame::with_evaluated_runtime_operands;
+use elephc_memoir::runtime_owners::{
+    release_staged_cells, with_runtime_operand_owners,
+};
+
+/// Routes a pinned resource into its origin and reports exceptions to the caller.
+pub(in crate::interpreter) fn with_eval_resource_origin<R, V: RuntimeValueOps>(
+    id: i64,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    operation: impl FnOnce(&mut ElephcEvalContext, &mut V) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    let caller = std::ptr::from_mut(context);
+    let origin = context.resource_context_mut(id);
+    if std::ptr::eq(origin, caller) {
+        return operation(origin, values);
+    }
+
+    let previous = RuntimeOwnerSlot::empty();
+    previous.replace(origin.take_pending_throw());
+    with_runtime_owners(&previous, || {
+        let result = values.with_eval_context(origin, operation);
+        let thrown = origin.take_pending_throw();
+        if let Some(previous) = previous.take_optional() { origin.set_pending_throw(previous); }
+        if let Some(thrown) = thrown { unsafe { &mut *caller }.set_pending_throw(thrown); }
+        result
+    })
+}
+
+/// Routes the primary resource argument without reevaluating any PHP operands.
+pub(in crate::interpreter) fn with_primary_resource_origin<R, V: RuntimeValueOps>(
+    arguments: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    operation: impl FnOnce(&mut ElephcEvalContext, &mut V) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    if let Some(first) = arguments.first().copied() {
+        if values.type_tag(first)? == EVAL_TAG_RESOURCE {
+            let id = values.raw_value_word(first)? as i64;
+            return with_eval_resource_origin(id, context, values, operation);
+        }
+    }
+    operation(context, values)
+}
 
 /// Prints a borrowed operand and releases its temporary owner and any separate string conversion.
 pub(in crate::interpreter) fn eval_echo_expr(
@@ -61,21 +109,21 @@ pub(in crate::interpreter) fn eval_unary_value(
                     }
                 }
             }
-            let zero = values.int(0)?;
-            let result = if op == EvalUnaryOp::Plus {
-                values.add(zero, value)
-            } else {
-                values.sub(zero, value)
-            };
-            let released = values.release(zero);
-            match (result, released) {
-                (Err(status), _) => Err(status),
-                (Ok(result), Err(status)) => {
-                    if !result.is_borrowed() { let _ = values.release(result); }
-                    Err(status)
-                }
-                (Ok(result), Ok(())) => Ok(result),
-            }
+            let owners = StagedRuntimeOwners::default();
+            let result = RuntimeOwnerSlot::empty();
+            with_runtime_owners(&(&owners, &result), || {
+                let operation = (|| {
+                    let zero = owners.stage(values.int(0)?);
+                    let value = if op == EvalUnaryOp::Plus {
+                        values.add(zero.borrowed(), value)?
+                    } else {
+                        values.sub(zero.borrowed(), value)?
+                    };
+                    result.replace(Some(value));
+                    Ok(())
+                })();
+                owners.finish(operation, &result, |cell| values.release(cell))
+            })
         }
         EvalUnaryOp::LogicalNot => {
             let truthy = values.truthy(value)?;
@@ -136,10 +184,70 @@ pub(in crate::interpreter) fn eval_comparison_condition(
     right: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let comparison = values.compare(op, left, right)?;
-    let result = values.truthy(comparison);
-    let released = values.release(comparison);
-    result.and_then(|result| released.map(|()| result))
+    let owners = StagedRuntimeOwners::default();
+    with_runtime_owners(&owners, || {
+        let comparison = owners.stage(values.compare(op, left, right)?);
+        let result = values.truthy(comparison.borrowed());
+        owners.complete(result, |cell| values.release(cell))
+    })
+}
+
+/// Reads a temporary runtime result as a predicate and retires it even if conversion fails.
+pub(in crate::interpreter) fn consume_eval_truthiness<V: RuntimeValueOps>(
+    value: RuntimeCellHandle, values: &mut V,
+) -> Result<bool, EvalStatus> {
+    with_consumed_runtime_cell(value, values, V::truthy, V::release)
+}
+
+/// Reads a temporary through a native owner frame, preserving cleanup-first error precedence.
+pub(in crate::interpreter) fn read_and_release_eval_cell<R, V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    values: &mut V,
+    read: impl FnOnce(&mut V, RuntimeCellHandle) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    with_consumed_runtime_cell(value, values, |values, value| Ok(read(values, value)), V::release)?
+}
+
+/// Lends an eval result to a read and retires it with the interpreter's destructor policy.
+pub(in crate::interpreter) fn with_consumed_eval_cell<R, V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    read: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    with_consumed_runtime_cell(value, &mut (context, values),
+        |(context, values), value| read(value, context, values),
+        |(context, values), value| eval_release_value(context, *values, value))
+}
+
+/// Keeps a partially initialized eval cell rooted until it can be returned or retired.
+pub(in crate::interpreter) fn with_initialized_eval_cell<V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    initialize: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<(), EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let owner = RuntimeOwnerSlot::new(value);
+    with_runtime_owners(&owner, || {
+        let initialized = initialize(owner.borrowed(), context, values);
+        owner.finish(initialized, |cell| eval_release_value(context, values, cell))
+    })
+}
+
+/// Keeps an eval receiver and its optional successor visible through invocation and retirement.
+pub(in crate::interpreter) fn with_eval_cell_replacement<V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    transform: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V)
+        -> Result<Option<RuntimeCellHandle>, EvalStatus>,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    with_replaced_runtime_cell(
+        value, &mut (context, values),
+        |(context, values), value| transform(value, context, *values),
+        |(_, values), value| promote_borrowed_result(value, *values),
+        |(context, values), value| eval_release_value(context, *values, value),
+    )
 }
 
 /// Retains a borrowed result before its source owner is released.
@@ -174,11 +282,18 @@ pub(in crate::interpreter) fn with_eval_call_arguments_with_modes<V: RuntimeValu
     let (arguments, receiver_owners) = eval_owned_call_arg_values(args, modes, context, scope, values)?;
     let (borrowed_arguments, argument_owners) = own_evaluated_call_arguments(arguments,
         |argument, index| modes.by_reference(argument.name.as_deref(), index));
-    let receiver_owners = receiver_owners.into_iter().map(RuntimeOwnerSlot::new).collect::<Vec<_>>();
     with_runtime_owners(&(&argument_owners, &receiver_owners), || {
         let result = consume(borrowed_arguments, context, scope, values);
         let result = finish_eval_argument_owners(result, &argument_owners, context, values);
-        finish_synthesized_method_arguments(result, receiver_owners.iter().map(RuntimeOwnerSlot::take), context, values)
+        let result = result.and_then(|value| promote_borrowed_result(value, values));
+        super::scope_cells::finish_eval_owner_batch(
+            &receiver_owners,
+            result,
+            elephc_memoir::runtime_owners::ReleaseOrder::Reverse,
+            elephc_memoir::runtime_owners::CleanupErrorPolicy::First,
+            context,
+            values,
+        )
     })
 }
 
@@ -191,23 +306,31 @@ pub(in crate::interpreter) fn finish_eval_argument_values(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let result = result.and_then(|value| promote_borrowed_result(value, values))
         .map(RuntimeOwnerSlot::new);
-    let arguments = arguments.into_iter().map(RuntimeOwnerSlot::new).collect::<Vec<_>>();
-    // Materialization moves each cleanup obligation before any release can reenter PHP.
-    let inventory = (&arguments, result.as_ref().ok());
+    with_runtime_operand_owners(arguments, |owners| {
+        finish_eval_argument_slots(result, owners, context, values, |owner, context, values| {
+            release_expr_result(owner.take(), context, values)
+        })
+    })
+}
+
+/// Publishes a surviving result and its arguments until the shared cleanup completes.
+pub(super) fn finish_eval_argument_slots<T: RuntimeOwners, V: RuntimeValueOps>(
+    result: Result<RuntimeOwnerSlot, EvalStatus>,
+    arguments: &[T],
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    mut release: impl FnMut(&T, &mut ElephcEvalContext, &mut V) -> Result<(), EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if arguments.is_empty() {
+        return result.map(|owner| owner.take());
+    }
+    let inventory = (arguments, result.as_ref().ok());
     with_runtime_owners(&inventory, || {
-        let mut released = Ok(());
-        for argument in &arguments {
-            let cleanup = release_expr_result(argument.take(), context, values);
-            if released.is_ok() { released = cleanup; }
-        }
-        match (&result, released) {
-            (Err(status), _) => Err(*status),
-            (Ok(value), Err(status)) => {
-                let _ = eval_release_value(context, values, value.take());
-                Err(status)
-            }
-            (Ok(value), Ok(())) => Ok(value.take()),
-        }
+        elephc_memoir::runtime_owners::finish_argument_cleanup(
+            &result, arguments, &mut (context, values),
+            |(context, values), owner| release(owner, context, &mut **values),
+            |(context, values), value| { let _ = eval_release_value(context, &mut **values, value); },
+        )
     })
 }
 
@@ -252,9 +375,12 @@ pub(in crate::interpreter) fn eval_condition(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     let value = eval_owned_expr(expr, context, scope, values)?;
-    let result = values.truthy(value);
-    let released = eval_release_value(context, values, value);
-    result.and_then(|result| released.map(|()| result))
+    with_consumed_runtime_cell(
+        value,
+        &mut (context, values),
+        |(_, values), value| values.truthy(value),
+        |(context, values), value| eval_release_value(context, *values, value),
+    )
 }
 
 /// Keeps a quiet probe's receiver alive and retires its lease on success or failure.
@@ -267,10 +393,13 @@ pub(in crate::interpreter) fn with_eval_probe_operand<V: RuntimeValueOps>(
         RuntimeCellHandle, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<bool, EvalStatus>,
 ) -> Result<bool, EvalStatus> {
-    let owner = eval_owned_expr(expr, context, scope, values)?;
-    let result = probe(owner.borrowed(), context, scope, values);
-    let cleanup = eval_release_value(context, values, owner);
-    result.and_then(|answer| cleanup.map(|()| answer))
+    let value = eval_owned_expr(expr, context, scope, values)?;
+    with_consumed_runtime_cell(
+        value,
+        &mut (context, scope, values),
+        |(context, scope, values), value| probe(value, context, scope, *values),
+        |(context, _, values), value| eval_release_value(context, *values, value),
+    )
 }
 
 /// Runs a consumer of borrowed operands and returns its independent result after releasing leases.
@@ -283,17 +412,32 @@ pub(in crate::interpreter) fn with_eval_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut operands = Vec::with_capacity(args.len());
-    let prepared = (|| {
-        for arg in args {
-            let value = with_runtime_owners(&operands, || eval_owned_expr(arg, context, scope, values))?;
-            operands.push(value);
-        }
-        Ok(())
-    })();
-    let result = prepared.and_then(|()| with_runtime_owners(&operands, ||
-        consume(&operands, context, scope, values)));
-    finish_eval_argument_values(result, operands, context, values)
+    with_eval_operand_iter(None, args.iter().copied(), context, scope, values, consume)
+}
+
+/// Runs a consumer of source operands with an optional transferred callback owner first.
+pub(in crate::interpreter) fn with_eval_operand_iter<'a, V: RuntimeValueOps>(
+    leading: Option<RuntimeCellHandle>,
+    args: impl ExactSizeIterator<Item = &'a EvalExpr>,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    consume: impl FnOnce(
+        &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
+    ) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    // The host hooks visit only while eval is suspended. The shared finish adapter consumes
+    // each initialized operand, including a transferred leading owner on a partial failure.
+    unsafe {
+        with_evaluated_runtime_operands(
+            args, leading, host_owner_frame_hooks(), &mut (context, scope, values),
+            |(context, scope, values), arg| eval_owned_expr(arg, context, scope, *values),
+            |(context, scope, values), args| consume(args, context, scope, *values),
+            |(context, _, values), result, args| {
+                finish_eval_argument_values(result, args.iter().copied(), context, *values)
+            },
+        )
+    }
 }
 
 /// Keeps operands alive through a statement and releases every lease on success or failure.
@@ -306,24 +450,25 @@ pub(in crate::interpreter) fn with_eval_void_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<(), EvalStatus>,
 ) -> Result<(), EvalStatus> {
-    let mut operands = Vec::with_capacity(args.len());
-    let prepared = (|| {
-        for arg in args {
-            let value = with_runtime_owners(&operands, || eval_owned_expr(arg, context, scope, values))?;
-            operands.push(value);
-        }
-        Ok(())
-    })();
-    let mut result = prepared.and_then(|()| with_runtime_owners(&operands, ||
-        consume(&operands, context, scope, values)));
-    let operands = operands.into_iter().map(RuntimeOwnerSlot::new).collect::<Vec<_>>();
-    with_runtime_owners(&operands, || {
-        for operand in &operands {
-            let released = eval_release_value(context, values, operand.take());
-            if result.is_ok() { result = released; }
-        }
-        result
-    })
+    // The host hooks visit only while eval is suspended. Statement cleanup consumes the
+    // initialized prefix even if a later operand could not be evaluated.
+    unsafe {
+        with_evaluated_runtime_operands(
+            args.iter().copied(), None, host_owner_frame_hooks(), &mut (context, scope, values),
+            |(context, scope, values), arg| eval_owned_expr(arg, context, scope, *values),
+            |(context, scope, values), args| consume(args, context, scope, *values),
+            |(context, _, values), result, args| {
+                if args.is_empty() { return result; }
+                with_runtime_operand_owners(args.iter().copied(), |owners| {
+                    with_runtime_owners(&owners, || {
+                        release_staged_cells(result, owners.iter().map(RuntimeOwnerSlot::take), |cell| {
+                            eval_release_value(context, *values, cell)
+                        })
+                    })
+                })
+            },
+        )
+    }
 }
 
 /// Gives a statement consumer one owned lease for a materialized value and releases it on every exit.
@@ -334,7 +479,10 @@ pub(in crate::interpreter) fn with_eval_value_lease<V: RuntimeValueOps>(
     consume: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<(), EvalStatus>,
 ) -> Result<(), EvalStatus> {
     let value = if value.is_borrowed() { values.retain(value)? } else { value };
-    let result = consume(value, context, values);
-    let released = eval_release_value(context, values, value);
-    result.and(released)
+    let owner = RuntimeOwnerSlot::new(value);
+    with_runtime_owners(&owner, || {
+        let result = consume(value, context, values);
+        let released = eval_release_value(context, values, owner.take());
+        result.and(released)
+    })
 }

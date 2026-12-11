@@ -16,12 +16,12 @@ pub(super) fn guard_heap_replacement(
     pending_throw: Option<usize>, rejected: &str,
 ) {
     let repr = ty.codegen_repr();
-    let (tag, class): (i64, Option<&str>) = match &repr {
-        PhpType::Object(class) => (6, Some(class.as_str())),
-        PhpType::Array(_) => (4, None),
-        PhpType::AssocArray { .. } => (5, None),
-        PhpType::Callable => (10, None),
-        PhpType::Iterable => (0, None),
+    let (tag, class): (Option<elephc_memoir::ValueTag>, Option<&str>) = match &repr {
+        PhpType::Object(class) => (Some(elephc_memoir::ValueTag::OBJECT), Some(class.as_str())),
+        PhpType::Array(_) => (Some(elephc_memoir::ValueTag::INDEXED_ARRAY), None),
+        PhpType::AssocArray { .. } => (Some(elephc_memoir::ValueTag::ASSOC_ARRAY), None),
+        PhpType::Callable => (Some(elephc_memoir::ValueTag::CALLABLE), None),
+        PhpType::Iterable => (None, None),
         _ => return,
     };
     let invalid = ctx.next_label("eval_reload_invalid_heap_value");
@@ -33,22 +33,22 @@ pub(super) fn guard_heap_replacement(
     if repr == PhpType::Iterable {
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {result}, #4"));          // indexed arrays satisfy the physical iterable payload ABI
-                ctx.emitter.instruction(&format!("b.eq {accepted}"));           // accept the unboxed array pointer
-                ctx.emitter.instruction(&format!("cmp {result}, #5"));          // associative arrays share the raw iterable pointer ABI
-                ctx.emitter.instruction(&format!("b.eq {accepted}"));           // accept the unboxed hash pointer
-                ctx.emitter.instruction(&format!("cmp {result}, #6"));          // objects need a Traversable contract check
-                ctx.emitter.instruction(&format!("b.eq {iterable_object}"));    // validate the concrete object before replacing the cell
-                ctx.emitter.instruction(&format!("b {invalid}"));               // reject every scalar and callable tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::INDEXED_ARRAY);         // indexed arrays satisfy the physical iterable payload ABI
+                ctx.emitter.instruction(&format!("b.eq {accepted}"));          // accept the unboxed array pointer
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::ASSOC_ARRAY);         // associative arrays share the raw iterable pointer ABI
+                ctx.emitter.instruction(&format!("b.eq {accepted}"));          // accept the unboxed hash pointer
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::OBJECT); // objects need a Traversable contract check
+                ctx.emitter.instruction(&format!("b.eq {iterable_object}"));   // validate the concrete object before replacing the cell
+                ctx.emitter.instruction(&format!("b {invalid}"));              // reject every scalar and callable tag
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {result}, 4"));           // indexed arrays satisfy the physical iterable payload ABI
-                ctx.emitter.instruction(&format!("je {accepted}"));             // accept the unboxed array pointer
-                ctx.emitter.instruction(&format!("cmp {result}, 5"));           // associative arrays share the raw iterable pointer ABI
-                ctx.emitter.instruction(&format!("je {accepted}"));             // accept the unboxed hash pointer
-                ctx.emitter.instruction(&format!("cmp {result}, 6"));           // objects need a Traversable contract check
-                ctx.emitter.instruction(&format!("je {iterable_object}"));      // validate the concrete object before replacing the cell
-                ctx.emitter.instruction(&format!("jmp {invalid}"));             // reject every scalar and callable tag
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::INDEXED_ARRAY);          // indexed arrays satisfy the physical iterable payload ABI
+                ctx.emitter.instruction(&format!("je {accepted}"));            // accept the unboxed array pointer
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::ASSOC_ARRAY);          // associative arrays share the raw iterable pointer ABI
+                ctx.emitter.instruction(&format!("je {accepted}"));            // accept the unboxed hash pointer
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::OBJECT); // objects need a Traversable contract check
+                ctx.emitter.instruction(&format!("je {iterable_object}"));     // validate the concrete object before replacing the cell
+                ctx.emitter.instruction(&format!("jmp {invalid}"));            // reject every scalar and callable tag
             }
         }
         ctx.emitter.label(&iterable_object);
@@ -57,17 +57,9 @@ pub(super) fn guard_heap_replacement(
             &accepted,
             &invalid,
         );
-    } else {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {result}, #{tag}"));      // require the declared native heap payload tag
-                ctx.emitter.instruction(&format!("b.ne {invalid}"));            // reject an incompatible box before touching the destination
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {result}, {tag}"));       // require the declared native heap payload tag
-                ctx.emitter.instruction(&format!("jne {invalid}"));             // reject an incompatible box before touching the destination
-            }
-        }
+    } else if let Some(tag) = tag {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, result, tag);         // require the declared native heap payload tag
+        abi::emit_branch_if_not_equal_wide(ctx.emitter, &invalid);              // reject an incompatible box before touching the destination
     }
     if let Some(class) = class.filter(|class| !class.is_empty() && !class.eq_ignore_ascii_case("object")) {
         let info = ctx.module.class_infos.iter().find(|(name, _)| name.eq_ignore_ascii_case(class))
@@ -113,25 +105,17 @@ pub(super) fn guard_heap_replacement(
 pub(super) fn detach_missing_local(
     ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal, pending_throw: Option<usize>,
 ) -> Result<()> {
-    let Some(state) = ctx.ref_cell_state_offset(local.slot) else { return Ok(()); };
+    let Some(state) = ctx.ref_cell_state(local.slot) else { return Ok(()); };
     let offset = ctx.local_offset(local.slot)?;
     let result = abi::int_result_reg(ctx.emitter);
     let raw = ctx.next_label("eval_unset_raw_local");
     let owner = ctx.next_label("eval_unset_hidden_owner");
-    abi::load_at_offset(ctx.emitter, result, state);
-    abi::emit_store_zero_to_local_slot(ctx.emitter, state);
+    state.emit_take(ctx.emitter, result);
     abi::emit_branch_if_int_result_zero(ctx.emitter, &raw);
     abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, #1"));              // ordinary borrowed cells have no counted state-word lease
-            ctx.emitter.instruction(&format!("b.ls {owner}"));                  // leave the shared cell's payload intact
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, 1"));               // ordinary borrowed cells have no counted state-word lease
-            ctx.emitter.instruction(&format!("jbe {owner}"));                   // leave the shared cell's payload intact
-        }
-    }
+    elephc_memoir::reference_cells::local_state::LocalState::emit_branch_if_uncounted(
+        ctx.emitter, result, &owner,
+    );
     scope_reload::retire_eval_owner_with_entry(ctx.emitter, "__rt_decref_any", pending_throw);
     abi::emit_jump(ctx.emitter, &owner);
     ctx.emitter.label(&raw);
@@ -155,7 +139,7 @@ pub(super) fn detach_missing_local(
 pub(super) fn detach_rebound_local(
     ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal, pending_throw: Option<usize>,
 ) -> Result<()> {
-    if ctx.ref_cell_state_offset(local.slot).is_none() { return Ok(()); }
+    if ctx.ref_cell_state(local.slot).is_none() { return Ok(()); }
     let attached = ctx.next_label("eval_reload_still_attached");
     let flags = abi::secondary_scratch_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, flags, 8);

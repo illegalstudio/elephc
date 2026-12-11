@@ -5,11 +5,11 @@
 //! - `crate::interpreter::builtins::hooks`.
 //!
 //! Key details:
-//! - Owns shared pointer write-width handling for write variants.
-
-use std::ptr;
+//! - Memoir owns the physical unaligned write after Magician validates the PHP pointer.
 
 use super::super::super::*;
+
+pub(super) use elephc_memoir::runtime_pointer::RawIntegerWidth as PointerWriteWidth;
 
 
 eval_builtin! {
@@ -63,19 +63,7 @@ pub(super) fn eval_pointer_write_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let address = super::ptr::eval_non_null_pointer(pointer, values)?;
     let value = eval_int_value(value, values)?;
-    unsafe {
-        match width {
-            PointerWriteWidth::Byte => ptr::write_unaligned(address.cast::<u8>(), value as u8),
-            PointerWriteWidth::Half => ptr::write_unaligned(address.cast::<u16>(), value as u16),
-            PointerWriteWidth::Word32 => ptr::write_unaligned(address.cast::<u32>(), value as u32),
-            PointerWriteWidth::Word64 => {
-                ptr::write_unaligned(
-                    address.cast::<u64>(),
-                    u64::from_ne_bytes(value.to_ne_bytes()),
-                )
-            }
-        }
-    }
+    unsafe { elephc_memoir::runtime_pointer::write_integer(address, width, value) };
     values.null()
 }
 
@@ -87,12 +75,4 @@ pub(super) fn eval_exact_float_payload(
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
     eval_float_value(value, values)
-}
-
-/// Widths supported by pointer write helpers.
-pub(super) enum PointerWriteWidth {
-    Byte,
-    Half,
-    Word32,
-    Word64,
 }

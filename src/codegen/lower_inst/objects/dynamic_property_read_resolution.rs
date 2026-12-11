@@ -372,11 +372,10 @@ pub(super) fn emit_dynamic_property_miss_result(ctx: &mut FunctionContext<'_>, i
         PhpType::TaggedScalar => {
             crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
         }
-        _ => abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            RUNTIME_NULL_SENTINEL,
-        ),
+        _ => {
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
+        }
     }
 }
 

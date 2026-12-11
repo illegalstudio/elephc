@@ -229,6 +229,39 @@ var_dump(array_intersect(["q" => "a"], $empty));
     );
 }
 
+/// Releases comparison owners after a match, a miss, or a throwing string conversion.
+#[test]
+fn test_array_intersect_hash_retires_comparison_owners() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$key = $argc > 1 ? "alternate" : "match";
+$first = [$key => str_repeat("m", 24), "miss" => str_repeat("z", 24)];
+$second = ["probe" => str_repeat("q", 24), "value" => str_repeat("m", 24)];
+$hits = array_intersect($first, $second);
+$misses = array_diff($first, $second);
+echo count($hits), ":", count($misses);
+class ThrowingComparison {
+    public function __toString(): string {
+        throw new RuntimeException("comparison");
+    }
+}
+try {
+    array_intersect($first, [new ThrowingComparison()]);
+} catch (RuntimeException $error) {
+    echo ":caught";
+}
+try {
+    array_diff([new ThrowingComparison()], $second);
+} catch (RuntimeException $error) {
+    echo ":caught";
+}
+"#,
+    );
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "1:1:caught:caught");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies an indexed second operand is converted to hash storage before the associative
 /// intersect walks its values, so the first operand's keys still survive.
 #[test]

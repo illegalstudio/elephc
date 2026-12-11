@@ -1040,7 +1040,7 @@ fn test_unserialize_x86_64_allowed_classes_uses_encodable_string_stride() {
         "mov rax, r10",
         "shl rax, 4",
         "add r11, rax",
-        "add r11, 24",
+        "lea r11, [r11 + 24]",
     ] {
         assert!(
             runtime_asm.contains(expected),
@@ -1077,9 +1077,12 @@ fn test_unserialize_allowed_classes_extracts_the_encoded_element_tag() {
 fn test_unserialize_x86_64_incomplete_object_uses_encodable_heap_marker_store() {
     let target = Target::parse("linux-x86_64").expect("linux-x86_64 is a supported target");
     let runtime_asm = elephc::codegen::generate_runtime(8_388_608, target);
+    let heap_marker = elephc_memoir::layout::x86_64_heap_kind_word(
+        elephc_memoir::layout::OBJECT_KIND.raw(),
+    );
 
     assert!(
-        runtime_asm.contains("mov r10, 0x454c504800000004"),
+        runtime_asm.contains(&format!("mov r10, {heap_marker}")),
         "x86_64 incomplete object is missing its full-width heap marker"
     );
     assert!(
@@ -1087,7 +1090,7 @@ fn test_unserialize_x86_64_incomplete_object_uses_encodable_heap_marker_store() 
         "x86_64 incomplete object does not store the materialized heap marker"
     );
     assert!(
-        !runtime_asm.contains("mov QWORD PTR [rax - 8], 0x454c504800000004"),
+        !runtime_asm.contains(&format!("mov QWORD PTR [rax - 8], {heap_marker}")),
         "x86_64 incomplete object emitted an unencodable imm64 memory store"
     );
 }

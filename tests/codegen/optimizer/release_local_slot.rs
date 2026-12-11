@@ -6,7 +6,7 @@
 //! - `cargo test --test codegen_tests_core optimizer::release_local_slot`.
 //!
 //! Key details:
-//! - A promotion after a loop must not suppress releases inside that loop.
+//! - A promotion after a loop preserves owner replacement in that loop.
 //! - Scalar and already-ref-bound slots must not retain unnecessary raw-slot releases.
 
 use super::*;
@@ -70,9 +70,9 @@ fn run_release_fixture(source: &str, ir_opt: bool) -> (String, String) {
     (stdout, stderr)
 }
 
-/// Verifies a late by-reference promotion preserves the loop release in both EIR modes.
+/// Verifies loop stores still retire the prior owner before late reference promotion.
 #[test]
-fn test_release_local_slot_survives_late_ref_promotion_with_optimizer_on_and_off() {
+fn test_loop_store_retires_owner_before_late_ref_promotion_in_both_modes() {
     let source = r#"<?php
 $x = 0;
 for ($i = 0; $i < 100; $i++) {
@@ -85,15 +85,21 @@ echo $alias;
 
     for ir_opt in [false, true] {
         let ir = emit_release_ir(source, ir_opt);
-        let release = ir
-            .find("release_local_slot")
-            .unwrap_or_else(|| panic!("missing deferred release with ir_opt={ir_opt}:\n{ir}"));
-        let promotion = ir
-            .find("promote_local_ref_cell")
+        let (before_promotion, promotion) = ir
+            .split_once("promote_local_ref_cell slots[")
             .unwrap_or_else(|| panic!("missing ref-cell promotion with ir_opt={ir_opt}:\n{ir}"));
+        let (slot, _) = promotion.split_once(',').expect("promotion has two slots");
+        let slot = format!(" slot[{slot}] ");
+        let (_, loop_body) = before_promotion
+            .split_once("for.body:\n")
+            .unwrap_or_else(|| panic!("missing loop body with ir_opt={ir_opt}:\n{ir}"));
         assert!(
-            release < promotion,
-            "late promotion must remain after the loop release with ir_opt={ir_opt}:\n{ir}"
+            loop_body.lines().any(|line| {
+                line.trim_start().starts_with("store_local ")
+                    && line.contains(&slot)
+                    && line.contains("refcount_op")
+            }),
+            "loop store must retire the previous owner of the promoted slot with ir_opt={ir_opt}:\n{ir}"
         );
 
         let (stdout, stderr) = run_release_fixture(source, ir_opt);
@@ -192,12 +198,15 @@ echo "ok";
 
     for ir_opt in [false, true] {
         let ir = emit_release_ir(source, ir_opt);
-        let cleanup = ir.lines().find(|line| {
-            line.contains("release_local_slot slot[2]") && line.contains("span: 5:5")
+        let replacement = ir.lines().find(|line| {
+            line.contains("store_local")
+                && line.contains("slot[2]")
+                && line.contains("refcount_op")
+                && line.contains("span: 5:5")
         });
         assert!(
-            cleanup.is_some(),
-            "assignment cleanup must retire the local slot with ir_opt={ir_opt}:\n{ir}"
+            replacement.is_some(),
+            "assignment must atomically replace the local owner with ir_opt={ir_opt}:\n{ir}"
         );
         assert!(
             ir.lines().any(|line| line.contains("php=mixed own=owned = invoker_ref_arg slot[2]")),

@@ -140,6 +140,11 @@ echo total(20 + $argc);
     );
     if cfg!(target_arch = "x86_64") {
         assert!(asm.contains("jo ") || asm.contains("jno "), "{asm}");
+        for block in ["rawint_fast_check", "rawint_fast_cont"] {
+            assert!(asm.lines().zip(asm.lines().skip(1)).any(|(directive, label)| {
+                directive.trim() == ".p2align 5" && label.contains(block)
+            }), "expected an aligned {block} block");
+        }
     } else {
         assert!(asm.contains("b.vs") || asm.contains("b.vc"), "{asm}");
     }

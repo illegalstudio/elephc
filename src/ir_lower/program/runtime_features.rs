@@ -26,6 +26,7 @@ pub(in crate::ir_lower) fn include_lowered_runtime_features(module: &mut Module)
     module.required_runtime_features.pgsql_legacy_resources |= features.pgsql_legacy_resources
         || module.class_infos.contains_key("__ElephcPg80\\Connection");
     module.required_runtime_features.directory_resource |= features.directory_resource;
+    module.required_runtime_features.process_resource |= features.process_resource;
     module.required_runtime_features.handler_state |= features.handler_state;
     module.required_runtime_features.object_clone |= features.object_clone;
     module.required_runtime_features.addcslashes |= features.addcslashes;
@@ -193,6 +194,7 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
                             Some(ResourceCleanupKind::Directory) => {
                                 features.directory_resource = true
                             }
+                            Some(ResourceCleanupKind::Process) => features.process_resource = true,
                             Some(ResourceCleanupKind::StreamFd) | None => {}
                         }
                         features.pgsql_legacy_resources |= target == RuntimeFnId::ElephcPgLegacyHandle;

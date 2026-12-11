@@ -52,11 +52,8 @@ pub(super) fn lower_load_local(ctx: &mut FunctionContext<'_>, inst: &Instruction
         // arms reads it back typed `null`. The null store provably reaches this load, so it
         // materializes PHP's null sentinel. Without that proof the `null` view may be a stale
         // fact over a live pointer, and the coercion below keeps refusing it.
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            crate::codegen::NULL_SENTINEL,
-        );
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result_reg);
         return ctx.store_result_value(result);
     }
     coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
@@ -123,7 +120,7 @@ fn lower_reference_read(ctx: &mut FunctionContext<'_>, inst: &Instruction, owned
         clone_raw_mixed_read(ctx, &source_ty, owned);
         return ctx.store_result_value(result);
     }
-    let state_offset = ctx.ref_cell_state_offset(slot).ok_or_else(|| {
+    let state_offset = ctx.ref_cell_state(slot).ok_or_else(|| {
         CodegenIrError::invalid_module(format!(
             "dynamic ref-cell slot {} has no representation flag",
             slot.as_raw()
@@ -132,20 +129,7 @@ fn lower_reference_read(ctx: &mut FunctionContext<'_>, inst: &Instruction, owned
     let ref_cell = ctx.next_label("dynamic_load_ref_cell");
     let done = ctx.next_label("dynamic_load_ref_cell_done");
     let state_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, state_reg, state_offset);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(                                            // select the alias representation after runtime promotion
-                &format!("cbnz {}, {}", state_reg, ref_cell)
-            );
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(                                            // test the slot's runtime representation flag
-                &format!("test {}, {}", state_reg, state_reg)
-            );
-            ctx.emitter.instruction(&format!("jne {}", ref_cell));              // select the alias representation after runtime promotion
-        }
-    }
+    state_offset.emit_branch_if_attached(ctx.emitter, state_reg, &ref_cell);
     let source_ty = ctx.load_raw_local_to_result(slot)?;
     coerce_borrowed_ref_cell_local(ctx, &source_ty, &result_ty)?;
     clone_raw_mixed_read(ctx, &source_ty, owned);
@@ -266,11 +250,8 @@ pub(in crate::codegen) fn coerce_loaded_local_to_result_type(
         (PhpType::Mixed | PhpType::Pointer(_) | PhpType::Packed(_)
             | PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_)
             | PhpType::Iterable | PhpType::Buffer(_) | PhpType::Callable, PhpType::Void) => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                crate::codegen::sentinels::NULL_SENTINEL,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
             Ok(())
         }
         (_, PhpType::TaggedScalar) => {

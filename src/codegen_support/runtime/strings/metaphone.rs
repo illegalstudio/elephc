@@ -22,6 +22,8 @@
 //! - The rules are written once against `Rules`, which spells each step for the active
 //!   architecture, so both targets follow the same decision tree.
 
+use elephc_memoir::buffers::owned_bytes;
+use elephc_memoir::strings::concat_scratch;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -587,7 +589,7 @@ fn emit_metaphone_aarch64(e: &mut Emitter) {
     e.instruction("mov x20, x2");                                               // source length
     e.instruction("mov x21, x3");                                               // phoneme limit
     e.instruction("add x0, x20, #8");                                           // the word plus four NUL bytes on each side
-    e.instruction("bl __rt_heap_alloc");                                        // allocate the workspace
+    owned_bytes::emit_allocate(e);
     e.instruction("mov x22, x0");                                               // workspace pointer
     e.instruction("str wzr, [x22]");                                            // four NUL bytes before the word
     e.instruction("add x9, x22, #4");                                           // the word starts after them
@@ -611,7 +613,7 @@ fn emit_metaphone_aarch64(e: &mut Emitter) {
     e.instruction("mov x19, x9");                                               // the rules read the uppercased word
     e.instruction("lsl x0, x20, #1");                                           // a letter appends at most two bytes
     e.instruction("add x0, x0, #2");                                            // keep the reservation non-empty
-    e.instruction("bl __rt_concat_reserve");                                    // reserve the result
+    concat_scratch::emit_reserve(e);                    // reserve the result
     e.instruction("mov x23, x0");                                               // result pointer
     e.instruction("mov x24, x0");                                               // result cursor
     e.instruction("mov x25, #0");                                               // letter index
@@ -621,10 +623,10 @@ fn emit_metaphone_aarch64(e: &mut Emitter) {
 
     e.label(&format!("{p}_finish"));
     e.instruction("mov x0, x22");                                               // the workspace
-    e.instruction("bl __rt_heap_free");                                         // is released
+    owned_bytes::emit_release(e, "x0");
     e.instruction("mov x1, x23");                                               // result pointer
     e.instruction("sub x2, x24, x23");                                          // result length
-    e.instruction("bl __rt_concat_publish");                                    // publish the result
+    concat_scratch::emit_publish_reservation(e);        // publish the result
     e.instruction("ldp x19, x20, [sp]");                                        // restore the word registers
     e.instruction("ldp x21, x22, [sp, #16]");                                   // restore the limit and workspace registers
     e.instruction("ldp x23, x24, [sp, #32]");                                   // restore the result registers
@@ -654,7 +656,7 @@ fn emit_metaphone_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov r13, rdx");                                              // source length
     e.instruction("mov r14, rdi");                                              // phoneme limit
     e.instruction("lea rax, [r13 + 8]");                                        // the word plus four NUL bytes on each side
-    e.instruction("call __rt_heap_alloc");                                      // allocate the workspace
+    owned_bytes::emit_allocate(e);
     e.instruction("mov r15, rax");                                              // workspace pointer
     e.instruction("mov DWORD PTR [r15], 0");                                    // four NUL bytes before the word
     e.instruction("lea r9, [r15 + 4]");                                         // the word starts after them
@@ -678,7 +680,7 @@ fn emit_metaphone_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov DWORD PTR [r9 + r10], 0");                               // four NUL bytes after the word
     e.instruction("mov r12, r9");                                               // the rules read the uppercased word
     e.instruction("lea rax, [r13 + r13 + 2]");                                  // a letter appends at most two bytes
-    e.instruction("call __rt_concat_reserve");                                  // reserve the result
+    concat_scratch::emit_reserve(e);                    // reserve the result
     e.instruction("mov rbx, rax");                                              // result pointer
     e.instruction("mov rdi, rax");                                              // result cursor
     e.instruction("xor esi, esi");                                              // letter index
@@ -689,11 +691,11 @@ fn emit_metaphone_linux_x86_64(e: &mut Emitter) {
     e.label(&format!("{p}_finish{x}"));
     e.instruction("mov r12, rdi");                                              // keep the result cursor across the release
     e.instruction("mov rax, r15");                                              // the workspace
-    e.instruction("call __rt_heap_free");                                       // is released
+    owned_bytes::emit_release(e, "rax");
     e.instruction("mov rax, rbx");                                              // result pointer
     e.instruction("mov rdx, r12");                                              // result end
     e.instruction("sub rdx, rbx");                                              // result length
-    e.instruction("call __rt_concat_publish");                                  // publish the result
+    concat_scratch::emit_publish_reservation(e);        // publish the result
     e.instruction("add rsp, 8");                                                // release the alignment slot
     e.instruction("pop r15");                                                   // restore the workspace register
     e.instruction("pop r14");                                                   // restore the limit register

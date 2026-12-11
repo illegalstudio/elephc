@@ -13,7 +13,10 @@
 //!   is probed too, and no subject byte is skipped. Offsets are absolute, so `^`, `\b`
 //!   and lookbehind see the original subject.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::values::mixed_boxing;
+use elephc_memoir::buffers::offset_pairs;
+use elephc_memoir::strings::scratch_window::ScratchWindow;
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 const PREG_REPLACE_NMATCH: usize = 100;
 
@@ -22,7 +25,6 @@ const PREG_REPLACE_NMATCH: usize = 100;
 ///         x5=subject ptr, x6=subject len
 /// Output: x1=result ptr, x2=result len
 pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
-    let cap = emitter.concat_capacity;
     if emitter.target.arch == Arch::X86_64 {
         emit_preg_replace_linux_x86_64(emitter);
         return;
@@ -31,7 +33,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pairs_off = match_slot_count_off + 8;
-    let match_pairs_size = 16 * PREG_REPLACE_NMATCH;
+    let match_pairs_size = offset_pairs::PAIR_SIZE * PREG_REPLACE_NMATCH;
     let pattern_ptr_off = match_pairs_off + match_pairs_size;
     let pattern_len_off = pattern_ptr_off + 8;
     let replacement_ptr_off = pattern_len_off + 8;
@@ -98,16 +100,8 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x0, [sp, #{}]", subject_end_off));        // save the subject end offset for every exec range
 
     // -- set up output buffer in concat_buf --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [x9]");                                       // load current offset
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x11", "_concat_buf");
-    emitter.instruction("add x11, x11, x10");                                   // output position
-    emitter.instruction(&format!("str x11, [sp, #{}]", output_start_off));      // save output start
-    emitter.instruction(&format!("str x11, [sp, #{}]", output_write_off));      // save output write pos
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x12", "_concat_buf"); // load the arena base
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x13", cap as i64); // load the shared scratch capacity
-    emitter.instruction("add x12, x12, x13");                                   // compute the one-past-end arena address
-    emitter.instruction(&format!("str x12, [sp, #{}]", output_end_off));        // save the output guard for every copy loop
+    let output = ScratchWindow::new(output_start_off, output_write_off, output_end_off);
+    output.emit_prepare(emitter);
 
     // -- the first unreplaced subject byte is the start of the subject --
     emitter.instruction(&format!("str xzr, [sp, #{}]", current_pos_off));       // previous match end offset = 0
@@ -120,9 +114,9 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x2, #{}", PREG_REPLACE_NMATCH));          // capture full match plus replacement backreference groups
     emitter.instruction(&format!("add x3, sp, #{}", match_pairs_off));          // receive fixed signed-64-bit offset pairs
     emitter.instruction(&format!("ldr x9, [sp, #{}]", current_pos_off));        // the search starts at the previous match end
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "x3", "x9");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_end_off));        // load the subject end offset
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "x3", "x9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize all requested pairs
     emitter.instruction("cbnz x0, __rt_preg_replace_tail");                     // no more matches, copy rest
@@ -233,11 +227,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.instruction("mov x8, #5");                                          // ${nn} consumes marker, brace, two digits and closing brace
     emitter.label("__rt_preg_replace_backref_parsed");
     emitter.instruction(&format!("str x8, [sp, #{}]", backref_consume_off));    // save how many replacement bytes this backreference consumed
-    emitter.instruction("lsl x14, x14, #4");                                    // scale group index by the fixed 16-byte pair stride
-    emitter.instruction(&format!("add x14, x14, #{}", match_pairs_off));        // address the selected offset pair in the frame
-    emitter.instruction("ldr x15, [sp, x14]");                                  // load signed-64-bit capture start
-    emitter.instruction("add x14, x14, #8");                                    // address the capture end field
-    emitter.instruction("ldr x16, [sp, x14]");                                  // load signed-64-bit capture end
+    offset_pairs::emit_load_stack_indexed(emitter, match_pairs_off, "x14", "x15", "x16");
     emitter.instruction("cmp x15, #0");                                         // capture was matched ?
     emitter.instruction("b.lt __rt_preg_replace_backref_consume");              // unmatched captures expand to an empty string
     emitter.instruction("sub x16, x16, x15");                                   // capture length = rm_eo - rm_so
@@ -264,7 +254,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     // -- advance past match --
     emitter.label("__rt_preg_replace_advance");
     emitter.instruction(&format!("str x11, [sp, #{}]", output_write_off));      // save output write pos
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", match_pairs_off + 8));    // load full-match signed-64-bit end
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", offset_pairs::Field::End.stack_offset(match_pairs_off)));    // load full-match signed-64-bit end
     emitter.instruction(&format!("str x9, [sp, #{}]", current_pos_off));        // unreplaced text resumes at the match end
     emitter.instruction("b __rt_preg_replace_loop");                            // PCRE2 picks the next offset, retrying after an empty match
 
@@ -296,11 +286,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x11, [sp, #{}]", output_write_off));      // output end
     emitter.instruction("sub x2, x11, x1");                                     // result length
 
-    // -- update concat_off --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [x9]");                                       // load current offset
-    emitter.instruction("add x10, x10, x2");                                    // add result length
-    emitter.instruction("str x10, [x9]");                                       // store updated offset
+    output.emit_advance(emitter);
     emitter.instruction("b __rt_preg_replace_ret");                             // return
 
     // -- oversized result: fail closed instead of overwriting adjacent BSS --
@@ -311,21 +297,18 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_bad_pattern");
     emitter.instruction("b __rt_preg_replace_fail");                            // a rejected pattern fails like a failed compile
     emitter.label("__rt_preg_replace_fail");
-    abi::emit_load_int_immediate(emitter, "x1", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1");
     emitter.instruction("mov x2, #0");                                          // null has no payload bytes
 
     emitter.label("__rt_preg_replace_ret");
-    abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x1, x9");                                          // did the replacement fail and produce PHP null?
     emitter.instruction("b.eq __rt_preg_replace_box_null");                     // box a null Mixed cell on the failure path
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the replacement string for the Mixed result contract
+    // Box the replacement string for the Mixed result contract
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("b __rt_preg_replace_boxed");                           // return the boxed result
     emitter.label("__rt_preg_replace_box_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload word
-    emitter.instruction("mov x2, #0");                                          // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the null result
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_preg_replace_boxed");
     emitter.instruction(&format!("add x9, sp, #{}", save_off));                 // compute save-slot address beyond ARM64 pair-load range
     emitter.instruction("ldp x29, x30, [x9]");                                  // restore frame pointer and return address
@@ -343,11 +326,10 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
 /// Handles backreference expansion (`$0`..`$99`, `${0}`..`${99}`, `\0`..`\99`) in replacement strings.
 /// Uses the concat scratch buffer for output and updates `_concat_off` accordingly.
 fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
-    let cap = emitter.concat_capacity;
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pairs_off = match_slot_count_off + 8;
-    let match_pairs_size = 16 * PREG_REPLACE_NMATCH;
+    let match_pairs_size = offset_pairs::PAIR_SIZE * PREG_REPLACE_NMATCH;
     let pattern_ptr_off = match_pairs_off + match_pairs_size;
     let pattern_len_off = pattern_ptr_off + 8;
     let replacement_ptr_off = pattern_len_off + 8;
@@ -401,16 +383,8 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // pass the subject C string to strlen
     emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_end_off)); // save the subject end offset for every exec range
-    abi::emit_symbol_address(emitter, "r10", "_concat_off");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the current concat scratch-buffer offset before appending the replacement output
-    abi::emit_symbol_address(emitter, "rax", "_concat_buf");
-    emitter.instruction("add rax, r11");                                        // compute the first free byte inside the concat scratch buffer for the replacement output
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", output_start_off)); // preserve the start of the replacement output string inside the concat scratch buffer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", output_write_off)); // initialize the replacement output write cursor from the output start pointer
-    abi::emit_symbol_address(emitter, "rax", "_concat_buf");                    // load the arena base instead of the already-offset output cursor
-    abi::emit_load_int_immediate(emitter, "r10", cap as i64);                   // load the shared scratch capacity
-    emitter.instruction("add rax, r10");                                        // compute the one-past-end arena address
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", output_end_off)); // save the output guard for every copy loop
+    let output = ScratchWindow::new(output_start_off, output_write_off, output_end_off);
+    output.emit_prepare(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", current_pos_off)); // previous match end offset = 0
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", match_count_off)); // no exec has matched yet
 
@@ -420,9 +394,9 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov edx, {}", PREG_REPLACE_NMATCH));          // capture full match plus replacement backreference groups
     emitter.instruction(&format!("lea rcx, [rsp + {}]", match_pairs_off));      // receive fixed signed-64-bit offset pairs
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", current_pos_off)); // the search starts at the previous match end
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "rcx", "r9");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_end_off)); // load the subject end offset
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "rcx", "r9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize all requested pairs
     emitter.instruction("test eax, eax");                                       // did the exec find another match?
@@ -534,10 +508,7 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, 4");                                          // ${n} consumes marker, brace, digit and closing brace
     emitter.label("__rt_preg_replace_backref_parsed_linux_x86_64");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r12", backref_consume_off)); // save how many replacement bytes this backreference consumed
-    emitter.instruction("shl r10, 4");                                          // scale group index by the fixed 16-byte pair stride
-    emitter.instruction(&format!("add r10, {}", match_pairs_off));              // address the selected offset pair in the frame
-    emitter.instruction("mov rsi, QWORD PTR [rsp + r10]");                      // load signed-64-bit capture start
-    emitter.instruction("mov rdi, QWORD PTR [rsp + r10 + 8]");                  // load signed-64-bit capture end
+    offset_pairs::emit_load_stack_indexed(emitter, match_pairs_off, "r10", "rsi", "rdi");
     emitter.instruction("cmp rsi, 0");                                          // capture was matched ?
     emitter.instruction("jl __rt_preg_replace_backref_consume_linux_x86_64");   // unmatched captures expand to an empty string
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", subject_cstr_off)); // reload the subject start
@@ -562,7 +533,7 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_preg_replace_advance_linux_x86_64");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r11", output_write_off)); // preserve the updated replacement output write cursor before advancing the subject cursor
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", match_pairs_off + 8)); // load full-match signed-64-bit end
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", offset_pairs::Field::End.stack_offset(match_pairs_off))); // load full-match signed-64-bit end
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", current_pos_off)); // unreplaced text resumes at the match end
     emitter.instruction("jmp __rt_preg_replace_loop_linux_x86_64");             // PCRE2 picks the next offset, retrying after an empty match
 
@@ -590,10 +561,7 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", output_start_off)); // reload the replacement output start pointer from the concat scratch buffer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", output_write_off)); // reload the final replacement output write cursor before computing the string length
     emitter.instruction("sub rdx, rax");                                        // compute the replacement output length from the output start and final write cursor
-    abi::emit_symbol_address(emitter, "r9", "_concat_off");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // reload the concat scratch-buffer offset before reserving the emitted replacement bytes
-    emitter.instruction("add r10, rdx");                                        // extend the concat scratch-buffer offset by the length of the replacement result
-    emitter.instruction("mov QWORD PTR [r9], r10");                             // publish the updated concat scratch-buffer offset for later string-producing helpers
+    output.emit_advance(emitter);
     emitter.instruction("jmp __rt_preg_replace_ret_linux_x86_64");              // share the common epilogue after materializing the replacement string result
 
     emitter.label("__rt_preg_replace_overflow_linux_x86_64");
@@ -602,23 +570,18 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_bad_pattern_linux_x86_64");
     emitter.instruction("jmp __rt_preg_replace_fail_linux_x86_64");             // a rejected pattern fails like a failed compile
     emitter.label("__rt_preg_replace_fail_linux_x86_64");
-    abi::emit_load_int_immediate(emitter, "rax", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rax");
     emitter.instruction("xor edx, edx");                                        // null has no payload bytes
 
     emitter.label("__rt_preg_replace_ret_linux_x86_64");
-    abi::emit_load_int_immediate(emitter, "r8", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r8");
     emitter.instruction("cmp rax, r8");                                         // did the replacement fail and produce PHP null?
     emitter.instruction("je __rt_preg_replace_box_null_linux_x86_64");          // box a null Mixed cell on the failure path
-    emitter.instruction("mov rdi, rax");                                        // low payload = string pointer
-    emitter.instruction("mov rsi, rdx");                                        // high payload = string length
-    emitter.instruction("mov rax, 1");                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // box the replacement string for the Mixed result contract
+    // Box the replacement string for the Mixed result contract
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("jmp __rt_preg_replace_boxed_linux_x86_64");            // return the boxed result
     emitter.label("__rt_preg_replace_box_null_linux_x86_64");
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 = null
-    emitter.instruction("call __rt_mixed_from_value");                          // box the null result
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_preg_replace_boxed_linux_x86_64");
     emitter.instruction(&format!("add rsp, {}", stack_size));                   // release the opaque-handle, fixed-pair, and replacement spill storage
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the regex-replace helper completes

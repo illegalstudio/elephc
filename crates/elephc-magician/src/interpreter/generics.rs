@@ -251,9 +251,9 @@ pub(in crate::interpreter) fn generic_type_is_a(actual: &Type, bound: &Type, con
     let bound = bound.to_string();
     if context.class_is_a(&actual, &bound, false) { return Ok(true); }
     let name = values.string(&actual)?;
-    let result = values.object_is_a(name, &bound, false);
-    let released = values.release(name);
-    result.and_then(|value| released.map(|()| value))
+    crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+        name, values, |values, name| values.object_is_a(name, &bound, false), RuntimeValueOps::release,
+    )
 }
 
 /// Specializes a method at its own slots after the receiver's class arguments were substituted.

@@ -16,12 +16,13 @@
 //! - Non-public constructors are accepted when the active eval class scope
 //!   satisfies PHP visibility.
 
+use elephc_memoir::{FrameOffset, RecordOffset, activation_records::TryRecord};
 use std::collections::BTreeMap;
 
+use elephc_memoir::values::throwable_storage::{self, ConstructorReceiver};
+
 use crate::codegen::abi;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::codegen::data_section::DataSection;
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
@@ -34,7 +35,7 @@ use crate::types::{ClassInfo, FunctionSig, PhpType};
 use super::eval_ref_arg_helpers::{
     EvalRefArgSlot, eval_abi_param_types_for_refs, eval_arg_temp_slot_size,
     eval_normalized_ref_params, eval_ref_arg_slots, eval_signature_ref_params_supported,
-    emit_aarch64_write_back_ref_args, emit_acquire_mixed_ref_args, emit_x86_64_write_back_ref_args,
+    emit_acquire_mixed_ref_args, emit_write_back_ref_args,
 };
 use super::eval_callable_helpers::EvalCallableDescriptorSupport;
 use super::eval_argument_helpers::emit_borrowed_string_arg;
@@ -377,7 +378,7 @@ fn emit_constructor_aarch64(
     super::eval_callable_helpers::argument_owners::begin(emitter, 64, 48);
     emitter.instruction(&format!("cbz x0, {}", success_label));                 // a null object pointer means there is nothing to construct
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose receiver tag and object payload
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("b.ne {}", success_label));                    // non-object values have no constructor to run
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer for constructor calls
     emit_aarch64_builtin_throwable_constructor_dispatch(
@@ -439,7 +440,7 @@ fn emit_constructor_x86_64(
     emitter.instruction(&format!("jz {}", success_label));                      // a null object pointer means there is nothing to construct
     emitter.instruction("mov rax, rdi");                                        // move the receiver into the mixed-unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose receiver tag and object payload
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("jne {}", success_label));                     // non-object values have no constructor to run
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer for constructor calls
     emit_x86_64_builtin_throwable_constructor_dispatch(
@@ -479,21 +480,9 @@ fn emit_constructor_x86_64(
 fn emit_aarch64_constructor_exception_boundary_push(emitter: &mut Emitter, escape_label: &str) {
     let handler_offset = CONSTRUCTOR_HELPER_HANDLER_OFFSET - 48;
     emitter.comment("push eval constructor exception boundary");
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("str x10, [x29, #{}]", handler_offset));       // save the previous native exception-handler head
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_call_frame_top", 0);
-    emitter.instruction(&format!("str x10, [x29, #{}]", handler_offset + 8));   // preserve the caller activation frame across constructor unwinding
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_rt_diag_suppression", 0);
-    emitter.instruction(&format!(                                               // save diagnostic suppression depth for restoration
-        "str x10, [x29, #{}]",
-        handler_offset + TRY_HANDLER_DIAG_DEPTH_OFFSET
-    ));
-    emitter.instruction(&format!("add x10, x29, #{}", handler_offset));         // compute the boundary handler record address
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction(&format!(                                               // pass the boundary jmp_buf to setjmp
-        "add x0, x29, #{}",
-        handler_offset + TRY_HANDLER_JMP_BUF_OFFSET
-    ));
+    elephc_memoir::activation_records::emit_save_arm_fp_try_prefix(emitter, "x10", handler_offset);
+    TryRecord::ArmFrameAbove(RecordOffset::new(handler_offset))
+        .emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // snapshot the bridge stack before entering native constructors
     emitter.instruction(&format!("cbnz x0, {}", escape_label));                 // non-zero setjmp result means a constructor Throwable escaped
 }
@@ -502,38 +491,16 @@ fn emit_aarch64_constructor_exception_boundary_push(emitter: &mut Emitter, escap
 fn emit_aarch64_constructor_exception_boundary_pop(emitter: &mut Emitter) {
     let handler_offset = CONSTRUCTOR_HELPER_HANDLER_OFFSET - 48;
     emitter.comment("pop eval constructor exception boundary");
-    emitter.instruction(&format!("ldr x10, [x29, #{}]", handler_offset));       // reload the previous native exception-handler head
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction(&format!(                                               // reload the saved diagnostic suppression depth
-        "ldr x10, [x29, #{}]",
-        handler_offset + TRY_HANDLER_DIAG_DEPTH_OFFSET
-    ));
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_arm_fp_try_handler(emitter, "x10", handler_offset);
 }
 
 /// Emits an x86_64 boundary handler so native constructor throws return to magician.
 fn emit_x86_64_constructor_exception_boundary_push(emitter: &mut Emitter, escape_label: &str) {
     let handler_base = CONSTRUCTOR_HELPER_FRAME_SIZE;
     emitter.comment("push eval constructor exception boundary");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction(                                                        //save the previous native exception-handler head
-        &format!("mov QWORD PTR [rbp - {}], r10", handler_base)
-    );
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_call_frame_top", 0);
-    emitter.instruction(                                                        //preserve the caller activation frame across constructor unwinding
-        &format!("mov QWORD PTR [rbp - {}], r10", handler_base - 8)
-    );
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_diag_suppression", 0);
-    emitter.instruction(&format!(                                               // save diagnostic suppression depth for restoration
-        "mov QWORD PTR [rbp - {}], r10",
-        handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET
-    ));
-    emitter.instruction(&format!("lea r10, [rbp - {}]", handler_base));         // compute the boundary handler record address
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction(&format!(                                               // pass the boundary jmp_buf to setjmp
-        "lea rdi, [rbp - {}]",
-        handler_base - TRY_HANDLER_JMP_BUF_OFFSET
-    ));
+    elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", handler_base);
+    TryRecord::Frame(FrameOffset::new(handler_base))
+        .emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // snapshot the bridge stack before entering native constructors
     emitter.instruction("test eax, eax");                                       // did control arrive through longjmp?
     emitter.instruction(&format!("jne {}", escape_label));                      // non-zero setjmp result means a constructor Throwable escaped
@@ -543,15 +510,7 @@ fn emit_x86_64_constructor_exception_boundary_push(emitter: &mut Emitter, escape
 fn emit_x86_64_constructor_exception_boundary_pop(emitter: &mut Emitter) {
     let handler_base = CONSTRUCTOR_HELPER_FRAME_SIZE;
     emitter.comment("pop eval constructor exception boundary");
-    emitter.instruction(                                                        //reload the previous native exception-handler head
-        &format!("mov r10, QWORD PTR [rbp - {}]", handler_base)
-    );
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction(&format!(                                               // reload the saved diagnostic suppression depth
-        "mov r10, QWORD PTR [rbp - {}]",
-        handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET
-    ));
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", handler_base);
 }
 
 /// Transfers the pending native exception as one owned box through the versioned eval ABI.
@@ -560,8 +519,8 @@ fn emit_take_pending_throwable_helper(module: &Module, emitter: &mut Emitter) {
     emitter.comment("--- eval bridge: take pending throwable ---");
     label_c_global(module, emitter, "__elephc_eval_value_take_pending_throwable_v2");
     let result = abi::int_result_reg(emitter);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_eval_no_pending_throwable");
     abi::emit_jump(emitter, "__rt_throwable_box_owned");
     emitter.label("__rt_eval_no_pending_throwable");
@@ -581,7 +540,7 @@ fn emit_aarch64_builtin_throwable_constructor_dispatch(
     for class_id in class_ids {
         let next_label = format!("__elephc_eval_builtin_throwable_next_{}", class_id);
         emitter.instruction("ldr x9, [sp, #16]");                               // reload the unboxed object pointer before this builtin class test
-        emitter.instruction("ldr x9, [x9]");                                    // load the receiver class id for builtin constructor dispatch
+        elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x9");
         abi::emit_load_int_immediate(emitter, "x10", *class_id as i64);
         emitter.instruction("cmp x9, x10");                                     // compare receiver class id against this builtin Throwable class
         emitter.instruction(&format!("b.ne {}", next_label));                   // try the next builtin Throwable class when ids differ
@@ -610,7 +569,7 @@ fn emit_x86_64_builtin_throwable_constructor_dispatch(
     for class_id in class_ids {
         let next_label = format!("__elephc_eval_builtin_throwable_next_{}_x", class_id);
         emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // reload the unboxed object pointer before this builtin class test
-        emitter.instruction("mov r11, QWORD PTR [r11]");                        // load the receiver class id for builtin constructor dispatch
+        elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r11");
         abi::emit_load_int_immediate(emitter, "r10", *class_id as i64);
         emitter.instruction("cmp r11, r10");                                    // compare receiver class id against this builtin Throwable class
         emitter.instruction(&format!("jne {}", next_label));                    // try the next builtin Throwable class when ids differ
@@ -642,10 +601,7 @@ fn emit_aarch64_builtin_throwable_constructor_body(
     emitter.instruction(&format!("b.eq {}", success_label));                    // keep the empty Throwable defaults when no message was supplied
     emit_aarch64_load_eval_arg(module, emitter, 0, fail_label);
     emit_borrowed_string_arg(emitter, &PhpType::Str, 16, fail_label);
-    abi::emit_call_label(emitter, "__rt_str_persist");
-    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for message initialization
-    emitter.instruction("str x1, [x9, #8]");                                    // transfer the owned message pointer into the compact Throwable payload
-    emitter.instruction("str x2, [x9, #16]");                                   // store the message length in the compact Throwable payload
+    ConstructorReceiver::Stack(RecordOffset::new(16)).emit_install_message(emitter);
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload constructor argc before testing the code argument
     emitter.instruction("cmp x9, #1");                                          // did the eval call pass a code argument?
     emitter.instruction(&format!("b.le {}", success_label));                    // keep code zero when only the message was supplied
@@ -661,7 +617,7 @@ fn emit_aarch64_builtin_throwable_constructor_body(
         ConstructorArgOwner::Borrowed,
     );
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for code initialization
-    emitter.instruction("str x0, [x9, #24]");                                   // store the integer exception code
+    throwable_storage::emit_store_code(emitter, "x9", "x0");
     emit_aarch64_builtin_throwable_previous_arg(
         module,
         emitter,
@@ -686,10 +642,7 @@ fn emit_x86_64_builtin_throwable_constructor_body(
     emitter.instruction(&format!("je {}", success_label));                      // keep the empty Throwable defaults when no message was supplied
     emit_x86_64_load_eval_arg(module, emitter, 0, fail_label);
     emit_borrowed_string_arg(emitter, &PhpType::Str, 40, fail_label);
-    abi::emit_call_label(emitter, "__rt_str_persist");
-    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for message initialization
-    emitter.instruction("mov QWORD PTR [r11 + 8], rax");                        // transfer the owned message pointer into the compact Throwable payload
-    emitter.instruction("mov QWORD PTR [r11 + 16], rdx");                       // store the message length in the compact Throwable payload
+    ConstructorReceiver::Frame(FrameOffset::new(24)).emit_install_message(emitter);
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload constructor argc before testing the code argument
     emitter.instruction("cmp r11, 1");                                          // did the eval call pass a code argument?
     emitter.instruction(&format!("jle {}", success_label));                     // keep code zero when only the message was supplied
@@ -705,7 +658,7 @@ fn emit_x86_64_builtin_throwable_constructor_body(
         ConstructorArgOwner::Borrowed,
     );
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for code initialization
-    emitter.instruction("mov QWORD PTR [r11 + 24], rax");                       // store the integer exception code
+    throwable_storage::emit_store_code(emitter, "r11", "rax");
     emit_x86_64_builtin_throwable_previous_arg(
         module,
         emitter,
@@ -727,19 +680,12 @@ fn emit_aarch64_builtin_throwable_previous_arg(
     emit_aarch64_load_eval_arg(module, emitter, 2, fail_label);
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed previous argument for inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the nullable previous payload
-    emitter.instruction("cmp x0, #8");                                          // runtime tag 8 means the previous argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the previous argument is null
     emitter.instruction(&format!("b.eq {}", success_label));                    // keep the default raw null previous pointer
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the previous argument is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the previous argument is an object
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject malformed non-object previous arguments
-    emitter.instruction("ldr x9, [sp, #16]");                                   // inspect the actual receiver allocated by AOT or the by-name eval bridge
-    emitter.instruction("ldr x10, [x9, #-8]");                                  // recover the heap kind independently of the PHP class id
-    emitter.instruction("and x10, x10, #0xff");                                 // discard collector and ownership flags
-    emitter.instruction("cmp x10, #6");                                         // only compact Throwable payloads own a raw previous pointer
-    emitter.instruction("ldr x0, [x29, #-16]");                                 // ordinary objects retain the nullable property's Mixed argument cell
-    emitter.instruction("csel x0, x1, x0, eq");                                 // compact objects instead retain the unboxed previous object
-    abi::emit_call_label(emitter, "__rt_incref");
-    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the receiver after retaining its previous owner
-    emitter.instruction("str x0, [x9, #40]");                                   // store the previous owner in the representation its reader and cleanup expect
+    ConstructorReceiver::Stack(RecordOffset::new(16))
+        .emit_install_previous(emitter, FrameOffset::new(16));
     emitter.instruction(&format!("b {}", success_label));                       // builtin Throwable construction completed
 }
 
@@ -756,19 +702,12 @@ fn emit_x86_64_builtin_throwable_previous_arg(
     emit_x86_64_load_eval_arg(module, emitter, 2, fail_label);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed previous argument for inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the nullable previous payload
-    emitter.instruction("cmp rax, 8");                                          // runtime tag 8 means the previous argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the previous argument is null
     emitter.instruction(&format!("je {}", success_label));                      // keep the default raw null previous pointer
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the previous argument is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the previous argument is an object
     emitter.instruction(&format!("jne {}", fail_label));                        // reject malformed non-object previous arguments
-    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // inspect the receiver allocated by AOT or the by-name eval bridge
-    emitter.instruction("mov r10, QWORD PTR [r11 - 8]");                        // recover the actual heap layout independently of the PHP class id
-    emitter.instruction("and r10, 0xff");                                       // discard the heap marker and collector flags
-    emitter.instruction("cmp r10, 6");                                          // compact Throwable payloads own raw previous pointers
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // ordinary objects retain the nullable property's Mixed argument cell
-    emitter.instruction("cmove rax, rdi");                                      // compact objects instead retain the unboxed previous object
-    abi::emit_call_label(emitter, "__rt_incref");
-    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the receiver after retaining its previous owner
-    emitter.instruction("mov QWORD PTR [r11 + 40], rax");                       // store the previous owner in its reader and cleanup representation
+    ConstructorReceiver::Frame(FrameOffset::new(24))
+        .emit_install_previous(emitter, FrameOffset::new(40));
     emitter.instruction(&format!("jmp {}", success_label));                     // builtin Throwable construction completed
 }
 
@@ -782,7 +721,7 @@ fn emit_aarch64_validate_builtin_throwable_arg_count(
     let array_len_symbol = module.target.extern_symbol("__elephc_eval_value_array_len");
     abi::emit_call_label(emitter, &array_len_symbol);
     emitter.instruction("str x0, [sp, #40]");                                   // preserve argc outside the eval argument scratch slot
-    emitter.instruction("cmp x0, #3");                                          // compact Throwable initialization supports message/code/previous
+    emitter.instruction("cmp x0, #3");                                          // compact Throwable initialization supports message, code and previous
     emitter.instruction(&format!("b.gt {}", fail_label));                       // reject excess builtin Throwable arguments from eval
 }
 
@@ -796,48 +735,26 @@ fn emit_x86_64_validate_builtin_throwable_arg_count(
     let array_len_symbol = module.target.extern_symbol("__elephc_eval_value_array_len");
     abi::emit_call_label(emitter, &array_len_symbol);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save constructor argc for message/code initialization
-    emitter.instruction("cmp rax, 3");                                          // compact Throwable initialization supports message/code/previous
+    emitter.instruction("cmp rax, 3");                                          // compact Throwable initialization supports message, code and previous
     emitter.instruction(&format!("jg {}", fail_label));                         // reject excess builtin Throwable arguments from eval
 }
 
 /// Writes ARM64 empty-message, zero-code, and null-previous Throwable defaults.
 fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter) {
-    emit_release_builtin_throwable_defaults(emitter);
-    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for default initialization
-    emitter.instruction("str xzr, [x9, #8]");                                   // default the message pointer to an empty string payload
-    emitter.instruction("str xzr, [x9, #16]");                                  // default the message length to zero
-    emitter.instruction("str xzr, [x9, #24]");                                  // default the exception code to zero
-    emitter.instruction("str xzr, [x9, #40]");                                  // default the previous Throwable pointer to null
+    use elephc_memoir::values::throwable_storage;
+    let offset = FrameOffset::new(32);
+    throwable_storage::emit_release_constructor_defaults(emitter, offset);
+    abi::load_at_offset(emitter, "x9", offset.bytes());
+    throwable_storage::emit_default_code(emitter, "x9");
 }
 
 /// Writes x86_64 empty-message, zero-code, and null-previous Throwable defaults.
 fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter) {
-    emit_release_builtin_throwable_defaults(emitter);
-    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for default initialization
-    emitter.instruction("mov QWORD PTR [r11 + 8], 0");                          // default the message pointer to an empty string payload
-    emitter.instruction("mov QWORD PTR [r11 + 16], 0");                         // default the message length to zero
-    emitter.instruction("mov QWORD PTR [r11 + 24], 0");                         // default the exception code to zero
-    emitter.instruction("mov QWORD PTR [r11 + 40], 0");                         // default the previous Throwable pointer to null
-}
-
-/// Releases the default owners installed by by-name allocation before compact Throwable setup.
-fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter) {
-    let object_frame_offset = match emitter.target.arch {
-        Arch::AArch64 => 32,
-        Arch::X86_64 => 24,
-    };
-    let object = abi::symbol_scratch_reg(emitter);
-    let value = abi::int_result_reg(emitter);
-    for (offset, release) in [(8, "__rt_heap_free_safe"), (40, "__rt_decref_any")] {
-        abi::load_at_offset(emitter, object, object_frame_offset);
-        abi::emit_load_from_address(emitter, value, object, offset);
-        // Detach before release, since a previous exception may run a user destructor.
-        abi::emit_store_zero_to_address(emitter, object, offset);
-        if offset == 8 {
-            abi::emit_store_zero_to_address(emitter, object, 16);
-        }
-        abi::emit_call_label(emitter, release);
-    }
+    use elephc_memoir::values::throwable_storage;
+    let offset = FrameOffset::new(24);
+    throwable_storage::emit_release_constructor_defaults(emitter, offset);
+    abi::load_at_offset(emitter, "r11", offset.bytes());
+    throwable_storage::emit_default_code(emitter, "r11");
 }
 
 /// Emits ARM64 class-id dispatch for supported constructor bodies.
@@ -853,7 +770,7 @@ fn emit_aarch64_constructor_dispatch(
     for (class_id, class_slots) in grouped_slots(slots) {
         let next_label = format!("__elephc_eval_constructor_next_{}", class_id);
         emitter.instruction("ldr x9, [sp, #16]");                               // reload the unboxed object pointer before this class test
-        emitter.instruction("ldr x9, [x9]");                                    // load the receiver class id for constructor dispatch
+        elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x9");
         abi::emit_load_int_immediate(emitter, "x10", class_id as i64);
         emitter.instruction("cmp x9, x10");                                     // compare receiver class id against this constructor class
         emitter.instruction(&format!("b.ne {}", next_label));                   // try the next constructor class when ids differ
@@ -885,7 +802,7 @@ fn emit_x86_64_constructor_dispatch(
     for (class_id, class_slots) in grouped_slots(slots) {
         let next_label = format!("__elephc_eval_constructor_next_{}_x", class_id);
         emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // reload the unboxed object pointer before this class test
-        emitter.instruction("mov r11, QWORD PTR [r11]");                        // load the receiver class id for constructor dispatch
+        elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r11");
         abi::emit_load_int_immediate(emitter, "r10", class_id as i64);
         emitter.instruction("cmp r11, r10");                                    // compare receiver class id against this constructor class
         emitter.instruction(&format!("jne {}", next_label));                    // try the next constructor class when ids differ
@@ -950,7 +867,7 @@ fn emit_aarch64_constructor_body(
     abi::emit_call_label(emitter, &callee);
     abi::emit_release_temporary_stack(emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(emitter, overflow_bytes);
-    emit_aarch64_write_back_ref_args(
+    emit_write_back_ref_args(
         emitter,
         &ref_slots,
         0,
@@ -962,7 +879,7 @@ fn emit_aarch64_constructor_body(
     emitter.label(&escape_label);
     abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
     let escape_writeback_label = format!("{}_throw", body_label);
-    emit_aarch64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+    emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
     abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
     emit_aarch64_constructor_exception_boundary_pop(emitter);
     emitter.instruction(&format!("b {}", fail_label));                          // return failure after preserving by-reference writes
@@ -1016,7 +933,7 @@ fn emit_x86_64_constructor_body(
     abi::emit_call_label(emitter, &callee);
     abi::emit_release_temporary_stack(emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(emitter, overflow_bytes);
-    emit_x86_64_write_back_ref_args(
+    emit_write_back_ref_args(
         emitter,
         &ref_slots,
         0,
@@ -1028,7 +945,7 @@ fn emit_x86_64_constructor_body(
     emitter.label(&escape_label);
     abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
     let escape_writeback_label = format!("{}_throw", body_label);
-    emit_x86_64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+    emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
     abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
     emit_x86_64_constructor_exception_boundary_pop(emitter);
     emitter.instruction(&format!("jmp {}", fail_label));                        // return failure after preserving by-reference writes
@@ -1481,16 +1398,28 @@ fn emit_aarch64_cast_eval_arg(
         PhpType::Object(_) => {
             emitter.instruction("ldr x0, [x29, #-16]");                         // reload the boxed eval argument for object unboxing
             emitter.instruction("bl __rt_mixed_unbox");                         // expose the eval object payload for the constructor ABI
-            emitter.instruction("cmp x0, #6");                                  // runtime tag 6 means the eval argument is an object
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                  // runtime tag 6 means the eval argument is an object
             emitter.instruction(&format!("b.ne {}", fail_label));               // reject malformed non-object constructor arguments
             emitter.instruction("mov x0, x1");                                  // move the unboxed object payload into the result register
             emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
         }
         PhpType::Array(_) => {
-            emit_aarch64_cast_eval_array_arg(emitter, param_ty, 4, fail_label, owner);
+            emit_aarch64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_aarch64_cast_eval_array_arg(emitter, param_ty, 5, fail_label, owner);
+            emit_aarch64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::Iterable => {
             emit_aarch64_cast_eval_iterable_arg(
@@ -1508,7 +1437,7 @@ fn emit_aarch64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix:
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for nullable-int inspection
     emitter.instruction("str x0, [sp, #-16]!");                                 // preserve the boxed eval argument across tag inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete eval argument tag and payload words
-    emitter.instruction("cmp x0, #8");                                          // runtime tag 8 means the nullable-int argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the nullable-int argument is null
     emitter.instruction(&format!("b.eq {}", null_label));                       // materialize a tagged null for null eval arguments
     emitter.instruction("ldr x0, [sp]");                                        // reload the boxed eval argument for integer coercion
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the non-null eval argument to a PHP int payload
@@ -1524,7 +1453,7 @@ fn emit_aarch64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix:
 fn emit_aarch64_cast_eval_array_arg(
     emitter: &mut Emitter,
     param_ty: &PhpType,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
     owner: ConstructorArgOwner,
 ) {
@@ -1534,8 +1463,7 @@ fn emit_aarch64_cast_eval_array_arg(
         return;
     }
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the eval array payload for the constructor ABI
-    abi::emit_load_int_immediate(emitter, "x9", expected_tag);
-    emitter.instruction("cmp x0, x9");                                          // compare the eval payload tag with the expected array ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", expected_tag);         // compare the eval payload tag with the expected array ABI
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject array payloads with an incompatible ABI shape
     emitter.instruction("mov x0, x1");                                          // move the unboxed array payload into the result register
     emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
@@ -1556,11 +1484,11 @@ fn emit_aarch64_cast_eval_iterable_arg(
     let done = format!("{}_iterable_done", label_prefix);
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for iterable unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete iterable payload tag and pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.eq {}", payload_ok));                       // indexed arrays satisfy iterable parameters
-    emitter.instruction("cmp x0, #5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("b.eq {}", payload_ok));                       // associative arrays satisfy iterable parameters
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction(&format!("b.eq {}", object_case));                      // object values need Traversable interface validation
     emitter.instruction(&format!("b {}", fail_label));                          // reject scalar values for iterable parameters
     emitter.label(&payload_ok);
@@ -1651,16 +1579,28 @@ fn emit_x86_64_cast_eval_arg(
         PhpType::Object(_) => {
             emitter.instruction("mov rax, QWORD PTR [rbp - 40]");               // reload the boxed eval argument for object unboxing
             emitter.instruction("call __rt_mixed_unbox");                       // expose the eval object payload for the constructor ABI
-            emitter.instruction("cmp rax, 6");                                  // runtime tag 6 means the eval argument is an object
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                  // runtime tag 6 means the eval argument is an object
             emitter.instruction(&format!("jne {}", fail_label));                // reject malformed non-object constructor arguments
             emitter.instruction("mov rax, rdi");                                // move the unboxed object payload into the result register
             emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
         }
         PhpType::Array(_) => {
-            emit_x86_64_cast_eval_array_arg(emitter, param_ty, 4, fail_label, owner);
+            emit_x86_64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_x86_64_cast_eval_array_arg(emitter, param_ty, 5, fail_label, owner);
+            emit_x86_64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::Iterable => {
             emit_x86_64_cast_eval_iterable_arg(
@@ -1677,7 +1617,7 @@ fn emit_x86_64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix: 
     let done_label = format!("{}_tagged_scalar_done", label_prefix);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for nullable-int inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete eval argument tag and payload words
-    emitter.instruction("cmp rax, 8");                                          // runtime tag 8 means the nullable-int argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the nullable-int argument is null
     emitter.instruction(&format!("je {}", null_label));                         // materialize a tagged null for null eval arguments
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for integer coercion
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the non-null eval argument to a PHP int payload
@@ -1692,7 +1632,7 @@ fn emit_x86_64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix: 
 fn emit_x86_64_cast_eval_array_arg(
     emitter: &mut Emitter,
     param_ty: &PhpType,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
     owner: ConstructorArgOwner,
 ) {
@@ -1702,8 +1642,7 @@ fn emit_x86_64_cast_eval_array_arg(
         return;
     }
     emitter.instruction("call __rt_mixed_unbox");                               // expose the eval array payload for the constructor ABI
-    abi::emit_load_int_immediate(emitter, "r10", expected_tag);
-    emitter.instruction("cmp rax, r10");                                        // compare the eval payload tag with the expected array ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", expected_tag);        // compare the eval payload tag with the expected array ABI
     emitter.instruction(&format!("jne {}", fail_label));                        // reject array payloads with an incompatible ABI shape
     emitter.instruction("mov rax, rdi");                                        // move the unboxed array payload into the result register
     emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
@@ -1724,11 +1663,11 @@ fn emit_x86_64_cast_eval_iterable_arg(
     let done = format!("{}_iterable_done", label_prefix);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for iterable unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete iterable payload tag and pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("je {}", payload_ok));                         // indexed arrays satisfy iterable parameters
-    emitter.instruction("cmp rax, 5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("je {}", payload_ok));                         // associative arrays satisfy iterable parameters
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction(&format!("je {}", object_case));                        // object values need Traversable interface validation
     emitter.instruction(&format!("jmp {}", fail_label));                        // reject scalar values for iterable parameters
     emitter.label(&payload_ok);
@@ -1868,6 +1807,28 @@ fn label_c_global(module: &Module, emitter: &mut Emitter, name: &str) {
 
 #[cfg(test)]
 mod catalog_tests {
+    /// A native eval Throwable constructor rejects counts greater than its three PHP arguments.
+    #[test]
+    fn throwable_constructor_checks_the_php_argument_count_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = crate::codegen::platform::Target::parse(name).unwrap();
+            let module = super::Module::new(target);
+            let mut emitter = super::Emitter::new(target);
+            let (compare, failure) = match target.arch {
+                super::Arch::AArch64 => {
+                    super::emit_aarch64_validate_builtin_throwable_arg_count(&module, &mut emitter, "arity_failure");
+                    ("cmp x0, #3", "b.gt arity_failure")
+                }
+                super::Arch::X86_64 => {
+                    super::emit_x86_64_validate_builtin_throwable_arg_count(&module, &mut emitter, "arity_failure");
+                    ("cmp rax, 3", "jg arity_failure")
+                }
+            };
+            let assembly = emitter.output();
+            assert!(assembly.find(compare).unwrap() < assembly.find(failure).unwrap(), "{name}: {assembly}");
+        }
+    }
+
     /// Pending native exceptions transfer an owned box, while an empty slot remains a null result.
     #[test]
     fn pending_throwable_bridge_transfers_boxed_ownership_on_all_targets() {
@@ -1879,7 +1840,7 @@ mod catalog_tests {
             let asm = emitter.output();
             assert!(asm.contains(&target.extern_symbol("__elephc_eval_value_take_pending_throwable_v2")), "{name}");
             assert_eq!(asm.matches("__rt_throwable_box_owned").count(), 1, "{name}");
-            assert!(asm.find("_exc_value").unwrap() < asm.find("__rt_throwable_box_owned").unwrap(), "{name}");
+            assert!(asm.find(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()).unwrap() < asm.find("__rt_throwable_box_owned").unwrap(), "{name}");
             assert!(asm.contains("__rt_eval_no_pending_throwable:"), "{name}");
         }
     }
@@ -2061,7 +2022,7 @@ mod argument_ownership_tests {
                 (PhpType::AssocArray { key: Box::new(PhpType::Str), value: Box::new(PhpType::Int) }, false),
             ] {
                 let asm = constructor_argument_asm(target, param, false);
-                let range = if target.arch == Arch::AArch64 { "sub x0, x0, #4" } else { "sub rax, 4" };
+                let range = if target.arch == Arch::AArch64 { "sub x0, x0, #4" } else { "lea rax, [rax - 4]" };
                 assert_eq!(asm.contains(range), accepts_hash, "{name}: {asm}");
                 assert!(!asm.contains("__rt_incref"), "{name}: borrowed argument acquired an extra owner");
             }

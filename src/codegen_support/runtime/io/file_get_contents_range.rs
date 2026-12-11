@@ -16,8 +16,8 @@
 //! - A null input pointer (the read already failed) passes straight through untouched, so the
 //!   original "Failed to open stream" warning stays the only diagnostic.
 
-use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::{buffers::owned_bytes, strings::concat_owners};
 
 /// The message fragment php-src writes before the requested seek position.
 const SEEK_FAILED_PREFIX: &str = "Warning: file_get_contents(): Failed to seek to position ";
@@ -82,18 +82,7 @@ pub fn emit_file_get_contents_range(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, #0");                                         // could the bounded count still be negative?
     emitter.instruction("csel x10, x10, xzr, gt");                              // never keep a negative number of bytes
 
-    // -- slide the kept bytes to the front of the owned buffer --
-    emitter.instruction("cbz x9, __rt_fgc_range_trim");                         // a zero start position already has the bytes in place
-    emitter.instruction("cbz x10, __rt_fgc_range_trim");                        // an empty window has nothing to move
-    emitter.instruction("add x12, x1, x9");                                     // x12 = read cursor at the first kept byte
-    emitter.instruction("mov x13, x1");                                         // x13 = write cursor at the front of the buffer
-    emitter.instruction("mov x14, x10");                                        // x14 = number of bytes still to move
-    emitter.label("__rt_fgc_range_move");
-    emitter.instruction("ldrb w15, [x12], #1");                                 // load the next kept byte and advance the read cursor
-    emitter.instruction("strb w15, [x13], #1");                                 // store it at the front and advance the write cursor
-    emitter.instruction("subs x14, x14, #1");                                   // one fewer byte left to move
-    emitter.instruction("b.ne __rt_fgc_range_move");                            // keep moving until the whole window has slid forward
-
+    elephc_memoir::strings::strcopy::emit_compact_owned_window(emitter, "__rt_fgc_range_move", "__rt_fgc_range_trim");
     emitter.label("__rt_fgc_range_trim");
     emitter.instruction("mov x2, x10");                                         // publish the kept byte count as the string length
     emitter.instruction("b __rt_fgc_range_return");                             // the trimmed buffer is the result
@@ -101,17 +90,23 @@ pub fn emit_file_get_contents_range(emitter: &mut Emitter) {
     // -- php-src's unreachable-seek warning, then PHP false --
     emitter.label("__rt_fgc_range_seek_failed");
     emitter.instruction("mov x0, x1");                                          // release the fully read buffer the caller will never see
-    emitter.instruction("bl __rt_heap_free");                                   // return the read storage before answering with false
+    owned_bytes::emit_release(emitter, "x0");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the requested seek position for the message
     emitter.instruction("bl __rt_itoa");                                        // render the requested position as decimal digits
-    emitter.instruction("mov x3, x1");                                          // move the digits into the concat right operand
-    emitter.instruction("mov x4, x2");                                          // move the digit count into the concat right operand
-    abi::emit_symbol_address(emitter, "x1", FILE_GET_CONTENTS_SEEK_MESSAGES[0].0);
-    emitter.instruction(&format!("mov x2, #{}", SEEK_FAILED_PREFIX.len()));     // pass the warning prefix byte length to the concat helper
-    emitter.instruction("bl __rt_concat");                                      // build "…Failed to seek to position <n>"
-    abi::emit_symbol_address(emitter, "x3", FILE_GET_CONTENTS_SEEK_MESSAGES[1].0);
-    emitter.instruction(&format!("mov x4, #{}", SEEK_FAILED_SUFFIX.len()));     // pass the warning suffix byte length to the concat helper
-    emitter.instruction("bl __rt_concat");                                      // append " in the stream\n" to the warning text
+    concat_owners::emit_prepend_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[0].0,
+        SEEK_FAILED_PREFIX.len(),
+        "x3",
+        "x4",
+    );
+    concat_owners::emit_append_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[1].0,
+        SEEK_FAILED_SUFFIX.len(),
+        "x3",
+        "x4",
+    );
     emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the unreachable-seek warning
     emitter.instruction("mov x1, #0");                                          // a null string pointer asks the caller's boxer for PHP false
     emitter.instruction("mov x2, #0");                                          // clear the unused failure length
@@ -162,40 +157,30 @@ fn emit_file_get_contents_range_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, 0");                                          // could the bounded count still be negative?
     emitter.instruction("cmovl r10, r11");                                      // never keep a negative number of bytes
 
-    // -- slide the kept bytes to the front of the owned buffer --
-    emitter.instruction("test r8, r8");                                         // is the window already at the front of the buffer?
-    emitter.instruction("jz __rt_fgc_range_trim_x86");                          // a zero start position already has the bytes in place
-    emitter.instruction("test r10, r10");                                       // does the window keep any bytes at all?
-    emitter.instruction("jz __rt_fgc_range_trim_x86");                          // an empty window has nothing to move
-    emitter.instruction("mov rsi, rax");                                        // seed the read cursor from the owned buffer base
-    emitter.instruction("add rsi, r8");                                         // advance the read cursor to the first kept byte
-    emitter.instruction("mov rdi, rax");                                        // seed the write cursor at the front of the owned buffer
-    emitter.instruction("mov rcx, r10");                                        // seed the move counter from the kept byte count
-    emitter.label("__rt_fgc_range_move_x86");
-    emitter.instruction("mov r11b, BYTE PTR [rsi]");                            // load the next kept byte from the read cursor
-    emitter.instruction("mov BYTE PTR [rdi], r11b");                            // store it at the write cursor near the front of the buffer
-    emitter.instruction("add rsi, 1");                                          // advance the read cursor past the copied byte
-    emitter.instruction("add rdi, 1");                                          // advance the write cursor past the copied byte
-    emitter.instruction("sub rcx, 1");                                          // one fewer byte left to move
-    emitter.instruction("jnz __rt_fgc_range_move_x86");                         // keep moving until the whole window has slid forward
-
+    elephc_memoir::strings::strcopy::emit_compact_owned_window(emitter, "__rt_fgc_range_move_x86", "__rt_fgc_range_trim_x86");
     emitter.label("__rt_fgc_range_trim_x86");
     emitter.instruction("mov rdx, r10");                                        // publish the kept byte count as the string length
     emitter.instruction("jmp __rt_fgc_range_return_x86");                       // the trimmed buffer is the result
 
     // -- php-src's unreachable-seek warning, then PHP false --
     emitter.label("__rt_fgc_range_seek_failed_x86");
-    emitter.instruction("call __rt_heap_free");                                 // release the fully read buffer the caller will never see
+    owned_bytes::emit_release(emitter, "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the requested seek position for the message
     emitter.instruction("call __rt_itoa");                                      // render the requested position as decimal digits
-    emitter.instruction("mov rdi, rax");                                        // move the digits into the concat right operand
-    emitter.instruction("mov rsi, rdx");                                        // move the digit count into the concat right operand
-    abi::emit_symbol_address(emitter, "rax", FILE_GET_CONTENTS_SEEK_MESSAGES[0].0);
-    emitter.instruction(&format!("mov rdx, {}", SEEK_FAILED_PREFIX.len()));     // pass the warning prefix byte length to the concat helper
-    emitter.instruction("call __rt_concat");                                    // build "…Failed to seek to position <n>"
-    abi::emit_symbol_address(emitter, "rdi", FILE_GET_CONTENTS_SEEK_MESSAGES[1].0);
-    emitter.instruction(&format!("mov rsi, {}", SEEK_FAILED_SUFFIX.len()));     // pass the warning suffix byte length to the concat helper
-    emitter.instruction("call __rt_concat");                                    // append " in the stream\n" to the warning text
+    concat_owners::emit_prepend_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[0].0,
+        SEEK_FAILED_PREFIX.len(),
+        "rdi",
+        "rsi",
+    );
+    concat_owners::emit_append_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[1].0,
+        SEEK_FAILED_SUFFIX.len(),
+        "rdi",
+        "rsi",
+    );
     emitter.instruction("mov rdi, rax");                                        // pass the warning text pointer to the diagnostic helper
     emitter.instruction("mov rsi, rdx");                                        // pass the warning text length to the diagnostic helper
     emitter.instruction("call __rt_diag_warning");                              // emit or suppress the unreachable-seek warning

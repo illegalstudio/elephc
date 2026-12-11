@@ -1,12 +1,12 @@
 //! Purpose:
 //! Lowers SPL object-introspection builtins for the EIR backend.
-//! Handles stable object ids and object hashes using the concrete heap pointer.
+//! Handles stable object ids and object hashes using the concrete heap allocation.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::builtins::lower_language_construct_call()`.
 //!
 //! Key details:
-//! - Object ids use the heap pointer as a process-stable identity.
+//! - Object ids accept raw named-class pointers and boxed generic-object or Closure payloads.
 //!   `spl_object_hash()` stringifies that identity with the shared itoa helper.
 //! - A boxed or callable argument is unwrapped at run time: a Closure keeps its own handle, an
 //!   invokable object converted to a callable stands for its receiver, and any other value raises
@@ -30,7 +30,6 @@ use super::{expect_operand, store_if_result};
 
 const EXTS_PTR_SYMBOL: &str = "_spl_autoload_exts_ptr";
 const EXTS_LEN_SYMBOL: &str = "_spl_autoload_exts_len";
-const NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
 const APPLY_DYNAMIC_CALLBACK_PTR_OFFSET: usize = 32;
 const APPLY_DYNAMIC_CALLBACK_LEN_OFFSET: usize = 40;
 const APPLY_DESCRIPTOR_OFFSET: usize = 32;
@@ -731,12 +730,31 @@ fn emit_boxed_object_argument(ctx: &mut FunctionContext<'_>, name: &str) {
     let bool_case = ctx.next_label("spl_object_boxed_bool");
     let true_case = ctx.next_label("spl_object_boxed_true");
     let done = ctx.next_label("spl_object_boxed_done");
-    let errors = [(0_u8, "int"), (1, "string"), (2, "float"), (4, "array"), (5, "array"), (9, "resource")]
+    let errors = [
+        (elephc_memoir::ValueTag::INT, "int"),
+        (elephc_memoir::ValueTag::STRING, "string"),
+        (elephc_memoir::ValueTag::FLOAT, "float"),
+        (elephc_memoir::ValueTag::INDEXED_ARRAY, "array"),
+        (elephc_memoir::ValueTag::ASSOC_ARRAY, "array"),
+        (elephc_memoir::ValueTag::RESOURCE, "resource"),
+    ]
         .map(|(tag, type_name)| (tag, type_name, ctx.next_label("spl_object_boxed_type_error")));
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 6, &object);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 10, &callable);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 3, &bool_case);
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::OBJECT,
+        &object,
+    );
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::CALLABLE,
+        &callable,
+    );
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::BOOL,
+        &bool_case,
+    );
     for (tag, _, label) in &errors {
         super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, *tag, label);
     }
@@ -888,19 +906,19 @@ fn emit_to_array_loaded_mixed(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // is the Mixed payload an indexed array?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
-            ctx.emitter.instruction("cmp x0, #5");                              // an associative array?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
-            ctx.emitter.instruction("cmp x0, #6");                              // an object (possible Traversable)?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an object
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // is the Mixed payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
-            ctx.emitter.instruction("cmp rax, 5");                              // an associative array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
-            ctx.emitter.instruction("cmp rax, 6");                              // an object (possible Traversable)?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an object
         }
     }
@@ -910,8 +928,8 @@ fn emit_to_array_loaded_mixed(
     );
     ctx.emitter.label(&payload_case);
     match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                  // keep the unboxed heap payload
-        Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                 // keep the unboxed heap payload
+        Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                 // keep the unboxed heap payload
+        Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                // keep the unboxed heap payload
     }
     emit_to_array_loaded_iterable(ctx, preserve_keys)
 }
@@ -1053,15 +1071,13 @@ fn emit_clone_loaded_hash(ctx: &mut FunctionContext<'_>, mixed_values: bool) {
 fn emit_loaded_runtime_indexed_array_as_mixed(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x1, [x0, #-8]");                       // load indexed-array metadata before widening to Mixed slots
-            ctx.emitter.instruction("lsr x1, x1, #8");                          // move the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and x1, x1, #0x7f");                       // isolate the indexed-array value_type tag
+            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
+            elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
             abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rsi, QWORD PTR [rax - 8]");            // load indexed-array metadata before widening to Mixed slots
-            ctx.emitter.instruction("shr rsi, 8");                              // move the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and rsi, 0x7f");                           // isolate the indexed-array value_type tag
+            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rax");
+            elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "rsi", "rsi");
             ctx.emitter.instruction("mov rdi, rax");                            // pass the loaded indexed array to the Mixed conversion helper
             abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
         }
@@ -1091,10 +1107,10 @@ fn emit_new_mixed_indexed_array(ctx: &mut FunctionContext<'_>) {
 /// Allocates an associative array whose values are boxed Mixed cells.
 fn emit_new_mixed_hash(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 16);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 1),
-        runtime_value_tag(&PhpType::Mixed) as i64,
+        runtime_value_tag(&PhpType::Mixed),
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");
 }
@@ -1110,19 +1126,19 @@ fn emit_count_loaded_iterable(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #2");                              // is the iterable an indexed array?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // is the iterable an indexed array?
             ctx.emitter.instruction(&format!("b.eq {}", indexed_case));         // count indexed-array entries directly
-            ctx.emitter.instruction("cmp x0, #3");                              // is the iterable an associative hash?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // is the iterable an associative hash?
             ctx.emitter.instruction(&format!("b.eq {}", hash_case));            // count hash entries directly
-            ctx.emitter.instruction("cmp x0, #4");                              // is the iterable an object?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // is the iterable an object?
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // count a Traversable object through Iterator dispatch
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 2");                              // is the iterable an indexed array?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // is the iterable an indexed array?
             ctx.emitter.instruction(&format!("je {}", indexed_case));           // count indexed-array entries directly
-            ctx.emitter.instruction("cmp rax, 3");                              // is the iterable an associative hash?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // is the iterable an associative hash?
             ctx.emitter.instruction(&format!("je {}", hash_case));              // count hash entries directly
-            ctx.emitter.instruction("cmp rax, 4");                              // is the iterable an object?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // is the iterable an object?
             ctx.emitter.instruction(&format!("je {}", object_case));            // count a Traversable object through Iterator dispatch
         }
     }
@@ -1186,11 +1202,11 @@ fn emit_apply_loaded_iterable(
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // is the iterable a Traversable object?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // is the iterable a Traversable object?
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // dispatch object iterables through Iterator protocol
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // is the iterable a Traversable object?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // is the iterable a Traversable object?
             ctx.emitter.instruction(&format!("je {}", object_case));            // dispatch object iterables through Iterator protocol
         }
     }
@@ -1300,19 +1316,19 @@ fn emit_to_array_loaded_iterable(
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #2");                              // is the iterable an indexed array?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // is the iterable an indexed array?
             ctx.emitter.instruction(&format!("b.eq {}", indexed_case));         // clone and widen the indexed-array payload
-            ctx.emitter.instruction("cmp x0, #3");                              // is the iterable an associative hash?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // is the iterable an associative hash?
             ctx.emitter.instruction(&format!("b.eq {}", hash_case));            // materialize hash payload according to preserve_keys
-            ctx.emitter.instruction("cmp x0, #4");                              // is the iterable an object?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // is the iterable an object?
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // collect a Traversable object through Iterator dispatch
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 2");                              // is the iterable an indexed array?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // is the iterable an indexed array?
             ctx.emitter.instruction(&format!("je {}", indexed_case));           // clone and widen the indexed-array payload
-            ctx.emitter.instruction("cmp rax, 3");                              // is the iterable an associative hash?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // is the iterable an associative hash?
             ctx.emitter.instruction(&format!("je {}", hash_case));              // materialize hash payload according to preserve_keys
-            ctx.emitter.instruction("cmp rax, 4");                              // is the iterable an object?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // is the iterable an object?
             ctx.emitter.instruction(&format!("je {}", object_case));            // collect a Traversable object through Iterator dispatch
         }
     }
@@ -1415,14 +1431,14 @@ fn emit_ffi_iterator_probes(ctx: &mut FunctionContext<'_>) -> Vec<(String, &'sta
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 ctx.emitter.instruction("ldr x0, [sp]");                        // load the saved iterable receiver
-                ctx.emitter.instruction("ldr x1, [x0]");                        // load its runtime class id
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x1", "x0");
                 abi::emit_load_int_immediate(ctx.emitter, "x2", info.class_id as i64);
                 ctx.emitter.instruction("cmp x1, x2");                          // is this the probed FFI class?
                 ctx.emitter.instruction(&format!("b.eq {}", target));           // raise php-src's TypeError for FFI receivers
             }
             Arch::X86_64 => {
                 ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");            // load the saved iterable receiver
-                ctx.emitter.instruction("mov rax, QWORD PTR [rax]");            // load its runtime class id
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "rax", "rax");
                 abi::emit_load_int_immediate(ctx.emitter, "rcx", info.class_id as i64);
                 ctx.emitter.instruction("cmp rax, rcx");                        // is this the probed FFI class?
                 ctx.emitter.instruction(&format!("je {}", target));             // raise php-src's TypeError for FFI receivers
@@ -1542,7 +1558,7 @@ fn emit_insert_current_with_iterator_key(ctx: &mut FunctionContext<'_>) -> Resul
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x3, x0");                              // pass boxed current() as hash value_lo
             ctx.emitter.instruction("mov x4, xzr");                             // boxed Mixed hash values do not use value_hi
-            ctx.emitter.instruction("mov x5, #7");                              // value tag 7 marks an owned boxed Mixed cell
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", elephc_memoir::ValueTag::MIXED);                              // value tag 7 marks an owned boxed Mixed cell
             abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // load iterator_to_array()'s hash result beneath the receiver
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
@@ -1551,7 +1567,7 @@ fn emit_insert_current_with_iterator_key(ctx: &mut FunctionContext<'_>) -> Resul
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rcx, rax");                            // pass boxed current() as hash value_lo
             ctx.emitter.instruction("xor r8, r8");                              // boxed Mixed hash values do not use value_hi
-            ctx.emitter.instruction("mov r9, 7");                               // value tag 7 marks an owned boxed Mixed cell
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::MIXED);                               // value tag 7 marks an owned boxed Mixed cell
             abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");           // load iterator_to_array()'s hash result beneath the receiver
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
@@ -1680,15 +1696,15 @@ fn emit_mixed_key_from_result(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // is the mixed iterator key a string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // is the mixed iterator key a string?
             ctx.emitter.instruction(&format!("b.eq {}", string_label));         // normalize string iterator keys through the hash key helper
-            ctx.emitter.instruction("cmp x0, #0");                              // is the mixed iterator key an integer?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT); // is the mixed iterator key an integer?
             ctx.emitter.instruction(&format!("b.eq {}", int_label));            // use integer payloads directly as array keys
-            ctx.emitter.instruction("cmp x0, #3");                              // is the mixed iterator key a boolean?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // is the mixed iterator key a boolean?
             ctx.emitter.instruction(&format!("b.eq {}", bool_label));           // use boolean payloads as integer array keys
-            ctx.emitter.instruction("cmp x0, #2");                              // is the mixed iterator key a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // is the mixed iterator key a float?
             ctx.emitter.instruction(&format!("b.eq {}", float_label));          // cast float iterator keys to integer array keys
-            ctx.emitter.instruction("cmp x0, #8");                              // is the mixed iterator key null?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL); // is the mixed iterator key null?
             ctx.emitter.instruction(&format!("b.eq {}", null_label));           // PHP treats null array keys as the empty string
             ctx.emitter.instruction(&format!("b {}", int_label));               // unsupported key payloads fall back to their low word
 
@@ -1718,15 +1734,15 @@ fn emit_mixed_key_from_result(ctx: &mut FunctionContext<'_>) -> Result<()> {
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // is the mixed iterator key a string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // is the mixed iterator key a string?
             ctx.emitter.instruction(&format!("je {}", string_label));           // normalize string iterator keys through the hash key helper
-            ctx.emitter.instruction("cmp rax, 0");                              // is the mixed iterator key an integer?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT); // is the mixed iterator key an integer?
             ctx.emitter.instruction(&format!("je {}", int_label));              // use integer payloads directly as array keys
-            ctx.emitter.instruction("cmp rax, 3");                              // is the mixed iterator key a boolean?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // is the mixed iterator key a boolean?
             ctx.emitter.instruction(&format!("je {}", bool_label));             // use boolean payloads as integer array keys
-            ctx.emitter.instruction("cmp rax, 2");                              // is the mixed iterator key a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                              // is the mixed iterator key a float?
             ctx.emitter.instruction(&format!("je {}", float_label));            // cast float iterator keys to integer array keys
-            ctx.emitter.instruction("cmp rax, 8");                              // is the mixed iterator key null?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL); // is the mixed iterator key null?
             ctx.emitter.instruction(&format!("je {}", null_label));             // PHP treats null array keys as the empty string
             ctx.emitter.instruction(&format!("jmp {}", int_label));             // unsupported key payloads fall back to their low word
 
@@ -2113,11 +2129,8 @@ fn emit_args_for_side_effects(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 
 /// Emits the shared runtime null sentinel into the integer result register.
 fn emit_null_result(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        NULL_SENTINEL,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
 }
 
 /// Allocates an indexed integer array and lets `fill` append values.
@@ -2132,11 +2145,11 @@ where
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
@@ -2217,11 +2230,11 @@ fn emit_string_array(ctx: &mut FunctionContext<'_>, names: &[&str]) -> Result<()
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

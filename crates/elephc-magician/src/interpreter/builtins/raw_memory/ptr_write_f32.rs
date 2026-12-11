@@ -6,9 +6,7 @@
 //!
 //! Key details:
 //! - Casts the value to a PHP float and reads its exact payload bits (no string round
-//!   trip), then stores it as an IEEE 754 single through the raw pointer.
-
-use std::ptr;
+//!   trip), then asks Memoir to store the IEEE 754 single.
 
 use super::super::super::*;
 
@@ -54,6 +52,6 @@ fn eval_ptr_write_f32_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let address = super::ptr::eval_non_null_pointer(pointer, values)?;
     let value = super::ptr_set::eval_exact_float_payload(value, values)?;
-    unsafe { ptr::write_unaligned(address.cast::<f32>(), value as f32) };
+    unsafe { elephc_memoir::runtime_pointer::write_f32(address, value as f32) };
     values.null()
 }

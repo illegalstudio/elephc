@@ -43,13 +43,14 @@ pub fn emit_mixed_numeric_integer_rhs_call(emitter: &mut Emitter, op: MixedNumer
     // -- lend an integer cell only to the audited read-only numeric intrinsic --
     emit_reserve_temporary_stack(emitter, 32);
     emit_store_to_sp(emitter, rhs, 8);
+    let tag = super::secondary_scratch_reg(emitter);
+    elephc_memoir::emit_load_value_tag(emitter, tag, elephc_memoir::ValueTag::INT);
+    emit_store_to_sp(emitter, tag, 0);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("str xzr, [sp]");                               // tag zero identifies the borrowed integer payload
             emitter.instruction("str xzr, [sp, #16]");                          // initialize the unused high word before unboxing can read it
         }
         Arch::X86_64 => {
-            emitter.instruction("mov QWORD PTR [rsp], 0");                      // tag zero identifies the borrowed integer payload
             emitter.instruction("mov QWORD PTR [rsp + 16], 0");                 // initialize the unused high word before unboxing can read it
         }
     }

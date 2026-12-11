@@ -20,6 +20,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// The single-character escapes of `stripcslashes`: escape letter and replacement byte, for
 /// `\\n \\r \\a \\t \\v \\b \\f` and the escaped backslash.
@@ -47,7 +48,7 @@ fn emit_prologue_aarch64(e: &mut Emitter) {
     e.instruction("add x29, sp, #16");                                          // establish the helper frame pointer
     e.instruction("stp x1, x2, [sp]");                                          // save the source pointer and length across the reservation
     e.instruction("mov x0, x2");                                                // the result is never longer than the source
-    e.instruction("bl __rt_concat_reserve");                                    // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov x9, x0");                                                // destination cursor
     e.instruction("mov x10, x0");                                               // result start
     e.instruction("ldp x1, x2, [sp]");                                          // reload the borrowed source pointer and length
@@ -58,7 +59,7 @@ fn emit_prologue_aarch64(e: &mut Emitter) {
 fn emit_epilogue_aarch64(e: &mut Emitter) {
     e.instruction("mov x1, x10");                                               // result pointer
     e.instruction("sub x2, x9, x10");                                           // result length
-    e.instruction("bl __rt_concat_publish");                                    // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("ldp x29, x30, [sp, #16]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #32");                                           // release the helper frame
     e.instruction("ret");                                                       // return the decoded string
@@ -247,7 +248,7 @@ fn emit_prologue_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [rbp - 8], rax");                              // save the source pointer across the reservation
     e.instruction("mov QWORD PTR [rbp - 16], rdx");                             // save the source length across the reservation
     e.instruction("mov rax, rdx");                                              // the result is never longer than the source
-    e.instruction("call __rt_concat_reserve");                                  // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov r9, rax");                                               // destination cursor
     e.instruction("mov r10, rax");                                              // result start
     e.instruction("mov rsi, QWORD PTR [rbp - 8]");                              // source cursor
@@ -260,7 +261,7 @@ fn emit_epilogue_x86_64(e: &mut Emitter) {
     e.instruction("mov rax, r10");                                              // result pointer
     e.instruction("mov rdx, r9");                                               // copy the destination cursor
     e.instruction("sub rdx, r10");                                              // result length
-    e.instruction("call __rt_concat_publish");                                  // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("add rsp, 16");                                               // release the spill slots
     e.instruction("pop rbp");                                                   // restore the caller frame pointer
     e.instruction("ret");                                                       // return the decoded string

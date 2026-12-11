@@ -723,3 +723,67 @@ echo strlen($decoded), "|", strlen($reversed), "\n";
         "{stderr}"
     );
 }
+
+/// Multi-fragment diagnostics retire each replaced concat after scratch storage is exhausted.
+#[test]
+fn object_not_array_message_retires_heap_backed_intermediate_concat() {
+    let dir = make_test_dir("object-not-array-message-owner");
+    let source = r#"<?php
+class MemoirObject {}
+function check(mixed $object, int $argc): void {
+    try {
+        $tail = $argc > 0 ? "one" : "two";
+        echo $object["key" . $tail];
+    } catch (Error $error) {
+        echo strlen($error->getMessage()), "|";
+        unset($error);
+    }
+}
+$used = strlen(str_repeat("x", 262120));
+echo $used, "|";
+check(new MemoirObject(), $argc);
+json_decode("[");
+$jsonError = json_last_error_msg();
+echo $jsonError, "|";
+unset($jsonError);
+echo @file_get_contents(__FILE__, false, null, -999999) === false ? "seek|" : "seek-bad|";
+try {
+    parse_url("https://example.com", 999);
+} catch (ValueError $error) {
+    unset($error);
+    echo "url|";
+}
+try {
+    sprintf("%s", new MemoirObject());
+} catch (Error $error) {
+    unset($error);
+    echo "sprintf|";
+}
+try {
+    vsprintf("%s", [new MemoirObject()]);
+} catch (Error $error) {
+    unset($error);
+    echo "vsprintf|";
+}
+echo "done";
+"#;
+    let compile = compile_with_heap_debug_and_size(&dir, source, Some(262144));
+    assert!(
+        compile.status.success(),
+        "object-not-array owner fixture must compile: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let output = Command::new(dir.join("main"))
+        .output()
+        .expect("run object-not-array owner fixture");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "unexpected fatal: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "262120|47|Syntax error near location 1:2|seek|url|sprintf|vsprintf|done"
+    );
+    assert!(
+        stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{stderr}"
+    );
+}

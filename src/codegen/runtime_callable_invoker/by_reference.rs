@@ -13,9 +13,7 @@
 //! - The callable name comes from the descriptor; the parameter name comes from the signature.
 
 use super::*;
-use crate::codegen_support::callable_descriptor::{
-    CALLABLE_DESC_NAME_LENGTH_OFFSET, CALLABLE_DESC_NAME_OFFSET,
-};
+use crate::codegen_support::callable_descriptor;
 
 /// Warns when a `call_user_func*` argument targets a by-reference parameter.
 pub(super) fn warn_indexed_ref_temporary(
@@ -68,12 +66,7 @@ fn emit_by_reference_warning(
     let name_len = abi::secondary_scratch_reg(emitter);
     let named_label = ctx.next_label("invoker_byref_named_callable");
     abi::load_at_offset(emitter, descriptor, INVOKER_DESCRIPTOR_OFFSET);
-    abi::emit_load_from_address(
-        emitter,
-        name_len,
-        descriptor,
-        CALLABLE_DESC_NAME_LENGTH_OFFSET,
-    );
+    callable_descriptor::emit_load_name_length_from_descriptor(emitter, name_len, descriptor);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("cbnz {name_len}, {named_label}"));    // a named callable always publishes its PHP spelling
@@ -90,8 +83,8 @@ fn emit_by_reference_warning(
     // -- preserve the global string-concat reader state across user warning handlers --
     let scratch = abi::symbol_scratch_reg(emitter);
     abi::emit_reserve_temporary_stack(emitter, 16);
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_concat_off", 0);
-    abi::emit_store_to_sp(emitter, scratch, 0);
+    elephc_memoir::strings::concat_cursor::SavedConcatCursor::Stack(0)
+        .emit_save(emitter, scratch);
 
     let warning_prefix = data.add_string(b"Warning: ");
     emit_static_fragment(emitter, &warning_prefix, false);
@@ -117,8 +110,8 @@ fn emit_by_reference_warning(
     let newline = data.add_string(b"\n");
     emit_static_fragment(emitter, &newline, true);
 
-    abi::emit_load_temporary_stack_slot(emitter, scratch, 0);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_concat_off", 0);
+    elephc_memoir::strings::concat_cursor::SavedConcatCursor::Stack(0)
+        .emit_restore(emitter, scratch);
     abi::emit_release_temporary_stack(emitter, 16);
 }
 
@@ -126,8 +119,9 @@ fn emit_by_reference_warning(
 fn emit_descriptor_name_fragment(emitter: &mut Emitter, descriptor: &str) {
     let pointer = abi::symbol_scratch_reg(emitter);
     let length = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_from_address(emitter, pointer, descriptor, CALLABLE_DESC_NAME_OFFSET);
-    abi::emit_load_from_address(emitter, length, descriptor, CALLABLE_DESC_NAME_LENGTH_OFFSET);
+    callable_descriptor::emit_load_name_pair_from_descriptor(
+        emitter, pointer, length, descriptor,
+    );
     match emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_reg_move(emitter, "x1", pointer);

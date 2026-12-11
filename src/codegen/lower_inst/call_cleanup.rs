@@ -9,9 +9,10 @@
 //! - Dynamic constructor conversion owners stay guarded until each normal cleanup consumes it.
 
 use super::*;
+use elephc_memoir::owner_records::{self, StackOperandOwner};
 
 // One aligned owner slot followed by its invisible unwind activation.
-pub(super) const CALL_ARG_TEMP_CLEANUP_BYTES: usize = 16 + abi::CALL_OPERAND_OWNER_RECORD_BYTES;
+pub(super) const CALL_ARG_TEMP_CLEANUP_BYTES: usize = StackOperandOwner::BYTES;
 
 /// Plans scalar Mixed arguments that can be borrowed on the caller stack for a direct callee.
 pub(super) fn plan_borrowed_stack_mixed_args(
@@ -139,14 +140,12 @@ pub(super) fn emit_borrowed_stack_mixed_arg_cell(
     ctx.emitter
         .instruction(&format!("mov {}, {}", payload_reg, result_reg)); // preserve the scalar payload before writing the borrowed Mixed tag
     abi::emit_temporary_stack_address(ctx.emitter, cell_reg, base_offset + borrowed.offset);
-    abi::emit_load_int_immediate(
+    elephc_memoir::values::stack_cell::emit_borrowed_argument(
         ctx.emitter,
-        result_reg,
-        runtime_value_tag(&borrowed.source_ty) as i64,
+        cell_reg,
+        payload_reg,
+        runtime_value_tag(&borrowed.source_ty),
     );
-    abi::emit_store_to_address(ctx.emitter, result_reg, cell_reg, 0);
-    abi::emit_store_to_address(ctx.emitter, payload_reg, cell_reg, 8);
-    abi::emit_store_zero_to_address(ctx.emitter, cell_reg, 16);
     move_reg_to_int_result(ctx, cell_reg);
 }
 
@@ -246,11 +245,7 @@ pub(super) fn save_call_arg_temp_cleanup(
     cleanup: &CallArgTempCleanup,
     arg_temp_bytes: usize,
 ) {
-    let scratch = abi::tertiary_scratch_reg(ctx.emitter);
-    let offset = arg_temp_bytes + cleanup.offset;
-    abi::emit_temporary_stack_address(ctx.emitter, scratch, offset);
-    abi::emit_store_to_address(ctx.emitter, abi::int_result_reg(ctx.emitter), scratch, 0);
-    abi::emit_link_call_operand_owner_at_stack(ctx.emitter, scratch, false, offset + 16);
+    StackOperandOwner::new(arg_temp_bytes + cleanup.offset).emit_publish_result(ctx.emitter);
 }
 
 /// Releases caller-owned temporary arguments after the call result has been saved.
@@ -266,12 +261,7 @@ pub(super) fn emit_call_arg_temp_cleanups(
     // Owners were published in argument order. Detach one at a time in reverse
     // order so a throwing destructor still unwinds every outstanding argument.
     for cleanup in call_args.cleanup_slots.iter().rev() {
-        abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, cleanup.offset + 16);
-        abi::emit_load_temporary_stack_slot(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            cleanup.offset,
-        );
+        StackOperandOwner::new(cleanup.offset).emit_take(ctx.emitter);
         let skip_cleanup_label = if let Some(result) = result_alias {
             let label = ctx.next_label("call_arg_temp_cleanup_result_alias");
             emit_branch_if_cleanup_temp_aliases_result(ctx, result, &label)?;
@@ -315,18 +305,7 @@ pub(super) fn emit_branch_if_cleanup_temp_aliases_result(
     let cleanup_reg = abi::int_result_reg(ctx.emitter);
     let result_reg = abi::symbol_scratch_reg(ctx.emitter);
     ctx.load_value_to_reg(result, result_reg)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {}, {}", cleanup_reg, result_reg)); // compare the temporary Mixed cell with the saved call result
-            ctx.emitter.instruction(&format!("b.eq {}", skip_label));           // keep the temp alive when ownership moved to the result
-        }
-        Arch::X86_64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {}, {}", cleanup_reg, result_reg)); // compare the temporary Mixed cell with the saved call result
-            ctx.emitter.instruction(&format!("je {}", skip_label));             // keep the temp alive when ownership moved to the result
-        }
-    }
+    owner_records::emit_branch_if_operand_aliases_result(ctx.emitter, cleanup_reg, result_reg, skip_label);
     Ok(())
 }
 
@@ -346,10 +325,10 @@ pub(super) fn emit_loaded_indexed_array_to_mixed(ctx: &mut FunctionContext<'_>, 
     let value_tag = crate::codegen::container_value_tag(source_elem_ty);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x1", value_tag);
+            elephc_memoir::emit_load_array_value_type(ctx.emitter, "x1", value_tag);
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", value_tag);
+            elephc_memoir::emit_load_array_value_type(ctx.emitter, "rsi", value_tag);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the loaded indexed-array argument to the Mixed conversion helper
         }
     }

@@ -9,6 +9,7 @@
 //! - Time builtins are effectful and must reuse the target-aware runtime
 //!   helpers rather than duplicating libc/syscall behavior in the EIR backend.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen::abi;
 use crate::codegen::platform::{Arch, Platform};
 use crate::codegen::{CodegenIrError, Result};
@@ -210,14 +211,12 @@ pub(super) fn emit_box_hash_pointer_as_assoc_mixed(ctx: &mut FunctionContext<'_>
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // Mixed payload low word = hash pointer
             ctx.emitter.instruction("mov x2, #0");                              // associative-array payloads do not use the high word
-            ctx.emitter.instruction("mov x0, #5");                              // runtime tag 5 = associative array
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word64);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // Mixed payload low word = hash pointer
             ctx.emitter.instruction("xor esi, esi");                            // associative-array payloads do not use the high word
-            ctx.emitter.instruction("mov rax, 5");                              // runtime tag 5 = associative array
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word64);
         }
     }
     emit_store_result_to_scratch(ctx, 8);
@@ -530,14 +529,10 @@ fn emit_box_strtotime_int_or_false(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("cbz x1, {}", false_label));       // success flag clear → box PHP false instead of an integer
             ctx.emitter.instruction("mov x1, x0");                              // Mixed payload low word = the parsed timestamp
             ctx.emitter.instruction("mov x2, #0");                              // integer payloads do not use the high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = int
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the false-boxing path after boxing the integer
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("mov x1, #0");                              // boolean payload for false is zero
-            ctx.emitter.instruction("mov x2, #0");                              // boolean payloads do not use the high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
@@ -545,14 +540,10 @@ fn emit_box_strtotime_int_or_false(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jz {}", false_label));            // success flag clear → box PHP false instead of an integer
             ctx.emitter.instruction("mov rdi, rax");                            // Mixed payload low word = the parsed timestamp
             ctx.emitter.instruction("xor esi, esi");                            // integer payloads do not use the high word
-            ctx.emitter.instruction("mov rax, 0");                              // runtime tag 0 = int
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the false-boxing path after boxing the integer
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("xor edi, edi");                            // boolean payload for false is zero
-            ctx.emitter.instruction("xor esi, esi");                            // boolean payloads do not use the high word
-            ctx.emitter.instruction("mov rax, 3");                              // runtime tag 3 = bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
             ctx.emitter.label(&done_label);
         }
     }
@@ -789,13 +780,17 @@ fn lower_weak_float_exit(ctx: &mut FunctionContext<'_>) -> Result<()> {
 /// raises the null `TypeError` its `string|int` signature requires.
 fn lower_tagged_scalar_exit(ctx: &mut FunctionContext<'_>, strict_php: bool) -> Result<()> {
     let null = ctx.next_label("exit_tagged_null");
+    let tag = elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(ctx.emitter);
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        tag,
+        crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL,
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x1, #{}", crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
             ctx.emitter.instruction(&format!("b.eq {null}"));                   // null takes the null-status path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rdx, {}", crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
             ctx.emitter.instruction(&format!("je {null}"));                     // null takes the null-status path
         }
     }
@@ -830,15 +825,15 @@ fn lower_mixed_exit(ctx: &mut FunctionContext<'_>, status: ValueId, strict_php: 
     abi::emit_call_label(ctx.emitter, "__rt_mixed_deref_reference");            // a reference cell hands over the value it aliases
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");                      // tag in the result register, payload in the argument registers
     for (tag, label) in [
-        (0u8, &int_case),
-        (1, &string_case),
-        (2, &float_case),
-        (3, &bool_case),
-        (4, &array_case),
-        (5, &array_case),
-        (6, &object_case),
-        (8, &null_case),
-        (9, &resource_case),
+        (elephc_memoir::ValueTag::INT, &int_case),
+        (elephc_memoir::ValueTag::STRING, &string_case),
+        (elephc_memoir::ValueTag::FLOAT, &float_case),
+        (elephc_memoir::ValueTag::BOOL, &bool_case),
+        (elephc_memoir::ValueTag::INDEXED_ARRAY, &array_case),
+        (elephc_memoir::ValueTag::ASSOC_ARRAY, &array_case),
+        (elephc_memoir::ValueTag::OBJECT, &object_case),
+        (elephc_memoir::ValueTag::NULL, &null_case),
+        (elephc_memoir::ValueTag::RESOURCE, &resource_case),
     ] {
         super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, tag, label);
     }
@@ -985,13 +980,8 @@ fn emit_exit_strict_status_error(ctx: &mut FunctionContext<'_>, actual: &str) {
 pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "exit", 0, 1)?;
     let Some(status) = inst.operands.first().copied() else {
-        if ctx.shared.instrument.is_on() {
-            // Shutdown output handlers are PHP calls and must finish inside the
-            // still-open exact stack before the termination hook closes it.
-            abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
-            crate::codegen::frame::emit_instr_terminate(ctx);
-        }
-        abi::emit_exit(ctx.emitter, 0);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        emit_dynamic_exit(ctx);
         return Ok(());
     };
     let status_ty = ctx.value_php_type(status)?.codegen_repr();
@@ -1273,6 +1263,8 @@ fn emit_dynamic_exit(ctx: &mut FunctionContext<'_>) {
         (Platform::MacOS, Arch::AArch64) | (Platform::Linux, Arch::AArch64) => {
             ctx.emitter.instruction("mov x19, x0");                             // stash the exit code in a callee-saved register (this path never returns)
             ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain still-active output buffers to stdout before terminating
+            ctx.emitter.instruction("mov x0, #0");                              // request cleanup of every active PHP activation
+            ctx.emitter.instruction("bl __rt_exception_cleanup_frames");        // detach frames and retire their owners before process termination
             if ctx.emitter.exit_hook.is_some() {
                 ctx.emitter.instruction("mov x0, x19");                         // the exit hook is told the exit status
             }
@@ -1285,6 +1277,8 @@ fn emit_dynamic_exit(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov rbx, rax");                            // stash the exit code in a callee-saved register (this path never returns)
             ctx.emitter.instruction("and rsp, -16");                            // realign the stack for the flush call (this path never returns)
             ctx.emitter.instruction("call __rt_ob_flush_all");                  // drain still-active output buffers to stdout before terminating
+            ctx.emitter.instruction("xor edi, edi");                            // request cleanup of every active PHP activation
+            ctx.emitter.instruction("call __rt_exception_cleanup_frames");      // detach frames and retire their owners before process termination
             if ctx.emitter.exit_hook.is_some() {
                 ctx.emitter.instruction("mov rdi, rbx");                        // the exit hook is told the exit status
             }
@@ -1344,11 +1338,12 @@ fn lower_putenv_unset(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.bl_c("unsetenv");
 
     // -- release the temporary copy on both success and failure --
-    abi::emit_store_to_sp(ctx.emitter, result_reg, 8);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 8);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    elephc_memoir::interop::c_strings::emit_release_call_scoped_c_strings(
+        ctx.emitter,
+        1,
+        16,
+        elephc_memoir::interop::c_strings::ForeignReturnShape::Scalar,
+    );
 }
 
 /// Emits AArch64 `putenv()`, using `unsetenv()` when the argument has no equals sign.
@@ -1374,22 +1369,7 @@ fn lower_putenv_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("cset x0, eq");                                     // widen libc's zero status into PHP true
     ctx.emitter.instruction(&format!("b {}", done));                            // join the assignment and unset result paths
     ctx.emitter.label(&set_variable);
-    ctx.emitter.instruction("add x0, x2, #1");                                  // allocate space for the environment string plus trailing null
-    ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");                         // preserve the source string pointer and length across heap allocation
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter.instruction("ldp x1, x2, [sp], #16");                           // restore the source string pointer and length after heap allocation
-    ctx.emitter.instruction("mov x3, x0");                                      // keep the persistent destination buffer for copying and putenv()
-    ctx.emitter.instruction("mov x4, #0");                                      // start copying at byte offset zero
-    ctx.emitter.label(&copy_loop);
-    ctx.emitter.instruction("cmp x4, x2");                                      // compare the copied byte count with the source length
-    ctx.emitter.instruction(&format!("b.ge {}", copy_done));                    // finish once every source byte has been persisted
-    ctx.emitter.instruction("ldrb w5, [x1, x4]");                               // load one byte from the source environment assignment
-    ctx.emitter.instruction("strb w5, [x3, x4]");                               // copy the byte into the persistent putenv buffer
-    ctx.emitter.instruction("add x4, x4, #1");                                  // advance to the next source byte
-    ctx.emitter.instruction(&format!("b {}", copy_loop));                       // continue copying the environment assignment
-    ctx.emitter.label(&copy_done);
-    ctx.emitter.instruction("strb wzr, [x3, x4]");                              // append the C null terminator required by putenv()
-    ctx.emitter.instruction("mov x0, x3");                                      // pass the persistent environment buffer to putenv()
+    elephc_memoir::interop::c_strings::emit_environment_assignment(ctx.emitter, &copy_loop, &copy_done);
     ctx.emitter.bl_c("putenv");
     ctx.emitter.instruction("cmp x0, #0");                                      // compare libc putenv() status against success
     ctx.emitter.instruction("cset x0, eq");                                     // return true when putenv() accepted the assignment
@@ -1420,27 +1400,7 @@ fn lower_putenv_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("movzx rax, al");                                   // widen the boolean byte into the integer result register
     ctx.emitter.instruction(&format!("jmp {}", done));                          // join the assignment and unset result paths
     ctx.emitter.label(&set_variable);
-    ctx.emitter.instruction("sub rsp, 16");                                     // reserve aligned spill space for the source string across heap allocation
-    ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                        // save the source environment string pointer
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                    // save the source environment string length
-    ctx.emitter.instruction("mov rax, rdx");                                    // seed the heap allocation size from the source length
-    ctx.emitter.instruction("add rax, 1");                                      // allocate space for the environment string plus trailing null
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter.instruction("mov rcx, QWORD PTR [rsp]");                        // restore the source environment string pointer
-    ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 8]");                     // restore the source environment string length
-    ctx.emitter.instruction("add rsp, 16");                                     // release the temporary source string spill space
-    ctx.emitter.instruction("mov r9, rax");                                     // keep the persistent destination buffer for copying and putenv()
-    ctx.emitter.instruction("mov r10, 0");                                      // start copying at byte offset zero
-    ctx.emitter.label(&copy_loop);
-    ctx.emitter.instruction("cmp r10, r8");                                     // compare the copied byte count with the source length
-    ctx.emitter.instruction(&format!("jae {}", copy_done));                     // finish once every source byte has been persisted
-    ctx.emitter.instruction("mov r11b, BYTE PTR [rcx + r10]");                  // load one byte from the source environment assignment
-    ctx.emitter.instruction("mov BYTE PTR [r9 + r10], r11b");                   // copy the byte into the persistent putenv buffer
-    ctx.emitter.instruction("add r10, 1");                                      // advance to the next source byte
-    ctx.emitter.instruction(&format!("jmp {}", copy_loop));                     // continue copying the environment assignment
-    ctx.emitter.label(&copy_done);
-    ctx.emitter.instruction("mov BYTE PTR [r9 + r10], 0");                      // append the C null terminator required by putenv()
-    ctx.emitter.instruction("mov rdi, r9");                                     // pass the persistent environment buffer to putenv()
+    elephc_memoir::interop::c_strings::emit_environment_assignment(ctx.emitter, &copy_loop, &copy_done);
     ctx.emitter.bl_c("putenv");
     ctx.emitter.instruction("cmp rax, 0");                                      // compare libc putenv() status against success
     ctx.emitter.instruction("sete al");                                         // return true when putenv() accepted the assignment

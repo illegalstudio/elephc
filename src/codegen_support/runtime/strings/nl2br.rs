@@ -13,6 +13,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_nl2br` runtime helper for the nl2br PHP builtin.
 ///
@@ -47,7 +48,7 @@ pub fn emit_nl2br(emitter: &mut Emitter) {
     emitter.instruction("umulh x10, x2, x9");                                   // capture the high half of the 7 * length product
     emitter.instruction("cbnz x10, __rt_nl2br_size_overflow");                  // reject a wrapped size instead of reserving a too-small destination
     emitter.instruction("mul x0, x2, x9");                                      // compute the worst-case expanded result size
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the expanded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the expanded result
     emitter.instruction("mov x9, x0");                                          // destination pointer
     emitter.instruction("mov x10, x0");                                         // save result start
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed source pointer and length
@@ -79,7 +80,7 @@ pub fn emit_nl2br(emitter: &mut Emitter) {
     emitter.label("__rt_nl2br_done");
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the nl2br helper frame
     emitter.instruction("ret");                                                 // return
@@ -111,7 +112,7 @@ fn emit_nl2br_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the borrowed source length across the reservation call
     emitter.instruction("imul rax, rdx, 7");                                    // compute the worst-case expanded result size as 7 * source length
     emitter.instruction("jo __rt_nl2br_size_overflow_linux_x86_64");            // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the expanded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the expanded result
     emitter.instruction("mov r11, rax");                                        // compute the destination pointer where the nl2br() result begins
     emitter.instruction("mov r8, r11");                                         // preserve the result start pointer for the returned string value after the loop mutates the destination cursor
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // seed the remaining source length counter from the borrowed input string length
@@ -123,7 +124,7 @@ fn emit_nl2br_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov dl, BYTE PTR [rsi]");                              // load one source byte before deciding whether nl2br() must inject a break tag
     emitter.instruction("add rsi, 1");                                          // advance the borrowed source string cursor after consuming one byte
     emitter.instruction("sub rcx, 1");                                          // decrement the remaining source length after consuming one byte
-    emitter.instruction("cmp dl, 10");                                          // is the current byte a newline that should gain a preceding HTML break tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "dl", elephc_memoir::ValueTag::CALLABLE);                                          // is the current byte a newline that should gain a preceding HTML break tag?
     emitter.instruction("jne __rt_nl2br_store_linux_x86_64");                   // copy non-newline bytes straight through without injecting extra HTML markup
     emitter.instruction("mov BYTE PTR [r11], 60");                              // write '<' as the first byte of the injected `<br />` break tag
     emitter.instruction("add r11, 1");                                          // advance the concat-buffer destination cursor after emitting the '<' of the break tag
@@ -147,7 +148,7 @@ fn emit_nl2br_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r8");                                         // return the reserved result start pointer after nl2br() finishes expanding the input string
     emitter.instruction("mov rdx, r11");                                        // copy the final destination cursor before computing the produced string length
     emitter.instruction("sub rdx, r8");                                         // compute the produced string length as dest_end - dest_start for the returned x86_64 string value
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the nl2br spill slots before returning the expanded string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the expanded string
     emitter.instruction("ret");                                                 // return the nl2br() result in the standard x86_64 string result registers

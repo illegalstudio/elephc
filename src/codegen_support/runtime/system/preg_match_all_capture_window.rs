@@ -20,6 +20,11 @@
 //!   PHP's `MARK` entry (`preg_mark`); the rows of a real `preg_match_all()` do not yet.
 
 use elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
+use elephc_memoir::{
+    buffers::native_words::{self, RetireSlot},
+    buffers::offset_pairs,
+    values::boxed_offset_row::{CaptureArrayLayout, emit_allocate_capture_array, emit_release_capture_row},
+};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -110,12 +115,13 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
             abi::emit_store_reg_to_symbol(emitter, "x9", "_preg_exec_error", 0);
             emitter.instruction(&format!("ldr x0, [sp, #{}]", s.handle_off));   // reload the compiled opaque handle
             emitter.bl_c("elephc_pcre2_v1_free");                               // release compiled regex resources
-            emitter.instruction(&format!("ldr x0, [sp, #{}]", s.regmatches_ptr_off)); // reload the offset-pair buffer
-            emitter.bl_c("free");                                               // release the pair vector
+            native_words::emit_release_stack_vector(
+                emitter,
+                s.regmatches_ptr_off,
+                RetireSlot::Keep,
+            );
             emitter.instruction("mov x0, #0");                                  // empty-array capacity
-            emitter.instruction("mov x1, #8");                                  // Mixed slots store boxed pointers
-            emitter.instruction("bl __rt_array_new");                           // allocate the empty $matches array
-            super::preg_match_all_capture::emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
+            emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
             emitter.instruction("mov x1, x0");                                  // return the empty array in x1
             emitter.instruction("mov x0, #-2");                                 // bad-offset sentinel: PHP false, [] written
             emitter.instruction("b __rt_pma_cap_ret");                          // share the common epilogue
@@ -128,12 +134,13 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
             abi::emit_store_reg_to_symbol(emitter, "r10", "_preg_exec_error", 0);
             emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", s.handle_off)); // reload the compiled opaque handle
             emitter.bl_c("elephc_pcre2_v1_free");                               // release compiled regex resources
-            emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", s.regmatches_ptr_off)); // reload the offset-pair buffer
-            emitter.bl_c("free");                                               // release the pair vector
+            native_words::emit_release_stack_vector(
+                emitter,
+                s.regmatches_ptr_off,
+                RetireSlot::Keep,
+            );
             emitter.instruction("xor edi, edi");                                // empty-array capacity
-            emitter.instruction("mov esi, 8");                                  // Mixed slots store boxed pointers
-            emitter.instruction("call __rt_array_new");                         // allocate the empty $matches array
-            super::preg_match_all_capture::emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
+            emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
             emitter.instruction("mov rdx, rax");                                // return the empty array in rdx
             emitter.instruction("mov rax, -2");                                 // bad-offset sentinel: PHP false, [] written
             emitter.instruction("jmp __rt_pma_cap_ret_linux_x86_64");           // share the common epilogue
@@ -164,10 +171,10 @@ fn emit_set_row_limit_arm64(emitter: &mut Emitter, s: &CaptureWindowSlots) {
     emitter.instruction("cmp x13, #1");                                         // the full match is always exposed
     emitter.instruction("b.le __rt_pma_cap_row_limit_done");                    // stop at the full-match slot
     emitter.instruction("sub x12, x13, #1");                                    // index of the last candidate group
-    emitter.instruction("lsl x12, x12, #4");                                    // scale it by the 16-byte pair stride
-    emitter.instruction("ldr x15, [x14, x12]");                                 // load that group's start offset
-    emitter.instruction("cmp x15, #0");                                         // did the group participate?
-    emitter.instruction("b.ge __rt_pma_cap_row_limit_done");                    // it ends the exposed row
+    offset_pairs::emit_scale_index(emitter, "x12", "x12");
+    offset_pairs::emit_branch_if_indexed_start_nonnegative(
+        emitter, "x14", "x12", "x15", "__rt_pma_cap_row_limit_done",
+    );
     emitter.instruction("sub x13, x13, #1");                                    // drop the trailing unmatched group
     emitter.instruction("b __rt_pma_cap_row_limit_scan");                       // keep scanning backwards
     emitter.label("__rt_pma_cap_row_limit_done");
@@ -187,9 +194,10 @@ fn emit_set_row_limit_x86_64(emitter: &mut Emitter, s: &CaptureWindowSlots) {
     emitter.instruction("jle __rt_pma_cap_row_limit_done_linux_x86_64");        // stop at the full-match slot
     emitter.instruction("mov r11, r9");                                         // copy the current limit
     emitter.instruction("sub r11, 1");                                          // index of the last candidate group
-    emitter.instruction("shl r11, 4");                                          // scale it by the 16-byte pair stride
-    emitter.instruction("cmp QWORD PTR [r10 + r11], 0");                        // did the group participate?
-    emitter.instruction("jge __rt_pma_cap_row_limit_done_linux_x86_64");        // it ends the exposed row
+    offset_pairs::emit_scale_index(emitter, "r11", "r11");
+    offset_pairs::emit_branch_if_indexed_start_nonnegative(
+        emitter, "r10", "r11", "r11", "__rt_pma_cap_row_limit_done_linux_x86_64",
+    );
     emitter.instruction("sub r9, 1");                                           // drop the trailing unmatched group
     emitter.instruction("jmp __rt_pma_cap_row_limit_scan_linux_x86_64");        // keep scanning backwards
     emitter.label("__rt_pma_cap_row_limit_done_linux_x86_64");
@@ -215,8 +223,7 @@ pub(super) fn emit_first_only_row_result(
             emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off)); // reload the helper flags
             emitter.instruction(&format!("tst x9, #{}", PREG_CAPTURE_FIRST_ONLY)); // is this the single-match form?
             emitter.instruction("b.eq __rt_pma_cap_first_only_skip");           // ordinary SET_ORDER boxes the row into the list
-            emitter.instruction(&format!("ldr x0, [sp, #{}]", outer_off));      // reload the still-empty outer list
-            emitter.instruction("bl __rt_decref_array");                        // release the list the row replaces
+            emit_release_capture_row(emitter, outer_off);
             emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));     // pass the live compiled opaque handle
             emitter.instruction(&format!("ldr x1, [sp, #{}]", row_off));        // pass the owned row
             emitter.instruction("bl __rt_preg_capture_mark");                   // append MARK when the match passed a (*MARK:name) verb
@@ -229,8 +236,7 @@ pub(super) fn emit_first_only_row_result(
             emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload the helper flags
             emitter.instruction(&format!("test r9, {}", PREG_CAPTURE_FIRST_ONLY)); // is this the single-match form?
             emitter.instruction("jz __rt_pma_cap_first_only_skip_linux_x86_64"); // ordinary SET_ORDER boxes the row into the list
-            emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", outer_off)); // reload the still-empty outer list
-            emitter.instruction("call __rt_decref_array");                      // release the list the row replaces
+            emit_release_capture_row(emitter, outer_off);
             emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // pass the live compiled opaque handle
             emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", row_off)); // pass the owned row
             emitter.instruction("call __rt_preg_capture_mark");                 // append MARK when the match passed a (*MARK:name) verb

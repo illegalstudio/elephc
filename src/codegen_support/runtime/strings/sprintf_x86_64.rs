@@ -91,15 +91,7 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], rdi");                       // remember how many records the caller pushed
     emitter.instruction("mov QWORD PTR [rbp - 680], rsi");                      // preserve optional eval context for Stringable dispatch
     emitter.instruction("mov QWORD PTR [rbp - 688], 0");                        // no formatter-owned temporary string is live
-    abi::emit_symbol_address(emitter, "r10", "_concat_off");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // current concat-buffer write offset
-    abi::emit_symbol_address(emitter, "rcx", "_concat_buf");
-    emitter.instruction("lea rbx, [rcx + r11]");                                // write cursor = buffer base + offset
-    emitter.instruction("mov QWORD PTR [rbp - 48], rbx");                       // remember where this result starts
-    emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // remember the concat-offset symbol address
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "r11", emitter.concat_capacity as i64); // load the shared scratch capacity
-    emitter.instruction("add rcx, r11");                                        // one-past-the-end address of the concat buffer
-    emitter.instruction("mov QWORD PTR [rbp - 120], rcx");                      // publish the hard write limit for every copy below
+    elephc_memoir::strings::format_buffer::emit_open_x86_64(emitter);
 
     // ================================================================
     // MAIN SCAN LOOP: literal bytes are copied, '%' starts a specifier
@@ -112,9 +104,7 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r13, 1");                                          // account for the consumed format byte
     emitter.instruction("cmp r8b, 37");                                         // is it '%'?
     emitter.instruction("je __rt_sprintf_fmt_x64");                             // yes → parse a conversion specifier
-    emitter.instruction("mov r9, QWORD PTR [rbp - 120]");                       // reload the concat-buffer write limit
-    emitter.instruction("cmp rbx, r9");                                         // would this literal byte land outside the arena?
-    emitter.instruction("jae __rt_sprintf_ofatal_x64");                         // yes → controlled fatal instead of an overrun
+    elephc_memoir::strings::format_buffer::emit_require_literal_room(emitter, "__rt_sprintf_ofatal_x64");
     emitter.instruction("mov BYTE PTR [rbx], r8b");                             // copy the literal byte to the result
     emitter.instruction("add rbx, 1");                                          // advance the write cursor
     emitter.instruction("jmp __rt_sprintf_loop_x64");                           // continue scanning
@@ -127,9 +117,7 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_sprintf_spec_x64");                           // no → parse a real specifier
     emitter.instruction("add r12, 1");                                          // consume the second '%'
     emitter.instruction("sub r13, 1");                                          // account for the consumed byte
-    emitter.instruction("mov r9, QWORD PTR [rbp - 120]");                       // reload the concat-buffer write limit
-    emitter.instruction("cmp rbx, r9");                                         // would the literal '%' land outside the arena?
-    emitter.instruction("jae __rt_sprintf_ofatal_x64");                         // yes → controlled fatal instead of an overrun
+    elephc_memoir::strings::format_buffer::emit_require_literal_room(emitter, "__rt_sprintf_ofatal_x64");
     emitter.instruction("mov BYTE PTR [rbx], r8b");                             // emit the literal '%'
     emitter.instruction("add rbx, 1");                                          // advance the write cursor
     emitter.instruction("jmp __rt_sprintf_loop_x64");                           // continue scanning
@@ -153,10 +141,7 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // result pointer inside the concat buffer
     emitter.instruction("mov rdx, rbx");                                        // current write cursor
     emitter.instruction("sub rdx, rax");                                        // result byte length
-    emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // concat-offset symbol address
-    abi::emit_symbol_address(emitter, "r11", "_concat_buf");
-    emitter.instruction("sub rbx, r11");                                        // derive the absolute cursor after nested concat-producing conversions
-    emitter.instruction("mov QWORD PTR [r10], rbx");                            // publish the exact new write offset without double-counting
+    elephc_memoir::strings::format_buffer::emit_finish_x86_64(emitter);
     emitter.instruction("mov rcx, QWORD PTR [rbp - 64]");                       // packed argument record count
     emitter.instruction("shl rcx, 4");                                          // records are 16 bytes each
     emitter.instruction("add rsp, 648");                                        // release local buffers and formatter state
@@ -398,7 +383,7 @@ fn emit_string_conversion(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r11");                                        // copy the record tag word
     emitter.instruction("and rax, 255");                                        // isolate the record type tag
     emit_branch_if_deferred_tag(emitter, "rax", "__rt_sprintf_str_mixed_x64");
-    emitter.instruction("cmp rax, 3");                                          // boolean record?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // boolean record?
     emitter.instruction("jne __rt_sprintf_str_not_bool_x64");                   // no → ordinary dispatch
     emitter.instruction("test r10, r10");                                       // true or false?
     emitter.instruction("jnz __rt_sprintf_str_num_x64");                        // true renders as integer one
@@ -406,7 +391,7 @@ fn emit_string_conversion(emitter: &mut Emitter) {
     emitter.instruction("xor r11d, r11d");                                      // false renders zero bytes
     emitter.instruction("jmp __rt_sprintf_str_ptr_x64");                        // apply width/precision to empty body
     emitter.label("__rt_sprintf_str_not_bool_x64");
-    emitter.instruction("cmp rax, 1");                                          // is this record actually a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is this record actually a string?
     emitter.instruction("jne __rt_sprintf_str_num_x64");                        // no → render the payload as a number
     emitter.instruction("shr r11, 8");                                          // string byte length lives above the tag
     emitter.instruction("test r10, r10");                                       // is the string pointer null?
@@ -436,11 +421,7 @@ fn emit_string_conversion(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_sprintf_t_int_x64");                          // format through the integer path
 
     emitter.label("__rt_sprintf_str_mixed_x64");
-    abi::emit_symbol_address(emitter, "r9", "_concat_buf");
-    emitter.instruction("mov rax, rbx");                                        // copy the partial-result write cursor
-    emitter.instruction("sub rax, r9");                                         // compute bytes already written before nested __toString
-    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload the address of the global concat offset
-    emitter.instruction("mov QWORD PTR [r9], rax");                             // make nested concat users start after the partial result
+    elephc_memoir::strings::format_buffer::emit_partial_x86_64(emitter);
     emitter.instruction("mov rdi, r11");                                        // recover the deferred record metadata
     emitter.instruction("and rdi, 255");                                        // pass only its low-byte tag
     emitter.instruction("mov rsi, r10");                                        // pass the preserved record payload
@@ -454,8 +435,8 @@ fn emit_string_conversion(emitter: &mut Emitter) {
 
 /// Branches when an x86_64 sprintf record tag denotes deferred non-scalar coercion.
 fn emit_branch_if_deferred_tag(emitter: &mut Emitter, tag_reg: &str, label: &str) {
-    for tag in [4, 5, 6, 7, 9, 10, 11] {
-        emitter.instruction(&format!("cmp {tag_reg}, {tag}"));                  // compare against one deferred non-scalar tag
+    for tag in elephc_memoir::strings::sprintf_record::SprintfRecordTag::DEFERRED {
+        elephc_memoir::strings::sprintf_record::emit_compare(emitter, tag_reg, tag);
         emitter.instruction(&format!("je {label}"));                            // defer coercion when this tag matches
     }
 }
@@ -511,7 +492,7 @@ fn emit_integer_conversion(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r11");                                        // copy the record tag word
     emitter.instruction("and rax, 255");                                        // isolate the record type tag
     emit_branch_if_deferred_tag(emitter, "rax", "__rt_sprintf_int_mixed_x64");
-    emitter.instruction("cmp rax, 1");                                          // is the payload a string pointer?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the payload a string pointer?
     emitter.instruction("je __rt_sprintf_int_str_x64");                         // yes → parse it instead of printing the pointer
     emitter.instruction("cmp rax, 2");                                          // is the payload a double?
     emitter.instruction("jne __rt_sprintf_int_ready_x64");                      // no → the payload is already an integer
@@ -615,7 +596,7 @@ fn emit_float_conversion(emitter: &mut Emitter) {
     emit_branch_if_deferred_tag(emitter, "rax", "__rt_sprintf_flt_mixed_x64");
     emitter.instruction("cmp rax, 2");                                          // is the payload already a double?
     emitter.instruction("je __rt_sprintf_flt_bits_x64");                        // yes → use its bit pattern directly
-    emitter.instruction("cmp rax, 1");                                          // is the payload a string pointer?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the payload a string pointer?
     emitter.instruction("je __rt_sprintf_flt_str_x64");                         // yes → parse it instead of reading the pointer bits
     emitter.instruction("cvtsi2sd xmm0, r10");                                  // widen an int/bool payload to a double
     emitter.instruction("movq r10, xmm0");                                      // keep the double bits in the integer register
@@ -815,44 +796,14 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
     emitter.label("__rt_sprintf_emit_nopad_x64");
     emitter.instruction("mov rdx, r11");                                        // body length
     emitter.instruction("add rdx, rcx");                                        // total bytes this conversion emits
-    emitter.instruction("add rdx, rbx");                                        // address just past the emitted bytes
-    emitter.instruction("cmp rdx, QWORD PTR [rbp - 120]");                      // would the conversion leave the arena?
-    emitter.instruction("ja __rt_sprintf_ofatal_x64");                          // yes → controlled fatal instead of an overrun
+    elephc_memoir::strings::format_buffer::emit_require_field_room(emitter, "__rt_sprintf_ofatal_x64");
     emitter.instruction("mov r8, rdx");                                         // preserve the end of the complete padded output range
     emitter.instruction("mov rdx, rbx");                                        // default final body destination for a left-aligned field
     emitter.instruction("test QWORD PTR [rbp - 88], 1");                        // is the left-align flag set?
     emitter.instruction("jnz __rt_sprintf_overlap_dest_x64");                   // yes → the body starts at the write cursor
     emitter.instruction("add rdx, rcx");                                        // right alignment places the body after its leading padding
     emitter.label("__rt_sprintf_overlap_dest_x64");
-    emitter.instruction("cmp r10, rdx");                                        // is the body already at its final destination?
-    emitter.instruction("je __rt_sprintf_overlap_done_x64");                    // yes → no relocation is needed
-    emitter.instruction("lea rax, [r10 + r11]");                                // one-past-the-end source address
-    emitter.instruction("cmp rax, rbx");                                        // does the source finish before the complete output starts?
-    emitter.instruction("jbe __rt_sprintf_overlap_done_x64");                   // yes → ordinary forward copy cannot clobber it
-    emitter.instruction("cmp r8, r10");                                         // does the complete padded output finish before the source starts?
-    emitter.instruction("jbe __rt_sprintf_overlap_done_x64");                   // yes → the ranges do not overlap
-    emitter.instruction("cmp rdx, r10");                                        // which direction makes this memmove safe?
-    emitter.instruction("jb __rt_sprintf_overlap_forward_x64");                 // lower destination copies from the beginning
-    emitter.instruction("mov rsi, r11");                                        // backward-copy byte count
-    emitter.label("__rt_sprintf_overlap_backward_x64");
-    emitter.instruction("test rsi, rsi");                                       // every overlapping byte has reached its final slot?
-    emitter.instruction("jz __rt_sprintf_overlap_moved_x64");                   // yes → publish the relocated source
-    emitter.instruction("sub rsi, 1");                                          // walk both ranges from their final byte
-    emitter.instruction("movzx edi, BYTE PTR [r10 + rsi]");                     // load before a higher destination can overwrite the source
-    emitter.instruction("mov BYTE PTR [rdx + rsi], dil");                       // place the byte at its final body position
-    emitter.instruction("jmp __rt_sprintf_overlap_backward_x64");               // continue toward the start of the body
-    emitter.label("__rt_sprintf_overlap_forward_x64");
-    emitter.instruction("xor esi, esi");                                        // forward-copy byte index
-    emitter.label("__rt_sprintf_overlap_forward_loop_x64");
-    emitter.instruction("cmp rsi, r11");                                        // copied the whole overlapping body?
-    emitter.instruction("jae __rt_sprintf_overlap_moved_x64");                  // yes → publish the relocated source
-    emitter.instruction("movzx edi, BYTE PTR [r10 + rsi]");                     // read the next byte before the lower destination touches it
-    emitter.instruction("mov BYTE PTR [rdx + rsi], dil");                       // place the byte at its final body position
-    emitter.instruction("add rsi, 1");                                          // advance through the body
-    emitter.instruction("jmp __rt_sprintf_overlap_forward_loop_x64");           // keep copying toward the end
-    emitter.label("__rt_sprintf_overlap_moved_x64");
-    emitter.instruction("mov r10, rdx");                                        // subsequent padding/copy reads from the safe final location
-    emitter.label("__rt_sprintf_overlap_done_x64");
+    elephc_memoir::strings::format_buffer::emit_relocate_overlapping_field_x86_64(emitter);
     emitter.instruction("movzx r9d, BYTE PTR [rbp - 96]");                      // pad character
     emitter.instruction("test QWORD PTR [rbp - 88], 1");                        // is the left-align flag set?
     emitter.instruction("jnz __rt_sprintf_emit_left_x64");                      // yes → body first, padding after
@@ -905,11 +856,7 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
     emitter.instruction("sub rcx, 1");                                          // one padding byte fewer to write
     emitter.instruction("jmp __rt_sprintf_emit_lpad_x64");                      // keep padding
     emitter.label("__rt_sprintf_emit_done_x64");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 688]");                      // formatter-owned string produced by __toString, if any
-    emitter.instruction("test rax, rax");                                       // was an owned coercion result recorded?
-    emitter.instruction("jz __rt_sprintf_loop_x64");                            // borrowed/numeric bodies need no cleanup
-    emitter.instruction("mov QWORD PTR [rbp - 688], 0");                        // prevent stale ownership from crossing conversions
-    emitter.instruction("call __rt_heap_free_safe");                            // release only after every output byte was copied
+    elephc_memoir::strings::owned_handoff::emit_retire_optional_string(emitter, 688, "__rt_sprintf_loop_x64", true);
     emitter.instruction("jmp __rt_sprintf_loop_x64");                           // scan the next format byte
 }
 

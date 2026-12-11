@@ -12,6 +12,7 @@
 //!   it is returned only when the rest of the declaration, `implements` list included, is valid,
 //!   and the driver reports it after every declaration error.
 
+use elephc_memoir::layout::object_declared_slot_offset;
 use std::collections::{HashMap, HashSet};
 
 use crate::errors::CompileError;
@@ -832,7 +833,7 @@ fn push_enum_readonly_property(
     readonly_properties: &mut HashSet<String>,
     property_reference_slots: &mut Vec<bool>,
 ) {
-    let offset = 8 + properties.len() * 16;
+    let offset = object_declared_slot_offset(properties.len());
     let property = property.to_string();
     properties.push((property.clone(), php_type));
     property_offsets.insert(property.clone(), offset);

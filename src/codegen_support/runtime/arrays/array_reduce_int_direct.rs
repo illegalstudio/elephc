@@ -38,14 +38,15 @@ pub fn emit_array_reduce_int_direct(emitter: &mut Emitter) {
     emitter.instruction("mov x19, x0");                                         // keep the reducer entry across calls
     emitter.instruction("mov x20, x1");                                         // keep the packed source array
     emitter.instruction("mov x23, x2");                                         // seed the raw integer accumulator
-    emitter.instruction("ldr x22, [x1]");                                       // read the source length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x22", "x1");
     emitter.instruction("mov x21, #0");                                         // start at the first source element
 
     emitter.label("__rt_array_reduce_int_direct_loop");
     emitter.instruction("cmp x21, x22");                                        // has every source element been reduced?
     emitter.instruction("b.ge __rt_array_reduce_int_direct_done");              // finish once the source is exhausted
-    emitter.instruction("add x9, x20, #24");                                    // address the packed source payload
-    emitter.instruction("ldr x1, [x9, x21, lsl #3]");                           // pass the current int element as the second parameter
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x20", "x21", "x1", "x9",
+    );
     emitter.instruction("mov x0, x23");                                         // pass the raw accumulator as the first parameter
     emitter.instruction("blr x19");                                             // call the typed int reducer
     emitter.instruction("mov x23, x0");                                         // keep the returned int accumulator
@@ -78,13 +79,13 @@ fn emit_array_reduce_int_direct_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rdi");                                        // keep the reducer entry
     emitter.instruction("mov r13, rsi");                                        // keep the packed source array
     emitter.instruction("mov rbx, rdx");                                        // seed the raw integer accumulator
-    emitter.instruction("mov r15, QWORD PTR [rsi]");                            // read the source length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r15", "rsi");
     emitter.instruction("xor r14d, r14d");                                      // start at the first source element
 
     emitter.label("__rt_array_reduce_int_direct_loop_x86_64");
     emitter.instruction("cmp r14, r15");                                        // has every source element been reduced?
     emitter.instruction("jge __rt_array_reduce_int_direct_done_x86_64");        // finish once the source is exhausted
-    emitter.instruction("mov rsi, QWORD PTR [r13 + r14 * 8 + 24]");             // pass the current int element as the second parameter
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r13", "r14", "rsi", "r11");
     emitter.instruction("mov rdi, rbx");                                        // pass the raw accumulator as the first parameter
     emitter.instruction("call r12");                                            // call the typed int reducer
     emitter.instruction("mov rbx, rax");                                        // keep the returned int accumulator

@@ -67,12 +67,9 @@ pub fn emit_array_flip_boxed(emitter: &mut Emitter) {
     emitter.label("__rt_array_flip_boxed_throw");
     abi::load_at_offset(emitter, result, OUTPUT);
     exceptions::emit_guarded_cleanup_call(emitter, "__rt_decref_any", result, PENDING);
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_load_symbol_to_reg(emitter, low, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::emit_chain_pending_from_frame(
+        emitter, elephc_memoir::FrameOffset::new(PENDING),
+    );
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 

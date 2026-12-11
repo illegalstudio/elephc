@@ -15,6 +15,12 @@
 //!   `PREG_SPLIT_NO_EMPTY` drops does not use it up. A limit of -1 or 0 is unlimited; any
 //!   other limit below 2 returns the subject as one piece.
 
+use elephc_memoir::values::mixed_boxing;
+use elephc_memoir::buffers::native_words;
+use elephc_memoir::buffers::offset_pairs;
+use elephc_memoir::values::boxed_offset_row::{
+    BoxedOffsetRow, CaptureArrayLayout, CaptureRowOwner, emit_allocate_capture_array, emit_release_capture_row,
+};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 const PREG_SPLIT_NO_EMPTY: i64 = 1;
@@ -105,12 +111,7 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
 
     // -- allocate a reusable fixed offset-pair buffer --
     emitter.instruction(&format!("ldr x9, [sp, #{}]", nmatch_off));             // load match-slot count returned by the shim
-    emitter.instruction("lsr x10, x9, #60");                                    // reject slot counts whose 16-byte size would overflow
-    emitter.instruction("cbnz x10, __rt_preg_split_malloc_fail");               // free the handle instead of allocating a wrapped size
-    emitter.instruction("lsl x0, x9, #4");                                      // allocate one 16-byte signed-64-bit pair per slot
-    emitter.bl_c("malloc");                                                     // allocate the fixed offset-pair vector
-    emitter.instruction("cbz x0, __rt_preg_split_malloc_fail");                 // allocation failure frees the handle and returns an empty array
-    emitter.instruction(&format!("str x0, [sp, #{}]", regmatches_ptr_off));     // save dynamic offset-pair buffer pointer
+    offset_pairs::emit_allocate(emitter, "x9", regmatches_ptr_off, "__rt_preg_split_malloc_fail");
 
     // -- create result array with the required runtime element layout --
     emit_preg_split_alloc_result_arm64(emitter, "main", preg_flags_off, array_ptr_off);
@@ -147,9 +148,9 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [sp, #{}]", current_elephc_off));     // load the previous match end
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load the elephc subject start
     emitter.instruction("sub x9, x9, x10");                                     // turn the previous match end into an offset
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "x3", "x9");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_end_off));        // load the subject end offset
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "x3", "x9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("cbnz x0, __rt_preg_split_last");                       // no more matches means the trailing segment remains
@@ -159,7 +160,7 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
 
     // -- add segment before match to array --
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair for the pre-match extent
-    emitter.instruction("ldr x9, [x14]");                                       // load full-match signed-64-bit start
+    offset_pairs::Field::Start.emit_load(emitter, "x9", "x14");
     emitter.instruction(&format!("ldr x1, [sp, #{}]", current_elephc_off));     // the segment starts at the previous match end
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load original subject start
     emitter.instruction("sub x3, x1, x10");                                     // absolute byte offset of the segment
@@ -203,7 +204,7 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
 
     // -- the next piece starts at this match end --
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair for cursor advancement
-    emitter.instruction("ldr x9, [x14, #8]");                                   // load full-match signed-64-bit end
+    offset_pairs::Field::End.emit_load(emitter, "x9", "x14");
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load the elephc subject start
     emitter.instruction("add x10, x10, x9");                                    // address of the match end
     emitter.instruction(&format!("str x10, [sp, #{}]", current_elephc_off));    // save the next piece start
@@ -232,8 +233,7 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     // -- free regex and return --
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload compiled opaque handle
     emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", regmatches_ptr_off));     // reload dynamic capture buffer for cleanup
-    emitter.bl_c("free");                                                       // release the reusable offset-pair vector
+    native_words::emit_release_stack_vector(emitter, regmatches_ptr_off, native_words::RetireSlot::Keep);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", array_ptr_off));          // reload result array pointer
     emitter.instruction("b __rt_preg_split_ret");                               // return through common epilogue
 
@@ -273,15 +273,12 @@ fn emit_preg_split_alloc_result_arm64(
     emitter.instruction("tst x9, x10");                                         // dynamic flags force Mixed slots even without offset capture
     emitter.instruction(&format!("b.ne {mixed}"));                              // allocate Mixed slots for dynamic flag calls
     emitter.instruction("mov x0, #8");                                          // initial string-result capacity
-    emitter.instruction("mov x1, #16");                                         // string result slots store ptr/len pairs
-    emitter.instruction("bl __rt_array_new");                                   // allocate string result array
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::String);
     emitter.instruction(&format!("str x0, [sp, #{}]", array_ptr_off));          // save result array pointer
     emitter.instruction(&format!("b {done}"));                                  // skip Mixed metadata stamping
     emitter.label(&mixed);
     emitter.instruction("mov x0, #8");                                          // initial Mixed-result capacity
-    emitter.instruction("mov x1, #8");                                          // Mixed result slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate Mixed result array
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
     emitter.instruction(&format!("str x0, [sp, #{}]", array_ptr_off));          // save result array pointer
     emitter.label(&done);
 }
@@ -328,7 +325,7 @@ fn emit_preg_split_push_piece_arm64(
 
     emitter.label(&boxed);
     emit_box_saved_piece_string_arm64(emitter, piece_ptr_off, piece_len_off, mixed_ptr_off);
-    emit_push_saved_mixed_piece_arm64(emitter, array_ptr_off, mixed_ptr_off);
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
     emitter.instruction(&format!("b {done}"));                                  // finish boxed-string append
 
     emitter.label(&offset);
@@ -340,9 +337,8 @@ fn emit_preg_split_push_piece_arm64(
         pair_ptr_off,
         mixed_ptr_off,
     );
-    emit_push_saved_mixed_piece_arm64(emitter, array_ptr_off, mixed_ptr_off);
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", pair_ptr_off));           // reload temporary offset-capture row array
-    emitter.instruction("bl __rt_decref_array");                                // drop the helper's owner now that the boxed row retained it
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
+    emit_release_capture_row(emitter, pair_ptr_off);
     emitter.label(&done);
 }
 
@@ -353,25 +349,12 @@ fn emit_box_saved_piece_string_arm64(
     piece_len_off: usize,
     mixed_ptr_off: usize,
 ) {
-    emitter.instruction("mov x0, #1");                                          // runtime value tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_ptr_off));          // load string payload pointer for boxing
     emitter.instruction(&format!("ldr x2, [sp, #{}]", piece_len_off));          // load string payload length for boxing
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the string piece
+    // Persist and box the string piece
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save boxed string Mixed pointer
-}
-
-/// Emits ARM64 code that appends a saved Mixed pointer to the result array.
-fn emit_push_saved_mixed_piece_arm64(
-    emitter: &mut Emitter,
-    array_ptr_off: usize,
-    mixed_ptr_off: usize,
-) {
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", array_ptr_off));          // reload Mixed result array pointer
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", mixed_ptr_off));          // reload boxed Mixed piece pointer
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the boxed Mixed piece
-    emitter.instruction(&format!("str x0, [sp, #{}]", array_ptr_off));          // save possibly-grown result array pointer
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", mixed_ptr_off));          // reload helper-owned boxed Mixed piece
-    emitter.instruction("bl __rt_decref_mixed");                                // drop helper ownership after the array retained the Mixed cell
 }
 
 /// Emits ARM64 code that builds a boxed `[string, offset]` row for offset capture.
@@ -383,41 +366,10 @@ fn emit_build_offset_capture_row_arm64(
     pair_ptr_off: usize,
     mixed_ptr_off: usize,
 ) {
-    emitter.instruction("mov x0, #2");                                          // capacity for [string, offset]
-    emitter.instruction("mov x1, #8");                                          // row stores boxed Mixed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate offset-capture row
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction(&format!("str x0, [sp, #{}]", pair_ptr_off));           // save row array pointer
+    let row = BoxedOffsetRow { array: pair_ptr_off, value: mixed_ptr_off, offset: piece_offset_off };
+    row.emit_allocate(emitter);
     emit_box_saved_piece_string_arm64(emitter, piece_ptr_off, piece_len_off, mixed_ptr_off);
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", pair_ptr_off));           // reload row array pointer for string cell store
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", mixed_ptr_off));         // reload boxed string cell
-    emitter.instruction("str x10, [x9, #24]");                                  // store row[0] = boxed string
-    emitter.instruction("mov x11, #1");                                         // row length after storing the string cell
-    emitter.instruction("str x11, [x9]");                                       // publish row length 1
-    emitter.instruction("mov x0, #0");                                          // runtime value tag 0 = integer
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_offset_off));       // load absolute byte offset for boxing
-    emitter.instruction("mov x2, xzr");                                         // integer payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the integer offset
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", pair_ptr_off));           // reload row array pointer for offset cell store
-    emitter.instruction("str x0, [x9, #32]");                                   // store row[1] = boxed offset
-    emitter.instruction("mov x11, #2");                                         // row length after storing both cells
-    emitter.instruction("str x11, [x9]");                                       // publish row length 2
-    emitter.instruction("mov x0, #4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", pair_ptr_off));           // load row array pointer for boxing
-    emitter.instruction("mov x2, xzr");                                         // indexed-array payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the row array as Mixed
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save boxed row Mixed pointer
-}
-
-/// Emits ARM64 code that stamps an indexed array as boxed-Mixed slots.
-fn emit_stamp_indexed_array_mixed_arm64(emitter: &mut Emitter, array_reg: &str) {
-    emitter.instruction(&format!("ldr x10, [{array_reg}, #-8]"));               // load indexed-array packed kind word
-    emitter.instruction("mov x11, #0x80ff");                                    // preserve indexed-array kind and persistent COW flag
-    emitter.instruction("and x10, x10, x11");                                   // clear stale value_type bits
-    emitter.instruction("mov x11, #7");                                         // runtime value_type 7 = boxed Mixed
-    emitter.instruction("lsl x11, x11, #8");                                    // move Mixed tag into packed kind word
-    emitter.instruction("orr x10, x10, x11");                                   // combine stable metadata with Mixed tag
-    emitter.instruction(&format!("str x10, [{array_reg}, #-8]"));               // store boxed-Mixed indexed-array metadata
+    row.emit_box(emitter);
 }
 
 /// Emits the ARM64 capture-loop block for delimiter-capture split flags.
@@ -447,12 +399,12 @@ fn emit_preg_split_capture_loop_arm64(
     emitter.instruction("cmp x9, x10");                                         // stop after all compiled capture groups
     emitter.instruction("b.ge __rt_preg_split_captures_done");                  // finish capture processing
     emitter.instruction(&format!("ldr x11, [sp, #{}]", regmatches_ptr_off));    // load dynamic offset-pair buffer base
-    emitter.instruction("lsl x10, x9, #4");                                     // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "x10", "x9");
     emitter.instruction("add x11, x11, x10");                                   // address this capture group's offset pair
-    emitter.instruction("ldr x12, [x11]");                                      // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "x12", "x11");
     emitter.instruction("cmp x12, #0");                                         // unmatched captures have negative rm_so
     emitter.instruction("b.lt __rt_preg_split_capture_next");                   // skip unmatched capture groups
-    emitter.instruction("ldr x13, [x11, #8]");                                  // load signed-64-bit capture end
+    offset_pairs::Field::End.emit_load(emitter, "x13", "x11");
     emitter.instruction("sub x2, x13, x12");                                    // compute captured delimiter length
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_ptr_off));        // load original subject start
     emitter.instruction("add x1, x1, x12");                                     // captured delimiter pointer = subject + absolute start
@@ -537,14 +489,7 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_preg_split_fail_linux_x86_64");               // return an empty result array on compilation failure
 
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // load match-slot count returned by the shim
-    emitter.instruction("mov r10, rdi");                                        // copy slot count for allocation-overflow validation
-    emitter.instruction("shr r10, 60");                                         // detect a wrapped 16-byte pair-vector size
-    emitter.instruction("jnz __rt_preg_split_malloc_fail_linux_x86_64");        // free the handle instead of allocating a wrapped size
-    emitter.instruction("shl rdi, 4");                                          // allocate one 16-byte signed-64-bit pair per slot
-    emitter.bl_c("malloc");                                                     // allocate the fixed offset-pair vector
-    emitter.instruction("test rax, rax");                                       // did malloc return a capture buffer?
-    emitter.instruction("jz __rt_preg_split_malloc_fail_linux_x86_64");         // allocation failure frees the opaque handle and returns an empty array
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", regmatches_ptr_off)); // save dynamic offset-pair buffer pointer
+    offset_pairs::emit_allocate(emitter, "rdi", regmatches_ptr_off, "__rt_preg_split_malloc_fail_linux_x86_64");
 
     emit_preg_split_alloc_result_x86_64(emitter, "main", preg_flags_off, array_ptr_off);
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", subject_ptr_off)); // reload elephc subject pointer before C-string conversion
@@ -576,9 +521,9 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass dynamic fixed offset-pair buffer
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", current_elephc_off)); // load the previous match end
     emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", subject_ptr_off)); // turn the previous match end into an offset
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "rcx", "r9");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_end_off)); // load the subject end offset
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "rcx", "r9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("test eax, eax");                                       // did the exec find another separator?
@@ -586,7 +531,7 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("add QWORD PTR [rsp + {}], 1", match_count_off)); // later execs continue after this match
 
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair for the pre-match extent
-    emitter.instruction("mov r9, QWORD PTR [r12]");                             // load full-match signed-64-bit start
+    offset_pairs::Field::Start.emit_load(emitter, "r9", "r12");
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_elephc_off)); // the segment starts at the previous match end
     emitter.instruction("mov rcx, rsi");                                        // copy the segment start for offset calculation
     emitter.instruction(&format!("sub rcx, QWORD PTR [rsp + {}]", subject_ptr_off)); // absolute byte offset of the segment
@@ -629,7 +574,7 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     );
 
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair for cursor advancement
-    emitter.instruction("mov r9, QWORD PTR [r12 + 8]");                         // load full-match signed-64-bit end
+    offset_pairs::Field::End.emit_load(emitter, "r9", "r12");
     emitter.instruction(&format!("add r9, QWORD PTR [rsp + {}]", subject_ptr_off)); // address of the match end
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", current_elephc_off)); // save the next piece start
     emitter.instruction("jmp __rt_preg_split_loop_linux_x86_64");               // PCRE2 picks the next offset, retrying after an empty match
@@ -656,8 +601,7 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     );
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload compiled opaque handle
     emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // reload dynamic capture buffer for cleanup
-    emitter.bl_c("free");                                                       // release the reusable offset-pair vector
+    native_words::emit_release_stack_vector(emitter, regmatches_ptr_off, native_words::RetireSlot::Keep);
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", array_ptr_off)); // return final result array pointer
     emitter.instruction("jmp __rt_preg_split_ret_linux_x86_64");                // share common epilogue
 
@@ -694,15 +638,12 @@ fn emit_preg_split_alloc_result_x86_64(
     emitter.instruction("test r9, r10");                                        // dynamic flags force Mixed slots even without offset capture
     emitter.instruction(&format!("jnz {mixed}"));                               // allocate Mixed slots for dynamic flag calls
     emitter.instruction("mov edi, 8");                                          // initial string-result capacity
-    emitter.instruction("mov esi, 16");                                         // string result slots store ptr/len pairs
-    emitter.instruction("call __rt_array_new");                                 // allocate string result array
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::String);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save result array pointer
     emitter.instruction(&format!("jmp {done}"));                                // skip Mixed metadata stamping
     emitter.label(&mixed);
     emitter.instruction("mov edi, 8");                                          // initial Mixed-result capacity
-    emitter.instruction("mov esi, 8");                                          // Mixed result slots store boxed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate Mixed result array
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save result array pointer
     emitter.label(&done);
 }
@@ -749,7 +690,7 @@ fn emit_preg_split_push_piece_x86_64(
 
     emitter.label(&boxed);
     emit_box_saved_piece_string_x86_64(emitter, piece_ptr_off, piece_len_off, mixed_ptr_off);
-    emit_push_saved_mixed_piece_x86_64(emitter, array_ptr_off, mixed_ptr_off);
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
     emitter.instruction(&format!("jmp {done}"));                                // finish boxed-string append
 
     emitter.label(&offset);
@@ -761,9 +702,8 @@ fn emit_preg_split_push_piece_x86_64(
         pair_ptr_off,
         mixed_ptr_off,
     );
-    emit_push_saved_mixed_piece_x86_64(emitter, array_ptr_off, mixed_ptr_off);
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", pair_ptr_off)); // reload temporary offset-capture row array
-    emitter.instruction("call __rt_decref_array");                              // drop the helper's owner now that the boxed row retained it
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
+    emit_release_capture_row(emitter, pair_ptr_off);
     emitter.label(&done);
 }
 
@@ -774,25 +714,12 @@ fn emit_box_saved_piece_string_x86_64(
     piece_len_off: usize,
     mixed_ptr_off: usize,
 ) {
-    emitter.instruction("mov rax, 1");                                          // runtime value tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", piece_ptr_off)); // load string payload pointer for boxing
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", piece_len_off)); // load string payload length for boxing
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the string piece
+    // Persist and box the string piece
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save boxed string Mixed pointer
-}
-
-/// Emits x86_64 code that appends a saved Mixed pointer to the result array.
-fn emit_push_saved_mixed_piece_x86_64(
-    emitter: &mut Emitter,
-    array_ptr_off: usize,
-    mixed_ptr_off: usize,
-) {
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", array_ptr_off)); // reload Mixed result array pointer
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload boxed Mixed piece pointer
-    emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the boxed Mixed piece
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save possibly-grown result array pointer
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload helper-owned boxed Mixed piece
-    emitter.instruction("call __rt_decref_mixed");                              // drop helper ownership after the array retained the Mixed cell
 }
 
 /// Emits x86_64 code that builds a boxed `[string, offset]` row for offset capture.
@@ -804,37 +731,10 @@ fn emit_build_offset_capture_row_x86_64(
     pair_ptr_off: usize,
     mixed_ptr_off: usize,
 ) {
-    emitter.instruction("mov edi, 2");                                          // capacity for [string, offset]
-    emitter.instruction("mov esi, 8");                                          // row stores boxed Mixed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate offset-capture row
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pair_ptr_off)); // save row array pointer
+    let row = BoxedOffsetRow { array: pair_ptr_off, value: mixed_ptr_off, offset: piece_offset_off };
+    row.emit_allocate(emitter);
     emit_box_saved_piece_string_x86_64(emitter, piece_ptr_off, piece_len_off, mixed_ptr_off);
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", pair_ptr_off)); // reload row array pointer for string cell store
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload boxed string cell
-    emitter.instruction("mov QWORD PTR [r9 + 24], r10");                        // store row[0] = boxed string
-    emitter.instruction("mov QWORD PTR [r9], 1");                               // publish row length 1
-    emitter.instruction("xor eax, eax");                                        // runtime value tag 0 = integer
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", piece_offset_off)); // load absolute byte offset for boxing
-    emitter.instruction("xor esi, esi");                                        // integer payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the integer offset
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", pair_ptr_off)); // reload row array pointer for offset cell store
-    emitter.instruction("mov QWORD PTR [r9 + 32], rax");                        // store row[1] = boxed offset
-    emitter.instruction("mov QWORD PTR [r9], 2");                               // publish row length 2
-    emitter.instruction("mov rax, 4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", pair_ptr_off)); // load row array pointer for boxing
-    emitter.instruction("xor esi, esi");                                        // indexed-array payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the row array as Mixed
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save boxed row Mixed pointer
-}
-
-/// Emits x86_64 code that stamps an indexed array as boxed-Mixed slots.
-fn emit_stamp_indexed_array_mixed_x86_64(emitter: &mut Emitter, array_reg: &str) {
-    emitter.instruction(&format!("mov r10, QWORD PTR [{} - 8]", array_reg));    // load indexed-array packed kind word
-    emitter.instruction(&format!("mov r8, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(0x80ff))); // preserve heap magic, indexed kind, and COW flag
-    emitter.instruction("and r10, r8");                                         // clear stale value_type bits
-    emitter.instruction("or r10, 0x700");                                       // stamp runtime value_type 7 = boxed Mixed
-    emitter.instruction(&format!("mov QWORD PTR [{} - 8], r10", array_reg));    // store boxed-Mixed indexed-array metadata
+    row.emit_box(emitter);
 }
 
 /// Emits the x86_64 capture-loop block for delimiter-capture split flags.
@@ -862,13 +762,13 @@ fn emit_preg_split_capture_loop_x86_64(
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", nmatch_off));  // reload dynamic regmatch slot count
     emitter.instruction("cmp r10, r9");                                         // stop after all compiled capture groups
     emitter.instruction("jge __rt_preg_split_captures_done_linux_x86_64");      // finish capture processing
-    emitter.instruction("shl r10, 4");                                          // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "r10", "r10");
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic offset-pair buffer base
     emitter.instruction("add r10, r12");                                        // address this capture group's offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "r11", "r10");
     emitter.instruction("cmp r11, 0");                                          // unmatched captures have negative rm_so
     emitter.instruction("jl __rt_preg_split_capture_next_linux_x86_64");        // skip unmatched capture groups
-    emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // load signed-64-bit capture end
+    offset_pairs::Field::End.emit_load(emitter, "r9", "r10");
     emitter.instruction("mov rdx, r9");                                         // seed captured delimiter end offset
     emitter.instruction("sub rdx, r11");                                        // compute captured delimiter length
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_ptr_off)); // load original subject start

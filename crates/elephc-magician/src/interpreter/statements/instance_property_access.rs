@@ -8,6 +8,7 @@
 //! - Declared, dynamic, magic, hooked, and reference-backed properties share visibility checks.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::StagedRuntimeOwners;
 
 /// Reads one object property while enforcing eval-declared member visibility.
 pub(in crate::interpreter) fn eval_property_get_result(
@@ -25,7 +26,7 @@ pub(in crate::interpreter) fn eval_property_get_result_with_ownership(
     property_name: &str,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-    owned: Option<&mut Vec<RuntimeCellHandle>>,
+    owned: Option<&StagedRuntimeOwners>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     eval_property_read_result(object, property_name, context, values, owned, false)
 }
@@ -44,7 +45,7 @@ pub(super) fn eval_unset_property_get_result(
 /// Shares ordinary and quiet container reads without using an isset guard before a getter.
 pub(super) fn eval_property_read_result(
     object: RuntimeCellHandle, property_name: &str, context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps, owned: Option<&mut Vec<RuntimeCellHandle>>, quiet: bool,
+    values: &mut impl RuntimeValueOps, owned: Option<&StagedRuntimeOwners>, quiet: bool,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Ok(identity) = values.object_identity(object) else {
         return values.property_get(object, property_name);
@@ -747,9 +748,8 @@ pub(super) fn eval_property_reference_target(
         return Ok(EvalReferenceTarget::Cell { cell });
     }
     let alias_name = eval_property_reference_alias_name(object_identity, storage_property_name);
-    for replaced in set_reference_alias(context, scope, &alias_name, source_name, values)? {
-        values.release(replaced)?;
-    }
+    let replaced = set_reference_alias(context, scope, &alias_name, source_name, values)?;
+    crate::interpreter::scope_cells::retire_replaced_scope_cells(replaced, context, values)?;
     Ok(EvalReferenceTarget::Variable {
         scope: scope as *mut ElephcEvalScope,
         name: alias_name,
@@ -855,9 +855,7 @@ pub(in crate::interpreter) fn eval_property_isset_result(
     if let Some(result) = super::super::runtime_ops::simplexml_properties::invoke(
         values, object, property_name, elephc_builtin_contract::ObjectProperty::Isset, None,
     )? {
-        let truthy = values.truthy(result);
-        let released = values.release(result);
-        return truthy.and_then(|value| released.map(|()| value));
+        return consume_eval_truthiness(result, values);
     }
     let Ok(identity) = values.object_identity(object) else {
         let value = values.property_get(object, property_name)?;
@@ -1055,17 +1053,13 @@ pub(super) fn eval_magic_property_get(
     if method.is_static() || method.is_abstract() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let property = values.string(property_name)?;
-    let result = eval_dynamic_method_with_values(
-        &declaring_class,
-        object_class_name,
-        &method,
-        object,
-        positional_args(vec![property.borrowed()]),
-        context,
-        values,
-    );
-    finish_magic_property_name(result, property, context, values).map(Some)
+    let result = with_magic_property_name(property_name, context, values, |property, context, values| {
+        eval_dynamic_method_with_values(
+            &declaring_class, object_class_name, &method, object,
+            positional_args(vec![property]), context, values,
+        )
+    });
+    result.map(Some)
 }
 
 /// Dispatches an undefined or inaccessible eval property write through `__set()`.
@@ -1084,29 +1078,24 @@ pub(super) fn eval_magic_property_set(
     if method.is_static() || method.is_abstract() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let mut native_node = std::pin::pin!([0_u64; 4]);
+    let native_node = std::pin::pin!(elephc_memoir::owner_layout::MagicSetGuard::default());
     if !values.native_magic_set_guard_push(
         identity,
         property_name,
-        native_node.as_mut().get_mut(),
+        native_node.as_ref(),
     )? {
         return Ok(false);
     }
     let result = (|| {
-        let property = values.string(property_name)?;
-        let result = eval_dynamic_method_with_values(
-            &declaring_class,
-            object_class_name,
-            &method,
-            object,
-            positional_args(vec![property.borrowed(), value]),
-            context,
-            values,
-        );
-        let result = finish_magic_property_name(result, property, context, values)?;
+        let result = with_magic_property_name(property_name, context, values, |property, context, values| {
+            eval_dynamic_method_with_values(
+                &declaring_class, object_class_name, &method, object,
+                positional_args(vec![property, value]), context, values,
+            )
+        })?;
         release_expr_result(result, context, values)
     })();
-    let popped = values.native_magic_set_guard_pop(native_node.as_mut().get_mut());
+    let popped = values.native_magic_set_guard_pop(native_node.as_ref());
     result.and(popped).map(|()| true)
 }
 
@@ -1124,36 +1113,27 @@ pub(super) fn eval_magic_property_isset(
     if method.is_static() || method.is_abstract() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let property = values.string(property_name)?;
-    let result = eval_dynamic_method_with_values(
-        &declaring_class,
-        object_class_name,
-        &method,
-        object,
-        positional_args(vec![property.borrowed()]),
-        context,
-        values,
-    );
-    let result = finish_magic_property_name(result, property, context, values)?;
-    let truthy = values.truthy(result);
-    let released = release_expr_result(result, context, values);
-    truthy.and_then(|truthy| released.map(|()| Some(truthy)))
+    let result = with_magic_property_name(property_name, context, values, |property, context, values| {
+        eval_dynamic_method_with_values(
+            &declaring_class, object_class_name, &method, object,
+            positional_args(vec![property]), context, values,
+        )
+    });
+    let result = result?;
+    with_consumed_eval_cell(result, context, values, |result, _, values| values.truthy(result)).map(Some)
 }
 
-/// Retires a synthesized magic-property name while preserving an independently owned result.
-fn finish_magic_property_name(
-    result: Result<RuntimeCellHandle, EvalStatus>, property: RuntimeCellHandle,
-    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+/// Roots a synthesized magic-property name through dispatch and a success value through cleanup.
+fn with_magic_property_name<V: RuntimeValueOps>(
+    property_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    invoke: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let released = release_expr_result(property, context, values);
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = release_expr_result(value, context, values);
-            Err(status)
-        }
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    let property = values.string(property_name)?;
+    with_eval_cell_replacement(property, context, values, |property, context, values| {
+        invoke(property, context, values).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Dispatches an undefined or inaccessible eval property unset through `__unset()`.
@@ -1186,18 +1166,13 @@ fn eval_magic_property_unset_inner(
         return Err(EvalStatus::RuntimeFatal);
     }
     let property = values.string(property_name)?;
-    let result = eval_dynamic_method_with_values(
-        &declaring_class,
-        object_class_name,
-        &method,
-        object,
-        positional_args(vec![property.borrowed()]),
-        context,
-        values,
-    );
-    let result = result.and_then(|result| release_expr_result(result, context, values));
-    let released = release_expr_result(property, context, values);
-    result.and(released).map(|()| true)
+    with_consumed_eval_cell(property, context, values, |property, context, values| {
+        let result = eval_dynamic_method_with_values(
+            &declaring_class, object_class_name, &method, object,
+            positional_args(vec![property]), context, values,
+        )?;
+        release_expr_result(result, context, values)
+    }).map(|()| true)
 }
 
 /// Returns whether the object already has a public dynamic property with this exact name.

@@ -11,6 +11,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::values::container_header;
 
 /// Emits the `__rt_mixed_cast_bool` runtime helper.
 ///
@@ -38,23 +39,23 @@ pub fn emit_mixed_cast_bool(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // establish the helper stack frame
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=value_lo, x2=value_hi for the boxed payload
-    emitter.instruction("cmp x0, #0");                                          // does the mixed payload hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // does the mixed payload hold an int?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_int");                  // ints use zero/nonzero truthiness
-    emitter.instruction("cmp x0, #1");                                          // does the mixed payload hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // does the mixed payload hold a string?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_string");               // strings use empty/non-empty truthiness
-    emitter.instruction("cmp x0, #2");                                          // does the mixed payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload hold a float?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_float");                // floats use 0.0/non-zero truthiness
-    emitter.instruction("cmp x0, #3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_bool");                 // bools reuse their stored payload directly
-    emitter.instruction("cmp x0, #4");                                          // does the mixed payload hold an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // does the mixed payload hold an indexed array?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_array");                // arrays are truthy when non-empty
-    emitter.instruction("cmp x0, #5");                                          // does the mixed payload hold an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // does the mixed payload hold an associative array?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_array");                // hashes are truthy when non-empty
-    emitter.instruction("cmp x0, #6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // does the mixed payload hold an object?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // objects are always truthy in PHP (reuse the always-true path)
-    emitter.instruction("cmp x0, #9");                                          // does the mixed payload hold a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // does the mixed payload hold a resource?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // resources are always truthy
-    emitter.instruction("cmp x0, #10");                                         // does the mixed payload hold a closure descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // does the mixed payload hold a closure descriptor?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // closures are always truthy PHP objects
     emitter.instruction("mov x0, #0");                                          // null and unsupported payloads are falsy for now
     emitter.instruction("b __rt_mixed_cast_bool_done");                         // return the normalized boolean result
@@ -91,7 +92,7 @@ pub fn emit_mixed_cast_bool(emitter: &mut Emitter) {
 
     emitter.label("__rt_mixed_cast_bool_from_array");
     emitter.instruction("cbz x1, __rt_mixed_cast_bool_false");                  // null containers stay falsy
-    emitter.instruction("ldr x0, [x1]");                                        // load the current container element count from the header
+    container_header::emit_load_count(emitter, "x0", "x1");
     emitter.instruction("cmp x0, #0");                                          // compare the element count against zero
     emitter.instruction("cset x0, ne");                                         // containers are truthy when non-empty
     emitter.instruction("b __rt_mixed_cast_bool_done");                         // return the container truthiness result
@@ -123,23 +124,23 @@ fn emit_mixed_cast_bool_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame pointer for the helper body
     emitter.instruction("sub rsp, 16");                                         // reserve one aligned temporary slot so nested helper calls keep the SysV stack aligned
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // return the mixed runtime tag in rax and payload words in rdi/rdx for the boxed value
-    emitter.instruction("cmp rax, 0");                                          // does the mixed payload hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // does the mixed payload hold an int?
     emitter.instruction("je __rt_mixed_cast_bool_from_int_linux_x86_64");       // ints use zero/nonzero truthiness
-    emitter.instruction("cmp rax, 1");                                          // does the mixed payload hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // does the mixed payload hold a string?
     emitter.instruction("je __rt_mixed_cast_bool_from_string_linux_x86_64");    // strings use PHP's empty/non-empty truthiness rule
-    emitter.instruction("cmp rax, 2");                                          // does the mixed payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload hold a float?
     emitter.instruction("je __rt_mixed_cast_bool_from_float_linux_x86_64");     // floats are truthy when non-zero
-    emitter.instruction("cmp rax, 3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("je __rt_mixed_cast_bool_from_bool_linux_x86_64");      // bools reuse their stored payload directly
-    emitter.instruction("cmp rax, 4");                                          // does the mixed payload hold an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // does the mixed payload hold an indexed array?
     emitter.instruction("je __rt_mixed_cast_bool_from_array_linux_x86_64");     // arrays are truthy when non-empty
-    emitter.instruction("cmp rax, 5");                                          // does the mixed payload hold an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // does the mixed payload hold an associative array?
     emitter.instruction("je __rt_mixed_cast_bool_from_array_linux_x86_64");     // hashes are truthy when non-empty
-    emitter.instruction("cmp rax, 6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // does the mixed payload hold an object?
     emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // objects are always truthy in PHP (reuse the always-true path)
-    emitter.instruction("cmp rax, 9");                                          // does the mixed payload hold a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // does the mixed payload hold a resource?
     emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // resources are always truthy
-    emitter.instruction("cmp rax, 10");                                         // does the mixed payload hold a closure descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // does the mixed payload hold a closure descriptor?
     emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // closures are always truthy PHP objects
     emitter.instruction("mov rax, 0");                                          // null and unsupported payloads are falsy for now
     emitter.instruction("jmp __rt_mixed_cast_bool_done_linux_x86_64");          // return the normalized boolean result
@@ -185,7 +186,7 @@ fn emit_mixed_cast_bool_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_cast_bool_from_array_linux_x86_64");
     emitter.instruction("test rdi, rdi");                                       // null container pointers stay falsy
     emitter.instruction("je __rt_mixed_cast_bool_false_linux_x86_64");          // return false when the container pointer is null
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the current container element count from the header
+    container_header::emit_load_count(emitter, "rax", "rdi");
     emitter.instruction("test rax, rax");                                       // compare the container element count against zero
     emitter.instruction("setne al");                                            // containers are truthy when non-empty
     emitter.instruction("movzx rax, al");                                       // normalize the boolean result back to a full integer register

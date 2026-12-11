@@ -48,6 +48,11 @@ pub(in crate::codegen) use scalar_param_args::InvokerScalarGuards;
 pub(crate) use string_return::function_returns_owned_string;
 pub(super) use string_return::method_returns_owned_string;
 
+use elephc_memoir::{
+    hash_layout::{self, EntryField},
+    values::{packed_slots, throwable_storage},
+};
+use elephc_memoir::{FrameOffset, activation_records::TryRecord, strings::concat_cursor::SavedConcatCursor};
 use public_args::InvokerParamShape;
 
 use argument_owners::InvokerArgumentOwners;
@@ -57,7 +62,7 @@ pub(in crate::codegen) use defaults::{
 use crate::codegen::callable_descriptor;
 use crate::codegen::callable_invoker_args::{
     emit_branch_if_mixed_arg_tag, emit_call_user_func_array_invalid_mixed_args_abort,
-    INVOKER_ARG_REF_CELL_TAG,
+    INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE,
 };
 use crate::codegen::data_section::DataSection;
 use crate::codegen::emit::Emitter;
@@ -67,7 +72,7 @@ use crate::codegen::{
     emit_box_runtime_payload_as_mixed,
 };
 use crate::codegen_support::try_handlers::{
-    EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+    EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_SLOT_SIZE,
 };
 use crate::types::{FunctionSig, PhpType};
 
@@ -417,45 +422,16 @@ fn emit_invoker_exception_boundary_push(
     emitter.comment("push eval callable exception boundary");
     match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_handler_top", 0);
-            abi::store_at_offset(emitter, "x10", handler_base);
-            abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_call_frame_top", 0);
-            abi::store_at_offset(emitter, "x10", handler_base - 8);
-            abi::emit_load_symbol_to_reg(emitter, "x10", "_rt_diag_suppression", 0);
-            abi::store_at_offset(
-                emitter,
-                "x10",
-                handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET,
-            );
-            emitter.instruction(&format!("sub x10, x29, #{}", handler_base));   // compute the boundary handler record address
-            abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
-            emitter.instruction(&format!(                                       // pass the boundary jmp_buf to setjmp
-                "sub x0, x29, #{}",
-                handler_base - TRY_HANDLER_JMP_BUF_OFFSET
-            ));
+            elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "x10", handler_base);
+            TryRecord::Frame(FrameOffset::new(handler_base))
+                .emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();                                   // snapshot the bridge stack before entering the callable
-            emitter.instruction(&format!("cbnz x0, {}", escape_label));         // non-zero setjmp result means a callable Throwable escaped
+            abi::emit_branch_if_int_result_nonzero(emitter, escape_label);       // reach the callable Throwable tail even past the conditional range
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_handler_top", 0);
-            emitter.instruction(                                                // save the previous native exception-handler head
-                &format!("mov QWORD PTR [rbp - {}], r10", handler_base)
-            );
-            abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_call_frame_top", 0);
-            emitter.instruction(                                                // preserve the caller activation frame across callable unwinding
-                &format!("mov QWORD PTR [rbp - {}], r10", handler_base - 8)
-            );
-            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_diag_suppression", 0);
-            emitter.instruction(&format!(                                       // save diagnostic suppression depth for restoration
-                "mov QWORD PTR [rbp - {}], r10",
-                handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET
-            ));
-            emitter.instruction(&format!("lea r10, [rbp - {}]", handler_base)); // compute the boundary handler record address
-            abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
-            emitter.instruction(&format!(                                       // pass the boundary jmp_buf to setjmp
-                "lea rdi, [rbp - {}]",
-                handler_base - TRY_HANDLER_JMP_BUF_OFFSET
-            ));
+            elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", handler_base);
+            TryRecord::Frame(FrameOffset::new(handler_base))
+                .emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();                                   // snapshot the bridge stack before entering the callable
             emitter.instruction("test eax, eax");                               // did control arrive through longjmp?
             emitter.instruction(&format!("jne {}", escape_label));              // non-zero setjmp result means a callable Throwable escaped
@@ -468,25 +444,10 @@ fn emit_invoker_exception_boundary_pop(emitter: &mut Emitter, handler_base: usiz
     emitter.comment("pop eval callable exception boundary");
     match emitter.target.arch {
         Arch::AArch64 => {
-            abi::load_at_offset(emitter, "x10", handler_base);
-            abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
-            abi::load_at_offset(
-                emitter,
-                "x10",
-                handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET,
-            );
-            abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
+            elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "x10", handler_base);
         }
         Arch::X86_64 => {
-            emitter.instruction(                                                // reload the previous native exception-handler head
-                &format!("mov r10, QWORD PTR [rbp - {}]", handler_base)
-            );
-            abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
-            emitter.instruction(&format!(                                       // reload the saved diagnostic suppression depth
-                "mov r10, QWORD PTR [rbp - {}]",
-                handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET
-            ));
-            abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+            elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", handler_base);
         }
     }
 }
@@ -600,8 +561,8 @@ fn emit_loaded_mixed_array_callback_call(
 
     // -- unpack the boxed Mixed container and branch on its runtime shape --
     emit_loaded_array_source_to_reg(array_source, mixed_reg, emitter);
-    abi::emit_load_from_address(emitter, tag_reg, mixed_reg, 0);
-    abi::emit_load_from_address(emitter, payload_reg, mixed_reg, 8);
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, tag_reg, mixed_reg);
+    elephc_memoir::layout::emit_load_mixed_low(emitter, payload_reg, mixed_reg);
     abi::emit_push_reg(emitter, payload_reg); // preserve unboxed argument payload while branching by shape
     emit_branch_if_mixed_arg_tag(
         tag_reg,
@@ -694,7 +655,7 @@ fn emit_loaded_indexed_array_callback_call(
 
     // -- load the argument array and validate the required argument count --
     emit_loaded_array_source_to_reg(array_source, array_reg, emitter);
-    abi::emit_load_from_address(emitter, len_reg, array_reg, 0);
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, len_reg, array_reg);
     emit_indexed_required_arg_count_check(sig, shape.visible_regular, len_reg, emitter, ctx, data);
     if ctx.mbstring_variable_ref_warnings {
         mbstring::warn_indexed_nonreference_roots(emitter, ctx, data, array_reg, len_reg, elem_size);
@@ -720,14 +681,14 @@ fn emit_loaded_indexed_array_callback_call(
                 if !ctx.mbstring_variable_ref_warnings {
                     by_reference::warn_indexed_ref_temporary(emitter, ctx, data, sig, index);
                 }
-                load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+                load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
                 push_loaded_indexed_array_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
                 emitter.label(&done_label);
             } else {
                 if !ctx.mbstring_variable_ref_warnings {
                     by_reference::warn_indexed_ref_temporary(emitter, ctx, data, sig, index);
                 }
-                load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+                load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
                 push_loaded_indexed_array_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
             }
             arg_types.push(PhpType::Int);
@@ -744,14 +705,14 @@ fn emit_loaded_indexed_array_callback_call(
             push_default_value_arg(index, target_ty, emitter, ctx, data);
             abi::emit_jump(emitter, &done_label);
             emitter.label(&load_label);
-            load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+            load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
             push_loaded_indexed_array_value_arg(&elem_ty, target_ty, emitter, ctx, data);
             emitter.label(&done_label);
         } else {
-            load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
+            load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
             push_loaded_indexed_array_value_arg(&elem_ty, target_ty, emitter, ctx, data);
         }
-        ctx.argument_owners.record_pushed(index, &pushed_ty, emitter);
+        argument_owners::record_pushed(&mut ctx.argument_owners, index, &pushed_ty, emitter);
         arg_types.push(pushed_ty);
     }
 
@@ -797,7 +758,8 @@ fn emit_loaded_indexed_array_callback_call(
         );
         abi::emit_call_label(emitter, "__rt_array_new");
         abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
-        ctx.argument_owners.record_pushed(
+        argument_owners::record_pushed(
+            &mut ctx.argument_owners,
             owner_index, &PhpType::Array(Box::new(variadic_elem_ty.clone())), emitter,
         );
         emitter.instruction(&format!(                                           // keep the new array pointer for the type stamp and copy loop
@@ -829,10 +791,13 @@ fn emit_loaded_indexed_array_callback_call(
         emit_compare_reg_ge(emitter, tail_index_reg, tail_count_reg, &loop_done_label);
         emitter.instruction(&format!("mov {}, {}", index_reg, tail_index_reg)); // start the source index from the tail loop counter
         emit_add_usize_if_nonzero(emitter, index_reg, source_base);
-        emitter.instruction(&format!("mov {}, {}", data_reg, array_reg));       // start the source element address at the array header base
-        emit_add_usize(emitter, data_reg, 24);
         emit_scale_index_to_offset(emitter, offset_reg, index_reg, elem_size);
-        emit_add_reg(emitter, data_reg, offset_reg);
+        packed_slots::emit_packed_byte_offset_address(
+            emitter,
+            data_reg,
+            array_reg,
+            offset_reg,
+        );
         load_array_element_to_result(emitter, &elem_ty, data_reg, 0);
         let (stored_ty, boxed_to_mixed) =
             coerce_current_value_to_target(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
@@ -862,7 +827,7 @@ fn emit_loaded_indexed_array_callback_call(
             reference_args::push_owned_cell(emitter, ctx, owner_index, &variadic_ty);
             arg_types.push(PhpType::Int);
         } else {
-            ctx.argument_owners.record_pushed(owner_index, &variadic_ty, emitter);
+            argument_owners::record_pushed(&mut ctx.argument_owners, owner_index, &variadic_ty, emitter);
             arg_types.push(variadic_ty);
         }
     }
@@ -967,7 +932,7 @@ fn emit_loaded_assoc_array_callback_call(
             emitter.label(&done);
             loaded_ty
         };
-        ctx.argument_owners.record_pushed(index, &pushed_ty, emitter);
+        argument_owners::record_pushed(&mut ctx.argument_owners, index, &pushed_ty, emitter);
         arg_types.push(pushed_ty);
     }
 
@@ -993,7 +958,7 @@ fn emit_loaded_assoc_array_callback_call(
             reference_args::push_owned_cell(emitter, ctx, shape.variadic_owner_index(), &variadic_ty);
             arg_types.push(PhpType::Int);
         } else {
-            ctx.argument_owners.record_pushed(shape.variadic_owner_index(), &variadic_ty, emitter);
+            argument_owners::record_pushed(&mut ctx.argument_owners, shape.variadic_owner_index(), &variadic_ty, emitter);
             arg_types.push(variadic_ty);
         }
     }
@@ -1187,20 +1152,6 @@ fn emit_add_usize(emitter: &mut Emitter, reg: &str, value: usize) {
     }
 }
 
-/// Adds one register into another register in the target's operand form.
-fn emit_add_reg(emitter: &mut Emitter, dest_reg: &str, rhs_reg: &str) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(                                                // accumulate the scaled byte offset into the base register
-                &format!("add {}, {}, {}", dest_reg, dest_reg, rhs_reg)
-            );
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("add {}, {}", dest_reg, rhs_reg));     // accumulate the scaled byte offset into the base register
-        }
-    }
-}
-
 /// Adds a non-zero immediate to a register.
 fn emit_add_usize_if_nonzero(emitter: &mut Emitter, reg: &str, value: usize) {
     if value > 0 {
@@ -1308,6 +1259,36 @@ fn load_array_element_to_result(
     }
 }
 
+/// Loads a constant-index packed element while leaving its header geometry to Memoir.
+fn load_packed_array_element_to_result(
+    emitter: &mut Emitter,
+    source_elem_ty: &PhpType,
+    array_reg: &str,
+    index: usize,
+) {
+    let first_word = index * array_element_stride(source_elem_ty) / 8;
+    match source_elem_ty.codegen_repr() {
+        PhpType::Float => packed_slots::emit_load_packed_word(
+            emitter,
+            abi::float_result_reg(emitter),
+            array_reg,
+            first_word,
+        ),
+        PhpType::Str => {
+            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
+            packed_slots::emit_load_packed_word(emitter, ptr_reg, array_reg, first_word);
+            packed_slots::emit_load_packed_word(emitter, len_reg, array_reg, first_word + 1);
+        }
+        PhpType::Void => {}
+        _ => packed_slots::emit_load_packed_word(
+            emitter,
+            abi::int_result_reg(emitter),
+            array_reg,
+            first_word,
+        ),
+    }
+}
+
 /// Pushes a loaded indexed-array element as a by-reference callback argument.
 fn push_loaded_indexed_array_ref_arg(
     source_elem_ty: &PhpType,
@@ -1333,7 +1314,7 @@ fn push_loaded_indexed_array_ref_arg(
     let result_reg = abi::int_result_reg(emitter);
     let tag_reg = abi::secondary_scratch_reg(emitter);
 
-    abi::emit_load_from_address(emitter, tag_reg, result_reg, 0);
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, tag_reg, result_reg);
     // -- call_user_func-family invocations pass every argument by value --
     let profile = abi::symbol_scratch_reg(emitter);
     let profile_mask = abi::tertiary_scratch_reg(emitter);
@@ -1362,20 +1343,20 @@ fn push_loaded_indexed_array_ref_arg(
     emit_branch_if_invoker_ref_cell_tag(tag_reg, &special_label, emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {tag_reg}, #11"));                // test for a managed PHP reference
+            elephc_memoir::emit_compare_value_tag(emitter, tag_reg, elephc_memoir::ValueTag::REFERENCE_CELL); // test for a managed PHP reference
             emitter.instruction(&format!("b.eq {php_reference_label}"));        // forward its original cell
-            emitter.instruction(&format!("cmp {tag_reg}, #7"));                 // test for a persistent reference wrapper
+            elephc_memoir::emit_compare_value_tag(emitter, tag_reg, elephc_memoir::ValueTag::MIXED); // test for a persistent reference wrapper
             emitter.instruction(&format!("b.ne {temp_label}"));                 // ordinary values require temporary cells
-            abi::emit_load_from_address(emitter, tag_reg, result_reg, 16);
+            elephc_memoir::layout::emit_load_mixed_high(emitter, tag_reg, result_reg);
             emitter.instruction(&format!("cmp {tag_reg}, #1"));                 // flag one identifies the persistent reference
             emitter.instruction(&format!("b.eq {php_reference_label}"));        // preserve its writable target
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {tag_reg}, 11"));                 // test for a managed PHP reference
+            elephc_memoir::emit_compare_value_tag(emitter, tag_reg, elephc_memoir::ValueTag::REFERENCE_CELL); // test for a managed PHP reference
             emitter.instruction(&format!("je {php_reference_label}"));          // forward its original cell
-            emitter.instruction(&format!("cmp {tag_reg}, 7"));                  // test for a persistent reference wrapper
+            elephc_memoir::emit_compare_value_tag(emitter, tag_reg, elephc_memoir::ValueTag::MIXED); // test for a persistent reference wrapper
             emitter.instruction(&format!("jne {temp_label}"));                  // ordinary values require temporary cells
-            abi::emit_load_from_address(emitter, tag_reg, result_reg, 16);
+            elephc_memoir::layout::emit_load_mixed_high(emitter, tag_reg, result_reg);
             emitter.instruction(&format!("cmp {tag_reg}, 1"));                  // flag one identifies the persistent reference
             emitter.instruction(&format!("je {php_reference_label}"));          // preserve its writable target
         }
@@ -1384,8 +1365,12 @@ fn push_loaded_indexed_array_ref_arg(
 
     emitter.label(&special_label);
     let storage_reg = abi::symbol_scratch_reg(emitter);
-    abi::emit_load_from_address(emitter, storage_reg, result_reg, 8);
-    abi::emit_load_from_address(emitter, tag_reg, result_reg, 16);
+    elephc_memoir::reference_cells::invoker_marker::emit_project(
+        emitter,
+        result_reg,
+        tag_reg,
+        storage_reg,
+    );
     push_invoker_ref_storage_address(storage_reg, tag_reg, target_ty, emitter, ctx);
     abi::emit_jump(emitter, &done_label);
 
@@ -1393,18 +1378,18 @@ fn push_loaded_indexed_array_ref_arg(
     let dereference = ctx.next_label("invoker_php_reference_cell");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {tag_reg}, #11"));                // distinguish a direct PHP reference from a persistent wrapper
+            elephc_memoir::emit_compare_value_tag(emitter, tag_reg, elephc_memoir::ValueTag::REFERENCE_CELL); // distinguish a direct PHP reference from a persistent wrapper
             emitter.instruction(&format!("b.eq {dereference}"));                // load the managed cell pointer from the direct marker
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {tag_reg}, 11"));                 // distinguish a direct PHP reference from a persistent wrapper
+            elephc_memoir::emit_compare_value_tag(emitter, tag_reg, elephc_memoir::ValueTag::REFERENCE_CELL); // distinguish a direct PHP reference from a persistent wrapper
             emitter.instruction(&format!("je {dereference}"));                  // load the managed cell pointer from the direct marker
         }
     }
     abi::emit_push_result_value(emitter, &PhpType::Int);
     abi::emit_jump(emitter, &done_label);
     emitter.label(&dereference);
-    abi::emit_load_from_address(emitter, result_reg, result_reg, 8);
+    elephc_memoir::layout::emit_load_mixed_low(emitter, result_reg, result_reg);
     abi::emit_push_result_value(emitter, &PhpType::Int);
     abi::emit_jump(emitter, &done_label);
 
@@ -1433,11 +1418,17 @@ fn push_invoker_ref_storage_address(
     let target_is_tagged = target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::TaggedScalar);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, #12"));         // inline nullable integers need matching two-word reference storage
+            emitter.instruction(&format!(
+                "cmp {source_tag_reg}, #{}",
+                INVOKER_ARG_TAGGED_SCALAR_SOURCE,
+            ));                                                                 // inline nullable integers need matching two-word reference storage
             emitter.instruction(&format!("{} {matching_layout}", if target_is_tagged { "b.eq" } else { "b.ne" })); // accept exactly the compatible tagged or ordinary source shape
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, 12"));          // inline nullable integers need matching two-word reference storage
+            emitter.instruction(&format!(
+                "cmp {source_tag_reg}, {}",
+                INVOKER_ARG_TAGGED_SCALAR_SOURCE,
+            ));                                                                 // inline nullable integers need matching two-word reference storage
             emitter.instruction(&format!("{} {matching_layout}", if target_is_tagged { "je" } else { "jne" })); // accept exactly the compatible tagged or ordinary source shape
         }
     }
@@ -1458,22 +1449,38 @@ fn push_invoker_ref_storage_address(
         let incompatible = ctx.next_label("invoker_ref_storage_incompatible");
         match emitter.target.arch {
             Arch::AArch64 => {
-                emitter.instruction(&format!("cmp {source_tag_reg}, #7"));      // boxed and iterable sources share the legacy descriptor tag
+                elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::MIXED);      // boxed and iterable sources share the legacy descriptor tag
                 emitter.instruction(&format!("b.eq {classify}"));               // distinguish their physical storage before exposing a writable address
                 if target_is_iterable {
-                    emitter.instruction(&format!("cmp {source_tag_reg}, #4"));  // raw containers have the same pointer layout as Iterable
+                    elephc_memoir::emit_compare_value_tag(
+                        emitter,
+                        source_tag_reg,
+                        elephc_memoir::ValueTag::INDEXED_ARRAY,
+                    );                                                          // raw containers have the same pointer layout as Iterable
                     emitter.instruction(&format!("b.lo {incompatible}"));       // reject scalar storage before reading a heap pointer
-                    emitter.instruction(&format!("cmp {source_tag_reg}, #6"));  // permit only arrays, hashes and objects
+                    elephc_memoir::emit_compare_value_tag(
+                        emitter,
+                        source_tag_reg,
+                        elephc_memoir::ValueTag::OBJECT,
+                    );                                                          // permit only arrays, hashes and objects
                     emitter.instruction(&format!("b.ls {compatible}"));         // preserve compatible concrete container references
                 }
             }
             Arch::X86_64 => {
-                emitter.instruction(&format!("cmp {source_tag_reg}, 7"));       // boxed and iterable sources share the legacy descriptor tag
+                elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::MIXED);       // boxed and iterable sources share the legacy descriptor tag
                 emitter.instruction(&format!("je {classify}"));                 // distinguish their physical storage before exposing a writable address
                 if target_is_iterable {
-                    emitter.instruction(&format!("cmp {source_tag_reg}, 4"));   // raw containers have the same pointer layout as Iterable
+                    elephc_memoir::emit_compare_value_tag(
+                        emitter,
+                        source_tag_reg,
+                        elephc_memoir::ValueTag::INDEXED_ARRAY,
+                    );                                                          // raw containers have the same pointer layout as Iterable
                     emitter.instruction(&format!("jb {incompatible}"));         // reject scalar storage before reading a heap pointer
-                    emitter.instruction(&format!("cmp {source_tag_reg}, 6"));   // permit only arrays, hashes and objects
+                    elephc_memoir::emit_compare_value_tag(
+                        emitter,
+                        source_tag_reg,
+                        elephc_memoir::ValueTag::OBJECT,
+                    );                                                          // permit only arrays, hashes and objects
                     emitter.instruction(&format!("jbe {compatible}"));          // preserve compatible concrete container references
                 }
             }
@@ -1492,11 +1499,11 @@ fn push_invoker_ref_storage_address(
     let done_label = ctx.next_label("invoker_ref_storage_done");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {}, #7", source_tag_reg));        // is caller storage a boxed Mixed handle?
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::MIXED);        // is caller storage a boxed Mixed handle?
             emitter.instruction(&format!("b.ne {}", direct_label));             // concrete source storage already has the target ABI shape
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {}, 7", source_tag_reg));         // is caller storage a boxed Mixed handle?
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::MIXED);         // is caller storage a boxed Mixed handle?
             emitter.instruction(&format!("jne {}", direct_label));              // concrete source storage already has the target ABI shape
         }
     }
@@ -1508,11 +1515,8 @@ fn push_invoker_ref_storage_address(
     }
     emit_invoker_ref_heap_layout_guard(storage_reg, source_tag_reg, false, emitter, ctx);
     emit_boxed_mixed_object_ref_layout_guard(storage_reg, target_ty, emitter, ctx);
-    abi::emit_load_from_address(emitter, result_reg, storage_reg, 0);
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("add {}, {}, #8", result_reg, result_reg)), // address the mutable payload inside the Mixed cell
-        Arch::X86_64 => emitter.instruction(&format!("add {}, 8", result_reg)), // address the mutable payload inside the Mixed cell
-    }
+    elephc_memoir::reference_cells::emit_load_low(emitter, result_reg, storage_reg);
+    elephc_memoir::layout::emit_mixed_low_address(emitter, result_reg, result_reg);
     abi::emit_push_result_value(emitter, &PhpType::Int);
     abi::emit_jump(emitter, &done_label);
 
@@ -1550,15 +1554,15 @@ fn emit_boxed_mixed_object_ref_layout_guard(
     let compatible = ctx.next_label("invoker_ref_object_compatible");
     let incompatible = ctx.next_label("invoker_ref_object_incompatible");
     let result = abi::int_result_reg(emitter);
-    abi::emit_load_from_address(emitter, result, storage_reg, 0);
-    abi::emit_load_from_address(emitter, result, result, 0);
+    elephc_memoir::reference_cells::emit_load_low(emitter, result, storage_reg);
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, result, result);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #6");                                  // a boxed object uses Mixed tag six
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                  // a boxed object uses Mixed tag six
             emitter.instruction(&format!("b.ne {incompatible}"));               // reject non-object payloads before publishing their slot
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 6");                                  // a boxed object uses Mixed tag six
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                  // a boxed object uses Mixed tag six
             emitter.instruction(&format!("jne {incompatible}"));                // reject non-object payloads before publishing their slot
         }
     }
@@ -1581,11 +1585,11 @@ fn emit_direct_object_ref_layout_guard(
     let compatible = ctx.next_label("invoker_ref_direct_object_compatible");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, #6"));          // direct object reference storage carries descriptor tag six
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::OBJECT);          // direct object reference storage carries descriptor tag six
             emitter.instruction(&format!("b.eq {compatible}"));                 // only an object word matches the callee's raw slot ABI
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, 6"));           // direct object reference storage carries descriptor tag six
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::OBJECT);           // direct object reference storage carries descriptor tag six
             emitter.instruction(&format!("je {compatible}"));                   // only an object word matches the callee's raw slot ABI
         }
     }
@@ -1605,29 +1609,29 @@ fn emit_invoker_ref_heap_layout_guard(
     let incompatible = ctx.next_label("invoker_ref_heap_layout_incompatible");
     let result = abi::int_result_reg(emitter);
     abi::emit_push_reg_pair(emitter, storage_reg, source_tag_reg);
-    abi::emit_load_from_address(emitter, result, storage_reg, 0);
+    elephc_memoir::reference_cells::emit_load_low(emitter, result, storage_reg);
     abi::emit_call_label(emitter, "__rt_heap_kind");
     abi::emit_pop_reg_pair(emitter, storage_reg, source_tag_reg);
     match emitter.target.arch {
         Arch::AArch64 => {
             if iterable {
-                emitter.instruction("cmp x0, #2");                              // Iterable stores a raw indexed-array, hash or object pointer
+                elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // Iterable stores a raw indexed-array, hash or object pointer
                 emitter.instruction(&format!("b.lo {incompatible}"));           // reject boxed handles and non-container storage
-                emitter.instruction("cmp x0, #4");                              // the supported iterable heap kinds occupy the range two through four
+                elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // the supported iterable heap kinds occupy the range two through four
                 emitter.instruction(&format!("b.ls {compatible}"));             // preserve the raw pointer slot without boxing or rebinding it
             } else {
-                emitter.instruction("cmp x0, #5");                              // only boxed Mixed handles expose a writable payload at offset eight
+                elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::MIXED_KIND);                              // only boxed Mixed handles expose a writable payload at offset eight
                 emitter.instruction(&format!("b.eq {compatible}"));             // leave raw Iterable storage untouched on an incompatible call
             }
         }
         Arch::X86_64 => {
             if iterable {
-                emitter.instruction("cmp rax, 2");                              // Iterable stores a raw indexed-array, hash or object pointer
+                elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // Iterable stores a raw indexed-array, hash or object pointer
                 emitter.instruction(&format!("jb {incompatible}"));             // reject boxed handles and non-container storage
-                emitter.instruction("cmp rax, 4");                              // the supported iterable heap kinds occupy the range two through four
+                elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // the supported iterable heap kinds occupy the range two through four
                 emitter.instruction(&format!("jbe {compatible}"));              // preserve the raw pointer slot without boxing or rebinding it
             } else {
-                emitter.instruction("cmp rax, 5");                              // only boxed Mixed handles expose a writable payload at offset eight
+                elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::MIXED_KIND);                              // only boxed Mixed handles expose a writable payload at offset eight
                 emitter.instruction(&format!("je {compatible}"));               // leave raw Iterable storage untouched on an incompatible call
             }
         }
@@ -1657,7 +1661,7 @@ fn push_loaded_indexed_array_value_arg(
     let result_reg = abi::int_result_reg(emitter);
     let tag_reg = abi::secondary_scratch_reg(emitter);
 
-    abi::emit_load_from_address(emitter, tag_reg, result_reg, 0);
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, tag_reg, result_reg);
     emit_branch_if_invoker_ref_cell_tag(tag_reg, &special_label, emitter);
     let ordinary_ty = push_loaded_array_element_arg(source_elem_ty, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
@@ -1690,8 +1694,12 @@ fn emit_box_loaded_invoker_ref_cell_value_as_mixed(
     let tag_reg = abi::secondary_scratch_reg(emitter);
 
     // -- unpack the marker and materialize its referenced value --
-    abi::emit_load_from_address(emitter, ref_cell_reg, result_reg, 8);
-    abi::emit_load_from_address(emitter, tag_reg, result_reg, 16);
+    elephc_memoir::reference_cells::invoker_marker::emit_project(
+        emitter,
+        result_reg,
+        tag_reg,
+        ref_cell_reg,
+    );
     emit_materialize_invoker_ref_cell_value_as_mixed(ref_cell_reg, tag_reg, emitter, ctx);
 }
 
@@ -1714,30 +1722,30 @@ fn emit_materialize_invoker_ref_cell_value_as_mixed(
     let done_label = ctx.next_label("invoker_ref_materialized");
     let ordinary_label = ctx.next_label("invoker_ref_not_tagged_scalar");
 
-    abi::emit_load_from_address(emitter, lo_reg, ref_cell_reg, 0);
+    elephc_memoir::reference_cells::emit_load_low(emitter, lo_reg, ref_cell_reg);
     abi::emit_load_int_immediate(emitter, hi_reg, 0);
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_source(
         emitter, source_tag_reg, ref_cell_reg, &box_label, &ordinary_label,
     );
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {}, #7", source_tag_reg));        // detect an already-boxed Mixed value in the reference cell
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::MIXED);        // detect an already-boxed Mixed value in the reference cell
             emitter.instruction(&format!("b.eq {}", mixed_label));              // retain the existing Mixed cell instead of nesting it
             abi::emit_load_int_immediate(emitter, hi_reg, 0);
-            emitter.instruction(&format!("cmp {}, #1", source_tag_reg));        // is the referenced value a string (runtime tag 1)?
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::STRING); // is the referenced value a string?
             emitter.instruction(&format!("b.eq {}", string_hi_label));          // strings also need the high length word loaded
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {}, 7", source_tag_reg));         // detect an already-boxed Mixed value in the reference cell
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::MIXED);         // detect an already-boxed Mixed value in the reference cell
             emitter.instruction(&format!("je {}", mixed_label));                // retain the existing Mixed cell instead of nesting it
             abi::emit_load_int_immediate(emitter, hi_reg, 0);
-            emitter.instruction(&format!("cmp {}, 1", source_tag_reg));         // is the referenced value a string (runtime tag 1)?
+            elephc_memoir::emit_compare_value_tag(emitter, source_tag_reg, elephc_memoir::ValueTag::STRING); // is the referenced value a string?
             emitter.instruction(&format!("je {}", string_hi_label));            // strings also need the high length word loaded
         }
     }
     abi::emit_jump(emitter, &box_label);
     emitter.label(&string_hi_label);
-    abi::emit_load_from_address(emitter, hi_reg, ref_cell_reg, 8);
+    elephc_memoir::reference_cells::emit_load_high(emitter, hi_reg, ref_cell_reg);
     emitter.label(&box_label);
     emit_box_runtime_payload_as_mixed(emitter, source_tag_reg, lo_reg, hi_reg);
     abi::emit_jump(emitter, &done_label);
@@ -1769,19 +1777,14 @@ fn emit_branch_if_invoker_ref_cell_tag(tag_reg: &str, label: &str, emitter: &mut
 /// Branches when the raw hash lookup value carries the requested runtime tag.
 fn emit_branch_if_hash_value_tag(
     raw_tag_reg: &str,
-    tag: u8,
+    tag: elephc_memoir::ValueTag,
     label: &str,
     emitter: &mut Emitter,
 ) {
+    elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, tag);
     match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {}, #{}", raw_tag_reg, tag));     // compare the raw hash value tag against the requested tag
-            emitter.instruction(&format!("b.eq {}", label));                    // branch when the hash value carries that tag
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {}, {}", raw_tag_reg, tag));      // compare the raw hash value tag against the requested tag
-            emitter.instruction(&format!("je {}", label));                      // branch when the hash value carries that tag
-        }
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {}", label)),       // branch when the hash value carries that tag
+        Arch::X86_64 => emitter.instruction(&format!("je {}", label)),          // branch when the hash value carries that tag
     }
 }
 
@@ -1797,9 +1800,9 @@ fn emit_branch_if_boxed_invoker_ref_cell(
     let marker_tag_reg = abi::temp_int_reg(emitter.target);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {}, #7", raw_tag_reg));           // is the hash value a boxed Mixed pointer (tag 7)?
+            elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, elephc_memoir::ValueTag::MIXED);           // is the hash value a boxed Mixed pointer (tag 7)?
             emitter.instruction(&format!("b.ne {}", not_boxed_label));          // only boxed values can hide a ref-cell marker
-            abi::emit_load_from_address(emitter, marker_tag_reg, raw_lo_reg, 0);
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, marker_tag_reg, raw_lo_reg);
             emitter.instruction(&format!(                                       // does the boxed cell carry the invoker ref-cell marker tag?
                 "cmp {}, #{}",
                 marker_tag_reg, INVOKER_ARG_REF_CELL_TAG
@@ -1807,9 +1810,9 @@ fn emit_branch_if_boxed_invoker_ref_cell(
             emitter.instruction(&format!("b.eq {}", label));                    // take the ref-cell path when the marker tag matches
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {}, 7", raw_tag_reg));            // is the hash value a boxed Mixed pointer (tag 7)?
+            elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, elephc_memoir::ValueTag::MIXED);            // is the hash value a boxed Mixed pointer (tag 7)?
             emitter.instruction(&format!("jne {}", not_boxed_label));           // only boxed values can hide a ref-cell marker
-            abi::emit_load_from_address(emitter, marker_tag_reg, raw_lo_reg, 0);
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, marker_tag_reg, raw_lo_reg);
             emitter.instruction(&format!(                                       // does the boxed cell carry the invoker ref-cell marker tag?
                 "cmp {}, {}",
                 marker_tag_reg, INVOKER_ARG_REF_CELL_TAG
@@ -1832,17 +1835,17 @@ fn emit_branch_if_boxed_php_reference_cell(
     let tag = abi::temp_int_reg(emitter.target);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {raw_tag_reg}, #7"));             // only boxed hash values can hide references
+            elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, elephc_memoir::ValueTag::MIXED); // only boxed hash values can hide references
             emitter.instruction(&format!("b.ne {done}"));                       // leave other values on the ordinary path
-            abi::emit_load_from_address(emitter, tag, raw_lo_reg, 0);
-            emitter.instruction(&format!("cmp {tag}, #11"));                    // check the inner boxed reference marker
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, tag, raw_lo_reg);
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::REFERENCE_CELL); // check the inner boxed reference marker
             emitter.instruction(&format!("b.eq {label}"));                      // forward the live managed cell
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {raw_tag_reg}, 7"));              // only boxed hash values can hide references
+            elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, elephc_memoir::ValueTag::MIXED); // only boxed hash values can hide references
             emitter.instruction(&format!("jne {done}"));                        // leave other values on the ordinary path
-            abi::emit_load_from_address(emitter, tag, raw_lo_reg, 0);
-            emitter.instruction(&format!("cmp {tag}, 11"));                     // check the inner boxed reference marker
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, tag, raw_lo_reg);
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::REFERENCE_CELL); // check the inner boxed reference marker
             emitter.instruction(&format!("je {label}"));                        // forward the live managed cell
         }
     }
@@ -1858,22 +1861,22 @@ fn emit_branch_if_boxed_persistent_reference(
     let tag = abi::temp_int_reg(emitter.target);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {raw_tag_reg}, #7"));             // only boxed hash values can hold a persistent wrapper
+            elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, elephc_memoir::ValueTag::MIXED); // only boxed hash values can hold a persistent wrapper
             emitter.instruction(&format!("b.ne {done}"));                       // preserve ordinary hash value handling
-            abi::emit_load_from_address(emitter, tag, raw_lo_reg, 0);
-            emitter.instruction(&format!("cmp {tag}, #7"));                     // check the inner wrapper tag
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, tag, raw_lo_reg);
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::MIXED);                     // check the inner wrapper tag
             emitter.instruction(&format!("b.ne {done}"));                       // leave unrelated boxes on the ordinary path
-            abi::emit_load_from_address(emitter, tag, raw_lo_reg, 16);
+            elephc_memoir::layout::emit_load_mixed_high(emitter, tag, raw_lo_reg);
             emitter.instruction(&format!("cmp {tag}, #1"));                     // flag one denotes a persistent reference
             emitter.instruction(&format!("b.eq {label}"));                      // forward its original writable storage
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {raw_tag_reg}, 7"));              // only boxed hash values can hold a persistent wrapper
+            elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, elephc_memoir::ValueTag::MIXED); // only boxed hash values can hold a persistent wrapper
             emitter.instruction(&format!("jne {done}"));                        // preserve ordinary hash value handling
-            abi::emit_load_from_address(emitter, tag, raw_lo_reg, 0);
-            emitter.instruction(&format!("cmp {tag}, 7"));                      // check the inner wrapper tag
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, tag, raw_lo_reg);
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::MIXED);                      // check the inner wrapper tag
             emitter.instruction(&format!("jne {done}"));                        // leave unrelated boxes on the ordinary path
-            abi::emit_load_from_address(emitter, tag, raw_lo_reg, 16);
+            elephc_memoir::layout::emit_load_mixed_high(emitter, tag, raw_lo_reg);
             emitter.instruction(&format!("cmp {tag}, 1"));                      // flag one denotes a persistent reference
             emitter.instruction(&format!("je {label}"));                        // forward its original writable storage
         }
@@ -1889,8 +1892,12 @@ fn load_boxed_invoker_ref_cell_to_raw_regs(
 ) {
     let marker_reg = abi::temp_int_reg(emitter.target);
     emitter.instruction(&format!("mov {}, {}", marker_reg, raw_lo_reg));        // stash the marker pointer before overwriting the raw registers
-    abi::emit_load_from_address(emitter, raw_lo_reg, marker_reg, 8);
-    abi::emit_load_from_address(emitter, raw_hi_reg, marker_reg, 16);
+    elephc_memoir::reference_cells::invoker_marker::emit_project(
+        emitter,
+        marker_reg,
+        raw_hi_reg,
+        raw_lo_reg,
+    );
 }
 
 /// Coerces and pushes a loaded indexed-array element as a call argument.
@@ -1932,8 +1939,9 @@ fn push_current_result_ref_arg_address(
 
 /// Stores a just-pushed value into a heap reference cell.
 fn store_pushed_value_to_ref_cell(emitter: &mut Emitter, cell_reg: &str, val_ty: &PhpType) {
-    let temp_reg = abi::temp_int_reg(emitter.target);
-    match val_ty.codegen_repr() {
+    use elephc_memoir::{ValueTag, reference_cells::PushedPayload};
+
+    let payload = match val_ty.codegen_repr() {
         PhpType::Bool
         | PhpType::False
         | PhpType::Int
@@ -1941,68 +1949,21 @@ fn store_pushed_value_to_ref_cell(emitter: &mut Emitter, cell_reg: &str, val_ty:
         | PhpType::Pointer(_)
         | PhpType::Buffer(_)
         | PhpType::Packed(_)
-        | PhpType::Narrow(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
-            abi::emit_store_zero_to_address(emitter, cell_reg, 8);
-        }
-        PhpType::Float => {
-            abi::emit_pop_float_reg(emitter, abi::float_result_reg(emitter));
-            match emitter.target.arch {
-                Arch::AArch64 => {
-                    emitter.instruction("fmov x10, d0");                        // move the float payload into an integer register for the store
-                    abi::emit_store_to_address(emitter, "x10", cell_reg, 0);
-                }
-                Arch::X86_64 => {
-                    emitter.instruction("movq r10, xmm0");                      // move the float payload into an integer register for the store
-                    abi::emit_store_to_address(emitter, "r10", cell_reg, 0);
-                }
-            }
-            abi::emit_load_int_immediate(emitter, temp_reg, 2);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
-        }
-        PhpType::Str | PhpType::TaggedScalar => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_pop_reg_pair(emitter, ptr_reg, len_reg);
-            abi::emit_store_to_address(emitter, ptr_reg, cell_reg, 0);
-            abi::emit_store_to_address(emitter, len_reg, cell_reg, 8);
-        }
+        | PhpType::Narrow(_)
+        | PhpType::Void
+        | PhpType::Never => PushedPayload::Word(None),
+        PhpType::Float => PushedPayload::Float { tagged: true },
+        // The invoker stages both representations in the same pair of registers.
+        PhpType::Str | PhpType::TaggedScalar => PushedPayload::String,
         PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::Iterable => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
-            abi::emit_load_int_immediate(emitter, temp_reg, 7);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
+            PushedPayload::Word(Some(ValueTag::MIXED))
         }
-        PhpType::Array(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
-            abi::emit_load_int_immediate(emitter, temp_reg, 4);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
-        }
-        PhpType::AssocArray { .. } => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
-            abi::emit_load_int_immediate(emitter, temp_reg, 5);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
-        }
-        PhpType::Object(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
-            abi::emit_load_int_immediate(emitter, temp_reg, 6);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
-        }
-        PhpType::Resource(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
-            abi::emit_load_int_immediate(emitter, temp_reg, 9);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
-        }
-        PhpType::Void | PhpType::Never => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
-            abi::emit_store_zero_to_address(emitter, cell_reg, 8);
-        }
-    }
+        PhpType::Array(_) => PushedPayload::Word(Some(ValueTag::INDEXED_ARRAY)),
+        PhpType::AssocArray { .. } => PushedPayload::Word(Some(ValueTag::ASSOC_ARRAY)),
+        PhpType::Object(_) => PushedPayload::Word(Some(ValueTag::OBJECT)),
+        PhpType::Resource(_) => PushedPayload::Word(Some(ValueTag::RESOURCE)),
+    };
+    payload.emit_store(emitter, cell_reg);
 }
 
 /// Rejects a raw argument container no signature binding can accept.
@@ -2529,7 +2490,12 @@ fn push_loaded_mixed_hash_value_arg(
     abi::emit_jump(emitter, &ordinary_label);
 
     emitter.label(&ordinary_label);
-    emit_branch_if_hash_value_tag(raw_tag_reg, 7, &ordinary_boxed_label, emitter);
+    emit_branch_if_hash_value_tag(
+        raw_tag_reg,
+        elephc_memoir::ValueTag::MIXED,
+        &ordinary_boxed_label,
+        emitter,
+    );
     abi::emit_jump(emitter, &ordinary_raw_label);
 
     emitter.label(&ordinary_boxed_label);
@@ -2579,12 +2545,13 @@ fn push_loaded_mixed_hash_value_ref_arg(
 
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x9, [x4, #40]");                           // inspect the original entry before __rt_hash_get dereferencing
-            emitter.instruction("cmp x9, #11");                                 // a PHP reference owns a shared writable cell
+            hash_layout::emit_load_entry_field(emitter, "x9", "x4", EntryField::ValueTag);
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // a PHP reference owns a shared writable cell
             emitter.instruction(&format!("b.eq {entry_reference_label}"));      // forward that cell to the by-reference callee
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp QWORD PTR [r8 + 40], 11");                 // inspect the original entry before __rt_hash_get dereferencing
+            hash_layout::emit_load_entry_field(emitter, "r9", "r8", EntryField::ValueTag);
+            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::REFERENCE_CELL); // a PHP reference owns a shared writable cell
             emitter.instruction(&format!("je {entry_reference_label}"));        // forward that cell to the by-reference callee
         }
     }
@@ -2606,10 +2573,10 @@ fn push_loaded_mixed_hash_value_ref_arg(
 
     emitter.label(&entry_reference_label);
     match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("ldr x1, [x4, #24]"),              // load the managed reference from its hash entry
-        Arch::X86_64 => emitter.instruction("mov rdi, QWORD PTR [r8 + 24]"),    // load the managed reference from its hash entry
+        Arch::AArch64 => hash_layout::emit_load_entry_field(emitter, "x1", "x4", EntryField::ValueLow),
+        Arch::X86_64 => hash_layout::emit_load_entry_field(emitter, "rdi", "r8", EntryField::ValueLow),
     }
-    abi::emit_load_int_immediate(emitter, raw_hi_reg, 7);                       // hash reference cells own one boxed Mixed payload
+    elephc_memoir::emit_load_value_tag(emitter, raw_hi_reg, elephc_memoir::ValueTag::MIXED); // hash reference cells own one boxed Mixed payload
     push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
     abi::emit_jump(emitter, &done_label);
 
@@ -2624,7 +2591,12 @@ fn push_loaded_mixed_hash_value_ref_arg(
 
     emitter.label(&ordinary_label);
     warn_hash_ref_temporary_preserving_value(emitter, ctx, data, sig, owner_index);
-    emit_branch_if_hash_value_tag(raw_tag_reg, 7, &ordinary_boxed_label, emitter);
+    emit_branch_if_hash_value_tag(
+        raw_tag_reg,
+        elephc_memoir::ValueTag::MIXED,
+        &ordinary_boxed_label,
+        emitter,
+    );
     abi::emit_jump(emitter, &ordinary_raw_label);
 
     emitter.label(&ordinary_boxed_label);
@@ -2870,10 +2842,10 @@ fn emit_null_default_to_result(emitter: &mut Emitter, target_ty: Option<&PhpType
         let tag_reg = abi::int_result_reg(emitter);
         let lo_reg = abi::secondary_scratch_reg(emitter);
         let hi_reg = abi::tertiary_scratch_reg(emitter);
-        abi::emit_load_int_immediate(
+        elephc_memoir::emit_load_value_tag(
             emitter,
             tag_reg,
-            crate::codegen::runtime_value_tag(&PhpType::Void) as i64,
+            crate::codegen::runtime_value_tag(&PhpType::Void),
         );
         abi::emit_load_int_immediate(emitter, lo_reg, 0);
         abi::emit_load_int_immediate(emitter, hi_reg, 0);
@@ -2990,12 +2962,12 @@ fn emit_owned_hash_from_boxed_array(
     let convert = ctx.next_label("list_arg_to_hash");
     let done = ctx.next_label("hash_arg_ready");
     let list_tag =
-        crate::codegen::runtime_value_tag(&PhpType::Array(Box::new(PhpType::Mixed))) as i64;
+        crate::codegen::runtime_value_tag(&PhpType::Array(Box::new(PhpType::Mixed)));
     // -- rebuild a boxed list as the hash the parameter is compiled for --
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{list_tag}"));               // is the boxed argument a packed list?
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", list_tag);    // is the boxed argument a packed list?
             emitter.instruction(&format!("b.eq {convert}"));                    // lists are rebuilt as an owned hash
             emitter.instruction("mov x0, x1");                                  // a hash (or null) passes through as the unboxed payload
             abi::emit_incref_if_refcounted(emitter, hash_ty);
@@ -3006,7 +2978,7 @@ fn emit_owned_hash_from_boxed_array(
             emitter.label(&done);
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {list_tag}"));               // is the boxed argument a packed list?
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", list_tag);   // is the boxed argument a packed list?
             emitter.instruction(&format!("je {convert}"));                      // lists are rebuilt as an owned hash
             emitter.instruction("mov rax, rdi");                                // a hash (or null) passes through as the unboxed payload
             abi::emit_incref_if_refcounted(emitter, hash_ty);
@@ -3173,35 +3145,23 @@ fn emit_empty_string_result(emitter: &mut Emitter) {
 /// Releases a preserved Mixed value after coercion.
 fn release_preserved_mixed_after_arg_coercion(emitter: &mut Emitter, pushed_ty: &PhpType) {
     if matches!(pushed_ty.codegen_repr(), PhpType::Void | PhpType::Never) {
-        // Null has no pushed result slot; the preserved source is already at the stack top.
-        abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));
-        abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
-        abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 0);
+        elephc_memoir::values::mixed_transfer::emit_retire_stacked_owned_box_to_null(emitter);
         return;
     }
-    abi::emit_push_result_value(emitter, pushed_ty);
-    abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), 16);
-    abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
-    restore_pushed_value_after_release(emitter, pushed_ty);
-    abi::emit_release_temporary_stack(emitter, 16);
-}
-
-/// Restores a pushed result using the registers for its own ABI representation.
-fn restore_pushed_value_after_release(emitter: &mut Emitter, pushed_ty: &PhpType) {
-    match pushed_ty.codegen_repr() {
-        PhpType::Float => abi::emit_pop_float_reg(emitter, abi::float_result_reg(emitter)),
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_pop_reg_pair(emitter, ptr_reg, len_reg);
-        }
-        PhpType::TaggedScalar => {
-            let payload = abi::int_result_reg(emitter);
-            let tag = crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter);
-            abi::emit_pop_reg_pair(emitter, payload, tag);
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => abi::emit_pop_reg(emitter, abi::int_result_reg(emitter)),
-    }
+    use elephc_memoir::values::mixed_transfer::ResultShape;
+    let result = abi::int_result_reg(emitter);
+    let shape = match pushed_ty.codegen_repr() {
+        PhpType::Float => ResultShape::Float,
+        PhpType::Str => ResultShape::String,
+        PhpType::TaggedScalar => ResultShape::Pair(
+            result,
+            crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter),
+        ),
+        _ => ResultShape::Word,
+    };
+    elephc_memoir::values::mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        emitter, shape,
+    );
 }
 
 /// Pushes captures loaded from the runtime descriptor as hidden arguments.
@@ -3271,7 +3231,8 @@ fn call_target_with_pushed_args(
     let assignments =
         abi::build_outgoing_arg_assignments_for_target(emitter.target, &abi_arg_types, 0);
     let overflow_bytes = abi::materialize_outgoing_args(emitter, &assignments);
-    save_concat_offset_before_nested_call(emitter);
+    let scratch = abi::temp_int_reg(emitter.target);
+    invoker_concat_slot(emitter.target.arch).emit_save(emitter, scratch);
     emit_restore_invoker_php_frame_head(emitter);
     abi::emit_call_reg(emitter, call_reg);
     emit_restore_invoker_php_frame_head(emitter);
@@ -3294,16 +3255,14 @@ fn emit_restore_invoker_php_frame_head(emitter: &mut Emitter) {
     emitter.comment("republish descriptor invoker PHP caller frame");
     let scratch = abi::temp_int_reg(emitter.target);
     abi::load_at_offset(emitter, scratch, INVOKER_BOUNDARY_BASE_OFFSET - 8);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_exc_call_frame_top", 0);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_publish(emitter, scratch);
 }
 
-/// Saves the current concat offset before the nested callable target runs.
-fn save_concat_offset_before_nested_call(emitter: &mut Emitter) {
-    let scratch = abi::temp_int_reg(emitter.target);
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_concat_off", 0);
-    match emitter.target.arch {
-        Arch::AArch64 => abi::emit_push_reg(emitter, scratch),
-        Arch::X86_64 => abi::store_at_offset(emitter, scratch, INVOKER_CONCAT_OFFSET),
+/// Selects the target-specific spill for the concat cursor across a callable invocation.
+fn invoker_concat_slot(arch: Arch) -> SavedConcatCursor {
+    match arch {
+        Arch::AArch64 => SavedConcatCursor::Pushed,
+        Arch::X86_64 => SavedConcatCursor::Frame(FrameOffset::new(INVOKER_CONCAT_OFFSET)),
     }
 }
 
@@ -3322,11 +3281,7 @@ fn restore_concat_offset_after_nested_call(
         }
     }
     let scratch = abi::temp_int_reg(emitter.target);
-    match emitter.target.arch {
-        Arch::AArch64 => abi::emit_pop_reg(emitter, scratch),
-        Arch::X86_64 => abi::load_at_offset(emitter, scratch, INVOKER_CONCAT_OFFSET),
-    }
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_concat_off", 0);
+    invoker_concat_slot(emitter.target.arch).emit_restore(emitter, scratch);
 }
 
 /// Returns whether this callee's variadic collector may receive a NAMED tail entry.
@@ -3397,10 +3352,10 @@ fn emit_loaded_assoc_variadic_array_arg(
     let tag_reg = abi::int_arg_reg_name(emitter.target, 1);
 
     abi::emit_load_int_immediate(emitter, capacity_reg, 16);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         emitter,
         tag_reg,
-        crate::codegen::runtime_value_tag(&variadic_elem_ty.codegen_repr()) as i64,
+        crate::codegen::runtime_value_tag(&variadic_elem_ty.codegen_repr()),
     );
     abi::emit_call_label(emitter, "__rt_hash_new");
     abi::emit_push_result_value(emitter, &variadic_ty);
@@ -3535,17 +3490,23 @@ fn emit_loaded_assoc_variadic_entries(
 
     // -- insert the surviving entry into the variadic hash --
     emitter.label(&insert_label);
-    emit_insert_assoc_variadic_entry(
-        SCRATCH_BYTES,
-        KEY_PTR_OFF,
-        KEY_LEN_OFF,
-        VALUE_LO_OFF,
-        VALUE_HI_OFF,
-        VALUE_TAG_OFF,
-        &loop_label,
+    let value_string_label = ctx.next_label("assoc_variadic_value_string");
+    let value_ref_label = ctx.next_label("assoc_variadic_value_ref");
+    let value_scalar_label = ctx.next_label("assoc_variadic_value_scalar");
+    let insert_call_label = ctx.next_label("assoc_variadic_insert_call");
+    elephc_memoir::callables::argument_storage::emit_insert_borrowed_argument_entry(
         emitter,
-        ctx,
+        SCRATCH_BYTES,
+        [KEY_PTR_OFF, KEY_LEN_OFF],
+        [VALUE_LO_OFF, VALUE_HI_OFF, VALUE_TAG_OFF],
+        elephc_memoir::callables::argument_storage::HashArgumentBranches {
+            string: &value_string_label,
+            retained: &value_ref_label,
+            scalar: &value_scalar_label,
+            insert: &insert_call_label,
+        },
     );
+    abi::emit_jump(emitter, &loop_label);
 
     emitter.label(&skip_label);
     abi::emit_jump(emitter, &loop_label);
@@ -3632,114 +3593,6 @@ fn emit_skip_if_key_matches_param(
     }
 }
 
-/// Inserts the current saved hash iterator entry into the variadic hash.
-#[allow(clippy::too_many_arguments)]
-fn emit_insert_assoc_variadic_entry(
-    hash_slot_off: usize,
-    key_ptr_off: usize,
-    key_len_off: usize,
-    value_lo_off: usize,
-    value_hi_off: usize,
-    value_tag_off: usize,
-    loop_label: &str,
-    emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
-) {
-    let value_string_label = ctx.next_label("assoc_variadic_value_string");
-    let value_ref_label = ctx.next_label("assoc_variadic_value_ref");
-    let value_scalar_label = ctx.next_label("assoc_variadic_value_scalar");
-    let insert_call_label = ctx.next_label("assoc_variadic_insert_call");
-
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            // -- dispatch on the entry value's runtime tag --
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            emitter.instruction("cmp x5, #1");                                  // is the entry value a string (runtime tag 1)?
-            emitter.instruction(&format!("b.eq {}", value_string_label));       // strings must be persisted before insertion
-            emitter.instruction("cmp x5, #11");                                 // managed PHP references must keep their shared cell
-            emitter.instruction(&format!("b.eq {}", value_ref_label));          // retain the cell for the variadic hash
-            emitter.instruction("cmp x5, #4");                                  // tags below 4 are plain scalar payloads
-            emitter.instruction(&format!("b.lo {}", value_scalar_label));       // scalars are inserted unchanged
-            emitter.instruction("cmp x5, #7");                                  // check the refcounted tag range's upper bound
-            emitter.instruction(&format!("b.hi {}", value_scalar_label));       // tags above 7 skip the retain and insert unchanged
-            emitter.instruction(&format!("b {}", value_ref_label));             // tags 4-7 are refcounted heap values: retain first
-            // -- string values: persist the bytes before they enter the hash --
-            emitter.label(&value_string_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x1", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x2", value_hi_off);
-            abi::emit_call_label(emitter, "__rt_str_persist");
-            emitter.instruction("mov x3, x1");                                  // persisted string pointer becomes the value low word
-            emitter.instruction("mov x4, x2");                                  // persisted string length becomes the value high word
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            emitter.instruction(&format!("b {}", insert_call_label));           // insert the persisted string entry
-            // -- refcounted values: retain before aliasing into the hash --
-            emitter.label(&value_ref_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x0", value_lo_off);
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_load_temporary_stack_slot(emitter, "x3", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x4", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            emitter.instruction(&format!("b {}", insert_call_label));           // insert the retained heap entry
-            // -- scalar values: reload the saved payload unchanged --
-            emitter.label(&value_scalar_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x3", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x4", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            // -- common insert: hash, key, and value registers are staged --
-            emitter.label(&insert_call_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x0", hash_slot_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x1", key_ptr_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x2", key_len_off);
-            abi::emit_call_label(emitter, "__rt_hash_set");
-            abi::emit_store_to_address(emitter, "x0", "sp", hash_slot_off);
-            emitter.instruction(&format!("b {}", loop_label));                  // continue with the next source entry
-        }
-        Arch::X86_64 => {
-            // -- dispatch on the entry value's runtime tag --
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            emitter.instruction("cmp r9, 1");                                   // is the entry value a string (runtime tag 1)?
-            emitter.instruction(&format!("je {}", value_string_label));         // strings must be persisted before insertion
-            emitter.instruction("cmp r9, 11");                                  // managed PHP references must keep their shared cell
-            emitter.instruction(&format!("je {}", value_ref_label));            // retain the cell for the variadic hash
-            emitter.instruction("cmp r9, 4");                                   // tags below 4 are plain scalar payloads
-            emitter.instruction(&format!("jl {}", value_scalar_label));         // scalars are inserted unchanged
-            emitter.instruction("cmp r9, 7");                                   // check the refcounted tag range's upper bound
-            emitter.instruction(&format!("jg {}", value_scalar_label));         // tags above 7 skip the retain and insert unchanged
-            emitter.instruction(&format!("jmp {}", value_ref_label));           // tags 4-7 are refcounted heap values: retain first
-            // -- string values: persist the bytes before they enter the hash --
-            emitter.label(&value_string_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rax", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "rdx", value_hi_off);
-            abi::emit_call_label(emitter, "__rt_str_persist");
-            emitter.instruction("mov rcx, rax");                                // persisted string pointer becomes the value low word
-            emitter.instruction("mov r8, rdx");                                 // persisted string length becomes the value high word
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            emitter.instruction(&format!("jmp {}", insert_call_label));         // insert the persisted string entry
-            // -- refcounted values: retain before aliasing into the hash --
-            emitter.label(&value_ref_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rax", value_lo_off);
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_load_temporary_stack_slot(emitter, "rcx", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r8", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            emitter.instruction(&format!("jmp {}", insert_call_label));         // insert the retained heap entry
-            // -- scalar values: reload the saved payload unchanged --
-            emitter.label(&value_scalar_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rcx", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r8", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            // -- common insert: hash, key, and value registers are staged --
-            emitter.label(&insert_call_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rdi", hash_slot_off);
-            abi::emit_load_temporary_stack_slot(emitter, "rsi", key_ptr_off);
-            abi::emit_load_temporary_stack_slot(emitter, "rdx", key_len_off);
-            abi::emit_call_label(emitter, "__rt_hash_set");
-            abi::emit_store_to_address(emitter, "rax", "rsp", hash_slot_off);
-            emitter.instruction(&format!("jmp {}", loop_label));                // continue with the next source entry
-        }
-    }
-}
-
 /// Stores the current result value into an indexed array slot.
 fn emit_store_current_value_to_array_slot(
     emitter: &mut Emitter,
@@ -3749,10 +3602,13 @@ fn emit_store_current_value_to_array_slot(
     offset_reg: &str,
     index_reg: &str,
 ) {
-    emitter.instruction(&format!("mov {}, {}", dest_reg, array_reg));           // start the destination address at the array header base
-    emit_add_usize(emitter, dest_reg, 24);
     emit_scale_index_to_offset(emitter, offset_reg, index_reg, ty.stack_size());
-    emit_add_reg(emitter, dest_reg, offset_reg);
+    packed_slots::emit_packed_byte_offset_address(
+        emitter,
+        dest_reg,
+        array_reg,
+        offset_reg,
+    );
     match ty.codegen_repr() {
         PhpType::Float => {
             abi::emit_store_to_address(emitter, abi::float_result_reg(emitter), dest_reg, 0);
@@ -3812,52 +3668,34 @@ fn emit_invoker_throwable(
     let (message_label, message_len) = data.add_string(message.as_bytes());
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #56");                                 // request the compact Throwable payload
-            emitter.instruction("bl __rt_heap_alloc");                          // allocate the catchable builtin throwable
-            emitter.instruction("mov x9, #6");                                  // heap kind 6 identifies a throwable object
-            emitter.instruction("str x9, [x0, #-8]");                           // stamp the allocation before acquiring its PHP handle
-            emitter.instruction("bl __rt_object_handle_acquire");               // assign the object its runtime handle
+            throwable_storage::emit_allocate(emitter);
             abi::emit_load_symbol_to_reg(emitter, "x9", class_id_symbol, 0);
-            emitter.instruction("str x9, [x0]");                                // identify the requested builtin throwable class
-            abi::emit_symbol_address(emitter, "x9", &message_label);
-            emitter.instruction("str x9, [x0, #8]");                            // store the immutable diagnostic bytes
-            abi::emit_load_int_immediate(emitter, "x9", message_len as i64);
-            emitter.instruction("str x9, [x0, #16]");                           // store the diagnostic byte length
-            emitter.instruction("str xzr, [x0, #24]");                          // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
-                emitter, "x0",
+            elephc_memoir::values::object_storage::emit_store_class_id(
+                emitter,
+                "x9",
+                "x0",
             );
-            emitter.instruction("str xzr, [x0, #40]");                          // previous exception defaults to null
-            abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+            throwable_storage::emit_static_message(emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
+            throwable_storage::emit_default_fields(emitter, "x0");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // release argument guards and enter PHP exception handling
         }
         Arch::X86_64 => {
-            emitter.instruction("mov eax, 56");                                 // request the compact Throwable payload
-            emitter.instruction("call __rt_heap_alloc");                        // allocate the catchable builtin throwable
-            abi::emit_load_int_immediate(
-                emitter,
-                "r10",
-                crate::codegen_support::sentinels::x86_64_heap_kind_word(6) as i64,
-            );
-            emitter.instruction("mov QWORD PTR [rax - 8], r10");                // stamp the canonical throwable heap kind
-            emitter.instruction("call __rt_object_handle_acquire");             // assign the object its runtime handle
+            throwable_storage::emit_allocate_cold(emitter, "eax");
             abi::emit_load_symbol_to_reg(
                 emitter,
                 "r10",
                 class_id_symbol,
                 0,
             );
-            emitter.instruction("mov QWORD PTR [rax], r10");                    // identify the requested builtin throwable class
-            abi::emit_symbol_address(emitter, "r10", &message_label);
-            emitter.instruction("mov QWORD PTR [rax + 8], r10");                // store the immutable diagnostic bytes
-            abi::emit_load_int_immediate(emitter, "r10", message_len as i64);
-            emitter.instruction("mov QWORD PTR [rax + 16], r10");               // store the diagnostic byte length
-            emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
-                emitter, "rax",
+            elephc_memoir::values::object_storage::emit_store_class_id(
+                emitter,
+                "r10",
+                "rax",
             );
-            emitter.instruction("mov QWORD PTR [rax + 40], 0");                 // previous exception defaults to null
-            abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+            throwable_storage::emit_static_message(emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
+            throwable_storage::emit_default_fields(emitter, "rax");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("jmp __rt_throw_current");                      // release argument guards and enter PHP exception handling
         }
     }
@@ -4073,12 +3911,14 @@ mod tests {
         for offset in [
             INVOKER_BOUNDARY_BASE_OFFSET,
             INVOKER_BOUNDARY_BASE_OFFSET - 8,
-            INVOKER_BOUNDARY_BASE_OFFSET - TRY_HANDLER_DIAG_DEPTH_OFFSET,
         ] {
             assert!(output.contains(&format!("    sub x9, x29, #{}\n", offset)));
         }
+        assert!(output.matches("    sub x9, x29, #").count() >= 5);
         assert!(output.contains("    str x10, [x9]\n"));
         assert!(output.contains("    ldr x10, [x9]\n"));
+        assert!(output.contains("    cbz x0, 1f\n    b invoker_escape\n1:\n"));
+        assert!(!output.contains("    cbnz x0, invoker_escape\n"));
         assert!(!output.contains("stur x10, [x29, #-3"));
         assert!(!output.contains("ldur x10, [x29, #-3"));
     }
@@ -4499,11 +4339,11 @@ mod tests {
                 .find(marker)
                 .unwrap_or_else(|| panic!("{name}: missing frame restore after target\n{asm}"));
             assert!(
-                before[before_restore..].contains("_exc_call_frame_top"),
+                before[before_restore..].contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()),
                 "{name}: pre-call restore does not publish the PHP frame head\n{asm}",
             );
             assert!(
-                after[after_restore..].contains("_exc_call_frame_top"),
+                after[after_restore..].contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()),
                 "{name}: post-call restore does not publish the PHP frame head\n{asm}",
             );
         }

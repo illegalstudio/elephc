@@ -11,13 +11,12 @@
 //!   when no declared slot matches.
 
 use super::*;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use elephc_memoir::{RecordOffset, activation_records::{self, TryRecord}};
 
-const MAGIC_SET_GUARD_FRAME_BYTES: usize = TRY_HANDLER_SLOT_SIZE + 64;
+const MAGIC_SET_GUARD_FRAME_BYTES: usize = MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_SLOT_SIZE + 16;
 const MAGIC_SET_GUARD_NODE_OFFSET: usize = 0;
-const MAGIC_SET_GUARD_HANDLER_OFFSET: usize = 48;
+const MAGIC_SET_GUARD_HANDLER_OFFSET: usize = elephc_memoir::owner_layout::MagicSetGuard::BYTES + 16;
 
 /// Raises PHP's call-site `TypeError` for a property argument whose storage cannot satisfy a
 /// typed by-reference parameter. The runtime unwinder transfers control, so the callee call
@@ -792,18 +791,25 @@ fn refined_untyped_mixed_write_refusal(
 /// (scalars, string, object, iterable). An array/hash or callable refined slot is left to the
 /// unconditional refusal, because that store path would publish the box pointer instead of the
 /// payload. A packed field or a reference cell has its own store path, so it is refused too.
-fn refined_untyped_store_tags(slot: &PropertySlot) -> &'static [i64] {
+fn refined_untyped_store_tags(slot: &PropertySlot) -> &'static [elephc_memoir::ValueTag] {
     if slot.is_packed || slot.is_reference {
         return &[];
     }
     match slot.php_type.codegen_repr() {
-        PhpType::Int => &[0],
-        PhpType::Str => &[1],
-        PhpType::Float => &[2],
-        PhpType::Bool => &[3],
-        PhpType::Object(_) => &[6],
-        PhpType::TaggedScalar => &[0, 8],
-        PhpType::Iterable => &[4, 5, 6],
+        PhpType::Int => &[elephc_memoir::ValueTag::INT],
+        PhpType::Str => &[elephc_memoir::ValueTag::STRING],
+        PhpType::Float => &[elephc_memoir::ValueTag::FLOAT],
+        PhpType::Bool => &[elephc_memoir::ValueTag::BOOL],
+        PhpType::Object(_) => &[elephc_memoir::ValueTag::OBJECT],
+        PhpType::TaggedScalar => &[
+            elephc_memoir::ValueTag::INT,
+            elephc_memoir::ValueTag::NULL,
+        ],
+        PhpType::Iterable => &[
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+            elephc_memoir::ValueTag::ASSOC_ARRAY,
+            elephc_memoir::ValueTag::OBJECT,
+        ],
         _ => &[],
     }
 }
@@ -824,10 +830,10 @@ fn emit_refined_untyped_tag_guard(
     let tag_reg = abi::secondary_scratch_reg(ctx.emitter);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("ldr {}, [{}, #0]", tag_reg, box_reg)); // boxed value runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag_reg, box_reg);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("mov {}, QWORD PTR [{}]", tag_reg, box_reg)); // boxed value runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag_reg, box_reg);
         }
     }
     // An object slot's reads use the refined class's property layout, so tag 6 alone is not
@@ -837,14 +843,7 @@ fn emit_refined_untyped_tag_guard(
         return emit_refined_untyped_object_class_guard(ctx, box_reg, tag_reg, &class_name, store_label);
     }
     for tag in tags {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {}, #{}", tag_reg, tag)); // compare the runtime tag with a storable shape
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {}, {}", tag_reg, tag));  // compare the runtime tag with a storable shape
-            }
-        }
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, *tag);      // compare the runtime tag with a storable shape
         match ctx.emitter.target.arch {
             Arch::AArch64 => ctx.emitter.instruction(&format!("b.eq {}", store_label)), // take the store arm when the tag matches
             Arch::X86_64 => ctx.emitter.instruction(&format!("je {}", store_label)), // take the store arm when the tag matches
@@ -878,9 +877,9 @@ fn emit_refined_untyped_object_class_guard(
     let done = ctx.next_label("refined_untyped_object_refuse");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #6", tag_reg));           // only an object payload can occupy an object slot
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, elephc_memoir::ValueTag::OBJECT);           // only an object payload can occupy an object slot
             ctx.emitter.instruction(&format!("b.ne {}", done));                 // a non-object value falls through to the refusal
-            abi::emit_load_from_address(ctx.emitter, "x0", box_reg, 8);         // unbox the object pointer (boxed low word)
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", box_reg);
             abi::emit_load_int_immediate(ctx.emitter, "x1", class_id as i64);   // the refined class the slot's layout belongs to
             ctx.emitter.instruction("mov x2, #0");                              // kind 0 = class target, not an interface
             abi::emit_call_label(ctx.emitter, "__rt_exception_matches");        // is_a(object, refined class): walks parent ids
@@ -888,9 +887,9 @@ fn emit_refined_untyped_object_class_guard(
             ctx.emitter.label(&done);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, 6", tag_reg));            // only an object payload can occupy an object slot
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, elephc_memoir::ValueTag::OBJECT);            // only an object payload can occupy an object slot
             ctx.emitter.instruction(&format!("jne {}", done));                  // a non-object value falls through to the refusal
-            abi::emit_load_from_address(ctx.emitter, "rdi", box_reg, 8);        // unbox the object pointer (boxed low word)
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rdi", box_reg);
             abi::emit_load_int_immediate(ctx.emitter, "rsi", class_id as i64);  // the refined class the slot's layout belongs to
             ctx.emitter.instruction("xor edx, edx");                            // kind 0 = class target, not an interface
             abi::emit_call_label(ctx.emitter, "__rt_exception_matches");        // is_a(object, refined class): walks parent ids
@@ -942,7 +941,7 @@ pub(super) fn emit_branch_if_stacked_object_class_matches(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", object_stack_offset);
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the stacked receiver's runtime class id
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x10", "x9");
             abi::emit_load_int_immediate(ctx.emitter, "x11", class_id as i64);
             ctx.emitter.instruction("cmp x10, x11");                            // compare it with this candidate class
             ctx.emitter.instruction(&format!("b.eq {}", matched_label));        // take the candidate's declared-slot store
@@ -956,7 +955,7 @@ pub(super) fn emit_branch_if_stacked_object_class_matches(
             // class-id word in `r10`.
             let candidate_reg = abi::tertiary_scratch_reg(ctx.emitter);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", object_stack_offset);
-            ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // load the stacked receiver's runtime class id
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "r10", "r11");
             abi::emit_load_int_immediate(ctx.emitter, candidate_reg, class_id as i64);
             ctx.emitter
                 .instruction(&format!("cmp r10, {}", candidate_reg));           // compare it with this candidate class
@@ -1370,24 +1369,9 @@ fn emit_magic_set_guard_pop(ctx: &mut FunctionContext<'_>, node_offset: usize) {
 /// Installs a local handler so an escaping `__set` cannot strand a stack guard node.
 fn emit_magic_set_exception_handler(ctx: &mut FunctionContext<'_>, caught_label: &str) {
     let scratch = abi::temp_int_reg(ctx.emitter.target);
-    for (symbol, offset) in [
-        ("_exc_handler_top", MAGIC_SET_GUARD_HANDLER_OFFSET),
-        ("_exc_call_frame_top", MAGIC_SET_GUARD_HANDLER_OFFSET + 8),
-        (
-            "_rt_diag_suppression",
-            MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_DIAG_DEPTH_OFFSET,
-        ),
-    ] {
-        abi::emit_load_symbol_to_reg(ctx.emitter, scratch, symbol, 0);
-        abi::emit_store_to_sp(ctx.emitter, scratch, offset);
-    }
-    abi::emit_temporary_stack_address(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_handler_top", 0);
-    abi::emit_temporary_stack_address(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 0),
-        MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_JMP_BUF_OFFSET,
-    );
+    elephc_memoir::activation_records::emit_save_sp_try_prefix(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
+    TryRecord::Stack(RecordOffset::new(MAGIC_SET_GUARD_HANDLER_OFFSET))
+        .emit_publish_and_address_buffer(ctx.emitter);
     ctx.emitter.save_exception_handler();
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, caught_label);
 }
@@ -1395,16 +1379,7 @@ fn emit_magic_set_exception_handler(ctx: &mut FunctionContext<'_>, caught_label:
 /// Restores the handler and diagnostic state saved by the local `__set` boundary.
 fn emit_magic_set_exception_handler_pop(ctx: &mut FunctionContext<'_>) {
     let scratch = abi::temp_int_reg(ctx.emitter.target);
-    for (symbol, offset) in [
-        ("_exc_handler_top", MAGIC_SET_GUARD_HANDLER_OFFSET),
-        (
-            "_rt_diag_suppression",
-            MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_DIAG_DEPTH_OFFSET,
-        ),
-    ] {
-        abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, offset);
-        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, symbol, 0);
-    }
+    activation_records::emit_restore_sp_try_handler(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
 }
 
 /// Lowers a runtime-name write when the receiver is a boxed Mixed object.
@@ -1737,11 +1712,11 @@ pub(super) fn declared_mixed_property_set_candidates(
 pub(super) fn emit_branch_if_mixed_unboxed_not_object(ctx: &mut FunctionContext<'_>, target_label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // check whether the boxed receiver holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed receiver holds an object payload
             ctx.emitter.instruction(&format!("b.ne {}", target_label));         // non-object dynamic property writes are ignored
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // check whether the boxed receiver holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed receiver holds an object payload
             ctx.emitter.instruction(&format!("jne {}", target_label));          // non-object dynamic property writes are ignored
         }
     }
@@ -1769,7 +1744,7 @@ pub(super) fn emit_branch_if_mixed_dynamic_property_candidate_matches(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 16);
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the candidate receiver class id
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x10", "x9");
             abi::emit_load_int_immediate(ctx.emitter, "x11", class_id as i64);
             ctx.emitter.instruction("cmp x10, x11");                            // compare receiver class id before checking the property name
             ctx.emitter.instruction(&format!("b.ne {}", next_label));           // skip name comparison for unrelated classes
@@ -1778,7 +1753,7 @@ pub(super) fn emit_branch_if_mixed_dynamic_property_candidate_matches(
             // Caller-saved `rcx`, never callee-saved `r12`. See the sibling probe above.
             let candidate_reg = abi::tertiary_scratch_reg(ctx.emitter);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 16);
-            ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // load the candidate receiver class id
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "r10", "r11");
             abi::emit_load_int_immediate(ctx.emitter, candidate_reg, class_id as i64);
             ctx.emitter
                 .instruction(&format!("cmp r10, {}", candidate_reg));           // compare receiver class id before checking the property name
@@ -1801,7 +1776,7 @@ pub(super) fn emit_branch_if_stacked_object_is_stdclass(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", object_stack_offset);
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the stacked object's class id
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x10", "x9");
             abi::emit_load_int_immediate(ctx.emitter, "x11", stdclass_id as i64);
             ctx.emitter.instruction("cmp x10, x11");                            // check whether the runtime receiver is stdClass
             ctx.emitter.instruction(&format!("b.eq {}", matched_label));        // route stdClass writes through the dynamic-property helper
@@ -1810,7 +1785,7 @@ pub(super) fn emit_branch_if_stacked_object_is_stdclass(
             // Caller-saved `rcx`, never callee-saved `r12`. See the sibling probes above.
             let candidate_reg = abi::tertiary_scratch_reg(ctx.emitter);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", object_stack_offset);
-            ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // load the stacked object's class id
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "r10", "r11");
             abi::emit_load_int_immediate(ctx.emitter, candidate_reg, stdclass_id as i64);
             ctx.emitter
                 .instruction(&format!("cmp r10, {}", candidate_reg));           // check whether the runtime receiver is stdClass
@@ -1881,6 +1856,8 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
             )
         };
     }
+    use elephc_memoir::owner_layout::EvalPropertyWriteWords as WriteWords;
+
     let plain = ctx.next_label("eval_prop_set_plain");
     let handled = ctx.next_label("eval_prop_set_handled");
     let raise = ctx.next_label("eval_prop_set_raise");
@@ -1889,7 +1866,7 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
     materialize_dynamic_property_mixed_value(ctx, value, value_ty)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     // Frame from here: [sp] Throwable out slot, [sp+16] value cell, then the caller's block.
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    abi::emit_reserve_temporary_stack(ctx.emitter, WriteWords::VALUE);
     let target = ctx.emitter.target;
     let (arg0, arg1, arg2, arg3, arg4, arg5) = (
         abi::int_arg_reg_name(target, 0),
@@ -1902,9 +1879,9 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
     // php decides visibility from the WRITING function's lexical class; a free function has none.
     let scope = ctx.lexical_class().unwrap_or_default().to_owned();
     let (scope_label, scope_len) = ctx.data.add_string(scope.as_bytes());
-    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, object_stack_offset + 32);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, arg1, name_stack_offset + 32);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, arg2, name_stack_offset + 40);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, object_stack_offset + WriteWords::STACK_BYTES);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, arg1, name_stack_offset + WriteWords::STACK_BYTES);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, arg2, name_stack_offset + WriteWords::STACK_BYTES + 8);
     // One block carries both: word 0 is the Throwable slot, word 2 the value cell pushed above.
     abi::emit_temporary_stack_address(ctx.emitter, arg3, 0);
     abi::emit_symbol_address(ctx.emitter, arg4, &scope_label);
@@ -1924,30 +1901,16 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
         }
     }
     ctx.emitter.label(&handled);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    WriteWords::emit_retire_value(ctx.emitter);
+    abi::emit_release_temporary_stack(ctx.emitter, WriteWords::STACK_BYTES);
     if let Some(done) = native_done_label {
         abi::emit_release_temporary_stack(ctx.emitter, enclosing_stack_bytes);
         abi::emit_jump(ctx.emitter, done);
     } else { abi::emit_jump(ctx.emitter, &done); }
 
     ctx.emitter.label(&raise);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    match target.arch {
-        Arch::AArch64 => abi::emit_store_reg_to_symbol(ctx.emitter, "x1", "_exc_value", 0),
-        Arch::X86_64 => abi::emit_store_reg_to_symbol(ctx.emitter, "rdi", "_exc_value", 0),
-    }
-    // The bridge transfers an owned box. Keep its Throwable payload for native unwinding,
-    // then retire the box before abandoning the stack block that held its only pointer.
-    abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_exc_value", 0);
-    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Object("Throwable".into()));
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_release_temporary_stack(ctx.emitter, 32 + enclosing_stack_bytes);
+    WriteWords::emit_throw_after_retiring_value(ctx.emitter);
+    abi::emit_release_temporary_stack(ctx.emitter, WriteWords::STACK_BYTES + enclosing_stack_bytes);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 
     ctx.emitter.label(&plain);
@@ -1956,25 +1919,24 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
         // hands it to their store untouched: releasing it here freed the box the store then
         // adopted. Any other cell holds its own reference.
         if !adopted {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+            WriteWords::emit_retire_value(ctx.emitter);
         }
-        abi::emit_release_temporary_stack(ctx.emitter, 32);
+        abi::emit_release_temporary_stack(ctx.emitter, WriteWords::STACK_BYTES);
         ctx.emitter.label(&done);
         return Ok(());
     }
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    abi::emit_release_temporary_stack(ctx.emitter, WriteWords::VALUE);
     match target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", object_stack_offset + 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", name_stack_offset + 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", name_stack_offset + 24);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", object_stack_offset + WriteWords::VALUE);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", name_stack_offset + WriteWords::VALUE);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", name_stack_offset + WriteWords::VALUE + 8);
             abi::emit_pop_reg(ctx.emitter, "x3");
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", object_stack_offset + 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", name_stack_offset + 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", name_stack_offset + 24);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", object_stack_offset + WriteWords::VALUE);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", name_stack_offset + WriteWords::VALUE);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", name_stack_offset + WriteWords::VALUE + 8);
             abi::emit_pop_reg(ctx.emitter, "rcx");
         }
     }
@@ -2594,4 +2556,26 @@ fn declared_mixed_property_unset_candidates(
             .then_with(|| left.property.cmp(&right.property))
     });
     Ok(candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codegen_support::{emit::Emitter, platform::Target};
+    use elephc_memoir::exception_state::ACTIVE_EXCEPTION;
+    use elephc_memoir::owner_layout::EvalPropertyWriteWords;
+
+    /// The bridge's Throwable becomes pending before its temporary RHS can invoke PHP cleanup.
+    #[test]
+    fn eval_property_throw_is_pending_before_rhs_cleanup_on_every_target() {
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(target).unwrap());
+            EvalPropertyWriteWords::emit_throw_after_retiring_value(&mut emitter);
+            let assembly = emitter.output();
+            let take = assembly.find("__rt_throwable_take_boxed").unwrap();
+            let publish = assembly.find(ACTIVE_EXCEPTION.symbol()).unwrap();
+            let rhs = assembly.find("__rt_decref_mixed").unwrap();
+            let cleanup = assembly.find("__rt_cleanup_preserve_exception").unwrap();
+            assert!(take < publish && publish < rhs && rhs < cleanup, "{target}\n{assembly}");
+        }
+    }
 }

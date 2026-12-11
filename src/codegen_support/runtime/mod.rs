@@ -10,7 +10,6 @@
 //! - Keep this surface small: runtime codegen imports these re-exports instead of reaching into leaf emitters directly.
 
 mod arrays;
-pub(crate) use arrays::emit_native_frame_owners;
 /// Mode bits of `__rt_array_udiff_uintersect`, combined by the comparator set lowerings.
 pub(crate) use arrays::{
     SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
@@ -51,7 +50,6 @@ mod resource_ids;
 mod resource_inventory;
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
-pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
 mod round_mode;
@@ -90,13 +88,7 @@ pub(crate) use exceptions::emit_creation_line_load;
 pub(crate) use exceptions::emit_guarded_cleanup_call;
 /// The PHP object-handle pool: binding a handle at allocation and reading one back.
 /// Every object-allocation site in codegen calls `emit_acquire_object_handle`.
-pub(crate) use objects::{
-    emit_acquire_object_handle, object_handle_free_slots, object_handle_index_slots,
-};
-/// The PHP RESOURCE-id registry — a numbering space entirely separate from the
-/// object handles above. `RESOURCE_ID_TABLE_SLOTS` sizes its two side tables in
-/// the fixed data section.
-pub(crate) use resource_ids::RESOURCE_ID_TABLE_SLOTS;
+pub(crate) use objects::emit_acquire_object_handle;
 pub(crate) use data::{
     OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_NTC_CREATE_FAIL,
     OB_WARN_BAD_CALLBACK_GENERIC, OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,
@@ -114,7 +106,6 @@ pub(crate) use arrays::{
 /// The `__rt_hash_map` callback result-kind selector, chosen by the `array_map()` lowering.
 pub(crate) use arrays::HashMapResultKind;
 /// Retire allocator payload-base metadata before bulk web arena reclamation.
-pub(crate) use arrays::heap_live_bases::emit_reset as emit_heap_live_bases_reset;
 /// The call-stack overflow guard's shared symbol name. Codegen's prologue check and the
 /// runtime emitter must name the same `.comm` word or the guard silently never fires.
 pub(crate) use system::STACK_LIMIT_SYMBOL;
@@ -123,13 +114,39 @@ pub(crate) use system::emit_startup_locale_call;
 /// What `__rt_escapeshellarg` / `__rt_escapeshellcmd` report, and the cached
 /// `sysconf(_SC_ARG_MAX)` their `ValueError` messages quote.
 pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
-/// Emit full runtime helpers (orchestrates all runtime sections).
-pub(crate) use fibers::{
-    FIBER_CALLABLE_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,
-    FIBER_STACK_SIZE_OFFSET, FIBER_START_ARGS_MAX, FIBER_START_ARGS_OFFSET,
-    FIBER_START_ARG_COUNT_OFFSET, FIBER_STATE_NOT_STARTED, FIBER_STATE_RUNNING,
-    FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED, FIBER_TRANSFER_VALUE_OFFSET,
-    FIBER_USER_ARG_MAX_OFFSET,
-};
-
 pub(crate) use exceptions::guards as exception_guards;
+
+mod memoir;
+
+#[cfg(test)]
+mod memoir_values_tests;
+
+#[cfg(test)]
+mod memoir_storage_tests;
+
+#[cfg(test)]
+mod memoir_boxed_tests;
+
+#[cfg(test)]
+mod memoir_identity_tests;
+
+#[cfg(test)]
+mod memoir_interop_tests;
+
+#[cfg(test)]
+mod memoir_mixed_storage_tests;
+
+#[cfg(test)]
+mod memoir_owner_records_tests;
+
+#[cfg(test)]
+mod memoir_storage_followup_tests;
+
+#[cfg(test)]
+mod memoir_remaining_ownership_tests;
+
+#[cfg(test)]
+mod memoir_lifecycle_tests;
+
+#[cfg(test)]
+mod memoir_residual_tests;

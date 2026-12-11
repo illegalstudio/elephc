@@ -10,6 +10,7 @@
 //! - `Enum::cases()` returns a new indexed array that owns retained singleton references.
 //! - `Enum::from()` throws catchable `ValueError`; `tryFrom()` returns boxed null on no match.
 
+use elephc_memoir::values::{packed_slots, throwable_storage};
 use crate::codegen::abi;
 use crate::codegen::emit_box_current_value_as_mixed;
 use crate::codegen::platform::Arch;
@@ -102,11 +103,11 @@ fn emit_array_new_call(ctx: &mut FunctionContext<'_>, capacity: usize) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
@@ -133,9 +134,9 @@ fn emit_enum_case_store(
     if index == 0 {
         crate::codegen::emit_array_value_type_stamp(ctx.emitter, array_ptr_reg, elem_ty);
     }
-    abi::emit_store_to_address(ctx.emitter, result_reg, array_ptr_reg, 24 + index * 8);
+    packed_slots::emit_store_packed_word(ctx.emitter, array_ptr_reg, result_reg, index);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, (index + 1) as i64);
-    abi::emit_store_to_address(ctx.emitter, len_reg, array_ptr_reg, 0);
+    packed_slots::emit_publish_length(ctx.emitter, array_ptr_reg, len_reg);
 }
 
 /// Lowers `EnumName::from(value)` or `EnumName::tryFrom(value)` for backed enums.
@@ -406,17 +407,17 @@ fn emit_concat_static_prefix_with_preserved_string(ctx: &mut FunctionContext<'_>
 /// Concatenates the current string result with a static suffix.
 pub(super) fn emit_concat_current_string_with_static_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x3", &suffix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "x4", suffix_len as i64);
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rdi", &suffix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", suffix_len as i64);
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    let (right_pointer, right_length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x3", "x4"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_pointer,
+        right_length,
+    );
 }
 
 /// Allocates a `ValueError` from the current persisted string result and throws it.
@@ -431,44 +432,24 @@ fn emit_throw_value_error_from_string_result(ctx: &mut FunctionContext<'_>) {
 
 /// Emits the AArch64 `ValueError` allocation and unwinder handoff.
 fn emit_throw_value_error_from_string_result_aarch64(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(ctx.emitter, "x0", 56); // compact Throwable: message/code/previous
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter.instruction("mov x9, #6");                                      // heap kind 6 = throwable object instance
-    ctx.emitter.instruction("str x9, [x0, #-8]");                               // stamp allocation as a runtime object
-    ctx.emitter.instruction("bl __rt_object_handle_acquire");                   // bind the new object to its PHP object handle
+    throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_spl_value_error_class_id", 0);
-    ctx.emitter.instruction("str x9, [x0]");                                    // store ValueError class id at object header
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
-    ctx.emitter.instruction("str x9, [x0, #8]");                                // store dynamic exception message pointer
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
-    ctx.emitter.instruction("str x9, [x0, #16]");                               // store dynamic exception message length
-    ctx.emitter.instruction("str xzr, [x0, #24]");                              // exception code defaults to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
-    ctx.emitter.instruction("str xzr, [x0, #40]");                              // previous defaults to null
-    abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+    elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
+    throwable_storage::emit_stack_message(ctx.emitter, 0);
+    throwable_storage::emit_default_fields(ctx.emitter, "x0");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
 
 /// Emits the x86_64 `ValueError` allocation and unwinder handoff.
 fn emit_throw_value_error_from_string_result_x86_64(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(ctx.emitter, "rax", 56); // compact Throwable: message/code/previous
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter.instruction(
-        &format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))
-    );                                                                          // stamp the canonical x86_64 heap-kind word (magic + kind 6 throwable)
-    ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");                    // stamp allocation as a runtime object
-    ctx.emitter.instruction("call __rt_object_handle_acquire");                 // bind the new object to its PHP object handle
+    throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_value_error_class_id", 0);
-    ctx.emitter.instruction("mov QWORD PTR [rax], r10");                        // store ValueError class id at object header
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
-    ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");                    // store dynamic exception message pointer
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
-    ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");                   // store dynamic exception message length
-    ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");                     // exception code defaults to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
-    ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");                     // previous defaults to null
-    abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+    elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
+    throwable_storage::emit_stack_message(ctx.emitter, 0);
+    throwable_storage::emit_default_fields(ctx.emitter, "rax");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
@@ -581,16 +562,16 @@ pub(super) fn lower_enum_backing_mixed_to_int(
     let l_callable = ctx.next_label("enum_mixed_callable");
     // Tag values: 0 int, 1 string, 2 float, 3 bool, 4 indexed array, 5 hash, 6 object,
     // 8 null, 9 resource, 10 callable (7 nested is peeled by `__rt_mixed_unbox`).
-    emit_mixed_tag_branch(ctx, tag_reg, 0, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 3, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 8, &l_null);
-    emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
-    emit_mixed_tag_branch(ctx, tag_reg, 1, &l_string);
-    emit_mixed_tag_branch(ctx, tag_reg, 4, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 5, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 6, &l_object);
-    emit_mixed_tag_branch(ctx, tag_reg, 9, &l_resource);
-    emit_mixed_tag_branch(ctx, tag_reg, 10, &l_callable);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INT, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::BOOL, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::NULL, &l_null);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::FLOAT, &l_float);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::STRING, &l_string);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INDEXED_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::ASSOC_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::OBJECT, &l_object);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::RESOURCE, &l_resource);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::CALLABLE, &l_callable);
     // Any other tag is a non-coercible object-like value.
     abi::emit_jump(ctx.emitter, &l_object);
     // int / bool: the payload is already the integer value.
@@ -633,16 +614,15 @@ pub(super) fn lower_enum_backing_mixed_to_int(
 pub(super) fn emit_mixed_tag_branch(
     ctx: &mut FunctionContext<'_>,
     tag_reg: &str,
-    value: i64,
+    value: elephc_memoir::ValueTag,
     target: &str,
 ) {
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, value);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #{}", tag_reg, value));   // compare the unboxed Mixed tag with this type
             ctx.emitter.instruction(&format!("b.eq {}", target));               // dispatch to the matching type handler
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, {}", tag_reg, value));    // compare the unboxed Mixed tag with this type
             ctx.emitter.instruction(&format!("je {}", target));                 // dispatch to the matching type handler
         }
     }
@@ -692,42 +672,22 @@ pub(super) fn emit_throw_type_error_from_string_result(ctx: &mut FunctionContext
     abi::emit_push_reg_pair(ctx.emitter, message_ptr_reg, message_len_reg);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", 56); // compact Throwable: message/code/previous
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction("mov x9, #6");                              // heap kind 6 = throwable object instance
-            ctx.emitter.instruction("str x9, [x0, #-8]");                       // stamp allocation as a runtime object
-            ctx.emitter.instruction("bl __rt_object_handle_acquire");           // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_spl_type_error_class_id", 0);
-            ctx.emitter.instruction("str x9, [x0]");                            // store TypeError class id at object header
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
-            ctx.emitter.instruction("str x9, [x0, #8]");                        // store dynamic exception message pointer
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
-            ctx.emitter.instruction("str x9, [x0, #16]");                       // store dynamic exception message length
-            ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
-            ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+            elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
+            throwable_storage::emit_default_fields(ctx.emitter, "x0");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rax", 56); // compact Throwable: message/code/previous
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction(
-                &format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))
-            );                                                                  // stamp the canonical x86_64 heap-kind word (magic + kind 6 throwable)
-            ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // stamp allocation as a runtime object
-            ctx.emitter.instruction("call __rt_object_handle_acquire");         // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_type_error_class_id", 0);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store TypeError class id at object header
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store dynamic exception message pointer
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store dynamic exception message length
-            ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
-            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+            elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
+            throwable_storage::emit_default_fields(ctx.emitter, "rax");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
@@ -740,21 +700,12 @@ fn emit_throw_enum_from_type_error_aarch64(
     message_label: &str,
     message_len: usize,
 ) {
-    abi::emit_load_int_immediate(ctx.emitter, "x0", 56); // compact Throwable: message/code/previous
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter.instruction("mov x9, #6");                                      // heap kind 6 = throwable object instance
-    ctx.emitter.instruction("str x9, [x0, #-8]");                               // stamp allocation as a runtime object
-    ctx.emitter.instruction("bl __rt_object_handle_acquire");                   // bind the new object to its PHP object handle
+    throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_spl_type_error_class_id", 0);
-    ctx.emitter.instruction("str x9, [x0]");                                    // store TypeError class id at object header
-    abi::emit_symbol_address(ctx.emitter, "x9", message_label);
-    ctx.emitter.instruction("str x9, [x0, #8]");                                // store static exception message pointer
-    abi::emit_load_int_immediate(ctx.emitter, "x9", message_len as i64);
-    ctx.emitter.instruction("str x9, [x0, #16]");                               // store static exception message length
-    ctx.emitter.instruction("str xzr, [x0, #24]");                              // exception code defaults to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
-    ctx.emitter.instruction("str xzr, [x0, #40]");                              // previous defaults to null
-    abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+    elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
+    throwable_storage::emit_static_message(ctx.emitter, message_label, message_len as i64, throwable_storage::LengthStore::Register);
+    throwable_storage::emit_default_fields(ctx.emitter, "x0");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
 
@@ -764,31 +715,17 @@ fn emit_throw_enum_from_type_error_x86_64(
     message_label: &str,
     message_len: usize,
 ) {
-    abi::emit_load_int_immediate(ctx.emitter, "rax", 56); // compact Throwable: message/code/previous
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter.instruction(
-        &format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))
-    );                                                                          // stamp the canonical x86_64 heap-kind word (magic + kind 6 throwable)
-    ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");                    // stamp allocation as a runtime object
-    ctx.emitter.instruction("call __rt_object_handle_acquire");                 // bind the new object to its PHP object handle
+    throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_type_error_class_id", 0);
-    ctx.emitter.instruction("mov QWORD PTR [rax], r10");                        // store TypeError class id at object header
-    abi::emit_symbol_address(ctx.emitter, "r10", message_label);
-    ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");                    // store static exception message pointer
-    abi::emit_load_int_immediate(ctx.emitter, "r10", message_len as i64);
-    ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");                   // store static exception message length
-    ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");                     // exception code defaults to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
-    ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");                     // previous defaults to null
-    abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+    elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
+    throwable_storage::emit_static_message(ctx.emitter, message_label, message_len as i64, throwable_storage::LengthStore::Register);
+    throwable_storage::emit_default_fields(ctx.emitter, "rax");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
 
 /// Materializes the runtime null sentinel into the integer result register.
 fn emit_null_into_result(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe_u64 as i64,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
 }

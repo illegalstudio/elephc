@@ -8,6 +8,7 @@
 //! - Eval declarations, aliases, interfaces, traits, and AOT metadata use case-insensitive lookup.
 
 use super::*;
+use crate::interpreter::builtins::collection_builder::with_collection_cells;
 
 /// Returns true when a ReflectionClass member passes an optional modifier filter.
 pub(super) fn eval_reflection_member_matches_filter(
@@ -43,9 +44,10 @@ pub(super) fn eval_reflection_member_filter(
     if values.is_null(filter)? {
         return Ok(None);
     }
-    let cast_filter = values.cast_int(filter)?;
-    let bytes = values.string_bytes(cast_filter)?;
-    values.release(cast_filter)?;
+    let bytes = with_collection_cells(values, |values, owners| {
+        let cast_filter = owners.stage(values.cast_int(filter)?);
+        values.string_bytes(cast_filter.borrowed())
+    })?;
     let text = std::str::from_utf8(&bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
     text.parse::<i64>()
         .map(|value| Some(value as u64))
@@ -59,13 +61,14 @@ pub(super) fn eval_reflection_aot_member_names(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     let runtime_class_name = class_name.trim_start_matches('\\');
-    let names_array = if owner_kind == EVAL_REFLECTION_OWNER_METHOD {
-        values.reflection_method_names(runtime_class_name)?
-    } else {
-        values.reflection_property_names(runtime_class_name)?
-    };
-    let mut names = eval_reflection_string_array_to_vec(names_array, values)?;
-    values.release(names_array)?;
+    let mut names = with_collection_cells(values, |values, owners| {
+        let names_array = owners.stage(if owner_kind == EVAL_REFLECTION_OWNER_METHOD {
+            values.reflection_method_names(runtime_class_name)?
+        } else {
+            values.reflection_property_names(runtime_class_name)?
+        });
+        eval_reflection_string_array_to_vec(names_array.borrowed(), values)
+    })?;
     if owner_kind == EVAL_REFLECTION_OWNER_METHOD {
         if let Some(class) = elephc_builtin_contract::lookup_class(runtime_class_name) {
             names.retain(|name| class.method_is_php_visible(name));
@@ -100,10 +103,10 @@ pub(super) fn eval_reflection_aot_class_interface_names(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     let runtime_class_name = class_name.trim_start_matches('\\');
-    let names_array = values.reflection_class_interface_names(runtime_class_name)?;
-    let names = eval_reflection_string_array_to_vec(names_array, values)?;
-    values.release(names_array)?;
-    Ok(names)
+    with_collection_cells(values, |values, owners| {
+        let names_array = owners.stage(values.reflection_class_interface_names(runtime_class_name)?);
+        eval_reflection_string_array_to_vec(names_array.borrowed(), values)
+    })
 }
 
 /// Returns eval metadata interface names expanded with generated/AOT ancestors.
@@ -207,10 +210,10 @@ pub(super) fn eval_reflection_aot_class_trait_names(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     let runtime_class_name = class_name.trim_start_matches('\\');
-    let names_array = values.reflection_class_trait_names(runtime_class_name)?;
-    let names = eval_reflection_string_array_to_vec(names_array, values)?;
-    values.release(names_array)?;
-    Ok(names)
+    with_collection_cells(values, |values, owners| {
+        let names_array = owners.stage(values.reflection_class_trait_names(runtime_class_name)?);
+        eval_reflection_string_array_to_vec(names_array.borrowed(), values)
+    })
 }
 
 /// Returns generated AOT trait aliases for one reflected class-like symbol.
@@ -219,12 +222,14 @@ pub(super) fn eval_reflection_aot_class_trait_aliases(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<(String, String)>, EvalStatus> {
     let runtime_class_name = class_name.trim_start_matches('\\');
-    let alias_names_array = values.reflection_class_trait_alias_names(runtime_class_name)?;
-    let alias_names = eval_reflection_string_array_to_vec(alias_names_array, values)?;
-    values.release(alias_names_array)?;
-    let alias_sources_array = values.reflection_class_trait_alias_sources(runtime_class_name)?;
-    let alias_sources = eval_reflection_string_array_to_vec(alias_sources_array, values)?;
-    values.release(alias_sources_array)?;
+    let alias_names = with_collection_cells(values, |values, owners| {
+        let array = owners.stage(values.reflection_class_trait_alias_names(runtime_class_name)?);
+        eval_reflection_string_array_to_vec(array.borrowed(), values)
+    })?;
+    let alias_sources = with_collection_cells(values, |values, owners| {
+        let array = owners.stage(values.reflection_class_trait_alias_sources(runtime_class_name)?);
+        eval_reflection_string_array_to_vec(array.borrowed(), values)
+    })?;
     if alias_names.len() != alias_sources.len() {
         return Err(EvalStatus::RuntimeFatal);
     }
@@ -769,12 +774,7 @@ pub(super) fn eval_throw_reflection_exception(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let exception = values.new_object("ReflectionException")?;
-    let message = values.string(message)?;
-    let code = values.int(0)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception("ReflectionException", message, context, values)
 }
 
 /// Creates a catchable `ValueError` and propagates it through eval throw state.
@@ -783,12 +783,7 @@ pub(super) fn eval_throw_value_error(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let exception = values.new_object("ValueError")?;
-    let message = values.string(message)?;
-    let code = values.int(0)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception("ValueError", message, context, values)
 }
 
 /// Creates a catchable `TypeError` and propagates it through eval throw state.
@@ -797,12 +792,7 @@ pub(super) fn eval_throw_type_error(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let exception = values.new_object("TypeError")?;
-    let message = values.string(message)?;
-    let code = values.int(0)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception("TypeError", message, context, values)
 }
 
 /// Returns PHP's type name spelling used in argument type error messages.

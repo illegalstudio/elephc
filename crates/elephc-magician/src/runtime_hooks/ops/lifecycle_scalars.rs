@@ -53,17 +53,9 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Forces collection and schedules a bounded native Throwable for eval's catch machinery.
     fn gc_collect_cycles(&mut self) -> Result<i64, EvalStatus> {
-        let mut throwable = std::ptr::null_mut();
-        let count = unsafe { __elephc_eval_gc_collect_cycles(&mut throwable) };
-        if throwable.is_null() {
-            return Ok(count);
-        }
-        let throwable = RuntimeCellHandle::from_raw(throwable);
-        if let Err(status) = self.schedule_pending_throw(throwable) {
-            self.release(throwable)?;
-            return Err(status);
-        }
-        Err(EvalStatus::UncaughtThrowable)
+        let mut throwable = elephc_memoir::runtime_owner_out::RuntimeOwnerInOut::default();
+        let count = unsafe { __elephc_eval_gc_collect_cycles(throwable.as_mut_ptr()) };
+        self.finish_native_throw_output(count, throwable)
     }
 
     /// Disables generated-runtime automatic collection safe points.
@@ -226,29 +218,47 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Creates a boxed resource Mixed cell through the generated runtime wrapper.
     fn resource(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
-        let resource = Self::handle(unsafe { __elephc_eval_value_resource(value) })?;
-        if let Some(context) = unsafe { self.context.as_ref() } {
-            let subtype = match context.stream_resources().resource_type(value) {
-                Some("stream-context") => Some(10),
-                Some("stream filter") => Some(9),
-                Some("Unknown") => Some(-1),
-                _ => None,
-            };
-            if let Some(subtype) = subtype {
-                unsafe { __elephc_eval_resource_state(resource.as_ptr(), subtype); }
+        let resource = crate::runtime_hooks::owner_frames::RuntimeOwnerSlot::new(Self::handle(
+            unsafe { __elephc_eval_value_resource(value) },
+        )?);
+        crate::runtime_hooks::owner_frames::with_runtime_owners(&resource, || {
+            if let Some(context) = unsafe { self.context.as_ref() } {
+                if context.stream_resources().has_resource_finalizer(value) {
+                    crate::ffi::resource_retirement::register(resource.borrowed(), self.context, value);
+                }
+                let subtype = match context.stream_resources().resource_type(value) {
+                    Some("stream-context") => {
+                        Some(elephc_memoir::ResourceKind::STREAM_CONTEXT.abi_i64())
+                    }
+                    Some("stream filter") => {
+                        Some(elephc_memoir::ResourceKind::STREAM_FILTER.abi_i64())
+                    }
+                    Some("Unknown") => Some(-1),
+                    _ => None,
+                };
+                if let Some(subtype) = subtype {
+                    unsafe { __elephc_eval_resource_state(resource.borrowed().as_ptr(), subtype); }
+                }
             }
-        }
-        Ok(resource)
+            Ok(resource.take())
+        })
     }
 
     /// Creates a boxed inert hash-context Mixed cell through the generated runtime wrapper.
     ///
-    /// The wrapper stamps resource kind 5, so `__rt_mixed_from_value` skips PHP id
-    /// binding and `__rt_mixed_free_deep` runs no destructor: PHP counts a
-    /// `HashContext` in the object-handle space, and the native context behind this key
-    /// is owned by `crate::stream_resources::EvalHashContext`.
+    /// The wrapper skips PHP resource id binding. For a crypto record the Memoir
+    /// final-cell callback retires its handle from the owning eval context.
     fn hash_context(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_hash_context(value) })
+        if let Some(cell) = crate::ffi::resource_retirement::inert_cell(value) {
+            return self.retain(cell);
+        }
+        let tracked = unsafe { self.context.as_ref() }
+            .is_some_and(|context| context.stream_resources().owns_inert_handle(value));
+        let cell = Self::handle(unsafe { __elephc_eval_value_hash_context(value) })?;
+        if tracked {
+            crate::ffi::resource_retirement::register(cell, self.context, value);
+        }
+        Ok(cell)
     }
 
     /// Creates a boxed float Mixed cell through the generated runtime wrapper.

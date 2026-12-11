@@ -310,8 +310,7 @@ pub(in crate::interpreter) fn eval_declared_builtin_direct_call(
         if !runtime_builtin.supports_arity(args.len()) && spec.values.is_none() {
             return Err(EvalStatus::RuntimeFatal);
         }
-        let operands = args.iter().collect::<Vec<_>>();
-        return with_eval_operands(&operands, context, scope, values, |args, context, scope, values| {
+        return with_eval_operand_iter(None, args.iter(), context, scope, values, |args, context, scope, values| {
             let borrowed = args.iter().map(|value| value.borrowed()).collect::<Vec<_>>();
             // Runtime capability misses and deliberate arity adapters reuse the same
             // evaluated cells. Falling back to expression hooks would repeat side effects.

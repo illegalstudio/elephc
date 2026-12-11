@@ -16,6 +16,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::with_collection_result;
 
 /// Evaluates a positional `stream_socket_accept()` call without writable peer output.
 pub(in crate::interpreter) fn eval_stream_socket_accept_declared_call(
@@ -64,15 +65,19 @@ pub(in crate::interpreter) fn eval_builtin_stream_socket_accept_call(
         let peer_name_target = optional_evaluated_ref_arg(&bound, 2)
             .map(|arg| arg.ref_target.clone().ok_or(EvalStatus::RuntimeFatal))
             .transpose()?;
-        let (result, peer_name) =
-            eval_stream_socket_accept_with_peer_result(socket.value, context, values)?;
-        super::fsockopen::eval_write_socket_output_ref_target(
-            peer_name_target.as_ref(),
-            peer_name,
-            context,
-            values,
-        )?;
-        Ok(result)
+        eval_stream_socket_accept_and_write_peer(socket.value, peer_name_target.as_ref(), context, values)
+    })
+}
+
+/// Keeps the accepted connection alive while the optional peer name is written back.
+pub(in crate::interpreter) fn eval_stream_socket_accept_and_write_peer(
+    socket: RuntimeCellHandle, target: Option<&EvalReferenceTarget>,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_collection_result(values, |values, result| {
+        let (connection, peer_name) = eval_stream_socket_accept_with_peer_result(socket, context, values)?;
+        result.replace(Some(connection));
+        super::fsockopen::eval_write_socket_output_ref_target(target, peer_name, context, values)
     })
 }
 
@@ -90,16 +95,18 @@ pub(in crate::interpreter) fn eval_stream_socket_accept_result(
 }
 
 /// Accepts one TCP connection and returns the accepted resource plus peer endpoint name.
-pub(in crate::interpreter) fn eval_stream_socket_accept_with_peer_result(
+fn eval_stream_socket_accept_with_peer_result(
     socket: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<String>), EvalStatus> {
     let id = super::stream_socket_get_name::eval_socket_resource_id(socket, values)?;
-    let Some(accepted_id) = context.stream_resources_mut().accept_tcp(id) else {
-        return values.bool_value(false).map(|result| (result, None));
-    };
-    let peer_name = context.stream_resources().socket_name(accepted_id, true);
-    let result = values.resource(accepted_id)?;
-    Ok((result, peer_name))
+    with_eval_resource_origin(id, context, values, |context, values| {
+        let Some(accepted_id) = context.stream_resources_mut().accept_tcp(id) else {
+            return values.bool_value(false).map(|result| (result, None));
+        };
+        let peer_name = context.stream_resources().socket_name(accepted_id, true);
+        let result = values.resource(accepted_id)?;
+        Ok((result, peer_name))
+    })
 }

@@ -101,8 +101,7 @@ fn count_ir_concat_resets(ir: &str) -> usize {
         .count()
 }
 
-/// Arithmetic-only `for` and `while` loops inside a pure scalar function eliminate
-/// every `concat_reset` instruction across entry, loop headers, loop bodies, and exit.
+/// Arithmetic-only `for` and `while` loops leave the cursor clean through the return boundary.
 #[test]
 fn test_concat_reset_eliminated_in_arithmetic_loops() {
     let source = r#"<?php
@@ -131,7 +130,11 @@ echo sum_squares($argc + 4), "\n";
     assert_eq!(
         count_ir_concat_resets(&opt_ir),
         0,
-        "expected all concat_resets to be eliminated in arithmetic-only function:\n{opt_ir}"
+        "arithmetic should leave the cursor clean without any resets:\n{opt_ir}"
+    );
+    assert!(
+        opt_ir.contains("return_boundary_mixed_to_int"),
+        "the optimized function still checks the mixed return value:\n{opt_ir}"
     );
     fixture.assert_equiv(&[], "70\n");
     fixture.assert_equiv(&["extra"], "112\n");

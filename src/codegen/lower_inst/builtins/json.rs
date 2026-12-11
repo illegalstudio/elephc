@@ -9,6 +9,7 @@
 //! - JSON error state is runtime-global and must be reset after PHP arguments
 //!   have already been evaluated by preceding EIR instructions.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use crate::codegen::{abi, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -227,36 +228,44 @@ fn emit_decoded_count_result(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            for tag in [4u8, 5, 6] {
-                ctx.emitter.instruction(&format!("cmp x0, #{tag}"));            // countable container tags
+            for tag in [
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                elephc_memoir::ValueTag::OBJECT,
+            ] {
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", tag);
                 ctx.emitter.instruction(&format!("b.eq {countable}"));          // countable container tag
             }
-            ctx.emitter.instruction("cmp x0, #0");                              // int payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT); // int payload?
             ctx.emitter.instruction(&format!("b.eq {int}"));                    // int payload tag
-            ctx.emitter.instruction("cmp x0, #1");                              // string payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // string payload?
             ctx.emitter.instruction(&format!("b.eq {string}"));                 // string payload tag
-            ctx.emitter.instruction("cmp x0, #2");                              // float payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // float payload?
             ctx.emitter.instruction(&format!("b.eq {float}"));                  // float payload tag
-            ctx.emitter.instruction("cmp x0, #3");                              // bool payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // bool payload?
             ctx.emitter.instruction(&format!("b.eq {bool_}"));                  // bool payload tag
-            ctx.emitter.instruction("cmp x0, #9");                              // resource payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // resource payload?
             ctx.emitter.instruction(&format!("b.eq {resource}"));               // resource payload tag
             ctx.emitter.instruction(&format!("b {null}"));                      // every other tag is null
         }
         Arch::X86_64 => {
-            for tag in [4u8, 5, 6] {
-                ctx.emitter.instruction(&format!("cmp rax, {tag}"));            // countable container tags
+            for tag in [
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                elephc_memoir::ValueTag::OBJECT,
+            ] {
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", tag);
                 ctx.emitter.instruction(&format!("je {countable}"));            // countable container tag
             }
-            ctx.emitter.instruction("cmp rax, 0");                              // int payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT); // int payload?
             ctx.emitter.instruction(&format!("je {int}"));                      // int payload tag
-            ctx.emitter.instruction("cmp rax, 1");                              // string payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // string payload?
             ctx.emitter.instruction(&format!("je {string}"));                   // string payload tag
-            ctx.emitter.instruction("cmp rax, 2");                              // float payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                              // float payload?
             ctx.emitter.instruction(&format!("je {float}"));                    // float payload tag
-            ctx.emitter.instruction("cmp rax, 3");                              // bool payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // bool payload?
             ctx.emitter.instruction(&format!("je {bool_}"));                    // bool payload tag
-            ctx.emitter.instruction("cmp rax, 9");                              // resource payload?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                              // resource payload?
             ctx.emitter.instruction(&format!("je {resource}"));                 // resource payload tag
             ctx.emitter.instruction(&format!("jmp {null}"));                    // every other tag is null
         }
@@ -264,11 +273,9 @@ fn emit_decoded_count_result(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&countable);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_count");
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        ctx.emitter, ResultShape::Word,
+    );
     abi::emit_jump(ctx.emitter, &result_done);
     ctx.emitter.label(&int);
     release_decoded_count_cell(ctx);
@@ -698,20 +705,20 @@ fn emit_json_encode_iterable(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #2");                              // check whether the iterable is backed by an indexed array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // check whether the iterable is backed by an indexed array
             ctx.emitter.instruction(&format!("b.eq {}", indexed_case));         // encode indexed-array iterables with the array encoder
-            ctx.emitter.instruction("cmp x0, #3");                              // check whether the iterable is backed by a hash table
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // check whether the iterable is backed by a hash table
             ctx.emitter.instruction(&format!("b.eq {}", assoc_case));           // encode hash-backed iterables with the associative encoder
-            ctx.emitter.instruction("cmp x0, #4");                              // check whether the iterable is backed by an object
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // check whether the iterable is backed by an object
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // encode object-backed iterables with the object encoder
             ctx.emitter.instruction(&format!("b {}", null_case));               // unknown iterable heap kinds encode as JSON null
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 2");                              // check whether the iterable is backed by an indexed array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // check whether the iterable is backed by an indexed array
             ctx.emitter.instruction(&format!("je {}", indexed_case));           // encode indexed-array iterables with the array encoder
-            ctx.emitter.instruction("cmp rax, 3");                              // check whether the iterable is backed by a hash table
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // check whether the iterable is backed by a hash table
             ctx.emitter.instruction(&format!("je {}", assoc_case));             // encode hash-backed iterables with the associative encoder
-            ctx.emitter.instruction("cmp rax, 4");                              // check whether the iterable is backed by an object
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // check whether the iterable is backed by an object
             ctx.emitter.instruction(&format!("je {}", object_case));            // encode object-backed iterables with the object encoder
             ctx.emitter.instruction(&format!("jmp {}", null_case));             // unknown iterable heap kinds encode as JSON null
         }
@@ -742,14 +749,13 @@ fn emit_json_encode_iterable(ctx: &mut FunctionContext<'_>) {
 /// Emits object JSON encoding, including stdClass dynamic-property hashes.
 fn emit_json_encode_object(ctx: &mut FunctionContext<'_>, class_name: &str) {
     if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("ldr x0, [x0, #8]");                    // load the stdClass dynamic-property hash pointer
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");        // load the stdClass dynamic-property hash pointer
-            }
-        }
+        let result = abi::int_result_reg(ctx.emitter);
+        elephc_memoir::values::object_storage::emit_load_dynamic_hash(
+            ctx.emitter,
+            result,
+            result,
+            0,
+        );
         abi::emit_call_label(ctx.emitter, "__rt_json_encode_stdclass");
     } else {
         abi::emit_call_label(ctx.emitter, "__rt_json_encode_object");
@@ -914,7 +920,7 @@ fn load_boxed_json_source_string(
     let done = ctx.next_label("json_source_string_ready");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // is the boxed payload already a string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // is the boxed payload already a string?
             ctx.emitter.instruction(&format!("b.eq {borrowed}"));               // borrow its live heap bytes without copying
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 8);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
@@ -925,7 +931,7 @@ fn load_boxed_json_source_string(
             ctx.emitter.label(&done);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // is the boxed payload already a string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // is the boxed payload already a string?
             ctx.emitter.instruction(&format!("je {borrowed}"));                 // borrow its live heap bytes without copying
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 8);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
@@ -1029,23 +1035,14 @@ fn box_null_on_json_decode_failure(ctx: &mut FunctionContext<'_>) {
     let done_label = ctx.next_label("json_decode_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cbnz x0, {}", done_label));       // valid JSON already returned a boxed Mixed value
-            ctx.emitter.instruction("mov x0, #8");                              // tag = Mixed null
-            ctx.emitter.instruction("mov x1, #0");                              // value_lo = 0 for null
-            ctx.emitter.instruction("mov x2, #0");                              // value_hi = 0 for null
-            ctx.emitter.instruction("bl __rt_mixed_from_value");                // box Mixed(null) for decode failures
-            ctx.emitter.label(&done_label);
+            ctx.emitter.instruction(&format!("cbnz x0, {done_label}"));         // valid JSON already returned a boxed Mixed value
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("test rax, rax");                           // valid JSON returns a non-null Mixed pointer
-            ctx.emitter.instruction(&format!("jne {}", done_label));            // skip null boxing when decode succeeded
-            ctx.emitter.instruction("mov rax, 8");                              // tag = Mixed null
-            ctx.emitter.instruction("mov rdi, 0");                              // value_lo = 0 for null
-            ctx.emitter.instruction("mov rsi, 0");                              // value_hi = 0 for null
-            ctx.emitter.instruction("call __rt_mixed_from_value");              // box Mixed(null) for decode failures
-            ctx.emitter.label(&done_label);
+            abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done_label);
         }
     }
+    elephc_memoir::values::mixed_boxing::emit_null(ctx.emitter);
+    ctx.emitter.label(&done_label);
 }
 
 /// Masks unsupported validate flags, preserving only `JSON_INVALID_UTF8_IGNORE`.

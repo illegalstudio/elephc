@@ -11,6 +11,7 @@
 
 use super::{abi, Arch, Emitter};
 use crate::codegen_support::sentinels;
+use elephc_memoir::{ValueTag, values::hash_write_guard};
 
 /// Emits the three native adapters not already shared with capture and nested query storage.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -51,23 +52,23 @@ fn root(emitter: &mut Emitter) {
     emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });      // a null terminal value produces no query writes
     branch(emitter, "eq", "je", "empty");
     emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r10, QWORD PTR [rax]" }); // inspect the current terminal representation
-    emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r10, 4" });         // indexed arrays may need in-place representation promotion
+    elephc_memoir::emit_compare_value_tag(
+        emitter,
+        if arm { "x9" } else { "r10" },
+        ValueTag::INDEXED_ARRAY,
+    );                                                                          // indexed arrays may need in-place representation promotion
     branch(emitter, "eq", "je", "array");
-    emitter.instruction(if arm { "cmp x9, #5" } else { "cmp r10, 5" });         // hashes already provide stable native query storage
+    elephc_memoir::emit_compare_value_tag(
+        emitter,
+        if arm { "x9" } else { "r10" },
+        ValueTag::ASSOC_ARRAY,
+    );                                                                          // hashes already provide stable native query storage
     branch(emitter, "ne", "jne", "empty");
     emitter.label("__rt_mbstring_query_root_array");
     abi::emit_call_label(emitter, "__rt_mbstring_capture_destination");
     sentinels::emit_branch_if_null_container(emitter, if arm { "x0" } else { "rax" },
         if arm { "x9" } else { "r10" }, "__rt_mbstring_query_root_failed");
-    if !arm { emitter.instruction("mov rdi, rax"); }                            // adapt the selected managed hash to the C pin ABI
-    abi::emit_call_label(emitter, "__rt_hash_pin");
-    if arm {
-        emitter.instruction("ldr x9, [sp]");                                    // recover the independently published cursor slot
-        emitter.instruction("str x0, [x9]");                                    // transfer one lifetime pin to the shared executor
-    } else {
-        emitter.instruction("mov r10, QWORD PTR [rsp]");                        // recover the cursor metadata destination
-        emitter.instruction("mov QWORD PTR [r10], rax");                        // publish the protected hash without creating a PHP copy
-    }
+    hash_write_guard::emit_pin_and_publish_cursor(emitter);
     emitter.label("__rt_mbstring_query_root_empty");
     emitter.instruction(if arm { "mov x0, #0" } else { "xor eax, eax" });       // return success for a pinned array or an ignored non-array
     emitter.instruction(if arm { "b __rt_mbstring_query_root_done" } else { "jmp __rt_mbstring_query_root_done" }); // share frame retirement without touching the cursor
@@ -119,31 +120,8 @@ fn next(emitter: &mut Emitter) {
 
 /// Retires a cursor pin inside the protected PHP cleanup boundary and returns any pending status.
 fn release(emitter: &mut Emitter) {
-    let arm = emitter.target.arch == Arch::AArch64;
     emitter.label_global("__rt_mbstring_query_release");
-    if arm {
-        emitter.instruction("sub sp, sp, #32");                                 // reserve pending state and caller linkage
-        emitter.instruction("stp x29, x30, [sp, #16]");                         // preserve linkage if final unpin invokes PHP destructors
-        emitter.instruction("str xzr, [sp]");                                   // begin without a new pending throwable
-        emitter.instruction("mov x2, sp");                                      // provide writable pending metadata beside the cursor in x1
-    } else {
-        emitter.instruction("sub rsp, 24");                                     // align protected cleanup while preserving pending metadata
-        emitter.instruction("mov QWORD PTR [rsp], 0");                          // initialize the cleanup status independently of ambient exceptions
-        emitter.instruction("mov rdx, rsp");                                    // supply pending metadata beside the cursor in rsi
-    }
-    abi::emit_symbol_address(emitter, if arm { "x0" } else { "rdi" }, "__rt_hash_unpin");
-    abi::emit_call_label(emitter, "__rt_cleanup_call");
-    if arm {
-        emitter.instruction("ldr x0, [sp]");                                    // preserve exceptions contained during final cursor release
-        emitter.instruction("lsl x0, x0, #1");                                  // encode the shared callback's pending status two
-        emitter.instruction("ldp x29, x30, [sp, #16]");                         // restore linkage after all native destruction has completed
-        emitter.instruction("add sp, sp, #32");                                 // retire pending metadata after transferring the status
-    } else {
-        emitter.instruction("mov rax, QWORD PTR [rsp]");                        // load the protected cleanup result
-        emitter.instruction("shl eax, 1");                                      // encode pending status two without unwinding through Rust
-        emitter.instruction("add rsp, 24");                                     // restore caller alignment after protected release
-    }
-    emitter.instruction("ret");                                                 // return only after the cursor pin has been consumed
+    hash_write_guard::emit_release_cursor(emitter);
 }
 
 /// Branches to one root-selection phase using the active architecture's condition mnemonic.

@@ -29,17 +29,28 @@ pub(super) const RESULT_BYTES: usize = 16;
 pub(super) const RESULT_LEN: usize = 24;
 const RESULT_DIAGNOSTIC: usize = 32;
 const RESULT_DIAGNOSTIC_LEN: usize = 40;
+const DIAGNOSTIC_CLEANUP: &str = "__rt_iconv_release_diagnostic_record";
 
 /// Result kind that asks the runtime to throw `iconv_strpos()`'s `ValueError`.
 const KIND_OFFSET_VALUE_ERROR: usize = 5;
 
 /// Emits both iconv entry points for the active target.
 pub(super) fn emit_iconv_call(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_iconv_call_x86_64(emitter);
-        return;
+    match emitter.target.arch {
+        Arch::AArch64 => emit_iconv_call_aarch64(emitter),
+        Arch::X86_64 => emit_iconv_call_x86_64(emitter),
     }
-    emit_iconv_call_aarch64(emitter);
+    elephc_memoir::foreign_release::emit_foreign_record_cleanup(
+        emitter, DIAGNOSTIC_CLEANUP, "__rt_iconv_release_block",
+    );
+}
+
+/// Dispatches the diagnostic under the bridge's result-record ownership.
+fn emit_diagnostic(emitter: &mut Emitter, record: &str) {
+    abi::emit_reg_move(emitter, abi::int_result_reg(emitter), record);
+    elephc_memoir::foreign_release::emit_foreign_record_diagnostic(
+        emitter, DIAGNOSTIC_CLEANUP, RESULT_DIAGNOSTIC, RESULT_DIAGNOSTIC_LEN,
+    );
 }
 
 /// Emits the AArch64 `__rt_iconv_call` and `__rt_iconv_call_bool` helpers.
@@ -123,8 +134,7 @@ fn emit_iconv_invoke_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload the result-block pointer after the bridge call
     emitter.instruction(&format!("ldr x1, [x11, #{}]", RESULT_DIAGNOSTIC));     // load the diagnostic line the bridge formatted
     emitter.instruction("cbz x1, __rt_iconv_invoke_missing");                   // skip the warning when the operation succeeded
-    emitter.instruction(&format!("ldr x2, [x11, #{}]", RESULT_DIAGNOSTIC_LEN)); // load the diagnostic byte length
-    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress php-src's diagnostic line
+    emit_diagnostic(emitter, "x11");
     emitter.label("__rt_iconv_invoke_missing");
     emitter.instruction("ldp x29, x30, [sp], #32");                             // restore the caller frame pointer and return address
     emitter.instruction("ret");                                                 // return to the entry point that owns the result block
@@ -228,8 +238,7 @@ fn emit_iconv_invoke_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdi, QWORD PTR [r11 + {}]", RESULT_DIAGNOSTIC)); // load the diagnostic line the bridge formatted
     emitter.instruction("test rdi, rdi");                                       // skip the warning when the operation succeeded
     emitter.instruction("jz __rt_iconv_invoke_missing_linux_x86_64");           // nothing to print for a successful operation
-    emitter.instruction(&format!("mov rsi, QWORD PTR [r11 + {}]", RESULT_DIAGNOSTIC_LEN)); // load the diagnostic byte length
-    emitter.instruction("call __rt_diag_warning");                              // emit or suppress php-src's diagnostic line
+    emit_diagnostic(emitter, "r11");
     emitter.label("__rt_iconv_invoke_missing_linux_x86_64");
     emitter.instruction("mov rsp, rbp");                                        // release the invoker frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

@@ -9,6 +9,9 @@
 //! - Offset probes must inspect the source `StrCharAt`, `ArrayGet`, or `HashGet`
 //!   producer because the ordinary read fallback erases missing-key information.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen::{abi, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -17,8 +20,6 @@ use crate::types::PhpType;
 
 use super::super::super::context::FunctionContext;
 use super::super::{expect_operand, predicates, store_if_result};
-
-const RUNTIME_NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
 
 /// Lowers `isset()` for values already evaluated by the EIR frontend.
 pub(super) fn lower_isset(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -99,7 +100,9 @@ fn emit_loaded_isset_missing_result(ctx: &mut FunctionContext<'_>, value: ValueI
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
             Ok(())
         }
-        PhpType::Mixed | PhpType::Union(_) => predicates::emit_mixed_tag_eq(ctx, value, 8),
+        PhpType::Mixed | PhpType::Union(_) => {
+            predicates::emit_mixed_tag_eq(ctx, value, elephc_memoir::ValueTag::NULL)
+        }
         PhpType::TaggedScalar => emit_tagged_scalar_value_is_null(ctx, value),
         PhpType::Int | PhpType::Bool if crate::codegen::sentinels::null_repr_is_tagged() => {
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
@@ -230,20 +233,18 @@ fn emit_isset_mixed_key_offset_missing_result(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // a quiet absent or null key reads as canonical PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // a quiet absent or null key reads as canonical PHP null
             ctx.emitter.instruction("cset x0, eq");                             // report the missing predicate before retiring the probe owner
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // a quiet absent or null key reads as canonical PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // a quiet absent or null key reads as canonical PHP null
             ctx.emitter.instruction("sete al");                                 // report the missing predicate before retiring the probe owner
             ctx.emitter.instruction("movzx rax, al");                           // widen the missing predicate into the integer result register
         }
     }
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        ctx.emitter, ResultShape::Word,
+    );
     Ok(())
 }
 
@@ -342,24 +343,28 @@ fn emit_isset_hash_found_null_check_aarch64(
     // so it shares the Mixed entry checks below.
     if pointer || matches!(value_ty.codegen_repr(), PhpType::Mixed) {
         let concrete_non_null = ctx.next_label("isset_hash_concrete_non_null");
-        ctx.emitter.instruction("cmp x3, #8");                                  // detect an unboxed per-entry null tag before inspecting its payload
+        elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x3", elephc_memoir::ValueTag::NULL);                                  // detect an unboxed per-entry null tag before inspecting its payload
         ctx.emitter.instruction(&format!("b.eq {}", missing));                  // concrete null entries make isset return false
         let not_pointer = ctx.next_label("isset_hash_not_pointer_word");
-        ctx.emitter.instruction(&format!("cmp x3, #{}", crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE)); // is this entry a raw ?ptr<T> word?
+        elephc_memoir::emit_compare_array_value_type(
+            ctx.emitter,
+            "x3",
+            elephc_memoir::ArrayValueType::POINTER_WORD,
+        );                                                                       // is this entry a raw nullable pointer word?
         ctx.emitter.instruction(&format!("b.ne {}", not_pointer));              // other tags keep the boxed-entry checks
         ctx.emitter.instruction(&format!("cbz x1, {}", missing));               // the null pointer word is PHP null for isset
         ctx.emitter.instruction(&format!("b {}", concrete_non_null));           // a live pointer word is set
         ctx.emitter.label(&not_pointer);
-        ctx.emitter.instruction("cmp x3, #7");                                  // tag 7 means value_lo points to an already-boxed Mixed cell
+        elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x3", elephc_memoir::ValueTag::MIXED);                                  // tag 7 means value_lo points to an already-boxed Mixed cell
         ctx.emitter.instruction(&format!("b.ne {}", concrete_non_null));        // every other concrete runtime tag is non-null
         ctx.emitter.instruction("mov x0, x1");                                  // pass the boxed Mixed hash value to the unbox helper
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-        ctx.emitter.instruction("cmp x0, #8");                                  // runtime tag 8 means the found hash value is PHP null
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                                  // runtime tag 8 means the found hash value is PHP null
         ctx.emitter.instruction(&format!("b.eq {}", missing));                  // null hash values make isset return false
         ctx.emitter.label(&concrete_non_null);
         return Ok(());
     }
-    ctx.emitter.instruction("cmp x3, #8");                                      // runtime tag 8 means the found hash value is PHP null
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x3", elephc_memoir::ValueTag::NULL);                                      // runtime tag 8 means the found hash value is PHP null
     ctx.emitter.instruction(&format!("b.eq {}", missing));                      // null hash values make isset return false
     Ok(())
 }
@@ -381,25 +386,29 @@ fn emit_isset_hash_found_null_check_x86_64(
     // so it shares the Mixed entry checks below.
     if pointer || matches!(value_ty.codegen_repr(), PhpType::Mixed) {
         let concrete_non_null = ctx.next_label("isset_hash_concrete_non_null");
-        ctx.emitter.instruction("cmp rcx, 8");                                  // detect an unboxed per-entry null tag before inspecting its payload
+        elephc_memoir::emit_compare_array_value_type(ctx.emitter, "rcx", elephc_memoir::ValueTag::NULL);                                  // detect an unboxed per-entry null tag before inspecting its payload
         ctx.emitter.instruction(&format!("je {}", missing));                    // concrete null entries make isset return false
         let not_pointer = ctx.next_label("isset_hash_not_pointer_word");
-        ctx.emitter.instruction(&format!("cmp rcx, {}", crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE)); // is this entry a raw ?ptr<T> word?
+        elephc_memoir::emit_compare_array_value_type(
+            ctx.emitter,
+            "rcx",
+            elephc_memoir::ArrayValueType::POINTER_WORD,
+        );                                                                       // is this entry a raw nullable pointer word?
         ctx.emitter.instruction(&format!("jne {}", not_pointer));               // other tags keep the boxed-entry checks
         ctx.emitter.instruction("test rdi, rdi");                               // is this entry the null pointer word?
         ctx.emitter.instruction(&format!("jz {}", missing));                    // the null pointer word is PHP null for isset
         ctx.emitter.instruction(&format!("jmp {}", concrete_non_null));         // a live pointer word is set
         ctx.emitter.label(&not_pointer);
-        ctx.emitter.instruction("cmp rcx, 7");                                  // tag 7 means value_lo points to an already-boxed Mixed cell
+        elephc_memoir::emit_compare_array_value_type(ctx.emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                  // tag 7 means value_lo points to an already-boxed Mixed cell
         ctx.emitter.instruction(&format!("jne {}", concrete_non_null));         // every other concrete runtime tag is non-null
         ctx.emitter.instruction("mov rax, rdi");                                // pass the boxed Mixed hash value to the unbox helper
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-        ctx.emitter.instruction("cmp rax, 8");                                  // runtime tag 8 means the found hash value is PHP null
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                                  // runtime tag 8 means the found hash value is PHP null
         ctx.emitter.instruction(&format!("je {}", missing));                    // null hash values make isset return false
         ctx.emitter.label(&concrete_non_null);
         return Ok(());
     }
-    ctx.emitter.instruction("cmp rcx, 8");                                      // runtime tag 8 means the found hash value is PHP null
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "rcx", elephc_memoir::ValueTag::NULL);                                      // runtime tag 8 means the found hash value is PHP null
     ctx.emitter.instruction(&format!("je {}", missing));                        // null hash values make isset return false
     Ok(())
 }
@@ -433,15 +442,18 @@ fn emit_isset_array_offset_missing_aarch64(
         len_reg,
         missing,
     );
-    ctx.emitter.instruction(&format!("ldr {}, [{}, #-8]", len_reg, array_reg)); // load the storage-kind metadata word from the array header
-    ctx.emitter.instruction(&format!("and {}, {}, #0xff", len_reg, len_reg));   // isolate the low byte holding the storage kind
-    ctx.emitter.instruction(&format!("cmp {}, #3", len_reg));                   // kind 3 = storage was promoted to a hash at runtime
+    elephc_memoir::values::array_header::emit_load_storage_kind(
+        ctx.emitter,
+        array_reg,
+        len_reg,
+    );
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, len_reg, elephc_memoir::layout::HASH_KIND);                   // kind 3 = storage was promoted to a hash at runtime
     ctx.emitter.instruction(&format!("b.eq {}", promoted));                     // a promoted array has no packed payload to index into
     ctx.load_value_to_reg(index, result_reg)?;
     ctx.load_value_to_reg(array, array_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, #0", result_reg));                // reject negative indexes as missing array elements
     ctx.emitter.instruction(&format!("b.lt {}", missing));                      // missing indexes make isset return false
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", result_reg, len_reg));       // compare the requested index against the indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", missing));                      // out-of-bounds indexes make isset return false
     emit_isset_array_in_bounds_missing_aarch64(ctx, array_reg, result_reg, elem_ty)?;
@@ -478,17 +490,18 @@ fn emit_isset_array_offset_missing_x86_64(
         len_reg,
         missing,
     );
-    ctx.emitter.instruction(
-        &format!("mov {}, QWORD PTR [{} - 8]", len_reg, array_reg)
-    );                                                                          // load the storage-kind metadata word from the array header
-    ctx.emitter.instruction(&format!("and {}, 0xff", len_reg));                 // isolate the low byte holding the storage kind
-    ctx.emitter.instruction(&format!("cmp {}, 3", len_reg));                    // kind 3 = storage was promoted to a hash at runtime
+    elephc_memoir::values::array_header::emit_load_storage_kind(
+        ctx.emitter,
+        array_reg,
+        len_reg,
+    );
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, len_reg, elephc_memoir::layout::HASH_KIND);                    // kind 3 = storage was promoted to a hash at runtime
     ctx.emitter.instruction(&format!("je {}", promoted));                       // a promoted array has no packed payload to index into
     ctx.load_value_to_reg(array, array_reg)?;
     ctx.load_value_to_reg(index, result_reg)?;
     ctx.emitter.instruction(&format!("cmp {}, 0", result_reg));                 // reject negative indexes as missing array elements
     ctx.emitter.instruction(&format!("jl {}", missing));                        // missing indexes make isset return false
-    abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 0);
+    packed_slots::emit_load_length(ctx.emitter, len_reg, array_reg);
     ctx.emitter.instruction(&format!("cmp {}, {}", result_reg, len_reg));       // compare the requested index against the indexed-array length
     ctx.emitter.instruction(&format!("jge {}", missing));                       // out-of-bounds indexes make isset return false
     emit_isset_array_in_bounds_missing_x86_64(ctx, array_reg, result_reg, elem_ty)?;
@@ -519,13 +532,13 @@ fn emit_isset_promoted_hash_probe_aarch64(
     ctx.load_value_to_reg(array, "x0")?;
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     ctx.emitter.instruction(&format!("cbz x0, {}", missing));                   // the key is absent from the promoted hash storage
-    ctx.emitter.instruction("cmp x3, #8");                                      // runtime tag 8 means the stored value is PHP null
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x3", elephc_memoir::ValueTag::NULL);                                      // runtime tag 8 means the stored value is PHP null
     ctx.emitter.instruction(&format!("b.eq {}", missing));                      // a null value is absent for isset (but present for array_key_exists)
-    ctx.emitter.instruction("cmp x3, #7");                                      // runtime tag 7 means the entry holds a boxed Mixed cell
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x3", elephc_memoir::ValueTag::MIXED);                                      // runtime tag 7 means the entry holds a boxed Mixed cell
     ctx.emitter.instruction(&format!("b.ne {}", present));                      // any other concrete tag is already a non-null value
     ctx.emitter.instruction("mov x0, x1");                                      // pass the boxed Mixed cell to the unbox helper
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp x0, #8");                                      // a boxed Mixed cell can still wrap PHP null
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                                      // a boxed Mixed cell can still wrap PHP null
     ctx.emitter.instruction(&format!("b.eq {}", missing));                      // null-wrapping cells are absent for isset
     ctx.emitter.label(&present);
     ctx.emitter.instruction("mov x0, #0");                                      // a found non-null entry is present for isset
@@ -548,13 +561,13 @@ fn emit_isset_promoted_hash_probe_x86_64(
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     ctx.emitter.instruction("test rax, rax");                                   // did the promoted hash storage hold the key?
     ctx.emitter.instruction(&format!("jz {}", missing));                        // the key is absent from the promoted hash storage
-    ctx.emitter.instruction("cmp rcx, 8");                                      // runtime tag 8 means the stored value is PHP null
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "rcx", elephc_memoir::ValueTag::NULL);                                      // runtime tag 8 means the stored value is PHP null
     ctx.emitter.instruction(&format!("je {}", missing));                        // a null value is absent for isset (but present for array_key_exists)
-    ctx.emitter.instruction("cmp rcx, 7");                                      // runtime tag 7 means the entry holds a boxed Mixed cell
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                      // runtime tag 7 means the entry holds a boxed Mixed cell
     ctx.emitter.instruction(&format!("jne {}", present));                       // any other concrete tag is already a non-null value
     ctx.emitter.instruction("mov rax, rdi");                                    // pass the boxed Mixed cell to the unbox helper
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp rax, 8");                                      // a boxed Mixed cell can still wrap PHP null
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                                      // a boxed Mixed cell can still wrap PHP null
     ctx.emitter.instruction(&format!("je {}", missing));                        // null-wrapping cells are absent for isset
     ctx.emitter.label(&present);
     ctx.emitter.instruction("xor eax, eax");                                    // a found non-null entry is present for isset
@@ -573,14 +586,15 @@ fn emit_isset_array_in_bounds_missing_aarch64(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
         }
         PhpType::Mixed => {
-            ctx.emitter.instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach boxed Mixed elements
-            ctx.emitter.instruction(
-                &format!("ldr x0, [{}, {}, lsl #3]", array_reg, index_reg)
-            );                                                                  // load the boxed Mixed element pointer for null inspection
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "x0",
+                "x11",
+            );
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp x0, #8");                              // runtime tag 8 means the indexed-array element is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the indexed-array element is PHP null
             ctx.emitter.instruction("cset x0, eq");                             // return missing when the in-bounds Mixed element is null
         }
         // A buffer element is a raw word too, and handle 0 is the missing element.
@@ -591,26 +605,26 @@ fn emit_isset_array_in_bounds_missing_aarch64(
             let tag_reg = abi::secondary_scratch_reg(ctx.emitter);
             let boxed = ctx.next_label("isset_pointer_elem_boxed");
             let checked = ctx.next_label("isset_pointer_elem_checked");
-            ctx.emitter.instruction(
-                &format!("ldr {}, [{}, #-8]", tag_reg, array_reg)
-            );                                                                  // load the packed kind word holding the array's runtime value type
-            ctx.emitter.instruction(
-                &format!("ubfx {}, {}, #8, #7", tag_reg, tag_reg)
-            );                                                                  // extract the runtime value_type tag, dropping the COW bit
-            ctx.emitter.instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach the elements
-            ctx.emitter.instruction(
-                &format!("ldr x0, [{}, {}, lsl #3]", array_reg, index_reg)
-            );                                                                  // load the element word for its null check
-            ctx.emitter.instruction(&format!("cmp {}, #7", tag_reg));           // value type 7 means each element is a boxed Mixed cell
+            elephc_memoir::values::array_header::emit_load_value_type_tag(
+                ctx.emitter,
+                array_reg,
+                tag_reg,
+            );
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "x0",
+                "x11",
+            );
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, tag_reg, elephc_memoir::ValueTag::MIXED);           // value type 7 means each element is a boxed Mixed cell
             ctx.emitter.instruction(&format!("b.eq {}", boxed));                // inspect the boxed cell's tag instead of the raw word
             ctx.emitter.instruction("cmp x0, #0");                              // a null pointer word is PHP null for isset
             ctx.emitter.instruction("cset x0, eq");                             // return missing when the in-bounds pointer element is null
             ctx.emitter.instruction(&format!("b {}", checked));                 // skip the boxed-element check after a raw pointer word
             ctx.emitter.label(&boxed);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp x0, #8");                              // runtime tag 8 means the boxed element is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the boxed element is PHP null
             ctx.emitter.instruction("cset x0, eq");                             // return missing when the boxed in-bounds element is null
             ctx.emitter.label(&checked);
         }
@@ -633,14 +647,15 @@ fn emit_isset_array_in_bounds_missing_x86_64(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
         }
         PhpType::Mixed => {
-            ctx.emitter.instruction(
-                &format!("lea {}, [{} + 24]", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach boxed Mixed elements
-            ctx.emitter.instruction(
-                &format!("mov rax, QWORD PTR [{} + {} * 8]", array_reg, index_reg)
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "rax",
+                "r8",
             );                                                                  // load the boxed Mixed element pointer for null inspection
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp rax, 8");                              // runtime tag 8 means the indexed-array element is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the indexed-array element is PHP null
             ctx.emitter.instruction("sete al");                                 // return missing when the in-bounds Mixed element is null
             ctx.emitter.instruction("movzx rax, al");                           // widen the Mixed null-check result into the integer result register
         }
@@ -652,18 +667,19 @@ fn emit_isset_array_in_bounds_missing_x86_64(
             let tag_reg = abi::secondary_scratch_reg(ctx.emitter);
             let boxed = ctx.next_label("isset_pointer_elem_boxed");
             let checked = ctx.next_label("isset_pointer_elem_checked");
-            ctx.emitter.instruction(
-                &format!("mov {}, QWORD PTR [{} - 8]", tag_reg, array_reg)
-            );                                                                  // load the packed kind word holding the array's runtime value type
-            ctx.emitter.instruction(&format!("shr {}, 8", tag_reg));            // move the runtime value_type tag byte into the low lane
-            ctx.emitter.instruction(&format!("and {}, 0x7f", tag_reg));         // isolate the runtime value_type tag, dropping the COW bit
-            ctx.emitter.instruction(
-                &format!("lea {}, [{} + 24]", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach the elements
-            ctx.emitter.instruction(
-                &format!("mov rax, QWORD PTR [{} + {} * 8]", array_reg, index_reg)
+            elephc_memoir::values::array_header::emit_load_value_type_tag(
+                ctx.emitter,
+                array_reg,
+                tag_reg,
+            );
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                array_reg,
+                index_reg,
+                "rax",
+                "r8",
             );                                                                  // load the element word for its null check
-            ctx.emitter.instruction(&format!("cmp {}, 7", tag_reg));            // value type 7 means each element is a boxed Mixed cell
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, tag_reg, elephc_memoir::ValueTag::MIXED);            // value type 7 means each element is a boxed Mixed cell
             ctx.emitter.instruction(&format!("je {}", boxed));                  // inspect the boxed cell's tag instead of the raw word
             ctx.emitter.instruction("test rax, rax");                           // a null pointer word is PHP null for isset
             ctx.emitter.instruction("sete al");                                 // return missing when the in-bounds pointer element is null
@@ -671,7 +687,7 @@ fn emit_isset_array_in_bounds_missing_x86_64(
             ctx.emitter.instruction(&format!("jmp {}", checked));               // skip the boxed-element check after a raw pointer word
             ctx.emitter.label(&boxed);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp rax, 8");                              // runtime tag 8 means the boxed element is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 means the boxed element is PHP null
             ctx.emitter.instruction("sete al");                                 // return missing when the boxed in-bounds element is null
             ctx.emitter.instruction("movzx rax, al");                           // widen the boxed null-check result into the integer result register
             ctx.emitter.label(&checked);
@@ -688,12 +704,12 @@ fn emit_scalar_value_is_null_sentinel(ctx: &mut FunctionContext<'_>, value: Valu
     ctx.load_value_to_result(value)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x9", RUNTIME_NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
             ctx.emitter.instruction("cmp x0, x9");                              // compare the scalar value against the shared null sentinel
             ctx.emitter.instruction("cset x0, eq");                             // return missing when the scalar value is the null sentinel
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "r10", RUNTIME_NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r10");
             ctx.emitter.instruction("cmp rax, r10");                            // compare the scalar value against the shared null sentinel
             ctx.emitter.instruction("sete al");                                 // set the low byte when the scalar value is the null sentinel
             ctx.emitter.instruction("movzx rax, al");                           // widen the null-sentinel predicate into the integer result register
@@ -705,21 +721,17 @@ fn emit_scalar_value_is_null_sentinel(ctx: &mut FunctionContext<'_>, value: Valu
 /// Emits 1 when a tagged scalar value carries PHP's null tag.
 fn emit_tagged_scalar_value_is_null(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     ctx.load_value_to_result(value)?;
+    let tag = elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(ctx.emitter);
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        tag,
+        crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL,
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            let cmp_inst = format!(
-                "cmp x1, #{}",
-                crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-            );
-            ctx.emitter.instruction(&cmp_inst);                                 // compare the tagged scalar tag against PHP null
             ctx.emitter.instruction("cset x0, eq");                             // report the operand as missing when it is null
         }
         Arch::X86_64 => {
-            let cmp_inst = format!(
-                "cmp rdx, {}",
-                crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-            );
-            ctx.emitter.instruction(&cmp_inst);                                 // compare the tagged scalar tag against PHP null
             ctx.emitter.instruction("sete al");                                 // set the low byte when the tagged scalar is null
             ctx.emitter.instruction("movzx rax, al");                           // widen the null-check result into the integer result register
         }

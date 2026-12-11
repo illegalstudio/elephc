@@ -345,16 +345,26 @@ pub extern "C" fn elephc_curl_multi_add(multi_id: i64, easy_id: i64) -> i32 {
 /// libcurl's `CURLMcode`.
 #[no_mangle]
 pub extern "C" fn elephc_curl_multi_remove(multi_id: i64, easy_id: i64) -> i32 {
+    elephc_curl_multi_detach(multi_id, easy_id, 1)
+}
+
+/// Detaches one easy handle, optionally publishing its result as the multi's last error.
+#[no_mangle]
+pub extern "C" fn elephc_curl_multi_detach(multi_id: i64, easy_id: i64, report_error: i64) -> i32 {
     handles::ffi_guard(CURLM_BAD_HANDLE, || {
         let Some(easy) = easy_ptr(easy_id) else {
-            return record_errno(multi_id, CURLM_BAD_HANDLE);
+            return if report_error != 0 {
+                record_errno(multi_id, CURLM_BAD_HANDLE)
+            } else {
+                CURLM_BAD_HANDLE
+            };
         };
         let mut guard = handles::lock_recover(multis());
         let Some(entry) = guard.get_mut(&multi_id) else {
             return CURLM_BAD_HANDLE;
         };
         let code = unsafe { curl_multi_remove_handle(entry.multi, easy) };
-        entry.last_errno = code;
+        if report_error != 0 { entry.last_errno = code; }
         if code == CURLM_OK {
             entry.attached.retain(|&id| id != easy_id);
             entry.monitored_easy.remove(&easy_id);

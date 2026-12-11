@@ -9,11 +9,11 @@
 //! - File streams may carry a close-time write-back target for virtual wrappers.
 
 use super::*;
+use elephc_memoir::runtime_foreign_owner::ForeignOpaqueOwner;
 
+#[cfg(feature = "curl")]
 impl Drop for EvalStreamResources {
-    /// Frees any incremental hash contexts that were never finalized, and (curl feature
-    /// only) any curl multi, easy, and share handles this eval context ever created — see
-    /// `EvalCurlEasyHandle`'s own doc for why this `Drop` is the ONLY place they are freed.
+    /// Frees curl multi, easy, and share handles still owned by this eval context.
     ///
     /// THE CURL ORDER IS MULTI -> EASY -> SHARE, and it is load-bearing on both ends:
     ///
@@ -35,24 +35,14 @@ impl Drop for EvalStreamResources {
     ///   choice, not a correctness cliff. Either way nothing is freed twice: the bridge
     ///   removes an entry from its table before cleaning it up, and this table drains.
     fn drop(&mut self) {
-        for context in self.hash_contexts.drain().map(|(_, context)| context) {
-            unsafe {
-                // The resource table owns these handles; draining prevents reuse
-                // after the crypto free call.
-                elephc_crypto::elephc_crypto_free(context.handle);
-            }
+        for handle in self.curl_multi_handles.drain().map(|(_, handle)| handle) {
+            crate::curl_ffi::multi_free(handle.raw);
         }
-        #[cfg(feature = "curl")]
-        {
-            for handle in self.curl_multi_handles.drain().map(|(_, handle)| handle) {
-                crate::curl_ffi::multi_free(handle.raw);
-            }
-            for handle in self.curl_easy_handles.drain().map(|(_, handle)| handle) {
-                crate::curl_ffi::easy_free(handle.raw);
-            }
-            for handle in self.curl_share_handles.drain().map(|(_, handle)| handle) {
-                crate::curl_ffi::share_free(handle.raw);
-            }
+        for handle in self.curl_easy_handles.drain().map(|(_, handle)| handle) {
+            crate::curl_ffi::easy_free(handle.raw);
+        }
+        for handle in self.curl_share_handles.drain().map(|(_, handle)| handle) {
+            crate::curl_ffi::share_free(handle.raw);
         }
     }
 }
@@ -180,7 +170,7 @@ impl EvalFileStream {
 
 /// Userspace wrapper stream stored behind one eval resource id.
 pub(super) struct EvalUserWrapperStream {
-    pub(super) object: RuntimeCellHandle,
+    pub(super) object: RuntimeOwnerSlot,
     pub(super) class_name: String,
     pub(super) uri: String,
     pub(super) mode: String,
@@ -191,8 +181,17 @@ impl EvalUserWrapperStream {
     /// Copies the dispatch-relevant wrapper fields out of the resource table.
     pub(super) fn info(&self) -> EvalUserWrapperStreamInfo {
         EvalUserWrapperStreamInfo {
-            object: self.object,
+            object: self.object.borrowed(),
             class_name: self.class_name.clone(),
+            eof: self.eof,
+        }
+    }
+
+    /// Transfers the wrapper object when its resource record is removed.
+    pub(super) fn into_info(self) -> EvalUserWrapperStreamInfo {
+        EvalUserWrapperStreamInfo {
+            object: self.object.take(),
+            class_name: self.class_name,
             eof: self.eof,
         }
     }
@@ -207,7 +206,7 @@ pub(crate) struct EvalUserWrapperStreamInfo {
 
 /// Userspace-wrapper directory stored behind one eval resource id.
 pub(super) struct EvalUserWrapperDirectory {
-    pub(super) object: RuntimeCellHandle,
+    pub(super) object: RuntimeOwnerSlot,
     pub(super) class_name: String,
 }
 
@@ -215,8 +214,16 @@ impl EvalUserWrapperDirectory {
     /// Copies the dispatch fields needed while invoking wrapper directory methods.
     pub(super) fn info(&self) -> EvalUserWrapperDirectoryInfo {
         EvalUserWrapperDirectoryInfo {
-            object: self.object,
+            object: self.object.borrowed(),
             class_name: self.class_name.clone(),
+        }
+    }
+
+    /// Transfers the wrapper object when its directory resource record is removed.
+    pub(super) fn into_info(self) -> EvalUserWrapperDirectoryInfo {
+        EvalUserWrapperDirectoryInfo {
+            object: self.object.take(),
+            class_name: self.class_name,
         }
     }
 }
@@ -277,8 +284,21 @@ impl EvalDirectoryStream {
 }
 
 /// Opaque elephc-crypto incremental hash context resource.
-pub(super) struct EvalHashContext {
-    pub(super) handle: *mut c_void,
+pub(crate) struct EvalHashContext {
+    handle: ForeignOpaqueOwner<c_void>,
+}
+
+impl EvalHashContext {
+    /// Adopts one unique crypto handle through Memoir's foreign-owner protocol.
+    pub(super) fn new(handle: *mut c_void) -> Option<Self> {
+        ForeignOpaqueOwner::new(handle, elephc_crypto::elephc_crypto_free)
+            .map(|handle| Self { handle })
+    }
+
+    /// Borrows the live crypto handle for one bridge operation.
+    pub(super) fn as_ptr(&self) -> *mut c_void {
+        self.handle.as_ptr()
+    }
 }
 
 /// Opaque `elephc-curl` easy-handle resource, plus the same small set of PHP-layer
@@ -287,13 +307,8 @@ pub(super) struct EvalHashContext {
 /// `curl_getinfo(..., CURLINFO_PRIVATE)` and `curl_exec()`'s return-shape decision both
 /// need them and neither is anything the bridge itself tracks.
 ///
-/// FREED ONLY BY `EvalStreamResources::drop`, never by any PHP-visible action: eval has
-/// no real `CurlHandle` object to hang a destructor off (this is a `resource kind 5`
-/// cell, `RuntimeValueOps::hash_context`'s doc explains why that means "no destructor
-/// runs" at Mixed-cell teardown), and `curl_close()` is a documented no-op in PHP 8
-/// itself. A curl handle created inside `eval()` therefore lives for the lifetime of the
-/// surrounding `ElephcEvalContext` — the same accepted, documented tradeoff
-/// `EvalHashContext`'s never-finalized case already makes.
+/// The canonical eval cell keeps this bridge record alive. Its last owner retires
+/// the record and then releases its private value and callbacks.
 #[cfg(feature = "curl")]
 pub(super) struct EvalCurlEasyHandle {
     /// The bridge's own easy-handle id (`elephc_curl_easy_init()`'s return value) —
@@ -304,16 +319,30 @@ pub(super) struct EvalCurlEasyHandle {
     pub(super) return_transfer: bool,
     /// Mirrors `CurlHandle::$__elephc_write_user`.
     pub(super) write_user: bool,
-    /// Mirrors `CurlHandle::$__elephc_private` (`CURLOPT_PRIVATE`'s stored value).
-    /// `None` until first set, read back as PHP `false` — matching the AOT property's
-    /// `false` default.
-    pub(super) private_value: Option<RuntimeCellHandle>,
+    /// Owns `CurlHandle::$__elephc_private` until replacement or handle teardown.
+    /// An empty owner slot reads back as PHP `false`, matching the AOT property default.
+    pub(super) private_value: RuntimeOwnerSlot,
     /// Mirrors `CurlHandle::$__elephc_callbacks`, indexed by `crate::curl_ffi`'s `SLOT_*`.
     /// THE ROOT for every installed callback: the bridge's own slot holds only two opaque
     /// integers (the slot index and this handle's eval table key), never the callable, so
     /// this table is what keeps the PHP value alive between `curl_setopt()` and the
     /// transfer that fires it.
-    pub(super) callbacks: [EvalCurlCallbackSlot; crate::curl_ffi::SLOT_COUNT],
+    pub(super) callbacks: [EvalCurlCallbackKind; crate::curl_ffi::SLOT_COUNT],
+    /// Memoir-owned roots corresponding to `Callable` callback states.
+    pub(super) callback_owners: [RuntimeOwnerSlot; crate::curl_ffi::SLOT_COUNT],
+}
+
+/// Persistent callback state without embedding a raw runtime-cell owner.
+#[cfg(feature = "curl")]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum EvalCurlCallbackKind {
+    /// Nothing is installed in the bridge slot.
+    #[default]
+    Empty,
+    /// The bridge trampoline stays installed without a PHP callable.
+    Silent,
+    /// The corresponding `callback_owners` slot retains the PHP callable.
+    Callable,
 }
 
 /// One `CURLOPT_*FUNCTION` slot's eval-side state.
@@ -332,19 +361,11 @@ pub(crate) enum EvalCurlCallbackSlot {
     /// `crate::curl_prelude::curl_setopt`'s `$slot === 4` branch, which installs a no-op
     /// closure for the identical reason.
     Silent,
-    /// A real PHP callable, RETAINED by this table (released on reset, overwrite, and
-    /// context teardown).
+    /// A PHP callable retained until reset, overwrite, or handle retirement.
     Callable(RuntimeCellHandle),
 }
 
-/// Opaque `elephc-curl` MULTI-handle resource, plus the eval counterpart of
-/// `crate::curl_prelude::CurlMultiHandle`'s `$__elephc_ids`/`$__elephc_handles` identity
-/// map. The AOT class needs two parallel lists because it stores real PHP OBJECTS whose
-/// identity `curl_multi_info_read()` must hand back; eval stores only the attached easy
-/// handles' EVAL TABLE KEYS, because an eval curl handle is an inert resource-kind-5 cell
-/// (`crate::interpreter::builtins::curl`'s module doc) that can be re-boxed from its key at
-/// any time — two cells carrying the same key are interchangeable and neither owns
-/// anything, so there is no double-free hazard for AOT's map to prevent here.
+/// Opaque multi handle and the ordered PHP owners of its attached easy handles.
 #[cfg(feature = "curl")]
 pub(super) struct EvalCurlMultiHandle {
     /// The bridge's own multi-handle id (`elephc_curl_multi_init()`'s return value).
@@ -352,7 +373,7 @@ pub(super) struct EvalCurlMultiHandle {
     /// EVAL TABLE KEYS of the easy handles currently attached, in add order — what
     /// `curl_multi_get_handles()` lists and what `curl_multi_info_read()` resolves a
     /// completion message's easy handle through.
-    pub(super) attached: Vec<i64>,
+    pub(super) attached: elephc_memoir::runtime_owners::RuntimeOrderedOwnerMap<i64>,
 }
 
 /// Opaque `elephc-curl` SHARE-handle resource. Carries no attachment bookkeeping of its
@@ -372,7 +393,7 @@ pub(super) struct EvalCurlShareHandle {
 
 /// Stream context metadata tracked by eval.
 pub(super) struct EvalStreamContext {
-    pub(super) options: Option<RuntimeCellHandle>,
+    pub(super) options: RuntimeOwnerSlot,
 }
 
 /// Parsed PHP fopen mode used to configure `OpenOptions`.

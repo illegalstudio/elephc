@@ -13,7 +13,12 @@ use super::externs::*;
 use super::tags::{bitwise_op_tag, compare_op_tag};
 use super::ElephcRuntimeOps;
 use elephc_builtin_contract::{RuntimeBuiltinId, RuntimeBuiltinStatus};
+use elephc_builtin_contract::callable_abi::{
+    CallableParameterViewV1, CallableSignatureViewV1, NO_VARIADIC_PARAMETER,
+};
 use elephc_builtin_contract::output_abi::OutputAction;
+use elephc_memoir::runtime_owner_out::RuntimeOwnerInOut;
+use elephc_memoir::runtime_owners::with_runtime_abi_operands;
 use crate::errors::EvalStatus;
 use crate::eval_ir::EvalBinOp;
 use crate::interpreter::{
@@ -38,6 +43,16 @@ use reflection::impl_reflection_ops;
 
 #[cfg(not(test))]
 impl RuntimeValueOps for ElephcRuntimeOps {
+    /// Gives callbacks and new resource cells the same origin as their interpreter operation.
+    fn with_eval_context<R>(
+        &mut self,
+        context: &mut crate::abi::ElephcEvalContext,
+        operation: impl FnOnce(&mut crate::abi::ElephcEvalContext, &mut Self) -> R,
+    ) -> R {
+        let mut adapter = Self { context, native_class_scope: self.native_class_scope.clone() };
+        operation(context, &mut adapter)
+    }
+
     /// Keeps generated helper authorization independent of the adapter's original context pointer.
     fn replace_native_class_scope(&mut self, scope: Option<String>) -> Option<String> {
         std::mem::replace(&mut self.native_class_scope, scope)
@@ -76,6 +91,10 @@ impl RuntimeValueOps for ElephcRuntimeOps {
 
     /// Marks the canonical cell and native inventory closed after Magician released its handle.
     fn resource_closed(&mut self, resource: RuntimeCellHandle) -> Result<(), EvalStatus> {
+        if let Some(context) = unsafe { self.context.cast_mut().as_mut() } {
+            let payload = self.raw_value_word(resource)? as i64;
+            context.resource_context_mut(payload).stream_resources_mut().forget_resource_type(payload);
+        }
         unsafe { __elephc_eval_resource_state(resource.as_ptr(), -1); }
         Ok(())
     }
@@ -106,19 +125,18 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         if !id.supports_arity(args.len()) && !RuntimeBuiltinId::MBSTRING.contains(&id) {
             return Ok(None);
         }
-        let raw_args = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
-        let mut result = std::ptr::null_mut();
-        let status = unsafe {
+        let mut result = RuntimeOwnerInOut::default();
+        let status = with_runtime_abi_operands(args, |raw_args| unsafe {
             __elephc_runtime_builtin_call_v1(
                 id.as_u32(),
                 raw_args.as_ptr(),
                 raw_args.len() as u64,
                 self.context.cast(),
-                &mut result,
+                result.as_mut_ptr(),
             )
-        };
+        });
         match RuntimeBuiltinStatus::from_i32(status) {
-            Some(RuntimeBuiltinStatus::Success) => Self::handle(result).map(Some),
+            Some(RuntimeBuiltinStatus::Success) => result.finish().0.map(Some).ok_or(EvalStatus::RuntimeFatal),
             Some(RuntimeBuiltinStatus::Unsupported) => Ok(None),
             Some(RuntimeBuiltinStatus::PendingThrowable) => Err(EvalStatus::UncaughtThrowable),
             Some(RuntimeBuiltinStatus::RuntimeFatal) | None => Err(EvalStatus::RuntimeFatal),
@@ -149,19 +167,19 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         callback: Option<RuntimeCellHandle>,
         levels: i64,
     ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        let mut previous = std::ptr::null_mut();
+        let mut previous = RuntimeOwnerInOut::default();
         let status = unsafe {
             __elephc_eval_error_handler_set(
                 self.context.cast(),
                 callback.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr),
                 levels,
-                &mut previous,
+                previous.as_mut_ptr(),
             )
         };
         if status != EvalStatus::Ok.code() {
             return Err(EvalStatus::RuntimeFatal);
         }
-        Ok((!previous.is_null()).then(|| RuntimeCellHandle::from_raw(previous)))
+        Ok(previous.finish().0)
     }
 
     /// Restores the prior native user error handler and releases eval-owned state.
@@ -186,37 +204,70 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         level: i64,
         args: &[RuntimeCellHandle],
     ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        let mut arg_array = self.array_new(args.len())?;
-        for (index, value) in args.iter().copied().enumerate() {
-            let key = self.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-            let retained = self.retain(value)?;
-            let stored = self.array_set(arg_array, key, retained);
-            self.release_cells([key, retained])?;
-            arg_array = stored?;
-        }
-        let mut result = std::ptr::null_mut();
-        let mut invoked = 0u64;
-        let status = unsafe {
-            __elephc_eval_error_handler_dispatch(
-                level,
-                arg_array.as_ptr(),
-                &mut result,
-                &mut invoked,
-            )
-        };
-        self.release(arg_array)?;
-        if status == EvalStatus::UncaughtThrowable.code() {
-            let thrown = self.take_pending_native_throwable().ok_or(EvalStatus::RuntimeFatal)?;
-            self.schedule_pending_throw(thrown)?;
-            return Err(EvalStatus::UncaughtThrowable);
-        }
-        if status != EvalStatus::Ok.code() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        if invoked == 0 {
-            return Ok(None);
-        }
-        Self::handle(result).map(Some)
+        use super::owner_frames::{ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result};
+
+        let arg_array = RuntimeOwnerSlot::new(self.array_new(args.len())?);
+        super::owner_frames::with_runtime_owners(&arg_array, || {
+            let prepared = (|| {
+                for (index, value) in args.iter().copied().enumerate() {
+                    let key = RuntimeOwnerSlot::empty();
+                    let retained = RuntimeOwnerSlot::empty();
+                    super::owner_frames::with_runtime_owners(&(&key, &retained), || {
+                        let stored = (|| {
+                            key.publish(self.int(
+                                i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?,
+                            )?);
+                            retained.publish(self.retain(value)?);
+                            self.array_set(
+                                arg_array.borrowed(),
+                                key.borrowed(),
+                                retained.borrowed(),
+                            )
+                        })();
+                        let operands = [&key, &retained].into_iter().map(RuntimeOwnerSlot::take);
+                        arg_array.complete_receiver_update(stored, operands, |owner| self.release(owner))
+                    })?;
+                }
+                Ok(())
+            })();
+            if let Err(status) = prepared {
+                let _ = self.release(arg_array.take());
+                return Err(status);
+            }
+            let mut result = RuntimeOwnerInOut::default();
+            let mut invoked = 0u64;
+            let status = unsafe {
+                __elephc_eval_error_handler_dispatch(
+                    level,
+                    arg_array.borrowed().as_ptr(),
+                    result.as_mut_ptr(),
+                    &mut invoked,
+                )
+            };
+            let result = finish_runtime_result(
+                Ok(result.finish().0),
+                ResultErrorPrecedence::Operation,
+                self,
+                |values| values.release(arg_array.take()),
+                |values, result| result.map_or(Ok(()), |result| values.release(result)),
+            )?;
+            if status == EvalStatus::UncaughtThrowable.code() {
+                if let Some(result) = result { let _ = self.release(result); }
+                let thrown = self.take_pending_native_throwable()
+                    .ok_or(EvalStatus::RuntimeFatal)?;
+                self.schedule_pending_throw(thrown)?;
+                return Err(EvalStatus::UncaughtThrowable);
+            }
+            if status != EvalStatus::Ok.code() {
+                if let Some(result) = result { let _ = self.release(result); }
+                return Err(EvalStatus::RuntimeFatal);
+            }
+            if invoked == 0 {
+                if let Some(result) = result { self.release(result)?; }
+                return Ok(None);
+            }
+            result.map(Some).ok_or(EvalStatus::RuntimeFatal)
+        })
     }
 
     /// Installs an eval-owned callback in the native terminal exception dispatcher.
@@ -224,18 +275,18 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         &mut self,
         callback: Option<RuntimeCellHandle>,
     ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        let mut previous = std::ptr::null_mut();
+        let mut previous = RuntimeOwnerInOut::default();
         let status = unsafe {
             __elephc_eval_exception_handler_set(
                 self.context.cast(),
                 callback.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr),
-                &mut previous,
+                previous.as_mut_ptr(),
             )
         };
         if status != EvalStatus::Ok.code() {
             return Err(EvalStatus::RuntimeFatal);
         }
-        Ok((!previous.is_null()).then(|| RuntimeCellHandle::from_raw(previous)))
+        Ok(previous.finish().0)
     }
 
     /// Restores the prior native exception handler and releases eval-owned state.

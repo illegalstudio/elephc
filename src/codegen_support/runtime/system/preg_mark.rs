@@ -24,16 +24,14 @@
 //! - The name is read from the compiled pattern, so the caller must run this before
 //!   `elephc_pcre2_v1_free()`.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::{ValueTag, emit_load_value_tag};
 
 /// Symbol of the `MARK` key literal in the fixed runtime data.
 const MARK_KEY_SYMBOL: &str = "_preg_mark_key";
 /// The key PHP stores the mark name under.
 const MARK_KEY: &str = "MARK";
-/// Runtime value tag of a string element.
-const STRING_TAG: i64 = 1;
-/// Runtime value tag of a boxed Mixed element.
-const MIXED_TAG: i64 = 7;
 
 /// Emits the `MARK` key literal read by `__rt_preg_capture_mark`.
 pub(crate) fn emit_preg_mark_data() -> String {
@@ -85,13 +83,14 @@ fn emit_preg_capture_mark_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x0, [sp, #{}]", container_off));          // the hash is the matches container from here on
 
     // -- box the mark name like the other cells of the row --
-    emitter.instruction(&format!("mov x0, #{}", STRING_TAG));                   // box a string payload
+    emit_load_value_tag(emitter, "x0", ValueTag::STRING);                       // box a string payload
     emitter.instruction(&format!("ldr x1, [sp, #{}]", mark_ptr_off));           // load the mark name pointer
     emitter.instruction(&format!("ldr x2, [sp, #{}]", mark_len_off));           // load the mark name length
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist the name into an owned Mixed cell
+    // Persist the name into an owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x3, x0");                                          // value_lo = owned Mixed cell
     emitter.instruction("mov x4, #0");                                          // boxed values have no high word
-    emitter.instruction(&format!("mov x5, #{}", MIXED_TAG));                    // value tag = boxed Mixed
+    emit_load_value_tag(emitter, "x5", ValueTag::MIXED);                        // value tag = boxed Mixed
 
     // -- insert MARK after the numbered groups --
     emitter.instruction(&format!("ldr x0, [sp, #{}]", container_off));          // reload the matches hash
@@ -137,11 +136,11 @@ fn emit_preg_capture_mark_linux_x86_64(emitter: &mut Emitter) {
     // -- box the mark name like the other cells of the row --
     emitter.instruction(&format!("mov rdi, {mark_ptr}"));                       // load the mark name pointer
     emitter.instruction(&format!("mov rsi, {mark_len}"));                       // load the mark name length
-    emitter.instruction(&format!("mov rax, {}", STRING_TAG));                   // box a string payload
-    emitter.instruction("call __rt_mixed_from_value");                          // persist the name into an owned Mixed cell
+    // Persist the name into an owned Mixed cell
+    mixed_boxing::emit_tagged(emitter, ValueTag::STRING, TagWidth::Word64);
     emitter.instruction("mov rcx, rax");                                        // value_lo = owned Mixed cell
     emitter.instruction("xor r8d, r8d");                                        // boxed values have no high word
-    emitter.instruction(&format!("mov r9, {}", MIXED_TAG));                     // value tag = boxed Mixed
+    emit_load_value_tag(emitter, "r9", ValueTag::MIXED);                        // value tag = boxed Mixed
 
     // -- insert MARK after the numbered groups --
     emitter.instruction(&format!("mov rdi, {container}"));                      // reload the matches hash
@@ -179,7 +178,8 @@ mod tests {
     /// The runtime is emitted separately from user assembly, so this pins the ARM64 and
     /// x86_64 helpers: the boxed one must call `__rt_preg_capture_mark` and must not free
     /// the regex handle on the way from the exec to that call. The typed one must not call
-    /// it at all, since no consumer of an `array<string>` expects hash storage.
+    /// it at all, since no consumer of an `array<string>` expects hash storage. The
+    /// MARK key and helper both follow the regex feature.
     #[test]
     fn boxed_capture_helper_reads_the_mark_before_freeing_the_regex() {
         for target in [
@@ -216,6 +216,13 @@ mod tests {
                 assert!(body.contains(callee), "{target:?}: the mark helper calls {callee}");
             }
             assert!(asm.contains("_preg_mark_key:"), "{target:?}: the MARK key literal is emitted");
+            let no_regex = crate::codegen::generate_runtime_with_features(
+                8_388_608,
+                target,
+                RuntimeFeatures::none(),
+            );
+            assert!(!no_regex.contains("_preg_mark_key:"), "{target:?}");
+            assert!(!no_regex.contains("__rt_preg_capture_mark:"), "{target:?}");
         }
     }
 }

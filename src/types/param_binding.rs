@@ -71,28 +71,19 @@ pub(crate) enum ParamBinding {
     Rejected,
 }
 
-/// Runtime acceptance classes carried by managed typed-property reference cells.
-///
-/// The codes are shared by EIR lowering, which selects one from the property's declared type,
-/// and the runtime guard, which enforces it before a callee write is coerced into the cell.
-pub(crate) const PROPERTY_REF_TYPE_INT: u8 = 1;
-pub(crate) const PROPERTY_REF_TYPE_STRING: u8 = 2;
-pub(crate) const PROPERTY_REF_TYPE_FLOAT: u8 = 3;
-pub(crate) const PROPERTY_REF_TYPE_BOOL: u8 = 4;
-pub(crate) const PROPERTY_REF_TYPE_FALSE: u8 = 5;
-pub(crate) const PROPERTY_REF_TYPE_ARRAY: u8 = 6;
-
 /// Returns the runtime acceptance class for a property that supports typed-reference writes.
-pub(crate) fn property_ref_type_code(ty: &PhpType) -> Option<u8> {
+pub(crate) fn property_ref_type_code(ty: &PhpType) -> Option<elephc_memoir::PropertyReferenceType> {
     if matches!(ty, PhpType::False) {
-        return Some(PROPERTY_REF_TYPE_FALSE);
+        return Some(elephc_memoir::PropertyReferenceType::FALSE);
     }
     Some(match ty.codegen_repr() {
-        PhpType::Int | PhpType::Narrow(_) => PROPERTY_REF_TYPE_INT,
-        PhpType::Str => PROPERTY_REF_TYPE_STRING,
-        PhpType::Float => PROPERTY_REF_TYPE_FLOAT,
-        PhpType::Bool => PROPERTY_REF_TYPE_BOOL,
-        PhpType::Array(_) | PhpType::AssocArray { .. } => PROPERTY_REF_TYPE_ARRAY,
+        PhpType::Int | PhpType::Narrow(_) => elephc_memoir::PropertyReferenceType::INT,
+        PhpType::Str => elephc_memoir::PropertyReferenceType::STRING,
+        PhpType::Float => elephc_memoir::PropertyReferenceType::FLOAT,
+        PhpType::Bool => elephc_memoir::PropertyReferenceType::BOOL,
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {
+            elephc_memoir::PropertyReferenceType::ARRAY
+        }
         _ => return None,
     })
 }

@@ -13,9 +13,10 @@
 //!   spent, EOF is reached, or the trailing bytes match the ending delimiter
 //!   (which is consumed and stripped). EOF/read failure sets `_eof_flags`.
 
-use crate::codegen_support::abi::emit_symbol_address;
+use elephc_memoir::buffers::io_scratch;
+use elephc_memoir::strings::concat_scratch;
+
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::abi;
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// stream_get_line: read up to a length or an ending delimiter from a stream.
@@ -46,7 +47,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x1");                                          // the line can never exceed the caller's byte budget
     emitter.instruction("cmp x0, #0");                                          // is the requested budget non-positive?
     emitter.instruction("csel x0, xzr, x0, lt");                                // a negative budget reserves nothing at all
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the whole budget
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the whole budget
     emitter.instruction("str x0, [sp, #48]");                                   // save the result start pointer
     emitter.instruction("str xzr, [sp, #56]");                                  // running total starts at zero
 
@@ -119,7 +120,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     //    occupy). [sp,#48] = drain-buf base, [sp,#56] = running length. Stops at
     //    the byte budget, the ending delimiter (stripped), or EOF. --
     emitter.label("__rt_sgl_wrapper_entry");
-    emit_symbol_address(emitter, "x12", "_user_wrapper_drain_buf");
+    io_scratch::WRAPPER_DRAIN.emit_address(emitter, "x12");
     emitter.instruction("str x12, [sp, #48]");                                  // result start = drain-buf base
     emitter.label("__rt_sgl_wrapper_loop");
     emitter.instruction("ldr x10, [sp, #56]");                                  // running total
@@ -136,13 +137,10 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("ldrb w13, [x1]");                                      // load the read byte
     emitter.instruction("ldr x10, [sp, #56]");                                  // current running total
     emitter.instruction("ldr x12, [sp, #48]");                                  // drain-buf base
-    emitter.instruction("strb w13, [x12, x10]");                                // append the byte to the line buffer
+    io_scratch::emit_store_wrapper_byte(emitter, "x12", "x10", "w13");
     emitter.instruction("add x10, x10, #1");                                    // advance the running total
     emitter.instruction("str x10, [sp, #56]");                                  // store the updated total
-    emitter.instruction("mov x2, #0");                                          // release the whole chunk window
-    emitter.instruction("bl __rt_concat_publish");                              // hand this chunk's scratch window back before the next read
-    emitter.instruction("mov x0, x1");                                          // chunk ptr (byte already copied)
-    emitter.instruction("bl __rt_decref_any");                                  // release the owned chunk
+    elephc_memoir::strings::concat_window::emit_discard_chunk(emitter, None);
     emitter.instruction("ldr x3, [sp, #40]");                                   // ending-delimiter length
     emitter.instruction("cbz x3, __rt_sgl_wrapper_loop");                       // no delimiter: keep reading
     emitter.instruction("ldr x10, [sp, #56]");                                  // running total
@@ -170,14 +168,12 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
 
     emitter.label("__rt_stream_get_line_eof");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the file descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x0", "x9");
-    emitter.instruction("mov w10, #1");                                         // EOF marker value
-    emitter.instruction("strb w10, [x9]");                                      // record EOF for this descriptor
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "x0", 1, "x9", "w10");
 
     emitter.label("__rt_stream_get_line_done");
     emitter.instruction("ldr x1, [sp, #48]");                                   // return the result start pointer
     emitter.instruction("ldr x2, [sp, #56]");                                   // return the bytes read
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the frame
     emitter.instruction("ret");                                                 // return the line slice
@@ -203,7 +199,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r8d, r8d");                                        // a negative budget reserves nothing at all
     emitter.instruction("cmp rax, 0");                                          // is the requested budget non-positive?
     emitter.instruction("cmovl rax, r8");                                       // clamp a negative budget to a zero-byte reservation
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the whole budget
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the whole budget
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the result start pointer
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // running total starts at zero
 
@@ -269,7 +265,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     //    (a SEPARATE buffer from _concat_buf, which each __rt_fread result may
     //    occupy). [rbp-40] = drain-buf base, [rbp-48] = running length. --
     emitter.label("__rt_sgl_wrapper_entry_x86");
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_drain_buf");        // drain-buf base
+    io_scratch::WRAPPER_DRAIN.emit_address(emitter, "r10");        // drain-buf base
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // result start = drain-buf base
     emitter.label("__rt_sgl_wrapper_loop_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // running total
@@ -287,12 +283,10 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movzx ecx, BYTE PTR [rax]");                           // load the read byte
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // current running total
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // drain-buf base
-    emitter.instruction("mov BYTE PTR [r11 + r10], cl");                        // append the byte to the line buffer
+    io_scratch::emit_store_wrapper_byte(emitter, "r11", "r10", "cl");
     emitter.instruction("inc r10");                                             // advance the running total
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // store the updated total
-    emitter.instruction("xor edx, edx");                                        // release the whole chunk window
-    emitter.instruction("call __rt_concat_publish");                            // hand this chunk's scratch window back before the next read
-    emitter.instruction("call __rt_decref_any");                                // release the owned chunk (rax = chunk ptr)
+    elephc_memoir::strings::concat_window::emit_discard_chunk(emitter, None);
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // ending-delimiter length
     emitter.instruction("test rcx, rcx");                                       // no delimiter configured?
     emitter.instruction("jz __rt_sgl_wrapper_loop_x86");                        // keep reading without a delimiter
@@ -322,13 +316,12 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_stream_get_line_eof_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the file descriptor
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r9", "r10");
-    emitter.instruction("mov BYTE PTR [r10], 1");                               // record EOF for this descriptor
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::EofFlags, "r9", 1, "r10", "r11d");
 
     emitter.label("__rt_stream_get_line_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the result start pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // return the bytes read
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the line slice

@@ -31,11 +31,10 @@ pub(in crate::interpreter) fn eval_builtin_hash_init(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated_args = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated_args.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_hash_init_declared_values_result(&evaluated_args, context, values)
+    let args: Vec<_> = args.iter().collect();
+    with_eval_operands(&args, context, scope, values, |arguments, context, _, values| {
+        eval_hash_init_declared_values_result(arguments, context, values)
+    })
 }
 
 /// Opens an incremental hash context resource.
@@ -79,10 +78,20 @@ pub(in crate::interpreter) fn eval_hash_init_result(
     } else {
         super::hash_support::eval_hash_spec("hash_init", name, options, context, values)?
     };
-    match context.stream_resources_mut().open_hash_context(&spec) {
-        Some(id) => values.hash_context(id),
-        None => Err(EvalStatus::RuntimeFatal),
-    }
+    let id = context
+        .stream_resources_mut()
+        .open_hash_context(&spec)
+        .ok_or(EvalStatus::RuntimeFatal)?;
+    box_eval_hash_context(id, context, values)
+}
+
+/// Transfers a new crypto record to its PHP cell or retires it if boxing fails.
+pub(super) fn box_eval_hash_context(
+    id: i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let result = values.hash_context(id);
+    if result.is_err() { context.stream_resources_mut().retire_hash_context(id); }
+    result
 }
 
 /// Dispatches evaluated `hash_init()` calls through the builtin leaf.
@@ -108,7 +117,7 @@ pub(in crate::interpreter) fn eval_hash_init_declared_values_result(
     )
 }
 
-/// Converts a runtime resource cell into eval's zero-based hash context id.
+/// Resolves the resource payload used as the eval hash table key.
 pub(in crate::interpreter) fn eval_hash_context_resource_id(
     hash_context: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,

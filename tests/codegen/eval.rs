@@ -5169,6 +5169,34 @@ foreach (new EvalAotForeachAggregate() as $item) {
     );
 }
 
+/// A fresh current value is retired when a reentrant Iterator key callback throws.
+#[test]
+fn test_eval_iterator_key_throw_retires_current_value() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class MemoirThrowingKeyIterator implements Iterator {
+    public function rewind(): void {}
+    public function valid(): bool { return true; }
+    public function current(): mixed { echo "current|"; return str_repeat("m", 80); }
+    public function key(): mixed { gc_collect_cycles(); throw new RuntimeException("key"); }
+    public function next(): void {}
+}
+$iter = new MemoirThrowingKeyIterator();
+$source = $argc > 0 ? '
+    try {
+        foreach ($iter as $key => $value) { echo "body|"; break; }
+    } catch (RuntimeException $error) { echo $error->getMessage(), "|"; }
+    unset($iter);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "current|key|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies value-only foreach loops inside eval iterate associative array values.
 #[test]
 fn test_eval_foreach_iterates_assoc_values() {
@@ -9369,6 +9397,37 @@ echo "|", stream_get_contents($stream);');
     );
 }
 
+/// Byte-oriented eval output releases its temporary cells after a reentrant output handler.
+#[test]
+fn test_eval_output_handlers_retire_temporary_byte_cells() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+function memoir_bytes_handler($bytes, $flags) {
+    gc_collect_cycles();
+    return $bytes;
+}
+ob_start("memoir_bytes_handler", 1);
+printf("%s|", "printf");
+vprintf("%s|", ["vprintf"]);
+readfile("data://text/plain,readfile|");
+$stream = fopen("php://memory", "w+");
+fwrite($stream, "fpassthru|");
+rewind($stream);
+fpassthru($stream);
+fclose($stream);
+unset($stream);
+passthru("printf passthru");
+ob_end_flush();
+' : '';
+eval($source);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "printf|vprintf|readfile|fpassthru|passthru", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Eval printf coercions preserve PHP warnings and catchable Errors for non-scalars.
 #[test]
 fn test_eval_builtin_sprintf_non_scalar_diagnostics_match_php() {
@@ -10378,6 +10437,29 @@ echo function_exists("sscanf");');
 "#,
     );
     assert_eq!(out, "John:1.5:30:-25:-2.5e3:ok:1");
+}
+
+/// A stream line feeds the eval scanner without leaving behind a boxed input string.
+#[test]
+fn test_eval_fscanf_retires_input_line() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+    $stream = fopen("php://memory", "w+");
+    fwrite($stream, "42 maple\n");
+    rewind($stream);
+    $match = fscanf($stream, "%d %s");
+    echo $match[0], "|", $match[1], "|";
+    fclose($stream);
+    unset($match, $stream);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "42|maple|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Verifies eval `min()` and `max()` select numeric values directly and through callables.
@@ -18882,7 +18964,7 @@ eval('class EvalDynamicPropertyArrayUnset {
 $dyn = new EvalDynamicPropertyArrayUnset();
 unset($dyn->items[0]);
 $name = "items";
-unset($dyn->{$name}[1]);
+unset($dyn->{$name}["1"]);
 echo isset($dyn->items[0]) ? "bad" : "d0"; echo ":";
 echo isset($dyn->items[1]) ? "bad" : "d1"; echo "|";
 unset(EvalDynamicPropertyArrayUnset::$staticItems[0]);
@@ -21472,6 +21554,41 @@ echo get_class($instance) . ":" . $instance->summary();');
         out.stdout, out.stderr
     );
     assert_eq!(out.stdout, "EvalRoute:/home:-7:T");
+}
+
+/// Eval reflection retires materialized attribute arguments after a constructor returns or throws.
+#[test]
+fn test_eval_reflection_attribute_constructor_retires_temporary_owners() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+class MemoirAuditAttribute {
+    public function __construct($label, $items, $fail) {
+        echo $label, ":", count($items), "|";
+        gc_collect_cycles();
+        if ($fail) { throw new RuntimeException("constructor"); }
+    }
+}
+#[MemoirAuditAttribute("first", ["key" => "value"], false)]
+class MemoirAuditAttributeSuccess {}
+#[MemoirAuditAttribute("second", ["key" => "value"], true)]
+class MemoirAuditAttributeFailure {}
+$attrs = class_get_attributes("MemoirAuditAttributeSuccess");
+$instance = $attrs[0]->newInstance();
+unset($instance, $attrs);
+$attrs = class_get_attributes("MemoirAuditAttributeFailure");
+try {
+    $attrs[0]->newInstance();
+} catch (RuntimeException $error) { echo $error->getMessage(), "|"; }
+unset($attrs, $error);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "first:1|second:1|constructor|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Verifies eval ReflectionClass/Method/Property expose eval-declared attributes.
@@ -29496,6 +29613,41 @@ return $value;');
     assert_eq!(out, "39");
 }
 
+/// A throwing destructor retires a typed-local conversion without replacing the old value.
+#[test]
+fn test_eval_typed_local_retires_conversion_if_source_destructor_throws() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+class MemoirTypedLocalString {
+    public function __toString(): string {
+        gc_collect_cycles();
+        return "converted";
+    }
+    public function __destruct() {
+        gc_collect_cycles();
+        throw new RuntimeException("retired");
+    }
+}
+string $text = "original";
+try {
+    $text = new MemoirTypedLocalString();
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+echo $text, "|";
+unset($text);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "retired|original|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies eval dispatches generated/AOT constructors with typed scalar by-reference params.
 #[test]
 fn test_eval_dynamic_new_runs_constructor_with_typed_by_ref_arg() {
@@ -30338,7 +30490,7 @@ return 0;');
     assert_eq!(out, "8");
 }
 
-/// Verifies eval's native Throwable bridge retains and exposes the third `$previous` argument.
+/// Verifies Throwable previous links cross the native eval bridge with independent ownership.
 #[test]
 fn test_eval_exception_previous_round_trips_through_native_bridge() {
     let out = compile_and_run(
@@ -30351,6 +30503,22 @@ try {
 "#,
     );
     assert_eq!(out, "outer|7|inner");
+
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$nativePrevious = new RuntimeException("native inner");
+$nativeOuter = new Exception("native outer", 0, $nativePrevious);
+$nativeOnly = new RuntimeException("native lone");
+$code = $argc > 0 ? '
+    $saved = $nativeOuter->getPrevious();
+    $absent = $nativeOnly->getPrevious();
+    unset($nativeOuter, $nativePrevious);
+    echo $saved->getMessage(), "|", $absent === null ? "null" : "bad";
+' : '';
+eval($code);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "native inner|null");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Verifies eval-internal catch type narrowing uses the thrown object's class.
@@ -31332,4 +31500,28 @@ eval($code);
         out,
         "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given\n"
     );
+}
+
+
+/// Repeated eval date and nested chunk results relinquish all temporary cells.
+#[test]
+fn test_eval_date_and_nested_chunk_builders_leave_heap_clean() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function probe(string $source, int $runs): void { eval($source); }
+probe('for ($i = 0; $i < $runs; $i++) {
+    $date = getdate(0);
+    $local = localtime(0, true);
+    $now = hrtime(false);
+    $chunks = array_chunk([101, 102, 103, 104], 2);
+    $keyed = array_chunk(["a" => 1, 7 => 2, "b" => 3], 2, true);
+    if ($i === 0) {
+        echo $date[0], ":", count($local), ":", count($now), ":";
+        echo json_encode($chunks), ":", json_encode($keyed);
+    }
+    unset($date, $local, $now, $chunks, $keyed);
+}', 16);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, r#"0:9:2:[[101,102],[103,104]]:[{"a":1,"7":2},{"b":3}]"#);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

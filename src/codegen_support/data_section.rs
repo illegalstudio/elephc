@@ -233,6 +233,30 @@ impl DataSection {
         label
     }
 
+    /// Adds one fixed native storage shape declared by Memoir.
+    pub fn add_static_storage(
+        &mut self,
+        storage: elephc_memoir::data::StaticStorage,
+    ) -> String {
+        self.add_comm(storage.symbol.to_owned(), storage.bytes)
+    }
+
+    /// Adds one program-dependent native storage shape owned by Memoir.
+    pub fn add_dynamic_storage(
+        &mut self,
+        label: String,
+        storage: elephc_memoir::data::DynamicStorage,
+    ) -> String {
+        self.add_comm(label, storage.bytes())
+    }
+
+    /// Adds one program value slot using the codegen representation selected by the compiler.
+    pub fn add_value_storage(&mut self, label: String, ty: &PhpType) -> String {
+        let bytes = ty.codegen_repr().stack_size().max(8);
+        debug_assert_eq!(bytes % 8, 0);
+        self.add_dynamic_storage(label, elephc_memoir::data::DynamicStorage::words(bytes / 8))
+    }
+
     /// Returns true when common storage has been declared for `label`.
     pub fn has_comm(&self, label: &str) -> bool {
         self.comm_dedup.contains_key(label)

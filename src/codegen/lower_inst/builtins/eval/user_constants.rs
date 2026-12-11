@@ -221,7 +221,7 @@ mod tests {
                 false,
                 None,
             );
-            register_eval_native_user_constants(&mut ctx, EvalContextSource::Symbol("_elephc_eval_inventory_context"));
+            register_eval_native_user_constants(&mut ctx, EvalContextSource::Inventory);
         }
         emitter.output()
     }

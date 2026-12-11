@@ -25,6 +25,7 @@
 //!   `ValueError`s that interpolate the offending values into their wording, where the caller
 //!   has already built the exact message at runtime.
 
+use elephc_memoir::values::throwable_storage;
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen_support::runtime::UNCAUGHT_EXIT_STATUS;
@@ -413,7 +414,7 @@ fn emit_static_exception_at(
     }
 
     emit_static_throwable_owner(ctx, class_id_symbol, message, creation_line);
-    abi::emit_store_reg_to_symbol(ctx.emitter, abi::int_result_reg(ctx.emitter), "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, abi::int_result_reg(ctx.emitter));
     // This is an inline PHP-frame guard, so the runtime entry needs an ordinary call.
     // On x86_64 its prologue relies on the return address for SysV stack alignment.
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");
@@ -432,45 +433,39 @@ fn emit_static_throwable_owner(
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", 56); // compact Throwable: message/code/previous
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction("mov x9, #6");                              // heap kind 6 = throwable object instance
-            ctx.emitter.instruction("str x9, [x0, #-8]");                       // stamp the allocation as a runtime object
-            ctx.emitter.instruction("bl __rt_object_handle_acquire");           // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", class_id_symbol, 0);
-            ctx.emitter.instruction("str x9, [x0]");                            // store the built-in throwable class id
-            abi::emit_symbol_address(ctx.emitter, "x9", &message_label);
-            ctx.emitter.instruction("str x9, [x0, #8]");                        // store the static exception message pointer
-            abi::emit_load_int_immediate(ctx.emitter, "x9", message_len as i64);
-            ctx.emitter.instruction("str x9, [x0, #16]");                       // store the exception message length
-            ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
+            elephc_memoir::values::object_storage::emit_store_class_id(
+                ctx.emitter,
+                "x9",
+                "x0",
+            );
+            throwable_storage::emit_static_message(ctx.emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
+            throwable_storage::emit_default_code(ctx.emitter, "x0");
             super::objects::throwable_new::emit_throwable_creation_line_aarch64(
                 ctx,
                 "x0",
                 "x9",
                 creation_line,
             );
-            ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
+            throwable_storage::emit_empty_previous(ctx.emitter, "x0");
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rax", 56); // compact Throwable: message/code/previous
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))); // stamp the canonical x86_64 throwable heap kind
-            ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // stamp the allocation as a runtime object
-            ctx.emitter.instruction("call __rt_object_handle_acquire");         // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", class_id_symbol, 0);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store the built-in throwable class id
-            abi::emit_symbol_address(ctx.emitter, "r10", &message_label);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store the static exception message pointer
-            abi::emit_load_int_immediate(ctx.emitter, "r10", message_len as i64);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store the exception message length
-            ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
+            elephc_memoir::values::object_storage::emit_store_class_id(
+                ctx.emitter,
+                "r10",
+                "rax",
+            );
+            throwable_storage::emit_static_message(ctx.emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
+            throwable_storage::emit_default_code(ctx.emitter, "rax");
             super::objects::throwable_new::emit_throwable_creation_line_x86_64(
                 ctx,
                 "rax",
                 creation_line,
             );
-            ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
+            throwable_storage::emit_empty_previous(ctx.emitter, "rax");
         }
     }
 }
@@ -489,11 +484,11 @@ fn emit_uncaught_profile_publish_if_no_handler(ctx: &mut FunctionContext<'_>) {
     let throw_label = ctx.next_label("uncaught_profile_throw");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // a catch handler may still receive the error: keep profiling
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
             ctx.emitter.instruction(&format!("jnz {}", throw_label));           // a catch handler may still receive the error: keep profiling
         }
@@ -515,7 +510,7 @@ fn emit_uncaught_exception_fatal_if_no_handler(
     let throw_label = ctx.next_label("static_exception_throw");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // use the standard unwinder when a catch handler is active
             // Drain buffered output first: PHP emits it before the report, and this path used to
             // exit without flushing, discarding everything a program had buffered. `bl` leaves sp
@@ -528,7 +523,7 @@ fn emit_uncaught_exception_fatal_if_no_handler(
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
             ctx.emitter.instruction(&format!("jnz {}", throw_label));           // use the standard unwinder when a handler can receive the error
             // See the ARM64 path. rsp is SAVED and restored rather than simply aligned: the
@@ -570,7 +565,7 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
     let (suffix_label, suffix_len) = ctx.data.add_string(b"\n");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // use the standard unwinder when a catch handler is active
             // Drain buffered output first: PHP emits it before the report, and this path used to
             // exit without flushing, discarding everything a program had buffered. `bl` leaves sp
@@ -591,7 +586,7 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
             ctx.emitter.instruction(&format!("jnz {}", throw_label));           // use the standard unwinder when a handler can receive the error
             // See the ARM64 path. rsp is SAVED and restored rather than simply aligned: the
@@ -637,41 +632,31 @@ fn emit_uncaught_exit(ctx: &mut FunctionContext<'_>) {
 fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", 56); // compact Throwable: message/code/previous
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction("mov x9, #6");                              // heap kind 6 = throwable object instance
-            ctx.emitter.instruction("str x9, [x0, #-8]");                       // stamp the allocation as a runtime object
-            ctx.emitter.instruction("bl __rt_object_handle_acquire");           // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", class_id_symbol, 0);
-            ctx.emitter.instruction("str x9, [x0]");                            // store the built-in throwable class id
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
-            ctx.emitter.instruction("str x9, [x0, #8]");                        // store the runtime exception message pointer
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
-            ctx.emitter.instruction("str x9, [x0, #16]");                       // store the runtime exception message length
-            ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
-            ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
+            elephc_memoir::values::object_storage::emit_store_class_id(
+                ctx.emitter,
+                "x9",
+                "x0",
+            );
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
+            throwable_storage::emit_default_fields(ctx.emitter, "x0");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_throw_current");
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rax", 56); // compact Throwable: message/code/previous
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))); // stamp the canonical x86_64 throwable heap kind
-            ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // stamp the allocation as a runtime object
-            ctx.emitter.instruction("call __rt_object_handle_acquire");         // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", class_id_symbol, 0);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store the built-in throwable class id
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store the runtime exception message pointer
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store the runtime exception message length
-            ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
+            elephc_memoir::values::object_storage::emit_store_class_id(
+                ctx.emitter,
+                "r10",
+                "rax",
+            );
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
+            throwable_storage::emit_default_fields(ctx.emitter, "rax");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_throw_current");
         }
     }

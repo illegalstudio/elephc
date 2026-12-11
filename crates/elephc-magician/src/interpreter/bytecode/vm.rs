@@ -25,11 +25,15 @@ use crate::interpreter::{
     eval_inc_dec_value, eval_output_value, finish_eval_argument_values, release_function_args,
     eval_pcntl_maybe_dispatch, eval_release_value, eval_unary_value,
     assign_owned_scope_cell, finish_activation_scope, visible_scope_cell, EvalControl, RuntimeValueOps,
-    warn_eval_discarded_function_call,
+    warn_eval_discarded_function_call, with_consumed_eval_cell,
 };
-use crate::runtime_hooks::owner_frames::with_runtime_owners;
+use crate::runtime_hooks::owner_frames::{
+    RuntimeOwnerStack, RuntimeOwners, with_mutable_runtime_owners, with_runtime_owners,
+    with_runtime_scope_owners,
+};
 use crate::scope::ElephcEvalScope;
 use crate::value::RuntimeCellHandle;
+use elephc_memoir::runtime_opaque_owner::OpaqueOwner;
 
 mod activation;
 use activation::{call, define_fn, leave_frame, prepare_call, unwind};
@@ -64,8 +68,8 @@ struct Frame {
 /// Operand stack, owned function scopes, and the frames the loop is running.
 struct Vm {
     frames: Vec<Frame>,
-    scopes: Vec<Box<ElephcEvalScope>>,
-    stack: Vec<RuntimeCellHandle>,
+    scopes: Vec<OpaqueOwner<ElephcEvalScope>>,
+    stack: RuntimeOwnerStack,
     /// Callees selected before evaluating nested argument calls.
     prepared_calls: Vec<Arc<CompiledBody>>,
     max_frames: usize,
@@ -78,7 +82,7 @@ impl Vm {
         Self {
             frames: Vec::new(),
             scopes: Vec::new(),
-            stack: Vec::new(),
+            stack: RuntimeOwnerStack::empty(),
             prepared_calls: Vec::new(),
             max_frames: 0,
             result: None,
@@ -89,6 +93,17 @@ impl Vm {
     fn push_frame(&mut self, frame: Frame) {
         self.frames.push(frame);
         self.max_frames = self.max_frames.max(self.frames.len());
+    }
+}
+
+impl RuntimeOwners for Vm {
+    /// Publishes the operand stack, owned scopes and an escaping control value as one VM frame.
+    fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut crate::value::RuntimeCell)) {
+        self.stack.visit_owned_slots(visit);
+        for scope in &self.scopes {
+            scope.visit_owned_cell_slots(&mut *visit);
+        }
+        self.result.visit_owned_slots(visit);
     }
 }
 
@@ -121,7 +136,11 @@ pub(in crate::interpreter) fn execute_module(
         scope_slot: None,
         pushed_activation: false,
     });
-    let control = run_until_baseline(&mut vm, 0, context, scope, values)?;
+    let control = with_mutable_runtime_owners(&mut vm, |vm| {
+        with_runtime_scope_owners(scope, |scope| {
+            run_until_baseline(vm, 0, context, scope, values)
+        })
+    })?;
     Ok((control, VmStats { max_frames: vm.max_frames }))
 }
 
@@ -141,7 +160,11 @@ pub(in crate::interpreter) fn execute_bound_body(
         pushed_activation: false,
     });
     // Nested entry from the walker. Further compiled calls stay on `vm.frames`.
-    run_until_baseline(&mut vm, 0, context, scope, values)
+    with_mutable_runtime_owners(&mut vm, |vm| {
+        with_runtime_scope_owners(scope, |scope| {
+            run_until_baseline(vm, 0, context, scope, values)
+        })
+    })
 }
 
 /// Runs every frame above `baseline`, then returns that activation's control.
@@ -209,14 +232,17 @@ fn step(
         Op::PopDiscardedCall(index) => {
             let body = current_body(vm)?;
             let site = body.calls.get(index as usize).ok_or(EvalStatus::RuntimeFatal)?;
-            let value = pop(&mut vm.stack)?;
-            let warned = warn_eval_discarded_function_call(&site.name, context, values);
-            let released = eval_release_value(context, values, value);
-            warned?;
-            released?;
+            let value = crate::runtime_hooks::owner_frames::RuntimeOwnerSlot::new(pop(
+                &mut vm.stack,
+            )?);
+            crate::runtime_hooks::owner_frames::with_runtime_owners(&value, || {
+                let warned = warn_eval_discarded_function_call(&site.name, context, values);
+                let released = eval_release_value(context, values, value.take());
+                warned.and(released)
+            })?;
         }
         Op::Dup => {
-            let top = *vm.stack.last().ok_or(EvalStatus::RuntimeFatal)?;
+            let top = vm.stack.last().ok_or(EvalStatus::RuntimeFatal)?;
             vm.stack.push(values.retain(top)?);
         }
         Op::Binary(op) => {
@@ -248,14 +274,9 @@ fn step(
         Op::Jump(target) => set_ip(vm, target)?,
         Op::JumpIfFalse(target) => {
             let condition = pop(&mut vm.stack)?;
-            let truthy = match values.truthy(condition) {
-                Ok(truthy) => truthy,
-                Err(status) => {
-                    let _ = eval_release_value(context, values, condition);
-                    return Err(status);
-                }
-            };
-            eval_release_value(context, values, condition)?;
+            let truthy = with_consumed_eval_cell(condition, context, values, |condition, _, values| {
+                values.truthy(condition)
+            })?;
             if !truthy {
                 set_ip(vm, target)?;
             }
@@ -288,38 +309,23 @@ fn step(
 
 /// Releases every stacked temporary at and above `from`.
 fn release_span(
-    stack: &mut Vec<RuntimeCellHandle>,
+    stack: &mut RuntimeOwnerStack,
     from: usize,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let mut status = Ok(());
-    while stack.len() > from {
-        let cell = stack.pop().unwrap();
-        if let Err(error) = eval_release_value(context, values, cell) {
-            status = Err(error);
-        }
-    }
-    status
-}
-
-/// Releases cells and keeps the first release error.
-fn release_cells(
-    cells: &[RuntimeCellHandle],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    let mut status = Ok(());
-    for cell in cells {
-        if let Err(error) = eval_release_value(context, values, *cell) {
-            status = Err(error);
-        }
-    }
-    status
+    let owners = stack.split_off(from);
+    super::super::scope_cells::retire_eval_owner_batch(
+        owners,
+        elephc_memoir::runtime_owners::ReleaseOrder::Reverse,
+        elephc_memoir::runtime_owners::CleanupErrorPolicy::First,
+        context,
+        values,
+    )
 }
 
 /// Pops one owned operand.
-fn pop(stack: &mut Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
+fn pop(stack: &mut RuntimeOwnerStack) -> Result<RuntimeCellHandle, EvalStatus> {
     stack.pop().ok_or(EvalStatus::RuntimeFatal)
 }
 
@@ -385,16 +391,13 @@ fn store_into(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let replaced = assign_owned_scope_cell(context, scope, name.to_string(), value, values)?;
-    for cell in replaced {
-        eval_release_value(context, values, cell)?;
-    }
-    Ok(())
+    crate::interpreter::scope_cells::retire_replaced_scope_cells(replaced, context, values)
 }
 
 /// Borrows the scope this frame reads and writes.
 fn frame_scope<'a>(
     slot: Option<usize>,
-    scopes: &'a mut [Box<ElephcEvalScope>],
+    scopes: &'a mut [OpaqueOwner<ElephcEvalScope>],
     external: &'a mut ElephcEvalScope,
 ) -> &'a mut ElephcEvalScope {
     match slot {

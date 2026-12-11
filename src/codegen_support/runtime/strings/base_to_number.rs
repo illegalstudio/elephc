@@ -104,7 +104,7 @@ pub fn emit_base_to_number(emitter: &mut Emitter) {
 
     emitter.label("__rt_base_to_number_done");
     emitter.instruction("cbnz x7, __rt_base_to_number_float_result");           // report a widened result through the float register
-    emitter.instruction("mov x0, #0");                                          // report that the result is a PHP integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // report that the result is a PHP integer
     emitter.instruction("mov x1, x6");                                          // return the accumulated integer value
     emitter.instruction("ret");                                                 // hand the integer result back to the caller
 

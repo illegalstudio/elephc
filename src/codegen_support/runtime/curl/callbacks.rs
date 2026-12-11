@@ -54,24 +54,12 @@
 //!   can re-raise it the moment `curl_easy_perform`/`curl_multi_perform` returns, which is
 //!   what makes `try { curl_exec($ch); } catch (…)` behave as it does in php-src.
 
-use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
-};
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
+use elephc_memoir::activation_records::TryRecord;
+use elephc_memoir::callables::argument_storage;
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 use super::slots;
-
-// The firewall builds its handler record by hand and must match the layout the EIR
-// try/catch machinery and `__rt_throw_current` assume: next@0, survivor@8,
-// diag@TRY_HANDLER_DIAG_DEPTH_OFFSET, jmp_buf@TRY_HANDLER_JMP_BUF_OFFSET. Assert the two
-// ABI-critical offsets at compile time so a constant drift breaks the build here rather
-// than corrupting a `longjmp` at runtime.
-const _: () = assert!(TRY_HANDLER_DIAG_DEPTH_OFFSET == 16);
-const _: () = assert!(TRY_HANDLER_JMP_BUF_OFFSET == 24);
-
-/// Byte stride of one `CallArg` triple in the bridge's `argv` array.
-const CALL_ARG_STRIDE: i64 = 24;
 
 /// Emits `__rt_curl_invoke_callback(descriptor, curl_handle_object, spec) -> i64`.
 ///
@@ -89,7 +77,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
 
     // Stack frame (304 bytes):
     //   [sp, #0]   = handler record (224 bytes): next@0, survivor@8, diag@16,
-    //                jmp_buf@24 (matches TRY_HANDLER_* / __rt_throw_current).
+    //                Memoir owns the rewind prefix and embedded jump buffer.
     //   [sp, #224] = descriptor    [sp, #232] = CurlHandle object  [sp, #240] = spec
     //   [sp, #248] = args array    [sp, #256] = boxed args cell    [sp, #264] = boxed return
     //   [sp, #272] = loop index    [sp, #280] = integer result
@@ -106,28 +94,25 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #280]");                                 // default integer result is 0
 
     // -- a descriptor without a uniform invoker cannot be called: report "did nothing" --
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // load the invoker slot
     emitter.instruction("cbz x9, __rt_curl_invoke_cb_bail");                    // no invoker → nothing allocated to release
 
     // -- allocate an (argc + 1)-slot argument array: $ch plus the bridge's own args --
     emitter.instruction("ldr x10, [x2, #0]");                                   // spec.argc
     emitter.instruction("add x0, x10, #1");                                     // capacity = argc + 1 (slot 0 is $ch)
-    emitter.instruction("mov x1, #8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // x0 = indexed array backing storage
     emitter.instruction("str x0, [sp, #248]");                                  // save the args array pointer
 
     // -- argument 0: the CurlHandle object, boxed as runtime tag 6 --
     emitter.instruction("ldr x1, [sp, #232]");                                  // payload lo = the object pointer
     emitter.instruction("mov x2, #0");                                          // objects use no high payload word
-    emitter.instruction("mov x0, #6");                                          // runtime tag 6 = object (from_value increfs it)
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed for $ch
+    // X0 = owned boxed Mixed for $ch
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #264]");                                  // stash the cell across the append
     emitter.instruction("mov x1, x0");                                          // append value = the boxed object cell
     emitter.instruction("ldr x0, [sp, #248]");                                  // append target = the args array
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append (and retain) the cell
-    emitter.instruction("str x0, [sp, #248]");                                  // save the (possibly grown) args array
-    emitter.instruction("ldr x0, [sp, #264]");                                  // reload the boxed object cell
-    emitter.instruction("bl __rt_decref_any");                                  // drop the temp retain (the array owns it)
+    argument_storage::emit_append_owned_cell(emitter, 248, 264);
     emitter.instruction("str xzr, [sp, #264]");                                 // the stash slot is free again
 
     // -- arguments 1..argc: one boxed Mixed per (tag, lo, hi) triple the bridge built --
@@ -140,20 +125,13 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_curl_invoke_cb_loop_done");                  // yes → box the container
     emitter.instruction("ldr x11, [sp, #240]");                                 // reload the spec pointer
     emitter.instruction("ldr x11, [x11, #8]");                                  // spec.argv base pointer
-    emitter.instruction(&format!("mov x12, #{}", CALL_ARG_STRIDE));             // CallArg stride (tag@0, lo@8, hi@16)
-    emitter.instruction("mul x13, x9, x12");                                    // byte offset of argv[k]
-    emitter.instruction("add x11, x11, x13");                                   // x11 = &argv[k]
-    emitter.instruction("ldr x0, [x11, #0]");                                   // runtime value tag
-    emitter.instruction("ldr x1, [x11, #8]");                                   // payload lo (int value, or string pointer)
-    emitter.instruction("ldr x2, [x11, #16]");                                  // payload hi (string byte length)
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed argument
+    argument_storage::emit_load_bridge_argument(emitter);
+    // X0 = owned boxed Mixed argument
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #264]");                                  // stash the cell across the append
     emitter.instruction("mov x1, x0");                                          // append value = the boxed argument
     emitter.instruction("ldr x0, [sp, #248]");                                  // append target = the args array
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append (and retain) the cell
-    emitter.instruction("str x0, [sp, #248]");                                  // save the (possibly grown) args array
-    emitter.instruction("ldr x0, [sp, #264]");                                  // reload the boxed argument cell
-    emitter.instruction("bl __rt_decref_any");                                  // drop the temp retain (the array owns it)
+    argument_storage::emit_append_owned_cell(emitter, 248, 264);
     emitter.instruction("str xzr, [sp, #264]");                                 // the stash slot is free again
     emitter.instruction("ldr x9, [sp, #272]");                                  // reload the loop index
     emitter.instruction("add x9, x9, #1");                                      // advance it
@@ -162,39 +140,23 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.label("__rt_curl_invoke_cb_loop_done");
 
     // -- box the argument array itself as a Mixed indexed array (tag 4 increfs it) --
-    emitter.instruction("ldr x1, [sp, #248]");                                  // Mixed payload lo = the args array
-    emitter.instruction("mov x2, #0");                                          // heap payloads use no high word
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument container
-    emitter.instruction("str x0, [sp, #256]");                                  // save the container (released in cleanup)
-    emitter.instruction("ldr x0, [sp, #248]");                                  // reload the raw args array
-    emitter.instruction("bl __rt_decref_any");                                  // drop the extra retain (the box owns it)
+    argument_storage::emit_box_arguments(emitter, 248, 256);
 
     // -- push a setjmp firewall so a PHP throw cannot unwind through libcurl --
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_handler_top", 0);
-    emitter.instruction("str x10, [sp, #0]");                                   // handler record: previous handler-stack top
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_call_frame_top", 0);
-    emitter.instruction("str x10, [sp, #8]");                                   // handler record: frame cleanup stops here
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_rt_diag_suppression", 0);
-    emitter.instruction("str x10, [sp, #16]");                                  // handler record: saved diagnostic depth
-    emitter.instruction("mov x10, sp");                                         // x10 = address of this handler record
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0); // link it as active
-    emitter.instruction("add x0, sp, #24");                                     // x0 = &jmp_buf inside the handler record
+    elephc_memoir::activation_records::emit_save_arm_runtime_try_prefix(emitter, "x10");
+    TryRecord::Stack(elephc_memoir::RecordOffset::new(0)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // 0 on the first pass, 1 when a throw longjmps back
     emitter.instruction("cbnz x0, __rt_curl_invoke_cb_threw");                  // nonzero → arrived via longjmp
 
     // -- normal path: invoke the PHP callable through its uniform invoker (offset 56) --
     emitter.instruction("ldr x0, [sp, #224]");                                  // arg0 = the callable descriptor
     emitter.instruction("ldr x1, [sp, #256]");                                  // arg1 = the boxed argument container
-    emitter.instruction(&format!("ldr x9, [x0, #{}]", CALLABLE_DESC_INVOKER_OFFSET)); // uniform invoker
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // uniform invoker
     emitter.instruction("blr x9");                                              // call the PHP callable → OWNED boxed Mixed return
     emitter.instruction("str x0, [sp, #264]");                                  // save the boxed return for decode + release
 
     // -- pop the firewall before any further runtime call --
-    emitter.instruction("ldr x10, [sp, #0]");                                   // record.next
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0); // unlink the record
-    emitter.instruction("ldr x10, [sp, #16]");                                  // saved diagnostic-suppression depth
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0); // restore it
+    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
 
     // -- decode the return according to spec.result_kind --
     emitter.instruction("ldr x11, [sp, #240]");                                 // spec pointer
@@ -231,7 +193,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.label("__rt_curl_invoke_cb_string");
     emitter.instruction("ldr x0, [sp, #264]");                                  // boxed return
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = tag, x1 = lo, x2 = hi
-    emitter.instruction("cmp x0, #1");                                          // is the return a PHP string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // is the return a PHP string?
     emitter.instruction("b.ne __rt_curl_invoke_cb_release_return");             // no → out_len stays 0 (EOF)
     emitter.instruction("ldr x11, [sp, #240]");                                 // spec pointer
     emitter.instruction("ldr x12, [x11, #24]");                                 // spec.out_buf
@@ -243,7 +205,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.instruction("b.le __rt_curl_invoke_cb_release_return");             // no → leave out_len at 0
     emitter.instruction("str x2, [x11, #40]");                                  // spec.out_len = the copied byte count
     emitter.instruction("mov x0, x12");                                         // memcpy dst = spec.out_buf
-    emitter.bl_c("memcpy"); // src (x1) and length (x2) are already in place
+    elephc_memoir::strings::strcopy::emit_copy_bytes(emitter);
     emitter.instruction("b __rt_curl_invoke_cb_release_return");                // release the owned string-return cell after copying bytes
 
     // -- release the invoker's owned boxed return --
@@ -255,10 +217,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
 
     // -- longjmp path: the PHP callable threw --
     emitter.label("__rt_curl_invoke_cb_threw");
-    emitter.instruction("ldr x10, [sp, #0]");                                   // record.next
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0); // unlink the record
-    emitter.instruction("ldr x10, [sp, #16]");                                  // saved diagnostic-suppression depth
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0); // restore it
+    elephc_memoir::activation_records::emit_restore_sp_try_handler(emitter, "x10", 0);
     // `_exc_value` is deliberately LEFT SET: the throwable stays pending so
     // `__rt_curl_rethrow_pending` can re-raise it once libcurl has unwound its own
     // frames. Swallowing it here (as the PDO adapters do) would lose the exception.
@@ -311,29 +270,28 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // default integer result is 0
 
     // -- a descriptor without a uniform invoker cannot be called --
-    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the invoker slot
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the invoker slot
     emitter.instruction("test r10, r10");                                       // does the descriptor expose a uniform invoker?
     emitter.instruction("jz __rt_curl_invoke_cb_bail_x86");                     // no → nothing allocated to release
 
     // -- allocate an (argc + 1)-slot argument array --
     emitter.instruction("mov rdi, QWORD PTR [rdx + 0]");                        // spec.argc
     emitter.instruction("add rdi, 1");                                          // capacity = argc + 1 (slot 0 is $ch)
-    emitter.instruction("mov esi, 8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // rax = indexed array backing storage
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the args array pointer
 
     // -- argument 0: the CurlHandle object, boxed as runtime tag 6 --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // payload lo = the object pointer
     emitter.instruction("xor esi, esi");                                        // objects use no high payload word
-    emitter.instruction("mov eax, 6");                                          // runtime tag 6 = object (from_value increfs it)
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed for $ch
+    // Rax = owned boxed Mixed for $ch
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // stash the cell across the append
     emitter.instruction("mov rsi, rax");                                        // append value = the boxed object cell
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // append target = the args array
-    emitter.instruction("call __rt_array_push_refcounted");                     // append (and retain) the cell
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the (possibly grown) array
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the boxed object cell
-    emitter.instruction("call __rt_decref_any");                                // drop the temp retain (the array owns it)
+    argument_storage::emit_append_owned_cell(emitter, 32, 48);
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // the stash slot is free again
 
     // -- arguments 1..argc --
@@ -346,19 +304,13 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_curl_invoke_cb_loop_done_x86");               // yes → box the container
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the spec pointer
     emitter.instruction("mov r11, QWORD PTR [r11 + 8]");                        // spec.argv base pointer
-    emitter.instruction(&format!("imul rax, r9, {}", CALL_ARG_STRIDE));         // byte offset of argv[k]
-    emitter.instruction("add r11, rax");                                        // r11 = &argv[k]
-    emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                        // payload lo (int value, or string pointer)
-    emitter.instruction("mov rsi, QWORD PTR [r11 + 16]");                       // payload hi (string byte length)
-    emitter.instruction("mov rax, QWORD PTR [r11 + 0]");                        // runtime value tag
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed argument
+    argument_storage::emit_load_bridge_argument(emitter);
+    // Rax = owned boxed Mixed argument
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // stash the cell across the append
     emitter.instruction("mov rsi, rax");                                        // append value = the boxed argument
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // append target = the args array
-    emitter.instruction("call __rt_array_push_refcounted");                     // append (and retain) the cell
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the (possibly grown) array
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the boxed argument cell
-    emitter.instruction("call __rt_decref_any");                                // drop the temp retain (the array owns it)
+    argument_storage::emit_append_owned_cell(emitter, 32, 48);
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // the stash slot is free again
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload the loop index
     emitter.instruction("add r9, 1");                                           // advance it
@@ -367,24 +319,11 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_curl_invoke_cb_loop_done_x86");
 
     // -- box the argument array itself as a Mixed indexed array (tag 4 increfs it) --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // Mixed payload lo = the args array
-    emitter.instruction("xor esi, esi");                                        // heap payloads use no high word
-    emitter.instruction("mov eax, 4");                                          // runtime tag 4 = indexed array
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument container
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the container (released in cleanup)
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the raw args array
-    emitter.instruction("call __rt_decref_any");                                // drop the extra retain (the box owns it)
+    argument_storage::emit_box_arguments(emitter, 32, 40);
 
     // -- push a setjmp firewall so a PHP throw cannot unwind through libcurl --
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction("mov QWORD PTR [rbp - 288], r10");                      // handler record: record.next
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_call_frame_top", 0);
-    emitter.instruction("mov QWORD PTR [rbp - 280], r10");                      // handler record: survivor frame
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_diag_suppression", 0);
-    emitter.instruction("mov QWORD PTR [rbp - 272], r10");                      // handler record: saved diag depth
-    emitter.instruction("lea r10, [rbp - 288]");                                // r10 = address of this handler record
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0); // link it as active
-    emitter.instruction("lea rdi, [rbp - 264]");                                // rdi = &jmp_buf inside the handler record
+    elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", 288);
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(288)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // 0 on the first pass, 1 when a throw longjmps back
     emitter.instruction("test rax, rax");                                       // did control arrive via longjmp?
     emitter.instruction("jne __rt_curl_invoke_cb_threw_x86");                   // nonzero → the callable threw
@@ -392,15 +331,12 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     // -- normal path: invoke the PHP callable through its uniform invoker (offset 56) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // arg0 = the callable descriptor
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // arg1 = the boxed argument container
-    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", CALLABLE_DESC_INVOKER_OFFSET)); // load the uniform invoker
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the uniform invoker
     emitter.instruction("call r10");                                            // call the PHP callable → OWNED boxed Mixed return
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed return
 
     // -- pop the firewall before any further runtime call --
-    emitter.instruction("mov r10, QWORD PTR [rbp - 288]");                      // record.next
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0); // unlink the record
-    emitter.instruction("mov r10, QWORD PTR [rbp - 272]");                      // saved diagnostic-suppression depth
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0); // restore it
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", 288);
 
     // -- decode the return according to spec.result_kind --
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // spec pointer
@@ -437,7 +373,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_curl_invoke_cb_string_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // boxed return (unbox reads rax)
     emitter.instruction("call __rt_mixed_unbox");                               // rax = tag, rdi = lo, rdx = hi
-    emitter.instruction("cmp rax, 1");                                          // is the return a PHP string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // is the return a PHP string?
     emitter.instruction("jne __rt_curl_invoke_cb_release_return_x86");          // no → out_len stays 0
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // spec pointer
     emitter.instruction("mov r8, QWORD PTR [r11 + 24]");                        // spec.out_buf
@@ -451,7 +387,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [r11 + 40], rdx");                       // spec.out_len = the copied byte count
     emitter.instruction("mov rsi, rdi");                                        // memcpy src = the string bytes
     emitter.instruction("mov rdi, r8");                                         // memcpy dst = spec.out_buf
-    emitter.bl_c("memcpy"); // length is already in rdx
+    elephc_memoir::strings::strcopy::emit_copy_bytes(emitter);
     emitter.instruction("jmp __rt_curl_invoke_cb_release_return_x86");          // release the owned string-return cell after copying bytes
 
     // -- release the invoker's owned boxed return --
@@ -464,10 +400,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
 
     // -- longjmp path: the PHP callable threw --
     emitter.label("__rt_curl_invoke_cb_threw_x86");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 288]");                      // record.next
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0); // unlink the record
-    emitter.instruction("mov r10, QWORD PTR [rbp - 272]");                      // saved diagnostic-suppression depth
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0); // restore it
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", 288);
     // `_exc_value` stays SET on purpose — see the AArch64 body's comment.
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // spec pointer
     emitter.instruction("mov QWORD PTR [r11 + 48], -1");                        // spec.status = -1 (the callable threw)
@@ -545,7 +478,7 @@ pub fn emit_curl_rethrow_pending(emitter: &mut Emitter) {
 
             emitter.instruction("b.eq __rt_curl_rethrow_pending_none");         // no → nothing to resume
 
-            abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);        // the throwable the firewall parked
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");        // the throwable the firewall parked
 
             emitter.instruction("cbz x9, __rt_curl_rethrow_pending_none");      // flag set but nothing pending → never throw null
 
@@ -584,7 +517,7 @@ pub fn emit_curl_rethrow_pending(emitter: &mut Emitter) {
 
             emitter.instruction("jz __rt_curl_rethrow_pending_none_x86");       // no → nothing to resume
 
-            abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);       // the throwable the firewall parked
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");       // the throwable the firewall parked
 
             emitter.instruction("test r10, r10");                               // is anything actually pending?
 

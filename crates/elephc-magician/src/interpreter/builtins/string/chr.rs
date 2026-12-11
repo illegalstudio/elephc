@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_chr(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_chr_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_chr_result(operands[0], values)
+    })
 }
 
 /// Converts one eval value to a PHP integer and returns the low byte as a string.

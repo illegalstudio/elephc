@@ -170,18 +170,22 @@ pub(in crate::interpreter) use user_wrapper_options::*;
 pub(in crate::interpreter) use user_wrapper_path_ops::*;
 pub(in crate::interpreter) use user_wrapper_stat::*;
 pub(in crate::interpreter) use user_wrapper_streams::*;
+#[cfg(not(test))]
+pub(crate) use user_wrapper_streams::retire_eval_resource;
+#[cfg(not(test))]
+pub(crate) use user_wrapper_directories::shutdown_default_directory;
 pub(in crate::interpreter) use direct_dispatch::eval_builtin_filesystem_call;
 pub(in crate::interpreter) use values_dispatch::eval_filesystem_values_result;
 pub(in crate::interpreter) use flock::{eval_builtin_flock, eval_flock_result};
 pub(in crate::interpreter) use fsockopen::{
-    eval_builtin_fsockopen_call, eval_fsockopen_with_error_result,
+    eval_builtin_fsockopen_call, eval_fsockopen_and_write_outputs,
 };
 pub(in crate::interpreter) use stream_select::{
-    eval_builtin_stream_select_call, eval_stream_select_result,
+    eval_builtin_stream_select_call, eval_stream_select_evaluated_call,
 };
 pub(in crate::interpreter) use stream_socket_accept::{
-    eval_builtin_stream_socket_accept_call, eval_stream_socket_accept_with_peer_result,
+    eval_builtin_stream_socket_accept_call, eval_stream_socket_accept_and_write_peer,
 };
 pub(in crate::interpreter) use stream_socket_recvfrom::{
-    eval_builtin_stream_socket_recvfrom_call, eval_stream_socket_recvfrom_with_address_result,
+    eval_builtin_stream_socket_recvfrom_call, eval_stream_socket_recvfrom_and_write_address,
 };

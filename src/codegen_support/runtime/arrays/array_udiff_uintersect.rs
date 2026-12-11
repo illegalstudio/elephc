@@ -18,11 +18,13 @@
 //! - The O(n*m) scan preserves first-array keys, duplicate values and value ownership.
 //! - A resumable native exception boundary owns all intermediate cells.
 
-use crate::codegen_support::{abi, arrays, emit::Emitter, platform::Arch, value_boxing};
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use elephc_memoir::values::mixed_boxing;
+use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::types::PhpType;
+use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
+use elephc_memoir::strings::owned_handoff::FramedStringComparison;
 
 const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 304;
 const HANDLER: usize = FRAME - 16;
@@ -53,10 +55,11 @@ const KEY_CALLBACK: usize = 208;
 const OTHER_KEY: usize = 216;
 const OTHER_KEY_LO: usize = 224;
 const OTHER_KEY_HI: usize = 232;
-const TEXT_PTR: usize = 240;
-const TEXT_LEN: usize = 248;
-const TEXT_OWNER: usize = 256;
-const OTHER_TEXT_OWNER: usize = 264;
+const TEXTS: FramedStringComparison = FramedStringComparison {
+    left_bytes: [FrameOffset::new(240), FrameOffset::new(248)],
+    owners: [FrameOffset::new(256), FrameOffset::new(264)],
+    result: FrameOffset::new(COMPARISON),
+};
 
 /// Mode bit: keep the entries that have a match instead of those that have none.
 pub const SET_INTERSECT: i64 = 1;
@@ -92,19 +95,17 @@ pub fn emit_array_udiff_uintersect(emitter: &mut Emitter) {
     );
     for offset in [
         FIRST, SECOND, INPUT, OTHER, KEY, OTHER_KEY, ARGUMENTS, NEXT, ANSWER, FIRST_CURSOR, PENDING,
-        TEXT_OWNER, OTHER_TEXT_OWNER,
     ] {
         clear_slot(emitter, offset);
     }
+    TEXTS.emit_clear(emitter);
     install_boundary(emitter);
     for (borrowed, payload, owner) in [
         (BORROWED_FIRST, FIRST_PAYLOAD, FIRST), (BORROWED_SECOND, SECOND_PAYLOAD, SECOND),
     ] {
-        abi::load_at_offset(emitter, result, borrowed);
-        abi::emit_call_label(emitter, "__rt_mixed_unbox");
-        abi::store_at_offset(emitter, value_low_reg(emitter), payload);
-        box_unboxed_value(emitter);
-        abi::store_at_offset(emitter, result, owner);
+        elephc_memoir::values::mixed_from_value::emit_snapshot_with_payload(
+            emitter, FrameOffset::new(borrowed), FrameOffset::new(payload), FrameOffset::new(owner),
+        );
     }
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 4);
     abi::emit_call_label(emitter, "__rt_hash_new");
@@ -139,7 +140,7 @@ pub fn emit_array_udiff_uintersect(emitter: &mut Emitter) {
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_udiff_uintersect_inner");
     abi::emit_jump(emitter, "__rt_array_udiff_uintersect_keys");
     emitter.label("__rt_array_udiff_uintersect_texts");
-    compare_as_strings(emitter);
+    TEXTS.emit_compare(emitter, FrameOffset::new(INPUT), FrameOffset::new(OTHER));
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_inner");
 
     // -- match the keys through the key comparator when the form has one --
@@ -175,19 +176,13 @@ fn iterate(emitter: &mut Emitter, payload: usize, cursor: usize, done: &str, key
     for (index, offset) in [payload, cursor].into_iter().enumerate() {
         abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
     }
-    abi::emit_call_label(emitter, "__rt_array_iter_next");
-    ins(emitter, "cmn x0, #1", "cmp rax, -1");
-    ins(emitter, &format!("b.eq {done}"), &format!("je {done}"));
-    abi::store_at_offset(emitter, abi::int_result_reg(emitter), cursor);
-    let (keys, values) = if emitter.target.arch == Arch::AArch64 {
-        (["x1", "x2"], ["x3", "x4", "x5"])
-    } else { (["rcx", "rdx"], ["r8", "r9", "r10"]) };
-    for (reg, offset) in keys.into_iter().zip(key) {
-        abi::store_at_offset(emitter, reg, offset);
-    }
-    for (reg, offset) in values.into_iter().zip([ENTRY, ENTRY - 8, ENTRY - 16]) {
-        abi::store_at_offset(emitter, reg, offset);
-    }
+    elephc_memoir::values::array_iteration::emit_frame_entry(
+        emitter,
+        FrameOffset::new(cursor),
+        key.map(FrameOffset::new),
+        FrameOffset::new(ENTRY),
+        done,
+    );
 }
 
 /// Branches to `target` when the mode word has `bit` set (`when_set`) or clear.
@@ -259,16 +254,11 @@ fn branch_unless_same_key(emitter: &mut Emitter, differ: &str) {
 /// leaves its result, cast to int, in the result register.
 fn invoke(emitter: &mut Emitter, descriptor: usize, left: usize, right: usize) {
     let result = abi::int_result_reg(emitter);
-    prepare_arguments(emitter, left, right);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), descriptor);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
-    abi::load_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 2),
-        INVOCATION_SCOPE,
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_box_pair(emitter, FrameOffset::new(left), FrameOffset::new(right));
+    arguments.emit_invoke_consuming(
+        emitter, FrameOffset::new(descriptor), FrameOffset::new(INVOCATION_SCOPE),
     );
-    clear_slot(emitter, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
     abi::store_at_offset(emitter, result, NEXT);
     abi::emit_call_label(emitter, "__rt_mixed_cast_int");
     abi::store_at_offset(emitter, result, COMPARISON);
@@ -276,113 +266,35 @@ fn invoke(emitter: &mut Emitter, descriptor: usize, left: usize, right: usize) {
     abi::load_at_offset(emitter, result, COMPARISON);
 }
 
-/// Compares the candidate and the other value by PHP string cast, releases the other value,
-/// and leaves one for identical strings or zero in the result register.
-///
-/// `__rt_mixed_cast_string` takes the box in the integer result register and reports in
-/// `x15` / `r11` whether the text it returns is a fresh owned copy (a string payload, an
-/// object's `__toString()` result) or borrowed scratch. An owned text is parked in its owner
-/// slot, so the cleanup frees it as well when a `__toString()` throws between the two casts.
-fn compare_as_strings(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let (pointer, length) = if emitter.target.arch == Arch::AArch64 {
-        ("x1", "x2")
-    } else {
-        ("rax", "rdx")
-    };
-    abi::load_at_offset(emitter, result, INPUT);
-    abi::emit_call_label(emitter, "__rt_mixed_cast_string");
-    park_owned_text(emitter, TEXT_OWNER);
-    abi::store_at_offset(emitter, pointer, TEXT_PTR);
-    abi::store_at_offset(emitter, length, TEXT_LEN);
-    abi::load_at_offset(emitter, result, OTHER);
-    abi::emit_call_label(emitter, "__rt_mixed_cast_string");
-    park_owned_text(emitter, OTHER_TEXT_OWNER);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("mov x3, x1");                                  // the other string is the right operand
-            emitter.instruction("mov x4, x2");                                  // with its length
-            abi::load_at_offset(emitter, "x1", TEXT_PTR);
-            abi::load_at_offset(emitter, "x2", TEXT_LEN);
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov rcx, rdx");                                // the other string's length, right operand
-            emitter.instruction("mov rdx, rax");                                // the other string, right operand
-            abi::load_at_offset(emitter, "rdi", TEXT_PTR);
-            abi::load_at_offset(emitter, "rsi", TEXT_LEN);
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_str_eq");
-    abi::store_at_offset(emitter, result, COMPARISON);
-    release_slot(emitter, TEXT_OWNER, "__rt_heap_free_safe");
-    release_slot(emitter, OTHER_TEXT_OWNER, "__rt_heap_free_safe");
-    release_slot(emitter, OTHER, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, result, COMPARISON);
-}
-
-/// Stores the text a string cast just returned in `owner` when the cast reports it as an
-/// owned copy, and zero otherwise. The text registers are left as the cast returned them.
-fn park_owned_text(emitter: &mut Emitter, owner: usize) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("cmp x15, #0");                                 // did the cast return an owned copy?
-            emitter.instruction("csel x10, x1, xzr, ne");                       // an owned text is freed after the comparison
-            abi::store_at_offset(emitter, "x10", owner);
-        }
-        Arch::X86_64 => {
-            emitter.instruction("xor r10d, r10d");                              // a borrowed text has no owner to free
-            emitter.instruction("test r11, r11");                               // did the cast return an owned copy?
-            emitter.instruction("cmovnz r10, rax");                             // an owned text is freed after the comparison
-            abi::store_at_offset(emitter, "r10", owner);
-        }
-    }
-}
-
 /// Acquires an iterator entry's payload in a fresh Mixed owner, including nested arrays and objects.
 fn box_entry(emitter: &mut Emitter, owner: usize) {
     abi::emit_frame_slot_address(emitter, abi::int_result_reg(emitter), ENTRY);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    box_unboxed_value(emitter);
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
     abi::store_at_offset(emitter, abi::int_result_reg(emitter), owner);
 }
 
 /// Keeps string key bytes alive while comparator callbacks mutate or retire original sources.
 /// `key` names the saved key words and `string_key` the label this use binds.
 fn box_key(emitter: &mut Emitter, key: [usize; 2], string_key: &str) {
-    abi::load_at_offset(emitter, value_low_reg(emitter), key[0]);
-    abi::load_at_offset(emitter, value_high_reg(emitter), key[1]);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, key[0]);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).high, key[1]);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
-    ins(emitter, "cset x0, ge", "setge al");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("movzx eax, al");                                   // select integer or string key tag without stale upper bits
-    }
-    abi::emit_branch_if_int_result_nonzero(emitter, string_key);
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
-    emitter.label(string_key);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
-}
-
-/// Builds a two-cell argument array, retaining the `left` cell and transferring the `right` one.
-fn prepare_arguments(emitter: &mut Emitter, left: usize, right: usize) {
     let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
-    abi::emit_load_int_immediate(emitter, arg0, 2);
-    abi::emit_load_int_immediate(emitter, arg1, 8);
-    abi::emit_call_label(emitter, "__rt_array_new");
-    arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
-    abi::store_at_offset(emitter, result, ARGUMENTS);
-    abi::load_at_offset(emitter, result, left);
-    abi::emit_call_label(emitter, "__rt_incref");
-    for offset in [left, right] {
-        abi::load_at_offset(emitter, arg1, offset);
-        abi::load_at_offset(emitter, arg0, ARGUMENTS);
-        if offset == right { clear_slot(emitter, right); }
-        abi::emit_call_label(emitter, "__rt_array_push_int");
-        abi::store_at_offset(emitter, result, ARGUMENTS);
-    }
-    value_boxing::emit_box_current_owned_value_as_mixed(emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-    abi::store_at_offset(emitter, result, ARGUMENTS);
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        result,
+        abi::secondary_scratch_reg(emitter),
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "ge",
+        "ge",
+    );
+    elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+    abi::emit_branch_if_equal_wide(emitter, string_key);
+    abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
+    emitter.label(string_key);
+    mixed_boxing::emit_prepared(emitter);
 }
 
 /// Clears owner slots before release and resumes cleanup if a callback or destructor throws.
@@ -392,8 +304,8 @@ fn emit_cleanup(emitter: &mut Emitter) {
     for (offset, helper) in [
         (INPUT, "__rt_decref_mixed"), (OTHER, "__rt_decref_mixed"), (KEY, "__rt_decref_mixed"),
         (OTHER_KEY, "__rt_decref_mixed"), (ARGUMENTS, "__rt_decref_any"), (NEXT, "__rt_decref_mixed"),
-        (TEXT_OWNER, "__rt_heap_free_safe"), (OTHER_TEXT_OWNER, "__rt_heap_free_safe"),
     ] { release_slot(emitter, offset, helper); }
+    TEXTS.emit_release(emitter);
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_release_sources");
     release_slot(emitter, ANSWER, "__rt_decref_mixed");
@@ -412,93 +324,47 @@ fn emit_cleanup(emitter: &mut Emitter) {
     }
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_return");
-    abi::load_at_offset(emitter, value_low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label("__rt_array_udiff_uintersect_return");
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, ANSWER);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 
     emitter.label("__rt_array_udiff_uintersect_caught");
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::load_at_offset(emitter, value_low_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, "__rt_array_udiff_uintersect_cleanup");
-}
-
-/// Adapts the iterator's unboxed high word to the retaining Mixed constructor's x86_64 ABI.
-fn box_unboxed_value(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("mov rsi, rdx");                                    // preserve paired payloads before constructing an owned cell
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
 }
 
 /// Registers a native handler before acquiring snapshots or constructing the result.
 fn install_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_value", PREVIOUS), ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // preserve every comparator owner across callback and cleanup throws
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_udiff_uintersect_caught");
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_install_with_previous(
+        emitter,
+        FrameOffset::new(PREVIOUS),
+        "__rt_array_udiff_uintersect_caught",
+    );
 }
 
 /// Restores the enclosing handler and warning-suppression depth after all temporary owners retire.
 fn restore_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
 }
 
 /// Clears a frame slot without clobbering the current owner or any of the first four C arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
-    let scratch = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, scratch, 0);
-    abi::store_at_offset(emitter, scratch, offset);
+    elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
 /// Retires a previously published owner exactly once, including resumable exceptional cleanup.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
-    clear_slot(emitter, offset);
-    abi::emit_call_label(emitter, helper);
-}
-
-/// Returns the unboxed low-word and older-exception argument register.
-fn value_low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }
-}
-
-/// Returns the high-word register expected by the retaining Mixed constructor.
-fn value_high_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x2" } else { "rsi" }
+    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
 }
 
 /// Emits equivalent storage-neutral comparator control flow for each native architecture.

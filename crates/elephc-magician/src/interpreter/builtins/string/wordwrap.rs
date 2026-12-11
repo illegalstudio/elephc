@@ -25,26 +25,31 @@ pub(in crate::interpreter) fn eval_builtin_wordwrap(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value] => {
-            let value = eval_expr(value, context, scope, values)?;
-            eval_wordwrap_result(value, None, None, None, values)
+            with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+                eval_wordwrap_result(operands[0], None, None, None, values)
+            })
         }
         [value, width] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let width = eval_expr(width, context, scope, values)?;
-            eval_wordwrap_result(value, Some(width), None, None, values)
+            with_eval_operands(&[value, width], context, scope, values, |operands, _, _, values| {
+                eval_wordwrap_result(operands[0], Some(operands[1]), None, None, values)
+            })
         }
         [value, width, break_string] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let width = eval_expr(width, context, scope, values)?;
-            let break_string = eval_expr(break_string, context, scope, values)?;
-            eval_wordwrap_result(value, Some(width), Some(break_string), None, values)
+            with_eval_operands(&[value, width, break_string], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let width = operands[1];
+                let break_string = operands[2];
+                eval_wordwrap_result(value, Some(width), Some(break_string), None, values)
+            })
         }
         [value, width, break_string, cut] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let width = eval_expr(width, context, scope, values)?;
-            let break_string = eval_expr(break_string, context, scope, values)?;
-            let cut = eval_expr(cut, context, scope, values)?;
-            eval_wordwrap_result(value, Some(width), Some(break_string), Some(cut), values)
+            with_eval_operands(&[value, width, break_string, cut], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let width = operands[1];
+                let break_string = operands[2];
+                let cut = operands[3];
+                eval_wordwrap_result(value, Some(width), Some(break_string), Some(cut), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

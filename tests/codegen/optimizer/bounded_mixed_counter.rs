@@ -190,3 +190,23 @@ fn test_bounded_mixed_counter_real_lowering_uses_integer_recurrence() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Echoing a bounded counter into a capture keeps its loop in scalar storage.
+#[test]
+fn test_output_capture_keeps_bounded_echo_counter_scalar() {
+    let source = r#"<?php
+function outputCounter(): string {
+    ob_start();
+    for ($i = 0; $i < 10; $i++) { echo 'n', $i; }
+    return (string) ob_get_clean();
+}
+echo outputCounter();
+"#;
+    let (output, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "n0n1n2n3n4n5n6n7n8n9");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    let body = asm.split_once("fn_outputCounter:\n").unwrap().1
+        .split("fn_outputCounter_epilogue:").next().unwrap();
+    assert!(!body.contains("__rt_mixed_cast_int"), "{body}");
+}

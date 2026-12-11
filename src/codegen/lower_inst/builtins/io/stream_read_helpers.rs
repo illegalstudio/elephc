@@ -163,7 +163,7 @@ pub(super) fn emit_branch_if_unlimited_length(
     scratch_reg: &str,
     target_label: &str,
 ) {
-    abi::emit_load_int_immediate(ctx.emitter, scratch_reg, NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch_reg);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(

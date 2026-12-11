@@ -12,6 +12,8 @@
 //!   terminate: a comparator that answers "greater" both ways (PHP's `<=>` against `NAN`, or a
 //!   user callback that ignores its arguments) used to swap the same pair forever (#1353).
 
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -42,7 +44,7 @@ pub fn emit_usort(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #0]");                                    // save array pointer to stack
 
     // -- read array length --
-    emitter.instruction("ldr x20, [x1]");                                       // x20 = array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x20", "x1"); // x20 = array length
     emitter.instruction("cmp x20, #2");                                         // check if array has fewer than 2 elements
     emitter.instruction("b.lt __rt_usort_done");                                // if length < 2, already sorted
     emitter.instruction("sub x9, x20, #1");                                     // at most length - 1 passes sort any consistent input
@@ -61,11 +63,10 @@ pub fn emit_usort(emitter: &mut Emitter) {
 
     // -- load adjacent elements --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload array pointer
-    emitter.instruction("add x9, x9, #24");                                     // skip header to data region
-    emitter.instruction("ldr x0, [x9, x22, lsl #3]");                           // x0 = data[j] (first element)
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x22", "x0", "x10");
     emitter.instruction("add x10, x22, #1");                                    // x10 = j + 1
-    emitter.instruction("ldr x1, [x9, x10, lsl #3]");                           // x1 = data[j+1] (second element)
-    emitter.instruction("str x9, [sp, #8]");                                    // save data base pointer before the callback can clobber x9
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x1", "x11");
+    emitter.instruction("str x9, [sp, #8]");                                    // save the indexed-array owner before the callback can clobber x9
     emitter.instruction("ldr x11, [sp, #16]");                                  // load optional callback environment pointer
     emitter.instruction("cbz x11, __rt_usort_call");                            // keep legacy two-argument comparator ABI when no environment is present
     emitter.instruction("mov x2, x11");                                         // pass capture environment after the compared pair
@@ -79,12 +80,12 @@ pub fn emit_usort(emitter: &mut Emitter) {
     emitter.instruction("b.le __rt_usort_noswap");                              // if result <= 0, no swap needed
 
     // -- swap data[j] and data[j+1] --
-    emitter.instruction("ldr x9, [sp, #8]");                                    // reload data base pointer
-    emitter.instruction("ldr x10, [x9, x22, lsl #3]");                          // x10 = data[j]
+    emitter.instruction("ldr x9, [sp, #8]");                                    // reload the indexed-array owner
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x22", "x10", "x13");
     emitter.instruction("add x11, x22, #1");                                    // x11 = j + 1
-    emitter.instruction("ldr x12, [x9, x11, lsl #3]");                          // x12 = data[j+1]
-    emitter.instruction("str x12, [x9, x22, lsl #3]");                          // data[j] = data[j+1]
-    emitter.instruction("str x10, [x9, x11, lsl #3]");                          // data[j+1] = data[j] (complete swap)
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x11", "x12", "x13");
+    packed_slots::emit_store_indexed_word(emitter, "x9", "x22", "x12", "x13");
+    packed_slots::emit_store_indexed_word(emitter, "x9", "x11", "x10", "x13");
     emitter.instruction("mov x21, #1");                                         // set swapped flag = 1
 
     // -- advance inner loop --
@@ -136,7 +137,7 @@ fn emit_usort_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rdi");                                        // preserve the comparator callback address in a callee-saved register for the whole bubble-sort pass
     emitter.instruction("mov r13, rsi");                                        // preserve the indexed-array pointer in a callee-saved register for the whole bubble-sort pass
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save optional callback environment pointer for captured comparator wrappers
-    emitter.instruction("mov r14, QWORD PTR [r13]");                            // load the indexed-array logical length once before the bubble-sort passes begin
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r14", "r13"); // load the indexed-array logical length once before the bubble-sort passes begin
     emitter.instruction("cmp r14, 2");                                          // does the indexed array contain fewer than two elements?
     emitter.instruction("jl __rt_usort_done_linux_x86_64");                     // arrays of length zero or one are already sorted
     emitter.instruction("lea r10, [r14 - 1]");                                  // at most length - 1 passes sort any consistent input
@@ -151,10 +152,9 @@ fn emit_usort_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r10, 1");                                          // derive the final comparable inner-loop index as length - 1 for the adjacent-pair scan
     emitter.instruction("cmp rbx, r10");                                        // has the inner-loop cursor reached the final adjacent pair for this bubble-sort pass?
     emitter.instruction("jge __rt_usort_check_linux_x86_64");                   // finish the current outer pass once every adjacent pair has been compared
-    emitter.instruction("lea r10, [r13 + 24]");                                 // point at the indexed-array payload region just after the fixed 24-byte header
-    emitter.instruction("mov rdi, QWORD PTR [r10 + rbx * 8]");                  // load the left comparator argument from the current indexed-array slot
+    packed_slots::emit_load_indexed_word(emitter, "r13", "rbx", "rdi", "r10");
     emitter.instruction("lea r11, [rbx + 1]");                                  // derive the right adjacent slot index before loading the second comparator argument
-    emitter.instruction("mov rsi, QWORD PTR [r10 + r11 * 8]");                  // load the right comparator argument from the adjacent indexed-array slot
+    packed_slots::emit_load_indexed_word(emitter, "r13", "r11", "rsi", "r10");
     emitter.instruction("cmp QWORD PTR [rbp - 48], 0");                         // check whether this runtime call carries a callback capture environment
     emitter.instruction("je __rt_usort_call_linux_x86_64");                     // keep legacy two-argument comparator ABI when no environment is present
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // pass capture environment after the compared pair
@@ -162,12 +162,11 @@ fn emit_usort_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call r12");                                            // invoke the user comparator callback on the current adjacent indexed-array pair
     emitter.instruction("cmp rax, 0");                                          // did the comparator report that the current adjacent pair is already ordered?
     emitter.instruction("jle __rt_usort_noswap_linux_x86_64");                  // skip the swap path when the comparator says the left element should stay before the right element
-    emitter.instruction("lea r10, [r13 + 24]");                                 // reload the indexed-array payload base after the comparator call clobbered caller-saved registers
-    emitter.instruction("mov rdx, QWORD PTR [r10 + rbx * 8]");                  // reload the left indexed-array element so it can be swapped with its right neighbor
+    packed_slots::emit_load_indexed_word(emitter, "r13", "rbx", "rdx", "r10");
     emitter.instruction("lea r11, [rbx + 1]");                                  // recompute the right adjacent slot index for the swap write-back path
-    emitter.instruction("mov rcx, QWORD PTR [r10 + r11 * 8]");                  // reload the right indexed-array element so the adjacent pair can be swapped in place
-    emitter.instruction("mov QWORD PTR [r10 + rbx * 8], rcx");                  // write the right element into the left slot after the comparator requested a swap
-    emitter.instruction("mov QWORD PTR [r10 + r11 * 8], rdx");                  // write the saved left element into the right slot to complete the in-place swap
+    packed_slots::emit_load_indexed_word(emitter, "r13", "r11", "rcx", "r10");
+    packed_slots::emit_store_indexed_word(emitter, "r13", "rbx", "rcx", "r10");
+    packed_slots::emit_store_indexed_word(emitter, "r13", "r11", "rdx", "r10");
     emitter.instruction("mov r15, 1");                                          // remember that this bubble-sort pass performed at least one swap so another pass is required
 
     emitter.label("__rt_usort_noswap_linux_x86_64");

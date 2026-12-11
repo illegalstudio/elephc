@@ -16,7 +16,7 @@ pub(super) fn lower_fiber_start(
     object: ValueId,
 ) -> Result<()> {
     let args = fiber_start_visible_args(ctx, inst)?;
-    if args.len() > runtime::FIBER_START_ARGS_MAX as usize {
+    if args.len() > elephc_memoir::coroutine_storage::MAX_START_ARGUMENTS {
         return Err(CodegenIrError::unsupported(
             "Fiber::start with more than seven EIR arguments",
         ));
@@ -105,7 +105,12 @@ pub(super) fn emit_store_fiber_start_args_aarch64(
     supplied_arg_count: usize,
 ) -> Result<()> {
     let skip_label = ctx.next_label("fiber_start_args_done");
-    ctx.emitter.instruction(&format!("ldr x9, [x0, #{}]", runtime::FIBER_USER_ARG_MAX_OFFSET)); // x9 = writable Fiber start_args slot count
+    elephc_memoir::coroutine_storage::emit_load_field(
+        ctx.emitter,
+        "x9",
+        "x0",
+        elephc_memoir::coroutine_storage::CoroutineField::UserArgumentMax,
+    );
     for (idx, assignment) in assignments.iter().take(supplied_arg_count).enumerate() {
         if !assignment.in_register() {
             return Err(CodegenIrError::unsupported(
@@ -113,16 +118,21 @@ pub(super) fn emit_store_fiber_start_args_aarch64(
             ));
         }
         let source_reg = abi::int_arg_reg_name(ctx.emitter.target, assignment.start_reg);
-        let offset = runtime::FIBER_START_ARGS_OFFSET + (idx as i32) * 8;
         ctx.emitter.instruction(&format!("cmp x9, #{}", idx + 1));              // is this start() slot allowed for user arguments?
         ctx.emitter.instruction(&format!("b.lt {}", skip_label));               // stop once wrapper-reserved slots would be overwritten
-        ctx.emitter
-            .instruction(&format!("str {}, [x0, #{}]", source_reg, offset));    // store the boxed Mixed start() argument
+        elephc_memoir::coroutine_storage::emit_store_start_argument(
+            ctx.emitter, source_reg, "x0", idx,
+        );
     }
     ctx.emitter.label(&skip_label);
     ctx.emitter
         .instruction(&format!("mov x9, #{}", supplied_arg_count));              // materialize the visible start() argument count
-    ctx.emitter.instruction(&format!("str x9, [x0, #{}]", runtime::FIBER_START_ARG_COUNT_OFFSET)); // publish start() arity for Fiber wrappers
+    elephc_memoir::coroutine_storage::emit_store_field(
+        ctx.emitter,
+        "x9",
+        "x0",
+        elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
+    );
     Ok(())
 }
 
@@ -133,17 +143,21 @@ pub(super) fn emit_store_fiber_start_args_x86_64(
     supplied_arg_count: usize,
 ) {
     let skip_label = ctx.next_label("fiber_start_args_done");
-    ctx.emitter.instruction(&format!("mov r11, QWORD PTR [rdi + {}]", runtime::FIBER_USER_ARG_MAX_OFFSET)); // r11 = writable Fiber start_args slot count
+    elephc_memoir::coroutine_storage::emit_load_field(
+        ctx.emitter,
+        "r11",
+        "rdi",
+        elephc_memoir::coroutine_storage::CoroutineField::UserArgumentMax,
+    );
     let mut overflow_slot = 0usize;
     for (idx, assignment) in assignments.iter().take(supplied_arg_count).enumerate() {
-        let offset = runtime::FIBER_START_ARGS_OFFSET + (idx as i32) * 8;
         ctx.emitter.instruction(&format!("cmp r11, {}", idx + 1));              // is this start() slot allowed for user arguments?
         ctx.emitter.instruction(&format!("jl {}", skip_label));                 // stop once wrapper-reserved slots would be overwritten
         if assignment.in_register() {
             let source_reg = abi::int_arg_reg_name(ctx.emitter.target, assignment.start_reg);
-            ctx.emitter
-                .instruction(&format!("mov QWORD PTR [rdi + {}], {}", offset, source_reg));
-        // store the boxed Mixed register argument
+            elephc_memoir::coroutine_storage::emit_store_start_argument(
+                ctx.emitter, source_reg, "rdi", idx,
+            );
         } else {
             let stack_offset = overflow_slot * 16;
             if stack_offset == 0 {
@@ -153,13 +167,20 @@ pub(super) fn emit_store_fiber_start_args_x86_64(
                     .instruction(&format!("mov r10, QWORD PTR [rsp + {}]", stack_offset));
                 // load this stack-passed boxed Mixed start() argument
             }
-            ctx.emitter
-                .instruction(&format!("mov QWORD PTR [rdi + {}], r10", offset)); // store the boxed Mixed stack argument
+            elephc_memoir::coroutine_storage::emit_store_start_argument(
+                ctx.emitter, "r10", "rdi", idx,
+            );
             overflow_slot += 1;
         }
     }
     ctx.emitter.label(&skip_label);
-    ctx.emitter.instruction(&format!("mov QWORD PTR [rdi + {}], {}", runtime::FIBER_START_ARG_COUNT_OFFSET, supplied_arg_count)); // publish start() arity for Fiber wrappers
+    abi::emit_load_int_immediate(ctx.emitter, "r10", supplied_arg_count as i64);
+    elephc_memoir::coroutine_storage::emit_store_field(
+        ctx.emitter,
+        "r10",
+        "rdi",
+        elephc_memoir::coroutine_storage::CoroutineField::StartArgumentCount,
+    );
 }
 
 /// Lowers no-argument Fiber instance methods that delegate to one runtime helper.
@@ -305,10 +326,10 @@ pub(super) fn emit_fiber_state_predicate_call(
 /// Calls the shared runtime state predicate helper for a receiver already in arg0, leaving
 /// the `bool` result in the integer result register.
 fn emit_fiber_state_predicate_value(ctx: &mut FunctionContext<'_>, state: FiberStatePredicate) {
-    abi::emit_load_int_immediate(
+    elephc_memoir::coroutine_storage::emit_load_state_value(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 1),
-        state.expected_state() as i64,
+        state.expected_state(),
     );
     abi::emit_call_label(ctx.emitter, "__rt_fiber_state_eq");
     if matches!(state, FiberStatePredicate::Started) {
@@ -332,13 +353,14 @@ pub(super) enum FiberStatePredicate {
 }
 
 impl FiberStatePredicate {
-    /// Returns the runtime state value compared by `__rt_fiber_state_eq`.
-    fn expected_state(&self) -> i32 {
+    /// Returns the semantic runtime state compared by `__rt_fiber_state_eq`.
+    fn expected_state(&self) -> elephc_memoir::coroutine_storage::CoroutineState {
+        use elephc_memoir::coroutine_storage::CoroutineState;
         match self {
-            Self::Started => crate::codegen::runtime::FIBER_STATE_NOT_STARTED,
-            Self::Running => crate::codegen::runtime::FIBER_STATE_RUNNING,
-            Self::Suspended => crate::codegen::runtime::FIBER_STATE_SUSPENDED,
-            Self::Terminated => crate::codegen::runtime::FIBER_STATE_TERMINATED,
+            Self::Started => CoroutineState::NotStarted,
+            Self::Running => CoroutineState::Running,
+            Self::Suspended => CoroutineState::Suspended,
+            Self::Terminated => CoroutineState::Terminated,
         }
     }
 }

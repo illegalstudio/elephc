@@ -101,6 +101,11 @@ impl PassOrigin {
 }
 
 impl Instruction {
+    /// Reports whether this local store retires the displaced physical frame owner.
+    pub fn replaces_local_owner(&self) -> bool {
+        self.op == Op::StoreLocal && self.effects.contains(Effects::REFCOUNT_OP)
+    }
+
     /// Creates a new instruction payload with all semantic metadata attached.
     pub fn new(
         op: Op,
@@ -148,7 +153,13 @@ impl Instruction {
                 | Op::FToStr
                 | Op::BoolToStr
                 | Op::ResourceToStr
-        )
+        ) || (self.op == Op::RuntimeCall && matches!(
+            self.immediate,
+            Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(target)
+                | RuntimeCallTarget::ProfiledFunction { target, .. }
+            )) if target.creates_transient_string()
+        ))
     }
 
     /// Returns whether ordinary string cleanup must skip this producer.
@@ -333,21 +344,26 @@ impl Immediate {
         first: LocalSlotId,
         second: LocalSlotId,
         suffix: DataId,
-        type_code: u8,
+        type_code: elephc_memoir::PropertyReferenceType,
     ) -> Self {
-        debug_assert!(type_code < 16, "typed-property acceptance code must fit four bits");
+        debug_assert!(type_code.raw() < 16, "typed-property acceptance code must fit four bits");
         debug_assert!(suffix.as_raw() < (1 << 28), "property diagnostic data id exceeds 28 bits");
         Immediate::PropertyRefCell {
             first,
             second,
-            suffix_and_type: suffix.as_raw() | (u32::from(type_code) << 28),
+            suffix_and_type: suffix.as_raw() | (u32::from(type_code.raw()) << 28),
         }
     }
 
     /// Returns the slot pair, diagnostic suffix and acceptance code of a property promotion.
     pub(crate) fn property_ref_cell_parts(
         &self,
-    ) -> Option<(LocalSlotId, LocalSlotId, DataId, u8)> {
+    ) -> Option<(
+        LocalSlotId,
+        LocalSlotId,
+        DataId,
+        elephc_memoir::PropertyReferenceType,
+    )> {
         let Immediate::PropertyRefCell {
             first,
             second,
@@ -360,7 +376,7 @@ impl Immediate {
             *first,
             *second,
             DataId::from_raw(*suffix_and_type & ((1 << 28) - 1)),
-            (*suffix_and_type >> 28) as u8,
+            elephc_memoir::PropertyReferenceType::from_raw((*suffix_and_type >> 28) as u8),
         ))
     }
 }
@@ -1208,6 +1224,7 @@ pub enum Op {
     FDiv,
     FPow,
     FNeg,
+    /// Returns a boxed integer or float after coercing the operands to numbers.
     MixedNumericBinop,
     /// Selects the PHP `min()`/`max()` of its operands and returns the winner as an owned
     /// Mixed value.

@@ -11,12 +11,37 @@
 //! - Global aliases store source-target names rather than copying values.
 
 use super::util::{
-    abi_name_to_string, release_owned_scope_cells, release_scope_cell, scope_entry_abi_flags,
+    abi_name_to_string, borrow_abi_name, release_owned_scope_cells, release_scope_cell,
+    scope_entry_abi_flags,
 };
 use crate::abi::{ElephcEvalScope, SCOPE_FLAG_NATIVE_DETACHED, SCOPE_FLAG_NATIVE_SNAPSHOT, SCOPE_FLAG_OWNED};
 use crate::errors::EvalStatus;
 use crate::scope::ScopeCellOwnership;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
+use elephc_memoir::EvalScopeFlags;
+use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
+use elephc_memoir::runtime_opaque_owner;
+
+/// Releases native scope copies and chains destructor exceptions after compiled writeback.
+/// # Safety
+/// The scope must be live. Pending points to an exclusive slot holding an optional owned Throwable.
+#[cfg(not(test))]
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_scope_release_native_snapshots_v1(
+    scope: *mut ElephcEvalScope,
+    pending: *mut *mut RuntimeCell,
+) {
+    let (Some(scope), Some(slot)) = (unsafe { scope.as_mut() }, unsafe { pending.as_mut() }) else {
+        return;
+    };
+    let owners = scope.take_reloaded_native_snapshots();
+    if owners.is_empty() {
+        return;
+    }
+    let earlier = (!slot.is_null()).then(|| RuntimeCellHandle::from_raw(*slot));
+    let output = unsafe { RuntimeOwnerOut::prepare(slot) }.expect("pending slot is live");
+    output.publish_optional(crate::runtime_hooks::release::release_native_owner_batch(owners, earlier));
+}
 
 /// Installs or clears the type of a native reference snapshot before interpreted assignments.
 ///
@@ -44,7 +69,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_native_type_v1(
 /// Allocates a materialized activation scope handle for generated code.
 #[no_mangle]
 pub extern "C" fn __elephc_eval_scope_new() -> *mut ElephcEvalScope {
-    Box::into_raw(Box::new(ElephcEvalScope::new()))
+    runtime_opaque_owner::publish_new(ElephcEvalScope::new())
 }
 
 /// Frees an activation scope completely and transfers any accumulated Throwable to native code.
@@ -54,13 +79,12 @@ pub extern "C" fn __elephc_eval_scope_new() -> *mut ElephcEvalScope {
 /// that has not already been freed.
 #[export_name = "__elephc_eval_scope_free_v2"]
 pub unsafe extern "C" fn __elephc_eval_scope_free(scope: *mut ElephcEvalScope) -> *mut RuntimeCell {
-    if !scope.is_null() {
-        let mut scope = Box::from_raw(scope);
-        let thrown = release_owned_scope_cells(&mut scope);
-        drop(scope);
-        return thrown.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr);
-    }
-    std::ptr::null_mut()
+    let Some(mut scope) = (unsafe { runtime_opaque_owner::reclaim(scope) }) else {
+        return std::ptr::null_mut();
+    };
+    let thrown = release_owned_scope_cells(&mut scope);
+    drop(scope);
+    thrown.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr)
 }
 
 /// Stores a named runtime cell in a materialized eval scope.
@@ -78,27 +102,33 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
     flags: u32,
     throwable: *mut *mut RuntimeCell,
 ) -> i32 {
-    if throwable.is_null() { return EvalStatus::RuntimeFatal.code(); }
-    *throwable = std::ptr::null_mut();
+    let Some(throwable) = (unsafe { RuntimeOwnerOut::prepare(throwable) }) else {
+        return EvalStatus::RuntimeFatal.code();
+    };
     let Some(scope) = scope.as_mut() else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let Ok(name) = abi_name_to_string(name_ptr, name_len) else {
+    let Ok(name) = (unsafe { borrow_abi_name(name_ptr, name_len) }) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let ownership = if flags & SCOPE_FLAG_OWNED != 0 {
-        ScopeCellOwnership::Owned
+    let replaced = if flags & EvalScopeFlags::NATIVE_RETIRED.abi_u32() != 0 {
+        scope.take_native_snapshot(name)
     } else {
-        ScopeCellOwnership::Borrowed
+        let ownership = if flags & SCOPE_FLAG_OWNED != 0 {
+            ScopeCellOwnership::Owned
+        } else {
+            ScopeCellOwnership::Borrowed
+        };
+        let replaced = scope.set_from_aot(name, RuntimeCellHandle::from_raw(cell), ownership);
+        if flags & SCOPE_FLAG_NATIVE_SNAPSHOT != 0 {
+            scope.mark_name_clean(name);
+            scope.clear_native_name_detachment(name);
+        }
+        replaced
     };
-    let replaced = scope.set_from_aot(name.clone(), RuntimeCellHandle::from_raw(cell), ownership);
-    if flags & SCOPE_FLAG_NATIVE_SNAPSHOT != 0 {
-        scope.mark_name_clean(&name);
-        scope.clear_native_name_detachment(&name);
-    }
     if let Some(replaced) = replaced {
         if let Some(thrown) = release_scope_cell(replaced) {
-            *throwable = thrown.as_ptr();
+            throwable.publish(thrown);
             return EvalStatus::UncaughtThrowable.code();
         }
     }
@@ -121,10 +151,11 @@ pub unsafe extern "C" fn __elephc_eval_scope_get(
     let Some(scope) = scope.as_ref() else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let Ok(name) = abi_name_to_string(name_ptr, name_len) else {
+    let Ok(name) = (unsafe { borrow_abi_name(name_ptr, name_len) }) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let entry = scope.entry(&name);
+    let entry = scope.entry(name);
+    let detached = !out_flags.is_null() && scope.native_name_detached(name);
     if !out_cell.is_null() {
         *out_cell = entry
             .filter(|entry| entry.flags().is_visible())
@@ -133,7 +164,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_get(
     }
     if !out_flags.is_null() {
         *out_flags = entry.map(scope_entry_abi_flags).unwrap_or(0);
-        if scope.native_name_detached(&name) { *out_flags |= SCOPE_FLAG_NATIVE_DETACHED; }
+        if detached { *out_flags |= SCOPE_FLAG_NATIVE_DETACHED; }
     }
     EvalStatus::Ok.code()
 }
@@ -151,8 +182,9 @@ pub unsafe extern "C" fn __elephc_eval_scope_unset(
     name_len: u64,
     throwable: *mut *mut RuntimeCell,
 ) -> i32 {
-    if throwable.is_null() { return EvalStatus::RuntimeFatal.code(); }
-    *throwable = std::ptr::null_mut();
+    let Some(throwable) = (unsafe { RuntimeOwnerOut::prepare(throwable) }) else {
+        return EvalStatus::RuntimeFatal.code();
+    };
     let Some(scope) = scope.as_mut() else {
         return EvalStatus::RuntimeFatal.code();
     };
@@ -161,7 +193,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_unset(
     };
     if let Some(replaced) = scope.unset(name) {
         if let Some(thrown) = release_scope_cell(replaced) {
-            *throwable = thrown.as_ptr();
+            throwable.publish(thrown);
             return EvalStatus::UncaughtThrowable.code();
         }
     }

@@ -13,6 +13,7 @@
 use std::ffi::c_void;
 
 use elephc_builtin_contract::RuntimeBuiltinId;
+use elephc_memoir::owner_layout::MagicSetGuard;
 
 use crate::errors::EvalStatus;
 use crate::eval_ir::EvalBinOp;
@@ -55,6 +56,18 @@ pub struct NativeCallableSignatureMetadata {
 
 /// Runtime value hooks required by the EvalIR interpreter.
 pub trait RuntimeValueOps {
+    /// Performs an operation with the runtime adapter bound to the owning eval context.
+    fn with_eval_context<R>(
+        &mut self,
+        context: &mut crate::abi::ElephcEvalContext,
+        operation: impl FnOnce(&mut crate::abi::ElephcEvalContext, &mut Self) -> R,
+    ) -> R
+    where
+        Self: Sized,
+    {
+        operation(context, self)
+    }
+
     /// Replaces the explicitly authorized native bridge scope, returning the previous override.
     fn replace_native_class_scope(&mut self, _scope: Option<String>) -> Option<String> { None }
 
@@ -458,30 +471,22 @@ pub trait RuntimeValueOps {
             EVAL_TAG_ASSOC => self.assoc_new(len)?,
             _ => return Err(EvalStatus::RuntimeFatal),
         };
-        let mut operands = Vec::new();
-        let mut copied = (|| {
-            for position in 0..len {
-                let key = self.array_iter_key(array, position)?;
-                operands.push(key);
-                let value = self.array_get_for_structural_copy(array, key)?;
-                operands.push(value);
-                self.array_set(result, key, value)?;
-            }
-            Ok(())
-        })();
-        for operand in operands {
-            if !operand.is_borrowed() {
-                let released = self.release(operand);
-                if copied.is_ok() { copied = released; }
-            }
-        }
-        match copied {
-            Ok(()) => Ok(result),
-            Err(status) => {
-                let _ = self.release(result);
-                Err(status)
-            }
-        }
+        use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
+
+        let output = RuntimeOwnerSlot::new(result);
+        let temporaries = StagedRuntimeOwners::default();
+        with_runtime_owners(&(&output, &temporaries), || {
+            let copied = (|| {
+                for position in 0..len {
+                    let key = temporaries.stage(self.array_iter_key(array, position)?);
+                    let value = temporaries.stage(self.array_get_for_structural_copy(array, key)?);
+                    let updated = self.array_set(output.borrowed(), key, value)?;
+                    output.update_receiver(updated);
+                }
+                Ok(())
+            })();
+            temporaries.finish(copied, &output, |cell| self.release(cell))
+        })
     }
 
     /// Reads a named property from a runtime object held in a boxed Mixed cell.
@@ -519,7 +524,7 @@ pub trait RuntimeValueOps {
         &mut self,
         object_identity: u64,
         property: &str,
-        node: &mut [u64; 4],
+        node: std::pin::Pin<&MagicSetGuard>,
     ) -> Result<bool, EvalStatus> {
         FALLBACK_MAGIC_SET_GUARDS.with(|guards| {
             let mut guards = guards.borrow_mut();
@@ -536,7 +541,7 @@ pub trait RuntimeValueOps {
     /// Removes a guard node previously accepted by `native_magic_set_guard_push`.
     fn native_magic_set_guard_pop(
         &mut self,
-        node: &mut [u64; 4],
+        node: std::pin::Pin<&MagicSetGuard>,
     ) -> Result<(), EvalStatus> {
         FALLBACK_MAGIC_SET_GUARDS.with(|guards| {
             let removed = guards.borrow_mut().pop();
@@ -929,6 +934,8 @@ pub trait RuntimeValueOps {
     fn php_object_handle(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus>;
 
     /// Returns the object identity that would be freed by releasing this owned cell, if any.
+    ///
+    /// The query only inspects the current cell and owner counts. It cannot run PHP or collect.
     fn final_object_identity_for_release(
         &mut self,
         value: RuntimeCellHandle,
@@ -1052,10 +1059,9 @@ pub trait RuntimeValueOps {
     ///
     /// The cell still carries runtime tag 9, because that is the shape
     /// `eval_resource_payload` reads the table key back out of; what changes is the
-    /// resource KIND word, which becomes 5 = eval-owned inert handle: no PHP id is
-    /// bound and no destructor runs. `value` is a key into `EvalStreamResources`, which
-    /// owns the real `elephc_crypto` handle and frees it in its own `Drop` — this cell
-    /// must never free anything.
+    /// resource kind word is 5, so no PHP id is bound. The payload is a key into
+    /// `EvalStreamResources`. Memoir invokes Magician at the last cell release, and
+    /// dropping the detached record frees the real `elephc_crypto` handle.
     fn hash_context(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Creates a runtime cell for an eval-owned curl easy/multi/share handle.
@@ -1063,13 +1069,10 @@ pub trait RuntimeValueOps {
     /// A DEFAULT METHOD, not a new generated-runtime wrapper: PHP 8's `CurlHandle` /
     /// `CurlMultiHandle` / `CurlShareHandle` are OBJECTS that consume nothing from the
     /// resource counter, exactly like `HashContext` above, and the box shape that fact
-    /// requires — runtime tag 9, resource kind 5, no PHP id, no destructor — is already
-    /// exactly what `hash_context()` produces. Reusing it here means curl needs no new
-    /// entry in the generated `__elephc_eval_value_*` wrapper family
-    /// (`elephc::codegen_support::runtime::eval_bridge`) at all. `value` is a key into
-    /// `EvalStreamResources`'s curl tables (`crate::stream_resources::curl`, behind the
-    /// `curl` Cargo feature), which own the real `elephc_curl_*` handle and free it in
-    /// `EvalStreamResources`'s own `Drop`.
+    /// requires (runtime tag 9, resource kind 5, no PHP id or native destructor) is
+    /// exactly what `hash_context()` produces. `value` is a key into the eval curl
+    /// tables. Memoir shares a canonical cell across aliases and retires the record
+    /// at its last owner, including a multi attachment.
     fn curl_handle(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
         self.hash_context(value)
     }
@@ -1219,8 +1222,19 @@ pub trait RuntimeValueOps {
         right: RuntimeCellHandle,
     ) -> Result<i64, EvalStatus>;
 
-    /// Emits one runtime cell to stdout using PHP echo semantics.
+    /// Borrows one runtime cell while emitting it through PHP's output pipeline.
     fn echo(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus>;
+
+    /// Owns the temporary string until output callbacks finish, including when a callback throws.
+    fn echo_bytes(&mut self, bytes: &[u8]) -> Result<(), EvalStatus>
+    where
+        Self: Sized,
+    {
+        let output = self.string_bytes_value(bytes)?;
+        crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+            output, self, Self::echo, Self::release,
+        )
+    }
 
     /// Casts one runtime cell to a PHP string and copies its bytes for parsing.
     fn string_bytes(&mut self, value: RuntimeCellHandle) -> Result<Vec<u8>, EvalStatus>;
@@ -1277,20 +1291,21 @@ pub trait RuntimeValueOps {
     fn ob_implicit_flush(&mut self, enable: bool) -> Result<(), EvalStatus>;
 }
 
-pub(crate) const EVAL_TAG_INT: u64 = 0;
-pub(crate) const EVAL_TAG_STRING: u64 = 1;
-pub(crate) const EVAL_TAG_FLOAT: u64 = 2;
-pub(crate) const EVAL_TAG_BOOL: u64 = 3;
-pub(super) const EVAL_TAG_ARRAY: u64 = 4;
-pub(super) const EVAL_TAG_ASSOC: u64 = 5;
-pub(super) const EVAL_TAG_OBJECT: u64 = 6;
-pub(super) const EVAL_TAG_MIXED: u64 = 7;
-pub(crate) const EVAL_TAG_NULL: u64 = 8;
-pub(super) const EVAL_TAG_RESOURCE: u64 = 9;
-pub(super) const EVAL_TAG_CALLABLE: u64 = 10;
-pub(super) const EVAL_TAG_INVOKER_REF_CELL: u64 = 11;
-/// Internal invoker source shape for a two-word nullable integer, never a PHP value tag.
-pub(super) const EVAL_INVOKER_TAGGED_SCALAR_SOURCE: u64 = 12;
+pub(crate) const EVAL_TAG_INT: u64 = elephc_memoir::ValueTag::INT.abi_u64();
+pub(crate) const EVAL_TAG_STRING: u64 = elephc_memoir::ValueTag::STRING.abi_u64();
+pub(crate) const EVAL_TAG_FLOAT: u64 = elephc_memoir::ValueTag::FLOAT.abi_u64();
+pub(crate) const EVAL_TAG_BOOL: u64 = elephc_memoir::ValueTag::BOOL.abi_u64();
+pub(super) const EVAL_TAG_ARRAY: u64 = elephc_memoir::ValueTag::INDEXED_ARRAY.abi_u64();
+pub(super) const EVAL_TAG_ASSOC: u64 = elephc_memoir::ValueTag::ASSOC_ARRAY.abi_u64();
+pub(super) const EVAL_TAG_OBJECT: u64 = elephc_memoir::ValueTag::OBJECT.abi_u64();
+pub(super) const EVAL_TAG_MIXED: u64 = elephc_memoir::ValueTag::MIXED.abi_u64();
+pub(crate) const EVAL_TAG_NULL: u64 = elephc_memoir::ValueTag::NULL.abi_u64();
+pub(super) const EVAL_TAG_RESOURCE: u64 = elephc_memoir::ValueTag::RESOURCE.abi_u64();
+pub(super) const EVAL_TAG_CALLABLE: u64 = elephc_memoir::ValueTag::CALLABLE.abi_u64();
+pub(super) use elephc_memoir::owner_layout::{
+    INVOKER_ARG_REF_CELL_TAG as EVAL_TAG_INVOKER_REF_CELL,
+    INVOKER_ARG_TAGGED_SCALAR_SOURCE as EVAL_INVOKER_TAGGED_SCALAR_SOURCE,
+};
 
 pub(super) const EVAL_REFLECTION_OWNER_CLASS: u64 = 0;
 pub(super) const EVAL_REFLECTION_OWNER_METHOD: u64 = 1;

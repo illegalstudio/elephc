@@ -102,11 +102,11 @@ pub(in crate::codegen::lower_inst) fn lower_closure_class_check(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 is an object, possibly an eval closure
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 is an object, possibly an eval closure
             ctx.emitter.instruction(&format!("b.eq {eval_object}"));            // ask the eval bridge about an object subject
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 is an object, possibly an eval closure
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 is an object, possibly an eval closure
             ctx.emitter.instruction(&format!("je {eval_object}"));              // ask the eval bridge about an object subject
         }
     }
@@ -135,12 +135,12 @@ fn emit_incomplete_class_instanceof(
             ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("ldr x0, [x0]");                    // object header class id
+                    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x0", "x0");
                     ctx.emitter.instruction("cmn x0, #2");                      // class id -2 marks an incomplete object
                     ctx.emitter.instruction("cset x0, eq");                     // return whether this is the synthetic class
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("mov rax, QWORD PTR [rax]");        // object header class id
+                    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "rax", "rax");
                     ctx.emitter.instruction("cmp rax, -2");                     // class id -2 marks an incomplete object
                     ctx.emitter.instruction("sete al");                         // materialize the identity comparison
                     ctx.emitter.instruction("movzx rax, al");                   // widen the boolean result to the integer ABI
@@ -154,9 +154,9 @@ fn emit_incomplete_class_instanceof(
             let done = ctx.next_label("incomplete_instanceof_done");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #6");                      // runtime tag 6 = object payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 = object payload
                     ctx.emitter.instruction(&format!("b.ne {}", false_label));  // non-objects are not instances
-                    ctx.emitter.instruction("ldr x1, [x1]");                    // object header class id
+                    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x1", "x1");
                     ctx.emitter.instruction("cmn x1, #2");                      // class id -2 marks an incomplete object
                     ctx.emitter.instruction("cset x0, eq");                     // return the synthetic-class identity
                     ctx.emitter.instruction(&format!("b {}", done));            // skip the false arm
@@ -165,9 +165,9 @@ fn emit_incomplete_class_instanceof(
                     ctx.emitter.label(&done);
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 6");                      // runtime tag 6 = object payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 = object payload
                     ctx.emitter.instruction(&format!("jne {}", false_label));   // non-objects are not instances
-                    ctx.emitter.instruction("mov rdi, QWORD PTR [rdi]");        // object header class id
+                    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "rdi", "rdi");
                     ctx.emitter.instruction("cmp rdi, -2");                     // class id -2 marks an incomplete object
                     ctx.emitter.instruction("sete al");                         // materialize the identity comparison
                     ctx.emitter.instruction("movzx rax, al");                   // widen the boolean result to the integer ABI

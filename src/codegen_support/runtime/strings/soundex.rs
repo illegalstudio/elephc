@@ -17,6 +17,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// The soundex digit of each letter `A`..`Z`, as emitted in the `_soundex_codes` data table.
 pub const SOUNDEX_CODES: &str = "01230120022455012623010202";
@@ -44,7 +45,7 @@ fn emit_soundex_aarch64(e: &mut Emitter) {
     e.instruction("add x29, sp, #16");                                          // establish the helper frame pointer
     e.instruction("stp x1, x2, [sp]");                                          // save the source across the reservation
     e.instruction("mov x0, #4");                                                // a soundex key is always four bytes
-    e.instruction("bl __rt_concat_reserve");                                    // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov x10, x0");                                               // result start
     e.instruction("ldp x1, x2, [sp]");                                          // reload the source
     e.instruction("add x11, x1, x2");                                           // source end
@@ -91,7 +92,7 @@ fn emit_soundex_aarch64(e: &mut Emitter) {
     e.label("__rt_soundex_done");
     e.instruction("mov x1, x10");                                               // result pointer
     e.instruction("mov x2, #4");                                                // result length
-    e.instruction("bl __rt_concat_publish");                                    // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("ldp x29, x30, [sp, #16]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #32");                                           // release the helper frame
     e.instruction("ret");                                                       // return the key
@@ -112,7 +113,7 @@ fn emit_soundex_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [rbp - 8], rax");                              // save the source pointer across the reservation
     e.instruction("mov QWORD PTR [rbp - 16], rdx");                             // save the source length across the reservation
     e.instruction("mov eax, 4");                                                // a soundex key is always four bytes
-    e.instruction("call __rt_concat_reserve");                                  // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov r9, rax");                                               // result start
     e.instruction("mov rsi, QWORD PTR [rbp - 8]");                              // source cursor
     e.instruction("mov rdi, QWORD PTR [rbp - 16]");                             // source length
@@ -160,7 +161,7 @@ fn emit_soundex_linux_x86_64(e: &mut Emitter) {
     e.label("__rt_soundex_done_linux_x86_64");
     e.instruction("mov rax, r9");                                               // result pointer
     e.instruction("mov edx, 4");                                                // result length
-    e.instruction("call __rt_concat_publish");                                  // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("add rsp, 16");                                               // release the spill slots
     e.instruction("pop rbp");                                                   // restore the caller frame pointer
     e.instruction("ret");                                                       // return the key

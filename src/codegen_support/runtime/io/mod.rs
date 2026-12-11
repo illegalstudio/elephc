@@ -145,6 +145,7 @@ mod stash_connect_host;
 mod touch_meta_array;
 mod user_wrapper;
 mod user_wrapper_unbox;
+mod user_wrapper_result_box;
 mod user_wrapper_cast;
 mod user_wrapper_dir;
 mod user_wrapper_path_op;
@@ -274,12 +275,13 @@ pub(crate) use user_filter_brigade::emit_user_filter_brigade_invoke;
 pub(crate) use user_wrapper::emit_stream_close_mode;
 pub(crate) use user_filter_lifecycle::emit_user_filter_release_fd;
 pub(crate) use user_wrapper::{
-    emit_box_wrapper_stat_result, emit_user_wrapper_fclose, emit_user_wrapper_feof,
+    emit_user_wrapper_fclose, emit_user_wrapper_feof,
     emit_user_wrapper_fflush, emit_user_wrapper_flock, emit_user_wrapper_fread,
     emit_user_wrapper_fseek, emit_user_wrapper_fstat, emit_user_wrapper_ftell,
     emit_user_wrapper_ftruncate, emit_user_wrapper_fwrite,
 };
-pub(crate) use user_wrapper_unbox::emit_wrapper_unbox_int;
+pub(crate) use user_wrapper_unbox::emit_wrapper_result_adapters;
+pub(crate) use user_wrapper_result_box::wrapper_box_result_entry;
 pub(crate) use path_is_wrapper::emit_path_is_wrapper;
 pub(crate) use readfile_wrapper::emit_readfile_wrapper;
 pub(crate) use user_wrapper_cast::emit_user_wrapper_stream_cast;

@@ -79,7 +79,7 @@ pub(in crate::interpreter) fn eval_hash_update_file_result(
             if eval_hash_is_readable_directory(local) {
                 eval_hash_read_failed_while_throwing("hash_update_file", context, values)?;
             } else if let Ok(data) = std::fs::read(local) {
-                context.stream_resources_mut().update_hash_context(id, &data);
+                context.resource_context_mut(id).stream_resources_mut().update_hash_context(id, &data);
             }
         }
         return eval_throw_type_error(
@@ -90,7 +90,7 @@ pub(in crate::interpreter) fn eval_hash_update_file_result(
     }
     match eval_hash_read_path("hash_update_file", &path, context, values)? {
         EvalHashFile::Data(data) => {
-            values.bool_value(context.stream_resources_mut().update_hash_context(id, &data))
+            values.bool_value(context.resource_context_mut(id).stream_resources_mut().update_hash_context(id, &data))
         }
         EvalHashFile::OpenFailed => values.bool_value(false),
         EvalHashFile::ReadFailed => {

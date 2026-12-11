@@ -49,10 +49,11 @@
 //!   arg2 register = tag (0 = class has no run-time `__debugInfo()`, 1 = null/empty
 //!   result, 4 = indexed array, 5 = hash).
 
+use elephc_memoir::strings::capture_buffer::{self, CaptureField};
+use elephc_memoir::{FrameOffset, activation_records::{self, TryRecord}};
+
 use crate::codegen_support::runtime::data::{DEBUGINFO_NULL_PREFIX, DEBUGINFO_NULL_SUFFIX};
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Frame slots shared by the three helpers (byte offsets below the frame pointer).
@@ -94,17 +95,33 @@ const TAG_NONE: usize = 0;
 /// Tag reported when `__debugInfo()` returned null (an empty array in PHP).
 const TAG_EMPTY: usize = 1;
 
-/// Branches to `label` when the integer result register equals `value`.
-fn branch_if_result_eq(emitter: &mut Emitter, value: usize, label: &str) {
+/// Branches when the integer result register equals a managed heap identity.
+fn branch_if_heap_kind(emitter: &mut Emitter, kind: elephc_memoir::HeapKind, label: &str) {
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, abi::int_result_reg(emitter), kind);
+    branch_if_equal(emitter, label);
+}
+
+/// Branches when the integer result register equals a runtime value identity.
+fn branch_if_value_tag(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, label: &str) {
+    elephc_memoir::emit_compare_value_tag(emitter, abi::int_result_reg(emitter), tag);
+    branch_if_equal(emitter, label);
+}
+
+/// Branches when the integer result register equals a debug-info fetch sentinel.
+fn branch_if_fetch_sentinel(emitter: &mut Emitter, sentinel: usize, label: &str) {
+    let result = abi::int_result_reg(emitter);
     match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{value}"));                  // compare the classified tag or heap kind
-            emitter.instruction(&format!("b.eq {label}"));                      // dispatch to the matching local label
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {value}"));                  // compare the classified tag or heap kind
-            emitter.instruction(&format!("je {label}"));                        // dispatch to the matching local label
-        }
+        Arch::AArch64 => emitter.instruction(&format!("cmp {result}, #{sentinel}")), // compare the private fetch protocol sentinel
+        Arch::X86_64 => emitter.instruction(&format!("cmp {result}, {sentinel}")), // compare the private fetch protocol sentinel
+    }
+    branch_if_equal(emitter, label);
+}
+
+/// Branches after a typed physical-identity comparison.
+fn branch_if_equal(emitter: &mut Emitter, label: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),         // dispatch to the matching local label
+        Arch::X86_64 => emitter.instruction(&format!("je {label}")),            // dispatch to the matching local label
     }
 }
 
@@ -112,6 +129,13 @@ fn branch_if_result_eq(emitter: &mut Emitter, value: usize, label: &str) {
 fn store_imm_slot(emitter: &mut Emitter, value: i64, offset: usize) {
     let scratch = abi::secondary_scratch_reg(emitter);
     abi::emit_load_int_immediate(emitter, scratch, value);
+    abi::store_at_offset(emitter, scratch, offset);
+}
+
+/// Stores a canonical runtime value tag into a frame slot.
+fn store_value_tag_slot(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, offset: usize) {
+    let scratch = abi::secondary_scratch_reg(emitter);
+    elephc_memoir::emit_load_value_tag(emitter, scratch, tag);
     abi::store_at_offset(emitter, scratch, offset);
 }
 
@@ -143,7 +167,7 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
     // -- resolve the class's __debugInfo entry; an unknown id or a zero entry means "none" --
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x9, [x0]");                                // load the runtime class id from the object header
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
             abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");   // resolve the class-id table extent
             emitter.instruction("ldr x10, [x10]");                              // load the number of registered class ids
             emitter.instruction("cmp x9, x10");                                 // is the class id within the metadata tables?
@@ -153,7 +177,7 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
             emitter.instruction("cbz x10, __rt_obj_debuginfo_none");            // the class dumps through its descriptor rows
         }
         Arch::X86_64 => {
-            emitter.instruction("mov r9, QWORD PTR [rdi]");                     // load the runtime class id from the object header
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rdi");
             abi::emit_symbol_address(emitter, "r10", "_class_gc_desc_count");   // resolve the class-id table extent
             emitter.instruction("cmp r9, QWORD PTR [r10]");                     // is the class id within the metadata tables?
             emitter.instruction("jae __rt_obj_debuginfo_none");                 // incomplete or stale ids have no __debugInfo
@@ -194,7 +218,7 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             abi::load_at_offset(emitter, "x9", OBJ);
-            emitter.instruction("ldr x9, [x9]");                                // reload the runtime class id from the borrowed receiver
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x9");
             abi::emit_symbol_address(emitter, "x10", "_class_debuginfo_void");  // resolve the returns-nothing flags
             emitter.instruction("ldrb w10, [x10, x9]");                         // w10 = 1 when this class's __debugInfo() returns nothing
             emitter.instruction("cbz w10, __rt_obj_debuginfo_classify");        // a value-returning method keeps its result
@@ -203,7 +227,7 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
         }
         Arch::X86_64 => {
             abi::load_at_offset(emitter, "r9", OBJ);
-            emitter.instruction("mov r9, QWORD PTR [r9]");                      // reload the runtime class id from the borrowed receiver
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r9");
             abi::emit_symbol_address(emitter, "r10", "_class_debuginfo_void");  // resolve the returns-nothing flags
             emitter.instruction("movzx r10d, BYTE PTR [r10 + r9]");             // r10 = 1 when this class's __debugInfo() returns nothing
             emitter.instruction("test r10d, r10d");                             // does the method return a value?
@@ -219,21 +243,21 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
         emitter, result, scratch, "__rt_obj_debuginfo_null_raw",
     );
     abi::emit_call_label(emitter, "__rt_heap_kind");
-    branch_if_result_eq(emitter, 5, "__rt_obj_debuginfo_boxed");
-    branch_if_result_eq(emitter, 2, "__rt_obj_debuginfo_indexed");
-    branch_if_result_eq(emitter, 3, "__rt_obj_debuginfo_hash");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::MIXED_KIND, "__rt_obj_debuginfo_boxed");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::ARRAY_KIND, "__rt_obj_debuginfo_indexed");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::HASH_KIND, "__rt_obj_debuginfo_hash");
     abi::emit_jump(emitter, "__rt_obj_debuginfo_invalid");
 
     emitter.label("__rt_obj_debuginfo_indexed");
     abi::load_at_offset(emitter, result, OWNER);
     abi::store_at_offset(emitter, result, CONT);
-    store_imm_slot(emitter, 4, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TAG);
     abi::emit_jump(emitter, "__rt_obj_debuginfo_done");
 
     emitter.label("__rt_obj_debuginfo_hash");
     abi::load_at_offset(emitter, result, OWNER);
     abi::store_at_offset(emitter, result, CONT);
-    store_imm_slot(emitter, 5, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TAG);
     abi::emit_jump(emitter, "__rt_obj_debuginfo_done");
 
     emitter.label("__rt_obj_debuginfo_boxed");
@@ -241,16 +265,16 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // result = inner tag, payload in the unbox low register
     let low = match emitter.target.arch { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
     abi::store_at_offset(emitter, low, CONT);
-    branch_if_result_eq(emitter, 4, "__rt_obj_debuginfo_boxed_indexed");
-    branch_if_result_eq(emitter, 5, "__rt_obj_debuginfo_boxed_hash");
-    branch_if_result_eq(emitter, 8, "__rt_obj_debuginfo_null_boxed");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, "__rt_obj_debuginfo_boxed_indexed");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, "__rt_obj_debuginfo_boxed_hash");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::NULL, "__rt_obj_debuginfo_null_boxed");
     abi::emit_jump(emitter, "__rt_obj_debuginfo_invalid");
 
     emitter.label("__rt_obj_debuginfo_boxed_indexed");
-    store_imm_slot(emitter, 4, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TAG);
     abi::emit_jump(emitter, "__rt_obj_debuginfo_boxed_check");
     emitter.label("__rt_obj_debuginfo_boxed_hash");
-    store_imm_slot(emitter, 5, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TAG);
     emitter.label("__rt_obj_debuginfo_boxed_check");
     abi::load_at_offset(emitter, result, CONT);
     crate::codegen_support::sentinels::emit_branch_if_null_container(
@@ -291,17 +315,8 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
     // -- FFI CData: catch an escaping exception so the dump walker state can be restored --
     emitter.label("__rt_obj_debuginfo_cdata");
     store_imm_slot(emitter, 0, GUARDED);
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
-    abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, arg0, HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
+    activation_records::emit_save_frame_try_prefix(emitter, result, HANDLER);
+    TryRecord::Frame(FrameOffset::new(HANDLER)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // capture an exception from the CData internal handler
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_obj_debuginfo_cdata_caught");
     emit_print_r_capture_save(emitter);
@@ -309,27 +324,13 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, entry_reg, ENTRY);
     abi::emit_call_reg(emitter, entry_reg);                                     // invoke CData __debugInfo() through the local boundary
     abi::store_at_offset(emitter, result, OWNER);
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    activation_records::emit_restore_frame_try_prefix(emitter, result, HANDLER);
     emit_print_r_capture_restore(emitter);
     abi::load_at_offset(emitter, result, OWNER);                                // restore the returned container after the capture restore
     abi::emit_jump(emitter, "__rt_obj_debuginfo_classify");
 
     emitter.label("__rt_obj_debuginfo_cdata_caught");
-    for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    activation_records::emit_restore_frame_try_prefix(emitter, result, HANDLER);
     emit_print_r_capture_restore(emitter);
     abi::emit_call_label(emitter, "__rt_vd_seen_pop");                          // the walker pushed this object before the fetch
     abi::emit_jump(emitter, "__rt_throw_current");                              // rethrow to the enclosing PHP catch
@@ -353,49 +354,40 @@ fn emit_guard_push(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, scratch, PREV_PAD);
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_pad", 0);
     abi::store_at_offset(emitter, result, PREV_PAD);
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_debuginfo_guard", 0);
-    abi::store_at_offset(emitter, scratch, PREV_GUARD);
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_exc_handler_top", 0);
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("orr {scratch}, {scratch}, #1")), // tag the top so an empty handler stack is still non-zero
-        Arch::X86_64 => emitter.instruction(&format!("or {scratch}, 1")),       // tag the top so an empty handler stack is still non-zero
-    }
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_guard", 0);
+    elephc_memoir::values::diagnostic_stack::emit_save_debug_checkpoint(
+        emitter, elephc_memoir::FrameOffset::new(PREV_GUARD), scratch,
+    );
     abi::emit_load_symbol_to_reg(emitter, scratch, "_debuginfo_call_line", 0);
     abi::store_at_offset(emitter, scratch, PREV_LINE);
     abi::emit_load_symbol_to_reg(emitter, scratch, "_php_diagnostic_line", 0);
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_call_line", 0); // the dump call's line: the user method's own calls overwrite the diagnostic line before a fatal can name it
 }
 
+const CAPTURE_FIELDS: [(CaptureField, usize); 4] = [
+    (CaptureField::Buffer, SAVE_PTR),
+    (CaptureField::Capacity, SAVE_CAP),
+    (CaptureField::Length, SAVE_LEN),
+    (CaptureField::Mode, SAVE_MODE),
+];
+
 /// Moves an outer print_r capture aside so PHP hooks can echo or start nested captures.
 fn emit_print_r_capture_save(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (offset, symbol) in [(SAVE_PTR, "_print_r_ptr"), (SAVE_CAP, "_print_r_cap"),
-        (SAVE_LEN, "_print_r_off"), (SAVE_MODE, "_print_r_mode")] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
-    }
+    capture_buffer::emit_save_state(emitter, &CAPTURE_FIELDS);
 }
 
 /// Puts back the print_r capture parked by `emit_print_r_capture_save` after a normal return.
 fn emit_print_r_capture_restore(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    abi::emit_call_label(emitter, "__rt_pr_abort");
-    for (offset, symbol) in [(SAVE_PTR, "_print_r_ptr"), (SAVE_CAP, "_print_r_cap"),
-        (SAVE_LEN, "_print_r_off"), (SAVE_MODE, "_print_r_mode")] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
-    abi::emit_store_zero_to_local_slot(emitter, SAVE_PTR);
+    let scratch = abi::int_result_reg(emitter);
+    capture_buffer::emit_restore_state(emitter, &CAPTURE_FIELDS, scratch);
 }
 
 /// Restores the caller's `_debuginfo_guard`, `_debuginfo_pad` and `_debuginfo_call_line` after a
 /// normal return from `__debugInfo()`.
 fn emit_guard_pop(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
-    abi::load_at_offset(emitter, scratch, PREV_GUARD);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_guard", 0);
+    elephc_memoir::values::diagnostic_stack::emit_restore_debug_checkpoint(
+        emitter, elephc_memoir::FrameOffset::new(PREV_GUARD), scratch,
+    );
     abi::load_at_offset(emitter, scratch, PREV_PAD);
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_pad", 0);
     abi::load_at_offset(emitter, scratch, PREV_LINE);
@@ -413,18 +405,16 @@ fn emit_null_deprecation(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov x2, #{}", DEBUGINFO_NULL_PREFIX.len())); // prefix byte length
             abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
             abi::load_at_offset(emitter, "x11", OBJ);
-            emitter.instruction("ldr x11, [x11]");                              // load the runtime class id from the object header
-            abi::emit_symbol_address(emitter, "x10", "_class_name_count");      // resolve the class-name table extent
-            emitter.instruction("ldr x10, [x10]");                              // load the number of named class ids
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x11");
+            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10"); // load the number of named class ids
             emitter.instruction("cmp x11, x10");                                // is the class id within the name table?
             emitter.instruction("b.hs __rt_obj_debuginfo_anon");                // an unknown class id prints no name
-            abi::emit_symbol_address(emitter, "x12", "_class_name_entries");    // resolve the class-name entry table
-            emitter.instruction("add x12, x12, x11, lsl #4");                   // each entry is a 16-byte (ptr, len) pair
-            emitter.instruction("ldr x1, [x12]");                               // load the class-name pointer
-            emitter.instruction("ldr x2, [x12, #8]");                           // load the class-name length
+            elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x12");
+            elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x12", "x12", "x11", "x13");
+            elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "x1", "x2", "x12");
             emitter.instruction("b __rt_obj_debuginfo_named");                  // emit the resolved name
             emitter.label("__rt_obj_debuginfo_anon");
-            abi::emit_symbol_address(emitter, "x1", "_class_name_missing");     // fall back to the empty class-name slot
+            elephc_memoir::values::class_metadata::emit_missing_class_name_address(emitter, "x1"); // fall back to the empty class-name slot
             emitter.instruction("mov x2, #0");                                  // a zero-length fragment adds nothing
             emitter.label("__rt_obj_debuginfo_named");
             abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
@@ -437,18 +427,16 @@ fn emit_null_deprecation(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov esi, {}", DEBUGINFO_NULL_PREFIX.len())); // prefix byte length
             abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
             abi::load_at_offset(emitter, "r11", OBJ);
-            emitter.instruction("mov r11, QWORD PTR [r11]");                    // load the runtime class id from the object header
-            abi::emit_symbol_address(emitter, "r10", "_class_name_count");      // resolve the class-name table extent
-            emitter.instruction("cmp r11, QWORD PTR [r10]");                    // is the class id within the name table?
+            elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r11");
+            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r10");
+            emitter.instruction("cmp r11, r10");                                // is the class id within the name table?
             emitter.instruction("jae __rt_obj_debuginfo_anon");                 // an unknown class id prints no name
-            abi::emit_symbol_address(emitter, "r10", "_class_name_entries");    // resolve the class-name entry table
-            emitter.instruction("shl r11, 4");                                  // each entry is a 16-byte (ptr, len) pair
-            emitter.instruction("add r10, r11");                                // advance to this class's entry
-            emitter.instruction("mov rdi, QWORD PTR [r10]");                    // load the class-name pointer
-            emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                // load the class-name length
+            elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
+            elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r11", "r9");
+            elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "rdi", "rsi", "r10");
             emitter.instruction("jmp __rt_obj_debuginfo_named");                // emit the resolved name
             emitter.label("__rt_obj_debuginfo_anon");
-            abi::emit_symbol_address(emitter, "rdi", "_class_name_missing");    // fall back to the empty class-name slot
+            elephc_memoir::values::class_metadata::emit_missing_class_name_address(emitter, "rdi"); // fall back to the empty class-name slot
             emitter.instruction("xor esi, esi");                                // a zero-length fragment adds nothing
             emitter.label("__rt_obj_debuginfo_named");
             abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
@@ -542,9 +530,9 @@ pub(crate) fn emit_vd_debuginfo_object(emitter: &mut Emitter) {
     // The tag test uses the result register, which aliases the first argument on AArch64,
     // so the object pointer is loaded only after the branch.
     abi::load_at_offset(emitter, result, TAG);
-    branch_if_result_eq(emitter, TAG_EMPTY, "__rt_vd_debuginfo_empty");
+    branch_if_fetch_sentinel(emitter, TAG_EMPTY, "__rt_vd_debuginfo_empty");
     abi::load_at_offset(emitter, arg1, CONT);
-    abi::emit_load_from_address(emitter, arg1, arg1, 0);                        // entry count at offset 0 of an indexed array or hash
+    elephc_memoir::values::container_header::emit_load_count(emitter, arg1, arg1);
     abi::emit_jump(emitter, "__rt_vd_debuginfo_header");
     emitter.label("__rt_vd_debuginfo_empty");
     abi::emit_load_int_immediate(emitter, arg1, 0);
@@ -555,8 +543,16 @@ pub(crate) fn emit_vd_debuginfo_object(emitter: &mut Emitter) {
 
     // -- body: the array's entries at one level deeper, then the closing brace --
     abi::load_at_offset(emitter, result, TAG);
-    branch_if_result_eq(emitter, 4, "__rt_vd_debuginfo_indexed");
-    branch_if_result_eq(emitter, 5, "__rt_vd_debuginfo_hash");
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        "__rt_vd_debuginfo_indexed",
+    );
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        "__rt_vd_debuginfo_hash",
+    );
     abi::emit_jump(emitter, "__rt_vd_debuginfo_close");
     emitter.label("__rt_vd_debuginfo_indexed");
     abi::load_at_offset(emitter, arg0, CONT);
@@ -588,8 +584,16 @@ pub(crate) fn emit_pr_debuginfo_object(emitter: &mut Emitter) {
     emit_render_prologue(emitter, true, "__rt_pr_debuginfo_none");
 
     abi::load_at_offset(emitter, result, TAG);
-    branch_if_result_eq(emitter, 4, "__rt_pr_debuginfo_indexed");
-    branch_if_result_eq(emitter, 5, "__rt_pr_debuginfo_hash");
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        "__rt_pr_debuginfo_indexed",
+    );
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        "__rt_pr_debuginfo_hash",
+    );
     // -- a null result is an empty array: just the parentheses --
     abi::load_at_offset(emitter, arg0, BASE);
     abi::emit_call_label(emitter, "__rt_print_r_open");
@@ -633,12 +637,17 @@ mod tests {
             // The FFI CData arm deliberately catches and rethrows from its internal-handler
             // style __debugInfo(); the userland arm must stay on the uncatchable guard path.
             let userland = fetch
-                .split_once("__rt_obj_debuginfo_cdata")
+                .split_once("__rt_obj_debuginfo_cdata:")
                 .map_or(fetch, |(before, _)| before);
             assert!(!userland.contains("__rt_throw_current"), "{name}");
             assert!(fetch.contains("_debuginfo_null_prefix") && fetch.contains("_debuginfo_null_suffix"), "{name}");
-            assert!(fetch.contains("_debuginfo_guard") && fetch.contains("_exc_handler_top"), "{name}");
-            assert!(!userland.contains("_exc_call_frame_top"), "{name}");
+            assert!(fetch.contains(elephc_memoir::values::diagnostic_stack::DEBUG_HANDLER_CHECKPOINT.symbol) && fetch.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()), "{name}");
+            assert!(!userland.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}");
+            let (ffi, caught) = fetch.split_once("__rt_obj_debuginfo_cdata:").unwrap().1
+                .split_once("__rt_obj_debuginfo_cdata_caught:").unwrap();
+            let calls = elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol();
+            assert!(ffi.contains(calls) && ffi.contains("_setjmp"), "{name}");
+            assert!(caught.find(calls).unwrap() < caught.find("__rt_throw_current").unwrap(), "{name}");
             assert!(fetch.contains("_print_r_mode") && fetch.contains("_print_r_ptr"), "{name}");
             assert!(renderers.contains("__rt_var_dump_open_object_n"), "{name}");
             assert!(renderers.contains("__rt_print_r_hash"), "{name}");

@@ -134,14 +134,8 @@ pub(super) fn prepare_boxed_array_receiver(
 /// The cell stays owned by its receiver; the returned table is a borrow for the next helper.
 fn load_boxed_hash_payload(ctx: &mut FunctionContext<'_>, array: ValueId) -> Result<()> {
     ctx.load_value_to_result(array)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x0, [x0, #8]");                        // borrow the hash installed by the promotion
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // borrow the hash installed by the promotion
-        }
-    }
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, result, result);
     Ok(())
 }
 
@@ -150,29 +144,13 @@ fn load_boxed_hash_payload(ctx: &mut FunctionContext<'_>, array: ValueId) -> Res
 pub(super) fn install_boxed_array_payload(
     ctx: &mut FunctionContext<'_>,
     array: ValueId,
-    tag: u8,
+    tag: elephc_memoir::ValueTag,
 ) -> Result<()> {
-    debug_assert!(matches!(tag, 4 | 5));
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.load_value_to_reg(array, "x9")?;
-            ctx.emitter.instruction("ldr x0, [x9, #8]");                        // take the unique cell's previous payload owner
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 0);
-            ctx.emitter.instruction("str x10, [x9, #8]");                       // transfer the new container into the published cell
-            abi::emit_load_int_immediate(ctx.emitter, "x10", i64::from(tag));
-            ctx.emitter.instruction("str x10, [x9]");                           // install the layout tag before retiring old storage
-            ctx.emitter.instruction("str xzr, [x9, #16]");                      // array payloads have no high word
-        }
-        Arch::X86_64 => {
-            ctx.load_value_to_reg(array, "r10")?;
-            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 8]");            // take the unique cell's previous payload owner
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 0);
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 8], r11");            // transfer the new container into the published cell
-            ctx.emitter.instruction(&format!("mov QWORD PTR [r10], {tag}"));    // publish the new packed or associative layout
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 16], 0");             // array payloads have no high word
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    use elephc_memoir::values::boxed_array;
+
+    let destination = boxed_array::replacement_cell_register(ctx.emitter);
+    ctx.load_value_to_reg(array, destination)?;
+    boxed_array::emit_install_stacked_payload(ctx.emitter, tag);
     Ok(())
 }
 
@@ -196,17 +174,33 @@ pub(super) fn lower_boxed_array_sort(
     ctx.load_value_to_result(array)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the boxed array payload tag
-            ctx.emitter.instruction("cmp x9, #5");                              // is the payload an associative hash?
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+            );
             ctx.emitter.instruction(&format!("b.eq {hash_path}"));              // hashes keep their entries and cells
-            ctx.emitter.instruction("cmp x9, #4");                              // is the payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+            );
             ctx.emitter.instruction(&format!("b.eq {indexed_path}"));           // indexed arrays keep the value extraction path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // load the boxed array payload tag
-            ctx.emitter.instruction("cmp r9, 5");                               // is the payload an associative hash?
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r9", "rax");
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r9",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+            );
             ctx.emitter.instruction(&format!("je {hash_path}"));                // hashes keep their entries and cells
-            ctx.emitter.instruction("cmp r9, 4");                               // is the payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r9",
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+            );
             ctx.emitter.instruction(&format!("je {indexed_path}"));             // indexed arrays keep the value extraction path
         }
     }
@@ -244,7 +238,7 @@ pub(super) fn lower_boxed_array_sort(
     load_boxed_hash_payload(ctx, array)?;
     abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense");
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    install_boxed_array_payload(ctx, array, 5)?;
+    install_boxed_array_payload(ctx, array, elephc_memoir::ValueTag::ASSOC_ARRAY)?;
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
     store_if_result(ctx, inst)?;
@@ -262,7 +256,7 @@ pub(super) fn lower_boxed_array_sort(
     abi::emit_reg_move(ctx.emitter, arg0, result);
     abi::emit_call_label(ctx.emitter, "__rt_array_ensure_unique");
     abi::emit_push_reg(ctx.emitter, result);
-    install_boxed_array_payload(ctx, array, 4)?;
+    install_boxed_array_payload(ctx, array, elephc_memoir::ValueTag::INDEXED_ARRAY)?;
     abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, 0);
     super::sort_dispatch::emit_mixed_slot_sort(ctx, name)?;
     abi::emit_release_temporary_stack(ctx.emitter, 16);

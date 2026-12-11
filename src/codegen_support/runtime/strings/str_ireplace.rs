@@ -15,6 +15,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_str_ireplace` runtime helper and its inner loop labels.
 /// Dispatches to the x86_64 Linux variant when targeting that architecture;
@@ -59,7 +60,7 @@ pub fn emit_str_ireplace(emitter: &mut Emitter) {
     emitter.instruction("adds x0, x6, x9");                                     // upper bound = subject length plus all emitted replacement bytes
     emitter.instruction("b.cs __rt_sirepl_size_overflow");                      // reject a wrapped bound instead of reserving a too-small destination
     emitter.label("__rt_sirepl_reserve");
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the replaced string
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the replaced string
     emitter.instruction("mov x12, x0");                                         // destination pointer
     emitter.instruction("str x12, [sp, #48]");                                  // save result start
     emitter.instruction("mov x13, #0");                                         // subject scan index
@@ -128,7 +129,7 @@ pub fn emit_str_ireplace(emitter: &mut Emitter) {
     emitter.label("__rt_sirepl_done");
     emitter.instruction("ldr x1, [sp, #48]");                                   // result start
     emitter.instruction("sub x2, x12, x1");                                     // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame
     emitter.instruction("add sp, sp, #80");                                     // deallocate
     emitter.instruction("ret");                                                 // return
@@ -177,7 +178,7 @@ fn emit_str_ireplace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rax, QWORD PTR [rbp - 48]");                       // upper bound = subject length plus all emitted replacement bytes
     emitter.instruction("jc __rt_sirepl_size_overflow_linux_x86_64");           // reject a wrapped bound instead of reserving a too-small destination
     emitter.label("__rt_sirepl_reserve_linux_x86_64");
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the replaced string
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the replaced string
     emitter.instruction("mov r11, rax");                                        // compute the destination pointer where the replaced string begins
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // preserve the replaced-string start pointer for the final string return pair
     emitter.instruction("mov QWORD PTR [rbp - 72], 0");                         // start scanning the subject string from byte offset zero
@@ -258,7 +259,7 @@ fn emit_str_ireplace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // return the reserved start pointer of the replaced string in the primary x86_64 string result register
     emitter.instruction("mov rdx, r11");                                        // copy the destination end pointer so the final replaced-string length can be derived
     emitter.instruction("sub rdx, rax");                                        // derive the replaced-string length from the destination start/end pointers
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 80");                                         // release the str_ireplace() spill slots before returning the replaced string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to the caller
     emitter.instruction("ret");                                                 // return the replaced string in the standard x86_64 string result registers

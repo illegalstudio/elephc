@@ -78,7 +78,7 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_set_mixed_key_kind_dispatch");            // skip allocation for already-allocated destinations
     emitter.label("__rt_array_set_mixed_key_alloc_empty");
     emitter.instruction("mov x0, #0");                                          // request zero initial capacity for the empty indexed array
-    emitter.instruction("mov x1, #8");                                          // Mixed-element slots are one pointer wide
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate an empty indexed array to write into
     emitter.instruction("str x0, [sp, #0]");                                    // replace the null destination with the new array
     emitter.label("__rt_array_set_mixed_key_kind_dispatch");
@@ -86,17 +86,17 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     // -- dispatch on the destination runtime kind --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the (possibly just-allocated) destination pointer
     emitter.instruction("bl __rt_heap_kind");                                   // load the destination heap kind byte into x0
-    emitter.instruction("cmp x0, #3");                                          // kind 3 marks already-promoted associative hash storage
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::HASH_KIND);                                          // kind 3 marks already-promoted associative hash storage
     emitter.instruction("b.eq __rt_array_set_mixed_key_hash_path");             // route already-hash destinations through the hash writer
 
     // -- indexed destination: dispatch on the key tag --
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed Mixed key cell
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the key cell to tag in x0 and payload in x1/x2
-    emitter.instruction("cmp x0, #1");                                          // string mixed keys need hash storage
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.eq __rt_array_set_mixed_key_string_promote");        // promote the indexed array to a hash for string keys
-    emitter.instruction("cmp x0, #8");                                          // null mixed keys normalize to the empty string like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);
     emitter.instruction("b.eq __rt_array_set_mixed_key_null_promote");          // promote the indexed array to a hash with an empty-string key
-    emitter.instruction("cmp x0, #2");                                          // float mixed keys are cast to integer keys like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("b.ne __rt_array_set_mixed_key_int_ready");             // integer/bool keys are already valid indexed indexes
     emitter.instruction("fmov d0, x1");                                         // load the float key payload into the FP register
     emitter.instruction("ldr x9, [sp, #56]");                                   // check whether the read half already diagnosed this key
@@ -113,34 +113,34 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the indexed-array pointer
     emitter.instruction("cmp x1, #0");                                          // negative int keys cannot live in packed indexed storage
     emitter.instruction("b.lt __rt_array_set_mixed_key_int_promote");           // promote to a hash so a negative key survives like PHP
-    emitter.instruction("ldr x9, [x0]");                                        // load the current logical length of the indexed array
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("cmp x1, x9");                                          // a key past the end would create a sparse gap
     emitter.instruction("b.hi __rt_array_set_mixed_key_int_promote");           // promote to a hash so a sparse key survives like PHP
     emitter.instruction("b.eq __rt_array_set_mixed_key_int_plain");             // a contiguous append has no existing reference slot
-    emitter.instruction("ldr x10, [x0, #-8]");                                  // inspect the existing slot representation
-    emitter.instruction("ubfx x10, x10, #8, #7");                               // isolate the indexed element tag
-    emitter.instruction("cmp x10, #7");                                         // only boxed slots can hold invoker markers
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x10", "x0");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x10", "x10");
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_array_set_mixed_key_int_plain");             // typed slots use ordinary widening and replacement
-    emitter.instruction("add x10, x0, #24");                                    // locate the packed data area
-    emitter.instruction("ldr x10, [x10, x1, lsl #3]");                          // inspect the overwritten boxed slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x1", "x10", "x11",
+    );
     emitter.instruction("cbz x10, __rt_array_set_mixed_key_int_plain");         // absent slots have no write-through identity
-    emitter.instruction("ldr x11, [x10]");                                      // preserve the marker pointer while inspecting its inner tag
-    emitter.instruction("cmp x11, #11");                                        // invoker markers retain the caller storage address
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x10");
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::REFERENCE_CELL);
     emitter.instruction("b.ne __rt_array_set_mixed_key_int_plain");             // ordinary values keep the indexed replacement path
     emit_tagged_marker_write_or_promote(emitter);
     emitter.label("__rt_array_set_mixed_key_int_plain");
 
     // -- widen typed slots to boxed Mixed BEFORE dropping a Mixed cell into one --
-    // `__rt_array_set_mixed` re-stamps the destination's value_type to 7 (boxed Mixed) but never
+    // `__rt_array_set_mixed` re-stamps the destination's value_type to boxed Mixed but never
     // converts the slots that are already there. Writing into a still-typed array (`[1, 2, 3]`)
     // therefore left slots 1 and 2 holding raw integers while the header claimed they were Mixed
     // cell pointers — reading either one dereferenced the integer and segfaulted. Only element 0,
     // the one just written, survived. Widen first, exactly as the Mixed-append lowering does.
     emitter.instruction("str x1, [sp, #24]");                                   // save the target index across the widening call
-    emitter.instruction("ldr x1, [x0, #-8]");                                   // load the destination's packed metadata
-    emitter.instruction("lsr x1, x1, #8");                                      // move the runtime value_type tag into the low bits
-    emitter.instruction("and x1, x1, #0x7f");                                   // isolate the destination's value_type tag
-    emitter.instruction("cmp x1, #7");                                          // tag 7 = the slots already hold boxed Mixed cells
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x1", "x0");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x1", "x1");
+    elephc_memoir::emit_compare_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.eq __rt_array_set_mixed_key_int_boxed");             // nothing to widen for an already-Mixed destination
     emitter.instruction("bl __rt_array_to_mixed");                              // box every existing typed slot and stamp the array Mixed
     emitter.instruction("str x0, [sp, #0]");                                    // republish the possibly copy-on-write-split array pointer
@@ -175,7 +175,7 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #32]");                                   // save the normalized key high word across helper calls
     emitter.label("__rt_array_set_mixed_key_promote_alloc");
     emitter.instruction("mov x0, #16");                                         // initial hash capacity for the promoted Mixed-typed hash
-    emitter.instruction("mov x1, #7");                                          // runtime value_type 7 = boxed Mixed slots
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("bl __rt_hash_new");                                    // allocate an empty temporary hash
     emitter.instruction("str x0, [sp, #40]");                                   // save the temporary hash pointer
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the indexed-array pointer as the union left operand
@@ -194,19 +194,19 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #32]");                                   // reload the normalized key high word
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the consumed boxed Mixed value
     emitter.instruction("mov x4, #0");                                          // boxed Mixed hash payloads leave the high value word empty
-    emitter.instruction("mov x5, #7");                                          // value_type 7 marks the slot as a boxed Mixed pointer
-    emit_hash_set_with_refusal_owner(emitter, true);
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, true);
     emitter.instruction("b __rt_array_set_mixed_key_done");                     // finish after a promoted hash write
 
     // -- already-hash destination: materialize the key and set directly --
     emitter.label("__rt_array_set_mixed_key_hash_path");
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed Mixed key cell
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the key cell to tag in x0 and payload in x1/x2
-    emitter.instruction("cmp x0, #1");                                          // string mixed keys need normalization
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.eq __rt_array_set_mixed_key_hash_string");           // route string keys through the hash-key normalizer
-    emitter.instruction("cmp x0, #8");                                          // null mixed keys normalize to the empty string like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);
     emitter.instruction("b.eq __rt_array_set_mixed_key_hash_null");             // route null keys to the empty-string hash key path
-    emitter.instruction("cmp x0, #2");                                          // float mixed keys are cast to integer keys like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("b.ne __rt_array_set_mixed_key_hash_int");              // integer/bool keys become scalar integer hash keys
     emitter.instruction("fmov d0, x1");                                         // load the float key payload into the FP register
     emitter.instruction("ldr x9, [sp, #56]");                                   // check whether the read half already diagnosed this key
@@ -232,8 +232,8 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the hash pointer as the set target
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the consumed boxed Mixed value
     emitter.instruction("mov x4, #0");                                          // boxed Mixed hash payloads leave the high value word empty
-    emitter.instruction("mov x5, #7");                                          // value_type 7 marks the slot as a boxed Mixed pointer
-    emit_hash_set_with_refusal_owner(emitter, false);
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, false);
 
     emitter.label("__rt_array_set_mixed_key_done");
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
@@ -272,7 +272,7 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_set_mixed_key_kind_dispatch");          // skip allocation for already-allocated destinations
     emitter.label("__rt_array_set_mixed_key_alloc_empty");
     emitter.instruction("mov rdi, 0");                                          // request zero initial capacity for the empty indexed array
-    emitter.instruction("mov rsi, 8");                                          // Mixed-element slots are one pointer wide
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate an empty indexed array to write into
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // replace the null destination with the new array
     emitter.label("__rt_array_set_mixed_key_kind_dispatch");
@@ -280,17 +280,17 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     // -- dispatch on the destination runtime kind --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the (possibly just-allocated) destination pointer
     emitter.instruction("call __rt_heap_kind");                                 // load the destination heap kind byte into rax
-    emitter.instruction("cmp rax, 3");                                          // kind 3 marks already-promoted associative hash storage
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND);                                          // kind 3 marks already-promoted associative hash storage
     emitter.instruction("je __rt_array_set_mixed_key_hash_path");               // route already-hash destinations through the hash writer
 
     // -- indexed destination: dispatch on the key tag --
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed Mixed key cell
     emitter.instruction("call __rt_mixed_unbox");                               // peel the key cell to tag in rax and payload in rdi/rdx
-    emitter.instruction("cmp rax, 1");                                          // string mixed keys need hash storage
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);
     emitter.instruction("je __rt_array_set_mixed_key_string_promote");          // promote the indexed array to a hash for string keys
-    emitter.instruction("cmp rax, 8");                                          // null mixed keys normalize to the empty string like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);
     emitter.instruction("je __rt_array_set_mixed_key_null_promote");            // promote the indexed array to a hash with an empty-string key
-    emitter.instruction("cmp rax, 2");                                          // float mixed keys are cast to integer keys like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("jne __rt_array_set_mixed_key_int_ready");              // integer/bool keys are already valid indexed indexes
     emitter.instruction("movq xmm0, rdi");                                      // load the float key payload into the FP register
     emitter.instruction("test QWORD PTR [rbp - 64], 1");                        // ownership mode does not suppress float-key diagnostics
@@ -306,19 +306,19 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the indexed-array pointer
     emitter.instruction("cmp rdi, 0");                                          // negative int keys cannot live in packed indexed storage
     emitter.instruction("jl __rt_array_set_mixed_key_int_promote");             // promote to a hash so a negative key survives like PHP
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the current logical length of the indexed array
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rcx", "rax");
     emitter.instruction("cmp rdi, rcx");                                        // a key past the end would create a sparse gap
     emitter.instruction("ja __rt_array_set_mixed_key_int_promote");             // promote to a hash so a sparse key survives like PHP
     emitter.instruction("je __rt_array_set_mixed_key_int_plain");               // a contiguous append has no existing reference slot
-    emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // inspect the existing slot representation
-    emitter.instruction("shr r10, 8");                                          // move the indexed element tag into the low bits
-    emitter.instruction("and r10, 0x7f");                                       // isolate the indexed element tag
-    emitter.instruction("cmp r10, 7");                                          // only boxed slots can hold invoker markers
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rax");
+    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("jne __rt_array_set_mixed_key_int_plain");              // typed slots use ordinary widening and replacement
-    emitter.instruction("mov r10, QWORD PTR [rax + 24 + rdi * 8]");             // inspect the overwritten boxed slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "rax", "rdi", "r10", "r11");
     emitter.instruction("test r10, r10");                                       // absent slots have no write-through identity
     emitter.instruction("jz __rt_array_set_mixed_key_int_plain");               // avoid inspecting an absent boxed slot
-    emitter.instruction("cmp QWORD PTR [r10], 11");                             // invoker markers retain the caller storage address
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rcx", "r10");
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::REFERENCE_CELL);
     emitter.instruction("jne __rt_array_set_mixed_key_int_plain");              // ordinary values keep the indexed replacement path
     emit_tagged_marker_write_or_promote(emitter);
     emitter.label("__rt_array_set_mixed_key_int_plain");
@@ -329,10 +329,9 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     // holding raw integers behind a header claiming they were cell pointers. Here `rdi` holds the
     // integer key and `rax` the array — the opposite of the AArch64 register split.
     emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // save the target index across the widening call
-    emitter.instruction("mov rsi, QWORD PTR [rax - 8]");                        // load the destination's packed metadata
-    emitter.instruction("shr rsi, 8");                                          // move the runtime value_type tag into the low bits
-    emitter.instruction("and rsi, 0x7f");                                       // isolate the destination's value_type tag
-    emitter.instruction("cmp rsi, 7");                                          // tag 7 = the slots already hold boxed Mixed cells
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "rsi", "rax");
+    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "rsi", "rsi");
+    elephc_memoir::emit_compare_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("je __rt_array_set_mixed_key_int_boxed");               // nothing to widen for an already-Mixed destination
     emitter.instruction("mov rdi, rax");                                        // __rt_array_to_mixed takes the array in rdi and the tag in rsi
     emitter.instruction("call __rt_array_to_mixed");                            // box every existing typed slot and stamp the array Mixed
@@ -370,7 +369,7 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save the normalized key high word across helper calls
     emitter.label("__rt_array_set_mixed_key_promote_alloc");
     emitter.instruction("mov rdi, 16");                                         // initial hash capacity for the promoted Mixed-typed hash
-    emitter.instruction("mov rsi, 7");                                          // runtime value_type 7 = boxed Mixed slots
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("call __rt_hash_new");                                  // allocate an empty temporary hash
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the temporary hash pointer
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the indexed-array pointer as the union left operand
@@ -389,19 +388,19 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // reload the normalized key high word
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // reload the consumed boxed Mixed value
     emitter.instruction("xor r8, r8");                                          // boxed Mixed hash payloads leave the high value word empty
-    emitter.instruction("mov r9, 7");                                           // value_type 7 marks the slot as a boxed Mixed pointer
-    emit_hash_set_with_refusal_owner(emitter, true);
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, true);
     emitter.instruction("jmp __rt_array_set_mixed_key_done");                   // finish after a promoted hash write
 
     // -- already-hash destination: materialize the key and set directly --
     emitter.label("__rt_array_set_mixed_key_hash_path");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed Mixed key cell
     emitter.instruction("call __rt_mixed_unbox");                               // peel the key cell to tag in rax and payload in rdi/rdx
-    emitter.instruction("cmp rax, 1");                                          // string mixed keys need normalization
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);
     emitter.instruction("je __rt_array_set_mixed_key_hash_string");             // route string keys through the hash-key normalizer
-    emitter.instruction("cmp rax, 8");                                          // null mixed keys normalize to the empty string like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);
     emitter.instruction("je __rt_array_set_mixed_key_hash_null");               // route null keys to the empty-string hash key path
-    emitter.instruction("cmp rax, 2");                                          // float mixed keys are cast to integer keys like PHP
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("jne __rt_array_set_mixed_key_hash_int");               // integer/bool keys become scalar integer hash keys
     emitter.instruction("movq xmm0, rdi");                                      // load the float key payload into the FP register
     emitter.instruction("test QWORD PTR [rbp - 64], 1");                        // inspect only the already-diagnosed flag
@@ -430,8 +429,8 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the hash pointer as the set target
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // reload the consumed boxed Mixed value
     emitter.instruction("xor r8, r8");                                          // boxed Mixed hash payloads leave the high value word empty
-    emitter.instruction("mov r9, 7");                                           // value_type 7 marks the slot as a boxed Mixed pointer
-    emit_hash_set_with_refusal_owner(emitter, false);
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, false);
 
     emitter.label("__rt_array_set_mixed_key_done");
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
@@ -439,83 +438,13 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the final array/hash pointer in rax
 }
 
-/// Forwards the extra owner into the hash setter while retaining ordinary COW semantics.
-fn emit_hash_set_with_refusal_owner(emitter: &mut Emitter, promoted: bool) {
-    if promoted {
-        abi::emit_call_label(emitter, "__rt_hash_set_owned_refusal");
-        return;
-    }
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x9, [sp, #56]");                           // forward the mixed-key caller's separate helper-owner contract
-            emitter.instruction("tbz x9, #1, 987f");                            // raw-local transfers keep their destination owner on refusal
-        }
-        Arch::X86_64 => {
-            emitter.instruction("test QWORD PTR [rbp - 64], 2");                // preserve the ownership distinction for already-hash destinations
-            emitter.instruction("jz 987f");                                     // raw locals use the ordinary non-consuming refusal path
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_hash_set_owned_refusal");
-    emitter.instruction(if emitter.target.arch == Arch::AArch64 { "b 988f" }
-        else { "jmp 988f" });                                                   // preserve the resulting owned hash pointer
-    emitter.label("987");
-    abi::emit_call_label(emitter, "__rt_hash_set");
-    emitter.label("988");
-}
-
-/// Consumes a nullable scalar replacement without consuming or relocating its destination array.
+/// Selects the PHP error adapter for a tagged scalar write through a mixed key.
 fn emit_tagged_marker_write_or_promote(emitter: &mut Emitter) {
-    let valid = "__rt_array_set_mixed_key_tagged_valid";
-    let invalid = "__rt_array_set_mixed_key_tagged_invalid";
-    let result = abi::int_result_reg(emitter);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x11, [x10, #16]");                         // inspect the physical shape before promotion consumes the source array
-            emitter.instruction(&format!("cmp x11, #{}", crate::codegen_support::callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE)); // recognize inline nullable-integer storage
-            emitter.instruction("b.ne __rt_array_set_mixed_key_int_promote");   // other markers retain the existing hash-based writer
-            emitter.instruction("ldr x10, [x10, #8]");                          // address the caller's two-word nullable-integer slot
-            emitter.instruction("str x10, [sp, #24]");                          // preserve its address across replacement dereferencing
-            emitter.instruction("ldr x0, [sp, #16]");                           // borrow the consumed replacement box while decoding its PHP value
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp QWORD PTR [r10 + 16], {}", crate::codegen_support::callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE)); // recognize inline nullable-integer storage
-            emitter.instruction("jne __rt_array_set_mixed_key_int_promote");    // other markers retain the existing hash-based writer
-            emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                // address the caller's two-word nullable-integer slot
-            emitter.instruction("mov QWORD PTR [rbp - 32], r10");               // preserve its address across replacement dereferencing
-            emitter.instruction("mov rax, QWORD PTR [rbp - 24]");               // borrow the consumed replacement box while decoding its PHP value
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        emitter, result, valid, invalid,
+    elephc_memoir::reference_cells::packed_marker_writeback::emit_tagged_mixed_key_write(
+        emitter,
+        crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard,
+        super::container_refusal_owner::emit_throw,
     );
-    emitter.label(invalid);
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("ldr x0, [sp, #16]"),              // consume the rejected box while the original array owner is still intact
-        Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [rbp - 24]"),   // consume the rejected box while the original array owner is still intact
-    }
-    super::container_refusal_owner::emit_throw(emitter);
-    emitter.label(valid);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x10, [sp, #24]");                          // reload the selected caller slot without touching the marker array
-            emitter.instruction("str x1, [x10]");                               // publish the decoded scalar payload
-            emitter.instruction("str x0, [x10, #8]");                           // publish its actual integer or null tag
-            emitter.instruction("ldr x0, [sp, #16]");                           // retire the complete box, including any persistent reference wrapper
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // reload the selected caller slot without touching the marker array
-            emitter.instruction("mov QWORD PTR [r10], rdi");                    // publish the decoded scalar payload
-            emitter.instruction("mov QWORD PTR [r10 + 8], rax");                // publish its actual integer or null tag
-            emitter.instruction("mov rax, QWORD PTR [rbp - 24]");               // retire the complete box, including any persistent reference wrapper
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("ldr x0, [sp]"),                   // transfer the unchanged destination owner back to its caller
-        Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [rbp - 8]"),    // transfer the unchanged destination owner back to its caller
-    }
-    abi::emit_jump(emitter, "__rt_array_set_mixed_key_done");
 }
 
 #[cfg(test)]
@@ -590,9 +519,9 @@ mod tests {
                     assert!(asm.contains("b.eq __rt_mixed_array_set_promote"), "{name}");
                 }
                 Arch::X86_64 => {
-                    assert!(asm.contains("cmp QWORD PTR [r10], 11"), "{name}");
+                    assert!(asm.contains("cmp rcx, 11"), "{name}");
                     assert!(asm.contains("jne __rt_array_set_mixed_key_int_promote"), "{name}");
-                    assert!(asm.contains("cmp QWORD PTR [rax], 11"), "{name}");
+                    assert!(asm.contains("cmp r11, 11"), "{name}");
                     assert!(asm.contains("je __rt_mixed_array_set_promote"), "{name}");
                 }
             }

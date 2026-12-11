@@ -246,25 +246,25 @@ fn emit_aarch64_check(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #24]");                                   // preserve the runtime tag
     emitter.instruction("str x1, [sp, #8]");                                    // preserve the payload low word
     emitter.instruction("str x2, [sp, #16]");                                   // preserve the payload high word or string length
-    emitter.instruction("cmp x0, #1");                                          // recognize a PHP string payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // recognize a PHP string payload
     emitter.instruction("b.eq __rt_ctype_check_string");                        // strings scan every byte without a deprecation
-    emitter.instruction("cmp x0, #0");                                          // recognize a PHP integer payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // recognize a PHP integer payload
     emitter.instruction("b.eq __rt_ctype_check_int");                           // integers use the deprecated fallback matrix
-    emitter.instruction("cmp x0, #2");                                          // recognize a PHP float payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // recognize a PHP float payload
     emitter.instruction("b.eq __rt_ctype_check_float");                         // floats are named in the deprecation
-    emitter.instruction("cmp x0, #3");                                          // recognize a PHP boolean payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // recognize a PHP boolean payload
     emitter.instruction("b.eq __rt_ctype_check_bool");                          // booleans are named in the deprecation
-    emitter.instruction("cmp x0, #4");                                          // recognize a packed array payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // recognize a packed array payload
     emitter.instruction("b.eq __rt_ctype_check_array");                         // arrays are named in the deprecation
-    emitter.instruction("cmp x0, #5");                                          // recognize a hash payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // recognize a hash payload
     emitter.instruction("b.eq __rt_ctype_check_array");                         // hashes are arrays for PHP's type name
-    emitter.instruction("cmp x0, #6");                                          // recognize an object payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // recognize an object payload
     emitter.instruction("b.eq __rt_ctype_check_object");                        // objects are named by their class
-    emitter.instruction("cmp x0, #8");                                          // recognize the null runtime tag
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // recognize the null runtime tag
     emitter.instruction("b.eq __rt_ctype_check_null");                          // null is named in the deprecation
-    emitter.instruction("cmp x0, #9");                                          // recognize a resource payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // recognize a resource payload
     emitter.instruction("b.eq __rt_ctype_check_resource");                      // resources are named in the deprecation
-    emitter.instruction("cmp x0, #10");                                         // recognize a callable/Closure payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // recognize a callable/Closure payload
     emitter.instruction("b.eq __rt_ctype_check_closure");                       // closures are named in the deprecation
     emitter.instruction("b __rt_ctype_check_unknown");                          // every other tag is answered as unknown
     emitter.label("__rt_ctype_check_string");
@@ -322,18 +322,15 @@ fn emit_aarch64_object(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish a stable frame
     emitter.instruction("str x0, [sp, #0]");                                    // preserve the ctype kind
     emitter.instruction("cbz x1, __rt_ctype_object_unknown");                   // a null object pointer has only a generic name
-    emitter.instruction("ldr x9, [x1]");                                        // load the concrete runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x1");
     emitter.instruction("cmn x9, #2");                                          // reserved id -2 denotes an incomplete unserialized object
     emitter.instruction("b.eq __rt_ctype_object_incomplete");                   // name the incomplete class exactly as PHP does
-    abi::emit_symbol_address(emitter, "x10", "_class_name_count");
-    emitter.instruction("ldr x10, [x10]");                                      // load the dense class-name lookup bound
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10"); // load the dense class-name lookup bound
     emitter.instruction("cmp x9, x10");                                         // validate the object class id before indexing metadata
     emitter.instruction("b.hs __rt_ctype_object_unknown");                      // invalid ids fall back to the generic name
-    abi::emit_symbol_address(emitter, "x11", "_class_name_entries");
-    emitter.instruction("lsl x12, x9, #4");                                     // scale the class id by the 16-byte metadata row
-    emitter.instruction("add x11, x11, x12");                                   // select the class-name metadata row
-    emitter.instruction("ldr x1, [x11]");                                       // load the real class-name pointer
-    emitter.instruction("ldr x2, [x11, #8]");                                   // load the real class-name length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x11");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x11", "x11", "x9", "x12");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "x1", "x2", "x11");
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the ctype kind
     emitter.instruction("bl __rt_ctype_deprecated");                            // report the object's concrete class name
     emitter.instruction("b __rt_ctype_object_done");                            // return the false answer
@@ -579,25 +576,25 @@ fn emit_x86_64_check(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the runtime tag
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // preserve the payload low word
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // preserve the payload high word or string length
-    emitter.instruction("cmp rax, 1");                                          // recognize a PHP string payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // recognize a PHP string payload
     emitter.instruction("je __rt_ctype_check_string");                          // strings scan every byte without a deprecation
-    emitter.instruction("cmp rax, 0");                                          // recognize a PHP integer payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // recognize a PHP integer payload
     emitter.instruction("je __rt_ctype_check_int");                             // integers use the deprecated fallback matrix
-    emitter.instruction("cmp rax, 2");                                          // recognize a PHP float payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // recognize a PHP float payload
     emitter.instruction("je __rt_ctype_check_float");                           // floats are named in the deprecation
-    emitter.instruction("cmp rax, 3");                                          // recognize a PHP boolean payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // recognize a PHP boolean payload
     emitter.instruction("je __rt_ctype_check_bool");                            // booleans are named in the deprecation
-    emitter.instruction("cmp rax, 4");                                          // recognize a packed array payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // recognize a packed array payload
     emitter.instruction("je __rt_ctype_check_array");                           // arrays are named in the deprecation
-    emitter.instruction("cmp rax, 5");                                          // recognize a hash payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // recognize a hash payload
     emitter.instruction("je __rt_ctype_check_array");                           // hashes are arrays for PHP's type name
-    emitter.instruction("cmp rax, 6");                                          // recognize an object payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // recognize an object payload
     emitter.instruction("je __rt_ctype_check_object");                          // objects are named by their class
-    emitter.instruction("cmp rax, 8");                                          // recognize the null runtime tag
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // recognize the null runtime tag
     emitter.instruction("je __rt_ctype_check_null");                            // null is named in the deprecation
-    emitter.instruction("cmp rax, 9");                                          // recognize a resource payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // recognize a resource payload
     emitter.instruction("je __rt_ctype_check_resource");                        // resources are named in the deprecation
-    emitter.instruction("cmp rax, 10");                                         // recognize a callable/Closure payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // recognize a callable/Closure payload
     emitter.instruction("je __rt_ctype_check_closure");                         // closures are named in the deprecation
     emitter.instruction("jmp __rt_ctype_check_unknown");                        // every other tag is answered as unknown
     emitter.label("__rt_ctype_check_string");
@@ -655,16 +652,15 @@ fn emit_x86_64_object(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the ctype kind
     emitter.instruction("test rsi, rsi");                                       // a null object pointer has only a generic name
     emitter.instruction("jz __rt_ctype_object_unknown");                        // fall back to the generic type name
-    emitter.instruction("mov r8, QWORD PTR [rsi]");                             // load the object's concrete runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r8", "rsi");
     emitter.instruction("cmp r8, -2");                                          // reserved id -2 denotes an incomplete unserialized object
     emitter.instruction("je __rt_ctype_object_incomplete");                     // name the incomplete class exactly as PHP does
-    emitter.instruction("mov r9, QWORD PTR [rip + _class_name_count]");         // load the dense class-name lookup bound
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r9"); // load the dense class-name lookup bound
     emitter.instruction("cmp r8, r9");                                          // validate the object class id before indexing metadata
     emitter.instruction("jae __rt_ctype_object_unknown");                       // invalid ids fall back to the generic name
-    emitter.instruction("lea r10, [rip + _class_name_entries]");                // materialize the class-name metadata table base
-    emitter.instruction("shl r8, 4");                                           // scale the class id by the 16-byte metadata row
-    emitter.instruction("mov rsi, QWORD PTR [r10 + r8]");                       // load the real class-name pointer
-    emitter.instruction("mov rdx, QWORD PTR [r10 + r8 + 8]");                   // load the real class-name length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r8", "r11");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "rsi", "rdx", "r10");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the ctype kind
     emitter.instruction("call __rt_ctype_deprecated");                          // report the object's concrete class name
     emitter.instruction("jmp __rt_ctype_object_done");                          // return the false answer

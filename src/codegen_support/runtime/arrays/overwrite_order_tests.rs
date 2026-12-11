@@ -14,7 +14,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Target;
 
-use super::{emit_array_set_mixed, emit_array_set_refcounted, emit_hash_set};
+use super::{emit_array_set_callable, emit_array_set_mixed, emit_array_set_refcounted, emit_hash_set};
 
 /// Every target the supported matrix lists.
 const TARGETS: [&str; 5] =
@@ -93,6 +93,12 @@ fn test_array_set_overwrite_stores_before_release_on_all_targets() {
         let path = path_from(&refcounted, "__rt_array_set_refcounted_store");
         let store = if x86 { "mov QWORD PTR [rax + 24 + rsi * 8], rdx" } else { "str x2, [x10, x1, lsl #3]" };
         assert_store_precedes_release(&format!("{target} refcounted"), path, store, "__rt_decref_any");
+
+        let callable = instructions(target, emit_array_set_callable);
+        let path = path_from(&callable, "__rt_array_set_callable_store");
+        assert_store_precedes_release(
+            &format!("{target} callable"), path, store, "__rt_callable_descriptor_release",
+        );
 
         let mixed = instructions(target, emit_array_set_mixed);
         let path = path_from(&mixed, "__rt_array_set_mixed_grow_ready");

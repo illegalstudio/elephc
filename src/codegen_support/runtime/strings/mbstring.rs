@@ -50,6 +50,14 @@ mod variables;
 mod regex;
 mod callback;
 
+/// Declares the ownership queue used by deferred mbstring captures.
+pub(crate) fn append_deferred_capture_storage(
+    out: &mut String,
+    target: &impl elephc_memoir::data::DataTarget,
+) {
+    deferred_capture::QUEUE.append_storage(out, target);
+}
+
 /// Emits the leaf UTF-8 validator/counter `__rt_mb_strlen_utf8`.
 ///
 /// Emitted for every program, outside [`emit_mbstring`]: a native `mb_check_encoding()`
@@ -65,6 +73,8 @@ pub fn emit_mbstring(emitter: &mut Emitter, eval_bridge: bool, mbregex: bool) {
         Arch::AArch64 => emit_aarch64(emitter),
         Arch::X86_64 => emit_x86_64(emitter),
     }
+    let release = emitter.target.extern_symbol("elephc_mbstring_release_v1");
+    elephc_memoir::foreign_release::emit_foreign_record_cleanup(emitter, DIAGNOSTIC_WIRE_CLEANUP, &release);
     result::emit(emitter);
     restore::emit(emitter);
     catalog::emit(emitter);
@@ -99,6 +109,15 @@ pub fn emit_mbstring(emitter: &mut Emitter, eval_bridge: bool, mbregex: bool) {
     variables::emit(emitter);
 }
 
+const DIAGNOSTIC_WIRE_CLEANUP: &str = "__rt_mbstring_release_diagnostic_wire";
+
+/// Dispatches a diagnostic with the entire foreign wire result live until control returns.
+fn emit_wire_diagnostic(emitter: &mut Emitter) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_temporary_stack_address(emitter, result, 0);
+    elephc_memoir::foreign_release::emit_foreign_record_diagnostic(emitter, DIAGNOSTIC_WIRE_CLEANUP, 32, 40);
+}
+
 /// Emits AArch64 owned result/error materialization with value/status/length/kind returns.
 fn emit_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_mbstring_status");
@@ -112,9 +131,9 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x0, x1, [sp, #80]");                               // restore the argument array and supplied count after Rust returns
     emitter.instruction("bl __rt_mbstring_release_array_arguments");            // release array wire owners before diagnostics or exception construction
     emitter.label_shared("__rt_mbstring_status_diagnostics");
-    emitter.instruction("ldp x1, x2, [sp, #32]");                               // load complete diagnostic lines and their byte length
+    emitter.instruction("ldr x2, [sp, #40]");                                   // check the complete diagnostic byte length
     emitter.instruction("cbz x2, __rt_mbstring_status_result");                 // skip diagnostic output when the bridge reported none
-    emitter.instruction("bl __rt_diag_warning");                                // emit diagnostics with the runtime suppression policy
+    emit_wire_diagnostic(emitter);
     emitter.label("__rt_mbstring_status_result");
     emitter.instruction("ldr x9, [sp, #0]");                                    // inspect the bridge result kind
     emitter.instruction("str x9, [sp, #72]");                                   // retain the result kind for boxed callers
@@ -181,7 +200,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_mbstring_status_fatal");                  // preserve explicit failure after restorer cleanup
     emitter.instruction("stp x0, xzr, [sp, #48]");                              // transfer the restored root with successful status
     emitter.instruction("bl __rt_heap_kind");                                   // classify the completed root without changing ownership
-    emitter.instruction("cmp x0, #2");                                          // distinguish indexed roots from associative roots
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                                          // distinguish indexed roots from associative roots
     emitter.instruction(&format!("mov x9, #{}", RESULT_STRING_ARRAY));          // reuse the indexed Mixed-array result convention
     emitter.instruction(&format!("mov x10, #{}", RESULT_ARRAY));                // preserve the associative graph result convention
     emitter.instruction("csel x9, x9, x10, eq");                                // expose the actual root representation to boxed callers
@@ -233,11 +252,10 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rsp + 88]");                       // restore the supplied argument count
     emitter.instruction("call __rt_mbstring_release_array_arguments");          // release array wire owners before diagnostics or exception construction
     emitter.label_shared("__rt_mbstring_status_diagnostics");
-    emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");                       // load complete diagnostic lines
     emitter.instruction("mov rsi, QWORD PTR [rsp + 40]");                       // load their byte length
     emitter.instruction("test rsi, rsi");                                       // check whether the bridge reported diagnostics
     emitter.instruction("jz __rt_mbstring_status_result");                      // skip diagnostic output when there is none
-    emitter.instruction("call __rt_diag_warning");                              // emit diagnostics with the runtime suppression policy
+    emit_wire_diagnostic(emitter);
     emitter.label("__rt_mbstring_status_result");
     emitter.instruction("mov r10, QWORD PTR [rsp + 0]");                        // inspect the bridge result kind
     emitter.instruction("mov QWORD PTR [rsp + 72], r10");                       // retain the result kind for boxed callers
@@ -310,7 +328,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 48], rax");                       // transfer the restored associative root
     emitter.instruction("mov QWORD PTR [rsp + 56], 0");                         // return a successful result for the completed graph
     emitter.instruction("call __rt_heap_kind");                                 // classify the completed root without changing ownership
-    emitter.instruction("cmp rax, 2");                                          // distinguish indexed roots from associative roots
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                                          // distinguish indexed roots from associative roots
     emitter.instruction(&format!("mov r10d, {}", RESULT_STRING_ARRAY));         // reuse the indexed Mixed-array result convention
     emitter.instruction(&format!("mov r11d, {}", RESULT_ARRAY));                // preserve the associative graph result convention
     emitter.instruction("cmovne r10, r11");                                     // select the concrete root representation
@@ -372,6 +390,28 @@ mod tests {
             assert!(asm.contains("__rt_mbregex_init:"), "{name}");
             assert!(asm.contains("__rt_mbstring_status:"), "{name}");
             assert!(!asm.contains("iconv"), "{name}");
+        }
+    }
+
+    /// Keeps the foreign result live during warning dispatch and releases it on unwind.
+    #[test]
+    fn mbstring_wire_diagnostics_guard_foreign_results_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_mbstring(&mut emitter, false, false);
+            let asm = emitter.output();
+            let (_, diagnostic) = asm.split_once("__rt_mbstring_status_diagnostics:").unwrap();
+            let (diagnostic, _) = diagnostic.split_once("__rt_mbstring_status_result:").unwrap();
+            let (publish, detach) = diagnostic.split_once("__rt_diag_warning").unwrap();
+            assert!(publish.contains(DIAGNOSTIC_WIRE_CLEANUP), "{name}");
+            assert!(publish.contains("__rt_exception_guard_owned"), "{name}");
+            assert!(detach.contains("__rt_exception_unguard_owned"), "{name}");
+            let (_, cleanup) = asm.split_once(&format!("{DIAGNOSTIC_WIRE_CLEANUP}:")).unwrap();
+            assert!(
+                cleanup.lines().take(6).any(|line| line.contains(&target.extern_symbol("elephc_mbstring_release_v1"))),
+                "{name}",
+            );
         }
     }
 }

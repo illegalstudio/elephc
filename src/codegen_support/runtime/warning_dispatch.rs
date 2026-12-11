@@ -11,8 +11,9 @@
 //! - Every completed diagnostic publishes cleanup before native or host callbacks can throw.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch,
-    emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
+    emit_box_current_value_as_mixed};
 use crate::types::PhpType;
+use elephc_memoir::buffers::diagnostic_buffer::{self, FragmentFrame, WarningOwners};
 
 /// Set after a direct mask change until an INI write provides a new raw spelling.
 pub(crate) const REPORTING_TEXT_INVALIDATED: &str = "__elephc_ini_reporting_changed";
@@ -32,16 +33,12 @@ pub(crate) fn replace_reporting_mask(emitter: &mut Emitter, register: &str, unch
 }
 
 const FRAME: usize = 1024;
-const BUFFER: usize = 704;
+const BUFFER: usize = WarningOwners::BUFFER;
 const LENGTH: usize = 712;
 const LEVEL: usize = 720;
 const PREFIX: usize = 728;
-const ARRAY: usize = 736;
-const ARGS: usize = 744;
-const RESULT: usize = 752;
 const HANDLED: usize = 760;
 const COMPLETE: usize = 768;
-const ACTIVATION: usize = 800;
 
 /// Selects one instruction while keeping all control-flow and ownership steps shared.
 fn ins(e: &mut Emitter, arm: &str, x86: &str) {
@@ -117,38 +114,16 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     // the full-warning atom so ABI analysis starts at its actual prologue.
     // The fragment entry crosses atoms through an unconditional jump only.
     e.label_shared("__rt_warning_append");
-    arg(e, 0, input_len);
-    abi::emit_reg_move(e, result, a0);
-    abi::emit_branch_if_int_result_zero(e, "__rt_warning_done");
-    abi::emit_load_symbol_to_reg(e, scratch, "_rt_diag_pending_len", 0);
-    abi::emit_store_to_sp(e, scratch, PREFIX);
-    arg(e, 1, input_len);
-    ins(e, "adds x1, x1, x10", "add rsi, r10");
-    ins(e, "b.hs __rt_warning_allocation_failed", "jc __rt_warning_allocation_failed");
-    abi::emit_store_to_sp(e, a1, LENGTH);
-    abi::emit_load_symbol_to_reg(e, a0, "_rt_diag_pending_ptr", 0);
-    abi::emit_call_label(e, &e.target.extern_symbol("realloc"));
-    abi::emit_branch_if_int_result_zero(e, "__rt_warning_allocation_failed");
-    save(e, BUFFER);
-    abi::emit_reg_move(e, a0, result);
-    abi::emit_load_temporary_stack_slot(e, scratch, PREFIX);
-    ins(e, "add x0, x0, x10", "add rdi, r10");
-    arg(e, 1, input_ptr);
-    arg(e, 2, input_len);
-    abi::emit_call_label(e, &e.target.extern_symbol("memcpy"));
-    arg(e, 0, BUFFER);
-    arg(e, 1, LENGTH);
-    abi::emit_store_reg_to_symbol(e, a0, "_rt_diag_pending_ptr", 0);
-    abi::emit_store_reg_to_symbol(e, a1, "_rt_diag_pending_len", 0);
+    diagnostic_buffer::emit_append(e, FragmentFrame {
+        input_ptr, input_len, buffer: BUFFER, length: LENGTH, prefix: PREFIX,
+    });
     abi::emit_load_temporary_stack_slot(e, result, COMPLETE);
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_done");
-    abi::emit_store_zero_to_symbol(e, "_rt_diag_pending_ptr", 0);
-    abi::emit_store_zero_to_symbol(e, "_rt_diag_pending_len", 0);
-    for offset in [ARGS, RESULT, HANDLED, PREFIX] {
+    for offset in [HANDLED, PREFIX] {
         abi::emit_load_int_immediate(e, result, 0);
         save(e, offset);
     }
-    emit_activation(e);
+    WarningOwners::emit_publish(e);
     abi::emit_load_int_immediate(e, result, 2);
     save(e, LEVEL);
     // Match complete prefixes before stripping them from the handler's message.
@@ -181,14 +156,14 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_default");
     emit_arguments(e);
     abi::emit_load_symbol_to_reg(e, a0, "_php_error_handler_callable", 0);
-    arg(e, 1, ARGS);
+    WarningOwners::emit_borrow_arguments(e);
     abi::emit_call_label(e, "__rt_error_handler_invoke");
-    save(e, RESULT);
+    WarningOwners::emit_adopt_result(e);
     // Only the exact PHP boolean false selects the default warning path.
-    ins(e, "ldr x10, [x0]", "mov r10, QWORD PTR [rax]");
-    ins(e, "cmp x10, #3", "cmp r10, 3");
+    elephc_memoir::layout::emit_load_mixed_tag(e, scratch, result);
+    elephc_memoir::emit_compare_value_tag(e, scratch, elephc_memoir::ValueTag::BOOL);
     ins(e, "b.ne __rt_warning_handled", "jne __rt_warning_handled");
-    ins(e, "ldr x10, [x0, #8]", "mov r10, QWORD PTR [rax + 8]");
+    elephc_memoir::layout::emit_load_mixed_low(e, scratch, result);
     ins(e, "cbz x10, __rt_warning_default", "test r10, r10");
     if !arm {
         e.instruction("jz __rt_warning_default");                              // boolean false selects default output with its cleanup still published
@@ -266,10 +241,7 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     abi::emit_call_label(e, "__rt_diag_write");
     e.label("__rt_warning_release");
     abi::emit_store_zero_to_symbol(e, "_rt_diag_warning_message_len", 0);
-    abi::emit_load_temporary_stack_slot(e, scratch, ACTIVATION);
-    abi::emit_store_reg_to_symbol(e, scratch, "_exc_call_frame_top", 0);
-    abi::emit_temporary_stack_address(e, a0, 0);
-    abi::emit_call_label(e, "__rt_warning_cleanup");
+    WarningOwners::emit_finish(e);
     e.label("__rt_warning_done");
     volatile_registers(e, true);
     if arm {
@@ -284,9 +256,8 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     // unconditional jump crosses to the allocator's shared recovery entry.
     e.label("__rt_warning_allocation_failed");
     abi::emit_jump(e, "__rt_heap_allocation_failed");
-    emit_cleanup(e);
-    super::arrays::emit_native_frame_owners(e, "__rt_gc_warning_frame_owners", &[ARGS, RESULT]);
-    emit_reset(e);
+    WarningOwners::emit_callbacks(e);
+    diagnostic_buffer::emit_reset(e);
 }
 
 /// Writes one static diagnostic fragment through the target's diagnostic ABI.
@@ -309,12 +280,9 @@ fn emit_arguments(e: &mut Emitter) {
     let arm = e.target.arch == Arch::AArch64;
     let result = abi::int_result_reg(e);
     let scratch = if arm { "x10" } else { "r10" };
-    for (index, value) in [(0, 4), (1, 8)] {
-        abi::emit_load_int_immediate(e, abi::int_arg_reg_name(e.target, index), value);
-    }
-    abi::emit_call_label(e, "__rt_array_new");
-    crate::codegen_support::emit_array_value_type_stamp(e, result, &PhpType::Mixed);
-    save(e, ARRAY);
+    abi::emit_load_int_immediate(e, abi::int_arg_reg_name(e.target, 0), 4);
+    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(e);
+    WarningOwners::emit_adopt_array(e);
     for index in 0..4 {
         match index {
             0 => {
@@ -360,68 +328,9 @@ fn emit_arguments(e: &mut Emitter) {
                 emit_box_current_value_as_mixed(e, &PhpType::Int);
             }
         }
-        abi::emit_load_temporary_stack_slot(e, scratch, ARRAY);
-        abi::emit_store_to_address(e, result, scratch, 24 + index * 8);
+        WarningOwners::emit_store_argument(e, index);
     }
-    abi::emit_load_temporary_stack_slot(e, result, ARRAY);
-    abi::emit_load_int_immediate(e, scratch, 4);
-    abi::emit_store_to_address(e, scratch, result, 0);
-    emit_box_current_owned_value_as_mixed(e, &PhpType::Array(Box::new(PhpType::Mixed)));
-    save(e, ARGS);
-}
-
-/// Publishes an owning cleanup activation before entering arbitrary user code.
-fn emit_activation(e: &mut Emitter) {
-    let scratch = if e.target.arch == Arch::AArch64 { "x10" } else { "r10" };
-    abi::emit_load_symbol_to_reg(e, scratch, "_exc_call_frame_top", 0);
-    abi::emit_store_to_sp(e, scratch, ACTIVATION);
-    abi::emit_symbol_address(e, scratch, "__rt_warning_cleanup");
-    abi::emit_store_to_sp(e, scratch, ACTIVATION + 8);
-    abi::emit_temporary_stack_address(e, scratch, 0);
-    abi::emit_store_to_sp(e, scratch, ACTIVATION + 16);
-    abi::emit_load_int_immediate(e, scratch, 0);
-    abi::emit_store_to_sp(e, scratch, ACTIVATION + 24);
-    abi::emit_store_to_sp(e, scratch, ACTIVATION + 32);
-    abi::emit_symbol_address(e, scratch, "__rt_gc_warning_frame_owners");
-    abi::emit_store_to_sp(e, scratch, ACTIVATION + 40);
-    abi::emit_temporary_stack_address(e, scratch, ACTIVATION);
-    abi::emit_store_reg_to_symbol(e, scratch, "_exc_call_frame_top", 0);
-}
-
-/// Releases the detached warning buffer and any constructed callback/result boxes.
-fn emit_cleanup(e: &mut Emitter) {
-    let a0 = abi::int_arg_reg_name(e.target, 0);
-    let result = abi::int_result_reg(e);
-    e.label_global("__rt_warning_cleanup");
-    abi::emit_frame_prologue(e, 32);
-    abi::emit_store_to_sp(e, a0, 0);
-    for (offset, helper) in [(ARGS, "__rt_decref_mixed"), (RESULT, "__rt_decref_mixed")] {
-        abi::emit_load_temporary_stack_slot(e, result, 0);
-        let record = if e.target.arch == Arch::AArch64 { "x10" } else { "r10" };
-        abi::emit_reg_move(e, record, result);
-        abi::emit_load_from_address(e, result, record, offset);
-        abi::emit_load_int_immediate(e, if e.target.arch == Arch::AArch64 { "x11" } else { "r11" }, 0);
-        abi::emit_store_to_address(e, if e.target.arch == Arch::AArch64 { "x11" } else { "r11" }, record, offset);
-        abi::emit_call_label(e, helper);
-    }
-    abi::emit_load_temporary_stack_slot(e, a0, 0);
-    abi::emit_load_from_address(e, a0, a0, BUFFER);
-    abi::emit_call_label(e, &e.target.extern_symbol("free"));
-    abi::emit_frame_restore(e, 32);
-    e.instruction("ret");                                                       // release warning-owned state on normal return and native unwind
-}
-
-/// Discards incomplete diagnostic fragments at request/process teardown.
-fn emit_reset(e: &mut Emitter) {
-    e.label_global("__rt_diag_reset");
-    abi::emit_frame_prologue(e, 16);
-    let a0 = abi::int_arg_reg_name(e.target, 0);
-    abi::emit_load_symbol_to_reg(e, a0, "_rt_diag_pending_ptr", 0);
-    abi::emit_call_label(e, &e.target.extern_symbol("free"));
-    abi::emit_store_zero_to_symbol(e, "_rt_diag_pending_ptr", 0);
-    abi::emit_store_zero_to_symbol(e, "_rt_diag_pending_len", 0);
-    abi::emit_frame_restore(e, 16);
-    e.instruction("ret");                                                       // never join warning fragments from distinct web requests
+    WarningOwners::emit_box_arguments(e);
 }
 
 #[cfg(test)]
@@ -446,6 +355,13 @@ mod tests {
                 assert!(asm.contains(symbol), "{target:?}: {symbol}");
             }
             assert!(asm.contains(&target.extern_symbol("realloc")), "{target:?}");
+            let (_, normal_cleanup) = asm.split_once("__rt_warning_cleanup_normal:\n").unwrap();
+            let (normal_cleanup, unwind_cleanup) = normal_cleanup.split_once("__rt_warning_cleanup:\n").unwrap();
+            assert!(normal_cleanup.find(&target.extern_symbol("free")).unwrap()
+                < normal_cleanup.find("__rt_decref_mixed").unwrap(), "{target:?}: release native bytes before a result destructor");
+            let (unwind_cleanup, visitor) = unwind_cleanup.split_once("__rt_gc_warning_frame_owners:\n").unwrap();
+            assert_eq!(unwind_cleanup.matches("__rt_cleanup_preserve_exception").count(), 3, "{target:?}");
+            assert_eq!(visitor.matches("__rt_gc_frame_owner_slot").count(), 3, "{target:?}");
             assert!(!asm.contains(".globl __rt_warning_append"), "{target:?}: continuation is not a call entry");
             assert!(!asm.contains(".text.__rt_warning_append"), "{target:?}: continuation must inherit its frame");
             assert!(asm.contains(if target.arch == Arch::AArch64 { "str q31" } else { "movdqu XMMWORD PTR" }), "{target:?}");

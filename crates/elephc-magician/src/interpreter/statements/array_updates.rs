@@ -8,6 +8,9 @@
 //! - Object ArrayAccess and plain runtime arrays preserve reference and release semantics.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// Applies member increment/decrement to a runtime value using PHP numeric semantics.
 ///
@@ -38,21 +41,18 @@ pub(in crate::interpreter) fn eval_inc_dec_value(
             return eval_string_step(current, &bytes, increment, values);
         }
     }
-    let one = values.int(1)?;
-    let result = if increment {
-        values.add(current, one)
-    } else {
-        values.sub(current, one)
-    };
-    let released = values.release(one);
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = values.release(value);
-            Err(status)
-        }
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    let one = RuntimeOwnerSlot::new(values.int(1)?);
+    with_runtime_owners(&one, || {
+        let result = if increment {
+            values.add(current, one.borrowed())
+        } else {
+            values.sub(current, one.borrowed())
+        };
+        finish_runtime_result(
+            result, ResultErrorPrecedence::Operation, values,
+            |values| values.release(one.take()), RuntimeValueOps::release,
+        )
+    })
 }
 
 /// Steps a non-numeric string like php-src's `increment_string`, as the compiled runtime's
@@ -143,16 +143,20 @@ pub(in crate::interpreter) fn eval_release_value(
     values: &mut impl RuntimeValueOps,
     value: RuntimeCellHandle,
 ) -> Result<(), EvalStatus> {
-    let destructor = values.final_object_identity_for_release(value).and_then(|identity| {
-        match identity {
-            Some(identity) => eval_dynamic_destructor_for_release(identity, value, context, values),
-            None => Ok(()),
-        }
-    });
-    // Native release collects any further child exceptions with the context's pending throw.
-    // Do not return early: the destructor consumes its receiver lease, not this final owner.
-    let released = values.release(value);
-    destructor.and(released)
+    let identity = values.final_object_identity_for_release(value.borrowed());
+    let Ok(Some(object)) = identity else {
+        let released = values.release(value);
+        return identity.map(|_| ()).and(released);
+    };
+
+    let owner = RuntimeOwnerSlot::new(value);
+    with_runtime_owners(&owner, || {
+        let destructor = eval_dynamic_destructor_for_release(object, owner.borrowed(), context, values);
+        // Native release publishes the detached cell through its own Memoir batch. Do not
+        // return early: the destructor consumes its receiver lease, not this final owner.
+        let released = values.release(owner.take());
+        destructor.and(released)
+    })
 }
 
 /// Calls a dynamic eval `__destruct()` hook immediately before the runtime frees the object.
@@ -228,9 +232,12 @@ pub(super) fn eval_array_unset_element_stmt(
             if let Some(array) =
                 eval_array_unset_target_result(array, index, context, scope, values)?
             {
-                for replaced in set_scope_cell(context, scope, name.clone(), array, ownership, values)? {
-                    values.release(replaced)?;
-                }
+                let replaced = set_scope_cell(
+                    context, scope, name.clone(), array, ownership, values,
+                )?;
+                crate::interpreter::scope_cells::retire_replaced_scope_cells(
+                    replaced, context, values,
+                )?;
             }
             return Ok(());
         }
@@ -251,7 +258,7 @@ pub(super) fn eval_array_unset_element_stmt(
             property,
         } => {
             let class_name = eval_expr(class_name, context, scope, values)?;
-            let class_name = eval_dynamic_class_name(class_name, context, values)?;
+            let class_name = eval_owned_dynamic_class_name(class_name, context, values)?;
             return eval_static_array_unset_element(&class_name, property, index, context, scope, values);
         }
         EvalExpr::DynamicStaticPropertyNameGet {
@@ -259,7 +266,7 @@ pub(super) fn eval_array_unset_element_stmt(
             property,
         } => {
             let class_name = eval_expr(class_name, context, scope, values)?;
-            let class_name = eval_dynamic_class_name(class_name, context, values)?;
+            let class_name = eval_owned_dynamic_class_name(class_name, context, values)?;
             let property = eval_dynamic_member_name(property, context, scope, values)?;
             return eval_static_array_unset_element(&class_name, &property, index, context, scope, values);
         }
@@ -306,22 +313,21 @@ pub(super) fn eval_array_unset_target_result(
     if !matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
         return Err(EvalStatus::UnsupportedConstruct);
     }
-    let index = eval_owned_array_set_index(index, context, scope, values)?;
-    let result = (|| {
-        let key = eval_array_reference_key(index, values)?;
-        let replacement = eval_array_without_key_result(array, index, values)?;
-        context.clone_array_element_aliases(array, replacement, key.as_ref());
-        Ok(replacement)
-    })();
-    let released = eval_release_value(context, values, index);
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(result), Err(status)) => {
-            let _ = values.release(result);
-            Err(status)
-        }
-        (Ok(result), Ok(())) => Ok(Some(result)),
-    }
+    let index = RuntimeOwnerSlot::new(eval_owned_array_set_index(index, context, scope, values)?);
+    let result = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&(&index, &result), || {
+        let operation = (|| {
+            let key = eval_array_reference_key(index.borrowed(), values)?;
+            let replacement = eval_array_without_key_result(array, index.borrowed(), values)?;
+            result.replace(Some(replacement));
+            context.clone_array_element_aliases(array, replacement, key.as_ref());
+            Ok(())
+        })();
+        let released = eval_release_value(context, values, index.take());
+        result
+            .finish(operation.and(released), |result| values.release(result))
+            .map(Some)
+    })
 }
 
 /// Executes `unset($object[$key])` through `ArrayAccess::offsetUnset()`.
@@ -359,28 +365,21 @@ pub(super) fn eval_array_without_key_result(
     // Unset can leave a hole in a dense array, so preserve keys and append history in a hash.
     let mut result = builtins::collection_builder::EvalArrayBuilder::assoc(values, len.saturating_sub(1))?;
     for position in 0..len {
-        let key = result.values().array_iter_key(array, position)?;
-        let copied = (|| {
-            let equal = result.values().compare(EvalBinOp::StrictEq, key, index)?;
-            let matches = result.values().truthy(equal);
-            let released = result.values().release(equal);
-            let matches = matches?;
-            released?;
-            if !matches {
-                result.entry(|values| values.array_get_preserving_references(array, key), |values, _| values.retain(key))?;
+        result.update(|values, owners, _| {
+            let key = owners.stage(values.array_iter_key(array, position)?);
+            let equal = values.compare(EvalBinOp::StrictEq, key.borrowed(), index)?;
+            if consume_eval_truthiness(equal, values)? {
+                return Ok(None);
             }
-            Ok(())
-        })();
-        let released = result.values().release(key);
-        copied?;
-        released?;
+            let value = owners.stage(values.array_get_preserving_references(array, key.borrowed())?);
+            Ok(Some((key.borrowed(), value.borrowed())))
+        })?;
     }
     let rebuilt = result.finish();
-    if let Err(status) = values.array_copy_index_history(array, rebuilt) {
-        let _ = values.release(rebuilt);
-        return Err(status);
-    }
-    Ok(rebuilt)
+    builtins::collection_builder::with_collection_result(values, |values, result| {
+        result.publish(rebuilt);
+        values.array_copy_index_history(array, result.borrowed())
+    })
 }
 
 /// Propagates an array-element reference write without borrowing the array's value owner.
@@ -442,14 +441,10 @@ pub(super) fn eval_array_set_target_for_index(
     let len = values.array_len(array)?;
     let mut assoc = builtins::collection_builder::EvalArrayBuilder::assoc(values, len + 1)?;
     for position in 0..len {
-        let key = assoc.values().array_iter_key(array, position)?;
-        let inserted = assoc.entry(
-            |values| values.array_get_preserving_references(array, key),
-            |values, _| values.retain(key),
-        );
-        let released = assoc.values().release(key);
-        inserted?;
-        released?;
+        assoc.entry_from_key(
+            |values| values.array_iter_key(array, position),
+            |values, key| values.array_get_preserving_references(array, key.borrowed()),
+        )?;
     }
     Ok(assoc.finish())
 }

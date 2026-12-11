@@ -131,6 +131,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
+      - name: Audit Memoir feature boundary
+        run: |
+          python3 -B -m unittest scripts.ci.test_memoir_boundary
+          python3 -B scripts/audit_memoir_boundary.py
+
       - name: Cache Rust build state
         # Dependencies only (registry, git checkouts, and the dependency
         # artifacts under target/); the action prunes the workspace crates'
@@ -150,6 +155,12 @@ jobs:
 
       - name: Install native test dependencies
         run: brew install freetds pcre2 unixodbc
+
+      - name: Test Memoir typed contracts
+        run: |
+          cargo test --locked -p elephc-memoir --features codegen --lib
+          cargo test --locked -p elephc-memoir --features codegen --doc
+          cargo test --locked -p elephc-memoir --features runtime --lib
 
       - name: Check (no warnings)
         shell: bash
@@ -242,6 +253,9 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
+          python3 -B scripts/audit_memoir_boundary.py --archive-only \
+            --magician-archive target/debug/libelephc_magician.a \
+            --magician-archive target/debug/libelephc_magician_curl.a
 
       - name: Publish the shared compiler
         id: publish-compiler
@@ -599,7 +613,8 @@ jobs:
     outputs:
       artifact-attempt: ${{ steps.publish-compiler.outputs.attempt }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Cold caches can rebuild the test archives and all managed native packages.
+    timeout-minutes: 90
     # Every Linux job runs inside the prebuilt CI image (multi-arch, built by
     # ci-image.yml from .github/docker/ci.Dockerfile): the native deps, the
     # pinned Rust toolchain, and cargo-nextest are baked in, replacing the
@@ -615,6 +630,11 @@ jobs:
         with:
           ref: ${{ inputs.source-sha || github.sha }}
 
+      - name: Audit Memoir feature boundary
+        run: |
+          python3 -B -m unittest scripts.ci.test_memoir_boundary
+          python3 -B scripts/audit_memoir_boundary.py
+
       - name: Cache Rust build state
         # Dependencies only (registry, git checkouts, and the dependency
         # artifacts under target/); the action prunes the workspace crates'
@@ -628,6 +648,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: false
           cache-on-failure: true
+
+      - name: Test Memoir typed contracts
+        run: |
+          cargo test --locked -p elephc-memoir --features codegen --lib
+          cargo test --locked -p elephc-memoir --features codegen --doc
+          cargo test --locked -p elephc-memoir --features runtime --lib
 
       - name: Check (no warnings)
         shell: bash
@@ -720,6 +746,9 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
+          python3 -B scripts/audit_memoir_boundary.py --archive-only \
+            --magician-archive target/debug/libelephc_magician.a \
+            --magician-archive target/debug/libelephc_magician_curl.a
 
       - name: Ensure Python for Oniguruma bundle preparation
         shell: bash
@@ -1076,7 +1105,8 @@ jobs:
     outputs:
       artifact-attempt: ${{ steps.publish-compiler.outputs.attempt }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    # Use the same cold-cache budget as the x86-64 producer.
+    timeout-minutes: 90
     container:
       image: ${{ inputs.ci-image || needs.resolve-image.outputs.image }}
       credentials:
@@ -1086,6 +1116,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source-sha || github.sha }}
+
+      - name: Audit Memoir feature boundary
+        run: |
+          python3 -B -m unittest scripts.ci.test_memoir_boundary
+          python3 -B scripts/audit_memoir_boundary.py
 
       - name: Cache Rust build state
         # Dependencies only (registry, git checkouts, and the dependency
@@ -1100,6 +1135,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: false
           cache-on-failure: true
+
+      - name: Test Memoir typed contracts
+        run: |
+          cargo test --locked -p elephc-memoir --features codegen --lib
+          cargo test --locked -p elephc-memoir --features codegen --doc
+          cargo test --locked -p elephc-memoir --features runtime --lib
 
       - name: Check (no warnings)
         shell: bash
@@ -1192,6 +1233,9 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
+          python3 -B scripts/audit_memoir_boundary.py --archive-only \
+            --magician-archive target/debug/libelephc_magician.a \
+            --magician-archive target/debug/libelephc_magician_curl.a
 
       - name: Ensure Python for Oniguruma bundle preparation
         shell: bash

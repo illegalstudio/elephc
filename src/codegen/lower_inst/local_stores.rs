@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 use crate::ir::RuntimeCallTarget;
 
@@ -26,7 +27,13 @@ pub(super) fn lower_store_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
             crate::codegen::stack_numeric::scalar_numeric(&metadata.ir_type, &metadata.php_type)
         });
         if seed && ctx.local_slot_is_raw(slot) {
-            return super::arithmetic::stack_cell::store_seed(ctx, slot, value, cell);
+            return super::arithmetic::stack_cell::store_seed(
+                ctx,
+                slot,
+                value,
+                cell,
+                inst.replaces_local_owner(),
+            );
         }
     }
     // Parking a call operand can happen after a sibling scratch string was evaluated.
@@ -34,7 +41,11 @@ pub(super) fn lower_store_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let reset_concat_after_store = ctx.local_kind(slot)? == LocalKind::PhpLocal
         && inst.span.is_some_and(|span| span.line > 0)
         && value_is_acquire_of_str_concat(ctx, value)?;
-    ctx.store_value_to_local(slot, value)?;
+    if inst.replaces_local_owner() {
+        ctx.replace_value_in_local(slot, value)?;
+    } else {
+        ctx.store_value_to_local(slot, value)?;
+    }
     if reset_concat_after_store {
         reset_concat_to_frame_base(ctx);
     }
@@ -224,7 +235,7 @@ pub(super) fn store_value_through_ref_cell_slot(
     if !ctx.local_ref_cell_representation_is_dynamic(slot) {
         return ctx.store_value_to_raw_local(slot, value);
     }
-    let state_offset = ctx.ref_cell_state_offset(slot).ok_or_else(|| {
+    let state_offset = ctx.ref_cell_state(slot).ok_or_else(|| {
         CodegenIrError::invalid_module(format!(
             "dynamic ref-cell slot {} has no representation flag",
             slot.as_raw()
@@ -233,20 +244,7 @@ pub(super) fn store_value_through_ref_cell_slot(
     let ref_cell = ctx.next_label("dynamic_store_ref_cell");
     let done = ctx.next_label("dynamic_store_ref_cell_done");
     let state_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, state_reg, state_offset);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(                                            // select ref-cell storage after a runtime promotion
-                &format!("cbnz {}, {}", state_reg, ref_cell)
-            );
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(                                            // test the slot's runtime representation flag
-                &format!("test {}, {}", state_reg, state_reg)
-            );
-            ctx.emitter.instruction(&format!("jne {}", ref_cell));              // select ref-cell storage after a runtime promotion
-        }
-    }
+    state_offset.emit_branch_if_attached(ctx.emitter, state_reg, &ref_cell);
     ctx.store_value_to_raw_local(slot, value)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -310,33 +308,30 @@ pub(super) fn lower_alias_local_ref_cell(ctx: &mut FunctionContext<'_>, inst: &I
 
 /// Retains an owner slot or an authenticated incoming parameter cell into a hidden owner.
 pub(super) fn lower_retain_local_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    use elephc_memoir::reference_cells::frame_cells::{self, IncomingCell};
+
     let (source, target) = expect_local_slot_pair(inst)?;
     let source_offset = ctx.local_offset(source)?;
     let target_offset = ctx.local_offset(target)?;
-    let result = abi::int_result_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, result, source_offset);
-    if !matches!(ctx.local_kind(source)?, crate::ir::LocalKind::RefCell | crate::ir::LocalKind::ReturnRefCell) {
+    let is_owner = matches!(
+        ctx.local_kind(source)?,
+        crate::ir::LocalKind::RefCell | crate::ir::LocalKind::ReturnRefCell,
+    );
+    let origin = if is_owner {
+        IncomingCell::Owned
+    } else {
         if !ctx.function.params.get(source.as_raw() as usize).is_some_and(|parameter|
             parameter.by_ref && !parameter.variadic)
         {
             return Err(CodegenIrError::invalid_module("reference owner source must be an owner or incoming reference parameter"));
         }
         if ctx.function.flags.is_eager_parameter_validator {
-            // The generator constructor has not captured this binding yet. Its guard only borrows.
-            abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            IncomingCell::UncapturedParameter
         } else {
-            abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), result);
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => ctx.emitter.instruction("add x1, x29, #16"),   // identify this native callee's incoming stack pointer
-                Arch::X86_64 => ctx.emitter.instruction("lea rsi, [rbp + 16]"), // identify this native callee's incoming stack pointer
-            }
-            abi::emit_call_label(ctx.emitter, "__rt_reference_parameter_acquire");
+            IncomingCell::Parameter
         }
-    } else {
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-    }
-    abi::store_at_offset(ctx.emitter, result, target_offset);
+    };
+    frame_cells::emit_retain_local(ctx.emitter, source_offset, target_offset, origin);
     Ok(())
 }
 
@@ -348,65 +343,24 @@ pub(super) fn lower_bind_ref_cell_ptr(ctx: &mut FunctionContext<'_>, inst: &Inst
         Some(Immediate::LocalSlotPair { first, second }) => (first, Some(second)),
         _ => return Err(CodegenIrError::invalid_module("bind_ref_cell_ptr requires an alias slot")),
     };
+    use elephc_memoir::reference_cells::frame_cells;
+
     let target_offset = ctx.local_offset(target_slot)?;
-    let pointer_reg = abi::int_result_reg(ctx.emitter);
-    ctx.load_value_to_reg(value, pointer_reg)?;
-    if let Some(owner) = owner.filter(|_| inst.op == Op::BindRefCellPtr) {
+    let owner_offset = owner.map(|slot| ctx.local_offset(slot)).transpose()?;
+    ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
+    if let Some(owner_offset) = owner_offset.filter(|_| inst.op == Op::BindRefCellPtr) {
         let provided = ctx.next_label("bind_ref_cell_ptr_provided");
         let done = ctx.next_label("bind_ref_cell_ptr_done");
-        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &provided);
-        // An existing-only element lookup uses zero to report a miss. Give the synthetic source
-        // alias its own managed null cell, without inserting anything into the source container,
-        // so the following foreach can warn for null and skip safely.
-        crate::codegen::literal_defaults::emit_boxed_null_literal_to_result(ctx);
-        abi::emit_push_reg(ctx.emitter, pointer_reg);
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
-            crate::codegen_support::runtime::reference_cells::payload_tag(&PhpType::Mixed),
+        // An existing-only lookup can report a miss. A synthetic alias then owns its own null
+        // cell without inserting anything into the source container.
+        frame_cells::emit_bind_local_or_null(
+            ctx, |ctx| ctx.emitter, target_offset, owner_offset, &provided, &done,
+            crate::codegen::literal_defaults::emit_boxed_null_literal_to_result,
         );
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-        let boxed = abi::secondary_scratch_reg(ctx.emitter);
-        abi::emit_pop_reg(ctx.emitter, boxed);
-        abi::emit_store_to_address(ctx.emitter, boxed, pointer_reg, 0);
-        abi::emit_store_zero_to_address(ctx.emitter, pointer_reg, 8);
-        abi::store_at_offset_scratch(
-            ctx.emitter,
-            pointer_reg,
-            target_offset,
-            abi::tertiary_scratch_reg(ctx.emitter),
+    } else {
+        frame_cells::emit_bind_local(
+            ctx.emitter, target_offset, owner_offset, inst.op == Op::AdoptRefCellPtr,
         );
-        abi::store_at_offset(ctx.emitter, pointer_reg, ctx.local_offset(owner)?);
-        abi::emit_jump(ctx.emitter, &done);
-
-        ctx.emitter.label(&provided);
-        abi::store_at_offset_scratch(
-            ctx.emitter,
-            pointer_reg,
-            target_offset,
-            abi::tertiary_scratch_reg(ctx.emitter),
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        abi::store_at_offset(ctx.emitter, pointer_reg, ctx.local_offset(owner)?);
-        ctx.emitter.label(&done);
-        ctx.mark_promoted_ref_cell(target_slot);
-        return Ok(());
-    }
-    abi::store_at_offset_scratch(
-        ctx.emitter,
-        pointer_reg,
-        target_offset,
-        abi::tertiary_scratch_reg(ctx.emitter),
-    );
-    if let Some(owner) = owner {
-        let owner_offset = ctx.local_offset(owner)?;
-        let entry = if inst.op == Op::AdoptRefCellPtr {
-            "__rt_reference_cell_owner"
-        } else {
-            "__rt_incref"
-        };
-        abi::emit_call_label(ctx.emitter, entry);
-        abi::store_at_offset(ctx.emitter, pointer_reg, owner_offset);
     }
     ctx.mark_promoted_ref_cell(target_slot);
     Ok(())
@@ -445,29 +399,16 @@ pub(super) fn lower_acquire_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instr
     }
     // Publish the selected address before any helper call can replace the result register.
     ctx.store_int_result_value(captured)?;
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
+    use elephc_memoir::reference_cells::frame_cells::{self, ReturnLeaseLabels};
+
     let owned = ctx.next_label("reference_return_owner_present");
     let publish = ctx.next_label("reference_return_lease_publish");
     let borrowed = ctx.next_label("reference_return_active_borrow");
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &owned);
-    ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &borrowed);
-    abi::emit_call_label(ctx.emitter, "__rt_borrowed_reference_return_error");
-    ctx.emitter.label(&borrowed);
-    // An active element borrow owns no cell, so this frame leases nothing for it.
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-    abi::emit_jump(ctx.emitter, &publish);
-    ctx.emitter.label(&owned);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.label(&publish);
-    let previous = abi::secondary_scratch_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, previous, owner_offset);
-    // Publish the retained replacement before retirement can run a throwing destructor.
-    abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), owner_offset);
-    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), previous);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-    Ok(())
+    frame_cells::emit_acquire_return_lease(
+        ctx, |ctx| ctx.emitter, owner_offset,
+        ReturnLeaseLabels { owned: &owned, borrowed: &borrowed, publish: &publish },
+        |ctx| ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter)).map(|_| ()),
+    )
 }
 
 /// Materializes the ref-cell pointer represented by a `LoadRefCell` value.
@@ -516,23 +457,9 @@ pub(super) fn release_local_ref_cell_owner(
 ) -> Result<()> {
     let owner_offset = ctx.local_offset(owner_slot)?;
     let done = ctx.next_label("release_ref_cell_owner_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::load_at_offset_scratch(ctx.emitter, "x9", owner_offset, "x11");
-            ctx.emitter.instruction(&format!("cbz x9, {}", done));              // skip release when this variable no longer owns a fallback ref-cell
-            abi::emit_reg_move(ctx.emitter, "x0", "x9");
-            abi::emit_store_zero_to_local_slot(ctx.emitter, owner_offset);
-            abi::emit_release_local_ref_cell(ctx.emitter, "x0", value_ty);
-        }
-        Arch::X86_64 => {
-            abi::load_at_offset_scratch(ctx.emitter, "r11", owner_offset, "r10");
-            ctx.emitter.instruction("test r11, r11");                           // check whether this variable owns a fallback ref-cell
-            ctx.emitter.instruction(&format!("je {}", done));                   // skip release when the fallback owner is already clear
-            abi::emit_store_zero_to_local_slot(ctx.emitter, owner_offset);
-            abi::emit_release_local_ref_cell(ctx.emitter, "r11", value_ty);
-        }
-    }
-    ctx.emitter.label(&done);
+    elephc_memoir::reference_cells::frame_cells::emit_release_local(
+        ctx.emitter, owner_offset, native_reference_payload_release(&value_ty.codegen_repr()), &done,
+    );
     Ok(())
 }
 
@@ -569,7 +496,7 @@ pub(super) fn lower_release_local_slot(
         // A loop back-edge can promote the slot after this store was lowered.
         // Retire the replaced payload on both runtime representations without
         // releasing the reference cell that closures and local owners still share.
-        if ctx.ref_cell_state_offset(slot).is_some() {
+        if ctx.ref_cell_state(slot).is_some() {
             if matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted() {
                 ctx.release_local_before_refcounted_writeback(slot)?;
             }
@@ -603,18 +530,43 @@ fn emit_refcounted_local_slot_retirement(
     abi::load_at_offset(ctx.emitter, result, offset);
     abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
     abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+    emit_loaded_local_owner_retirement(ctx, slot, ty, &done)
+}
+
+/// Retires the owner detached by a local publication, propagating any new destructor exception.
+/// A frame-only numeric slot displaced another cell owned by the same frame, so it has no
+/// independent runtime owner to retire.
+pub(in crate::codegen) fn retire_displaced_local_owner(
+    ctx: &mut FunctionContext<'_>, slot: LocalSlotId, ty: &PhpType,
+) -> Result<()> {
+    if ctx.numeric_frame_only_slots.contains(&slot) {
+        return Ok(());
+    }
+    if *ty == PhpType::Str {
+        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        return Ok(());
+    }
+    let done = ctx.next_label("replace_local_owner_done");
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    emit_loaded_local_owner_retirement(ctx, slot, ty, &done)
+}
+
+/// Releases the loaded owner, using the cheaper direct path for destructor-free Mixed values.
+fn emit_loaded_local_owner_retirement(
+    ctx: &mut FunctionContext<'_>, slot: LocalSlotId, ty: &PhpType, done: &str,
+) -> Result<()> {
     if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
         if mixed_local_slot_is_statically_destructor_free(ctx, slot)? {
             abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-            ctx.emitter.label(&done);
+            ctx.emitter.label(done);
             return Ok(());
         }
-        emit_mixed_local_slot_retirement(ctx, &done);
+        emit_mixed_local_slot_retirement(ctx, done);
         return Ok(());
     }
     abi::emit_decref_preserving_exception(ctx.emitter, ty);
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
-    ctx.emitter.label(&done);
+    ctx.emitter.label(done);
     Ok(())
 }
 
@@ -701,27 +653,16 @@ fn emit_mixed_local_slot_retirement(ctx: &mut FunctionContext<'_>, done: &str) {
     let result = abi::int_result_reg(ctx.emitter);
     let tag = abi::secondary_scratch_reg(ctx.emitter);
     let scalar = ctx.next_label("release_local_slot_scalar_mixed");
-    crate::codegen_support::sentinels::emit_branch_if_null_container(
+    let protected = ctx.next_label("release_local_slot_protected_mixed");
+    elephc_memoir::cleanup_fast_paths::scalar_mixed::emit_local_retirement_gate(
         ctx.emitter,
         result,
         tag,
+        &scalar,
+        &protected,
         done,
     );
-    abi::emit_load_from_address(ctx.emitter, tag, result, 0);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {tag}, #3"));                 // classify int, string, float, and bool Mixed payloads
-            ctx.emitter.instruction(&format!("b.ls {scalar}"));                 // bypass the throwing-cleanup boundary for scalar tags 0 through 3
-            ctx.emitter.instruction(&format!("cmp {tag}, #8"));                 // classify the canonical null Mixed payload
-            ctx.emitter.instruction(&format!("b.eq {scalar}"));                 // null owns no destructor-capable child
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {tag}, 3"));                  // classify int, string, float, and bool Mixed payloads
-            ctx.emitter.instruction(&format!("jbe {scalar}"));                  // bypass the throwing-cleanup boundary for scalar tags 0 through 3
-            ctx.emitter.instruction(&format!("cmp {tag}, 8"));                  // classify the canonical null Mixed payload
-            ctx.emitter.instruction(&format!("je {scalar}"));                   // null owns no destructor-capable child
-        }
-    }
+    ctx.emitter.label(&protected);
     abi::emit_decref_preserving_exception(ctx.emitter, &PhpType::Mixed);
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
     abi::emit_jump(ctx.emitter, done);
@@ -753,11 +694,8 @@ pub(super) fn lower_unset_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
         clear_local_slot_storage(ctx, slot, offset)?;
         return Ok(());
     }
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
     abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
     if matches!(ctx.local_php_type(slot)?.codegen_repr(), PhpType::Str) {
         abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
@@ -929,130 +867,53 @@ pub(in crate::codegen) fn publish_current_ref_cell_value(
     ctx: &mut FunctionContext<'_>, slot: LocalSlotId, target_ty: &PhpType,
     previous: RefCellStorePrevious,
 ) -> Result<()> {
+    use elephc_memoir::reference_cells::frame_cells::LocalReplacement;
+
     let target_ty = target_ty.codegen_repr();
-    let retires_previous = previous != RefCellStorePrevious::Keep
-        && (matches!(target_ty, PhpType::Str | PhpType::Callable) || target_ty.is_refcounted());
-    if retires_previous {
-        abi::emit_push_result_value(ctx.emitter, &target_ty);
-    }
     let offset = ctx.local_offset(slot)?;
-    let pointer_reg = abi::symbol_scratch_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, pointer_reg, offset);
-    let old_reg = abi::tertiary_scratch_reg(ctx.emitter);
-    if target_ty == PhpType::Mixed {
-        let done = ctx.next_label("mixed_reference_store_slot");
-        let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
-            ctx.emitter, pointer_reg, scratch, old_reg, &done,
-        );
-    }
-    if retires_previous {
-        abi::emit_load_from_address(ctx.emitter, old_reg, pointer_reg, 0);
-        pop_ref_cell_store_value(ctx, &target_ty);
-    }
-    match target_ty {
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_store_to_address(ctx.emitter, ptr_reg, pointer_reg, 0);
-            abi::emit_store_to_address(ctx.emitter, len_reg, pointer_reg, 8);
-        }
-        PhpType::Float => {
-            abi::emit_store_to_address(
-                ctx.emitter,
-                abi::float_result_reg(ctx.emitter),
-                pointer_reg,
-                0,
-            );
-        }
-        PhpType::TaggedScalar => {
-            abi::emit_store_to_address(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                pointer_reg,
-                0,
-            );
-            abi::emit_store_to_address(
-                ctx.emitter,
-                crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter),
-                pointer_reg,
-                8,
-            );
-        }
-        // A boxed Mixed payload occupies ONE word, and that is all this store may touch. The
-        // pointer is not always a two-word managed cell: a by-reference parameter receives the
-        // bare address of the caller's frame slot, so clearing a second word there wrote a zero
-        // over the caller's NEXT local — `f($left, $right)` with two written `&$array` params
-        // nulled `$left`. Managed cells keep their second word cleared from construction, so
-        // there was nothing to clear for them either.
-        _ => abi::emit_store_to_address(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            pointer_reg,
-            0,
-        ),
-    }
-    if retires_previous {
-        // An ordinary identical-pointer publication can reuse the cell's existing owner.
-        // A mixed-key helper acquired an independent owner before the call, so its publication
-        // must retire the old owner even when a reference-marker update bypasses COW.
-        let published = (previous == RefCellStorePrevious::Retire)
-            .then(|| ctx.next_label("ref_cell_store_same_pointer"));
-        if let Some(published) = &published {
-            abi::emit_load_from_address(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                pointer_reg,
-                0,
-            );
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    ctx.emitter.instruction(&format!(                           // did this store replace the cell's occupant at all?
-                        "cmp {}, {}",
-                        abi::int_result_reg(ctx.emitter),
-                        old_reg
-                    ));
-                    ctx.emitter.instruction(&format!("b.eq {published}"));      // the same object stays owned by the cell
-                }
-                Arch::X86_64 => {
-                    ctx.emitter.instruction(&format!(                           // did this store replace the cell's occupant at all?
-                        "cmp {}, {}",
-                        abi::int_result_reg(ctx.emitter),
-                        old_reg
-                    ));
-                    ctx.emitter.instruction(&format!("je {published}"));        // the same object stays owned by the cell
-                }
-            }
-        }
-        // Publish before retirement because object/callable cleanup can execute PHP code.
-        // Both raw Mixed aliases and descriptor-7 managed cells store the same boxed pointer.
-        abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), old_reg);
-        if target_ty == PhpType::Str {
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-        } else {
-            abi::emit_decref_preserving_exception(ctx.emitter, &target_ty);
-            abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
-        }
-        if let Some(published) = published { ctx.emitter.label(&published); }
-    }
+    let shape = native_reference_payload_shape(ctx.emitter, &target_ty);
+    let release = if previous == RefCellStorePrevious::Keep {
+        None
+    } else {
+        native_reference_payload_release(&target_ty)
+    };
+    let follow = (target_ty == PhpType::Mixed).then(|| ctx.next_label("mixed_reference_store_slot"));
+    // A replacement with its own acquired reference must retire the previous owner even when
+    // both addresses match. The ordinary store can reuse that owner in place.
+    let same = (release.is_some() && previous == RefCellStorePrevious::Retire)
+        .then(|| ctx.next_label("ref_cell_store_same_pointer"));
+    LocalReplacement {
+        shape,
+        release,
+        follow_wrapper: follow.as_deref(),
+        same_pointer: same.as_deref(),
+    }.emit(ctx.emitter, offset);
     Ok(())
 }
 
-/// Restores a staged ref-cell replacement into the target ABI result registers.
-fn pop_ref_cell_store_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
-    match ty.codegen_repr() {
-        PhpType::Float => {
-            abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
-        }
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
-        }
-        PhpType::TaggedScalar => {
-            let tag_reg = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, abi::int_result_reg(ctx.emitter), tag_reg);
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter)),
+/// Selects the native register shape used by a reference or frame output store.
+fn native_reference_payload_shape(
+    emitter: &crate::codegen::emit::Emitter, ty: &PhpType,
+) -> elephc_memoir::values::mixed_transfer::ResultShape<'static> {
+    use elephc_memoir::values::mixed_transfer::ResultShape;
+
+    match ty {
+        PhpType::Str => ResultShape::String,
+        PhpType::Float => ResultShape::Float,
+        PhpType::TaggedScalar => ResultShape::Pair(
+            abi::int_result_reg(emitter),
+            crate::codegen::sentinels::tagged_scalar_tag_reg(emitter),
+        ),
+        _ => ResultShape::Word,
+    }
+}
+
+/// Selects how a concrete PHP payload is retired from native reference storage.
+fn native_reference_payload_release(ty: &PhpType) -> Option<elephc_memoir::cleanup::NativeOwnerRelease> {
+    if *ty == PhpType::Str {
+        Some(elephc_memoir::cleanup::NativeOwnerRelease::String)
+    } else {
+        abi::refcount_release_storage(ty)
     }
 }
 
@@ -1087,103 +948,17 @@ pub(super) fn coerce_ref_cell_store_value(
         return Ok(());
     }
     if source_ty == PhpType::Mixed {
-        match target_ty {
-            PhpType::Int => {
-                // Save the Mixed pointer on the stack, narrow to int, then
-                // release the Mixed box to avoid leaking the checked-arithmetic temporary.
-                move_int_result_to_first_arg(ctx);
-                let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-                let result_reg = abi::int_result_reg(ctx.emitter);
-                // Stack layout after pushes: [result_placeholder | saved_mixed_ptr]
-                abi::emit_push_reg(ctx.emitter, result_reg); // placeholder for int result
-                abi::emit_push_reg(ctx.emitter, arg_reg);     // save the Mixed pointer
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
-                // Save int result to placeholder (at sp+16).
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("str x0, [sp, #16]");           // save the int result to the placeholder slot above the saved Mixed pointer
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction(                                // save the int result to the placeholder slot above the saved Mixed pointer
-                            "mov QWORD PTR [rsp + 16], rax"
-                        );
-                    }
-                }
-                // Pop the saved Mixed pointer into result_reg for decref_mixed.
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                // Restore the int result from the placeholder.
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                return Ok(());
-            }
-            PhpType::Bool => {
-                move_int_result_to_first_arg(ctx);
-                let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-                let result_reg = abi::int_result_reg(ctx.emitter);
-                abi::emit_push_reg(ctx.emitter, result_reg);
-                abi::emit_push_reg(ctx.emitter, arg_reg);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("str x0, [sp, #16]");           // save the bool result to the placeholder slot
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction(                                // save the bool result to the placeholder slot
-                            "mov QWORD PTR [rsp + 16], rax"
-                        );
-                    }
-                }
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                return Ok(());
-            }
-            PhpType::Float => {
-                move_int_result_to_first_arg(ctx);
-                let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-                let int_reg = abi::int_result_reg(ctx.emitter);
-                abi::emit_push_reg(ctx.emitter, int_reg); // placeholder for float result
-                abi::emit_push_reg(ctx.emitter, arg_reg); // save Mixed pointer
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("str d0, [sp, #16]");           // save the float result to the placeholder slot
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction(                                // save the float result to the placeholder slot
-                            "movsd QWORD PTR [rsp + 16], xmm0"
-                        );
-                    }
-                }
-                abi::emit_pop_reg(ctx.emitter, int_reg); // pop Mixed pointer into int_reg
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("ldr d0, [sp], #16");           // restore the float result and release the placeholder slot
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction("movsd xmm0, QWORD PTR [rsp]"); // restore the float result from the placeholder
-                        ctx.emitter.instruction("add rsp, 16");                 // release the float result placeholder slot
-                    }
-                }
-                return Ok(());
-            }
-            PhpType::Str => {
-                let result = abi::int_result_reg(ctx.emitter);
-                abi::emit_push_reg(ctx.emitter, result);
-                move_int_result_to_first_arg(ctx);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-                // The cast owns its persisted string, while this store still owns the source box.
-                abi::emit_push_result_value(ctx.emitter, &PhpType::Str);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                let (pointer, length) = abi::string_result_regs(ctx.emitter);
-                abi::emit_pop_reg_pair(ctx.emitter, pointer, length);
-                abi::emit_release_temporary_stack(ctx.emitter, 16);
-                return Ok(());
-            }
-            _ => {}
-        }
+        let (cast, shape) = match target_ty {
+            PhpType::Int => ("__rt_mixed_cast_int", ResultShape::Word),
+            PhpType::Bool => ("__rt_mixed_cast_bool", ResultShape::Word),
+            PhpType::Float => ("__rt_mixed_cast_float", ResultShape::Float),
+            PhpType::Str => ("__rt_mixed_cast_string", ResultShape::String),
+            _ => return Ok(()),
+        };
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        move_int_result_to_first_arg(ctx);
+        abi::emit_call_label(ctx.emitter, cast);
+        mixed_transfer::emit_retire_stacked_owned_box_preserving_result(ctx.emitter, shape);
     }
     Ok(())
 }

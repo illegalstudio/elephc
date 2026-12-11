@@ -9,6 +9,7 @@
 //! - String helpers use PHP pointer/length pairs and target ABI return registers; heap-backed results must remain refcount-compatible.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_hex2bin` runtime helper for converting a hex string to binary.
 /// Dispatches to the target-specific implementation (x86_64 Linux calls
@@ -31,7 +32,7 @@ pub fn emit_hex2bin(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish the hex2bin helper frame pointer
     emitter.instruction("stp x1, x2, [sp]");                                    // save the hexadecimal pointer and length across the reservation call
     emitter.instruction("mov x0, x2");                                          // the decoded payload never exceeds the hexadecimal character count
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the decoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the decoded result
     emitter.instruction("mov x9, x0");                                          // destination pointer
     emitter.instruction("mov x10, x0");                                         // save result start
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed hexadecimal pointer and length
@@ -79,7 +80,7 @@ pub fn emit_hex2bin(emitter: &mut Emitter) {
     emitter.label("__rt_hex2bin_done");
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the hex2bin helper frame
     emitter.instruction("ret");                                                 // return
@@ -99,7 +100,7 @@ fn emit_hex2bin_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the hexadecimal source pointer across the reservation call
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the hexadecimal character count across the reservation call
     emitter.instruction("mov rax, rdx");                                        // the decoded payload never exceeds the hexadecimal character count
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the decoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the decoded result
     emitter.instruction("mov r9, rax");                                         // compute the destination pointer at the reserved result start
     emitter.instruction("mov r10, r9");                                         // preserve the decoded string start pointer for the return value
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // copy the hexadecimal character count into a decrementing loop counter
@@ -150,7 +151,7 @@ fn emit_hex2bin_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r10");                                        // return the decoded string start pointer in the standard x86_64 string result register
     emitter.instruction("mov rdx, r9");                                         // copy the destination cursor into the length scratch register
     emitter.instruction("sub rdx, r10");                                        // compute the decoded string length from the written byte count
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the hex2bin spill slots before returning the decoded string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the decoded string
     emitter.instruction("ret");                                                 // return the decoded string through the standard x86_64 string result registers

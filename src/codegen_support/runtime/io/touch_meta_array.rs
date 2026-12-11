@@ -19,6 +19,7 @@
 //!   sole owner. The caller releases the returned cell with `__rt_decref_mixed`,
 //!   which deep-frees the array and its boxed int elements.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::arrays::emit_array_value_type_stamp;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::types::PhpType;
@@ -63,34 +64,37 @@ pub fn emit_touch_meta_array(emitter: &mut Emitter) {
 
     // -- allocate the 2-element indexed array and stamp its value_type --
     emitter.instruction("mov x0, #2");                                          // capacity: two elements (mtime, atime)
-    emitter.instruction("mov x1, #8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");                            // x0 = indexed array backing storage
     emit_array_value_type_stamp(emitter, "x0", &PhpType::Mixed);
     emitter.instruction("str x0, [sp, #24]");                                   // save the array pointer while filling slots
 
     // -- element 0: box mtime as Mixed(int) and store at array[0] --
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #0]");                                    // value_lo = mtime seconds
     emitter.instruction("mov x2, #0");                                          // value_hi = 0 for an integer scalar
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) mtime
+    // X0 = boxed Mixed(int) mtime
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the array pointer
-    emitter.instruction("str x0, [x9, #24]");                                   // array[0] = boxed mtime
+    elephc_memoir::values::packed_slots::emit_store_packed_word(emitter, "x9", "x0", 0);
 
     // -- element 1: box atime as Mixed(int) and store at array[1] --
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #8]");                                    // value_lo = atime seconds
     emitter.instruction("mov x2, #0");                                          // value_hi = 0 for an integer scalar
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) atime
+    // X0 = boxed Mixed(int) atime
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the array pointer
     emitter.instruction("str x0, [x9, #32]");                                   // array[1] = boxed atime
     emitter.instruction("mov x10, #2");                                         // logical length after both inserts
-    emitter.instruction("str x10, [x9]");                                       // publish the indexed-array length
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x9", "x10"); // publish the indexed-array length
 
     // -- box the array as Mixed(tag 4); this increfs the array to refcount 2 --
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("ldr x1, [sp, #24]");                                   // value_lo = array pointer
     emitter.instruction("mov x2, #0");                                          // value_hi unused for arrays
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(array)
+    // X0 = boxed Mixed(array)
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed Mixed pointer (mtime slot reused)
 
     // -- drop our own array reference so the Mixed cell is the sole owner --
@@ -135,7 +139,7 @@ fn emit_touch_meta_array_linux_x86_64(emitter: &mut Emitter) {
 
     // -- allocate the 2-element indexed array and stamp its value_type --
     emitter.instruction("mov rdi, 2");                                          // capacity: two elements (mtime, atime)
-    emitter.instruction("mov rsi, 8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");                            // rax = indexed array backing storage
     emit_array_value_type_stamp(emitter, "rax", &PhpType::Mixed);
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the array pointer while filling slots
@@ -143,25 +147,25 @@ fn emit_touch_meta_array_linux_x86_64(emitter: &mut Emitter) {
     // -- element 0: box mtime as Mixed(int) and store at array[0] --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // value_lo = mtime seconds
     emitter.instruction("xor esi, esi");                                        // value_hi = 0 for an integer scalar
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) mtime
+    // Rax = boxed Mixed(int) mtime
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the array pointer
-    emitter.instruction("mov QWORD PTR [r11 + 24], rax");                       // array[0] = boxed mtime
+    elephc_memoir::values::packed_slots::emit_store_packed_word(emitter, "r11", "rax", 0);
 
     // -- element 1: box atime as Mixed(int) and store at array[1] --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // value_lo = atime seconds
     emitter.instruction("xor esi, esi");                                        // value_hi = 0 for an integer scalar
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) atime
+    // Rax = boxed Mixed(int) atime
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the array pointer
     emitter.instruction("mov QWORD PTR [r11 + 32], rax");                       // array[1] = boxed atime
-    emitter.instruction("mov QWORD PTR [r11], 2");                              // publish the indexed-array length
+    elephc_memoir::values::packed_slots::emit_publish_length_immediate(emitter, "r11", 2); // publish the indexed-array length
 
     // -- box the array as Mixed(tag 4); this increfs the array to refcount 2 --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // value_lo = array pointer
     emitter.instruction("xor esi, esi");                                        // value_hi unused for arrays
-    emitter.instruction("mov eax, 4");                                          // runtime tag 4 = indexed array
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(array)
+    // Rax = boxed Mixed(array)
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the boxed Mixed pointer (mtime slot reused)
 
     // -- drop our own array reference so the Mixed cell is the sole owner --

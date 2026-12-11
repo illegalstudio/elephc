@@ -52,7 +52,7 @@ pub(in crate::interpreter) fn validate_generic_local_contracts(scope: &ElephcEva
 /// Returns `None` when `declared` is not exactly one non-nullable scalar, when the value is
 /// already of that type, or when the rule refuses it; otherwise returns a new owned cell
 /// holding the converted value, which the caller stores in place of `value`.
-pub(in crate::interpreter) fn coerce_declared_scalar_local(
+fn coerce_declared_scalar_local(
     declared: &EvalParameterType,
     value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
@@ -119,31 +119,31 @@ pub(in crate::interpreter) fn numeric_text_float(bytes: &[u8]) -> Option<f64> {
     numeric.parse::<f64>().ok()
 }
 
-/// Converts `value` for every scalar contract `$name` carries (`coerce_declared_scalar_local`),
-/// returning the owned cell to store instead, or `None` when no contract converted it.
-///
-/// An owned `value` the conversion replaces is released here; a borrowed one stays with its
-/// owner.
-pub(in crate::interpreter) fn coerce_declared_scalar_local_contracts(
-    scope: &ElephcEvalScope,
-    name: &str,
+/// Converts one owned local value, retiring the replaced cell and any unpublished result on error.
+pub(in crate::interpreter) fn coerce_owned_declared_scalar_local(
+    declared: &EvalParameterType,
     value: RuntimeCellHandle,
-    owned: bool,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let mut current: Option<RuntimeCellHandle> = None;
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_eval_cell_replacement(value, context, values, |source, context, values| {
+        let converted = coerce_declared_scalar_local(declared, source, context, values)?;
+        Ok(Some(converted.unwrap_or(source)))
+    })?.ok_or(EvalStatus::RuntimeFatal)
+}
+
+/// Applies the local's scalar contracts in order, transferring the owner through each conversion.
+pub(in crate::interpreter) fn coerce_owned_declared_scalar_local_contracts(
+    scope: &ElephcEvalScope,
+    name: &str,
+    mut value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     for declared in generic_local_contracts(scope, name, context) {
-        let source = current.unwrap_or(value);
-        let Some(converted) = coerce_declared_scalar_local(&declared, source, context, values)? else {
-            continue;
-        };
-        if current.is_some() || owned {
-            eval_release_value(context, values, source)?;
-        }
-        current = Some(converted);
+        value = coerce_owned_declared_scalar_local(&declared, value, context, values)?;
     }
-    Ok(current)
+    Ok(value)
 }
 
 /// Checks an initialized or reassigned typed local without coercing its stored value.
@@ -164,9 +164,15 @@ pub(in crate::interpreter) fn validate_generic_local_element(declared: Option<&E
             .map(|index| values.int(index)).transpose()?,
         _ => None,
     };
-    let accepted = array_write_accepts(&ty, array, normalized.unwrap_or(index), value, context, values);
-    let released = normalized.map_or(Ok(()), |key| values.release(key));
-    if accepted.and_then(|accepted| released.map(|()| accepted))? { return Ok(()); }
+    let accepted = match normalized {
+        Some(key) => crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+            key, values,
+            |values, key| array_write_accepts(&ty, array, key, value, context, values),
+            RuntimeValueOps::release,
+        ),
+        None => array_write_accepts(&ty, array, index, value, context, values),
+    }?;
+    if accepted { return Ok(()); }
     eval_throw_type_error(&format!("Array write violates typed local {ty}"), context, values)
 }
 

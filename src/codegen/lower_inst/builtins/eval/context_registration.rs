@@ -14,27 +14,20 @@ use super::*;
 /// Registers the whole native catalog into the eval context passed as the first argument.
 ///
 /// This is the body of the module-level catalog helper. The handle is parked in
-/// a module-level symbol because this frame is the fixed 32-byte one the
+/// Memoir's module-level borrowed slot because this frame is the fixed 32-byte one the
 /// shared-helper prologue builds: a frame-local slot would land in the caller's
 /// stack.
 pub(in crate::codegen::lower_inst::builtins) fn register_eval_inventory(
     ctx: &mut FunctionContext<'_>,
 ) -> Result<()> {
-    let source = EvalContextSource::Symbol(
-        crate::codegen::eval_inventory_helper::EVAL_INVENTORY_CONTEXT_SYMBOL,
-    );
+    let source = EvalContextSource::Inventory;
     // The handle arrives in the FIRST ARGUMENT register, which is not the result
     // register on every target: x86_64 passes it in `rdi` and returns in `rax`.
     // Reading the result register there would store whatever the caller happened
     // to leave in `rax` — `1` on the deferred-catalog path — and the readiness
     // probe would then dereference address 1.
     let handle_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        handle_reg,
-        crate::codegen::eval_inventory_helper::EVAL_INVENTORY_CONTEXT_SYMBOL,
-        0,
-    );
+    elephc_memoir::eval_context_slot::emit_store(ctx.emitter, handle_reg);
     let registered = ctx.next_label("eval_native_catalog_registered");
     load_eval_context_source_to_arg(ctx, source, 0);
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_context_native_catalog_ready");

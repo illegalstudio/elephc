@@ -17,8 +17,10 @@
 //! - A folded key is built in a heap workspace that is freed once the hash has taken its
 //!   own copy. No user code runs, so the helper needs no exception boundary.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
 use crate::types::PhpType;
+use elephc_memoir::FrameOffset;
 
 const FRAME: usize = 128;
 const SOURCE: usize = 8;
@@ -48,9 +50,9 @@ pub fn emit_array_change_key_case(emitter: &mut Emitter) {
     }
     abi::load_at_offset(emitter, result, SOURCE);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    abi::store_at_offset(emitter, value_low_reg(emitter), PAYLOAD);
+    abi::store_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, PAYLOAD);
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 4);
-    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), 7);
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), elephc_memoir::ValueTag::MIXED.abi_i64());
     abi::emit_call_label(emitter, "__rt_hash_new");
     value_boxing::emit_box_current_owned_value_as_mixed(emitter, &PhpType::AssocArray {
         key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed),
@@ -62,29 +64,16 @@ pub fn emit_array_change_key_case(emitter: &mut Emitter) {
     for (index, offset) in [PAYLOAD, CURSOR].into_iter().enumerate() {
         abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
     }
-    abi::emit_call_label(emitter, "__rt_array_iter_next");
-    let (keys, values) = if emitter.target.arch == Arch::AArch64 {
-        emitter.instruction("cmn x0, #1");                                      // did the iterator report the end?
-        emitter.instruction(&format!("b.eq {p}_done"));                         // yes: every entry was copied
-        (["x1", "x2"], ["x3", "x4", "x5"])
-    } else {
-        emitter.instruction("cmp rax, -1");                                     // did the iterator report the end?
-        emitter.instruction(&format!("je {p}_done"));                           // yes: every entry was copied
-        (["rcx", "rdx"], ["r8", "r9", "r10"])
-    };
-    abi::store_at_offset(emitter, result, CURSOR);
-    for (reg, offset) in keys.into_iter().zip([KEY_LO, KEY_HI]) {
-        abi::store_at_offset(emitter, reg, offset);
-    }
-    for (reg, offset) in values.into_iter().zip([ENTRY, ENTRY - 8, ENTRY - 16]) {
-        abi::store_at_offset(emitter, reg, offset);
-    }
+    elephc_memoir::values::array_iteration::emit_frame_entry(
+        emitter,
+        FrameOffset::new(CURSOR),
+        [KEY_LO, KEY_HI].map(FrameOffset::new),
+        FrameOffset::new(ENTRY),
+        &format!("{p}_done"),
+    );
     abi::emit_frame_slot_address(emitter, result, ENTRY);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("mov rsi, rdx");                                    // the retaining constructor takes the high word in rsi
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
     abi::store_at_offset(emitter, result, INPUT);
 
     // -- a string key is folded into a workspace; an integer key is stored as it is --
@@ -101,8 +90,7 @@ pub fn emit_array_change_key_case(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_array_set");
     abi::load_at_offset(emitter, result, FOLDED);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{p}_next"));
-    clear_slot(emitter, FOLDED);
-    abi::emit_call_label(emitter, "__rt_heap_free");
+    elephc_memoir::frame_owners::emit_release(emitter, FrameOffset::new(FOLDED), "__rt_heap_free");
     abi::emit_jump(emitter, &format!("{p}_next"));
 
     emitter.label(&format!("{p}_done"));
@@ -116,9 +104,7 @@ pub fn emit_array_change_key_case(emitter: &mut Emitter) {
 fn emit_fold_key_aarch64(emitter: &mut Emitter, p: &str) {
     abi::load_at_offset(emitter, "x0", KEY_HI);
     emitter.instruction(&format!("tbnz x0, #63, {p}_store"));                   // an integer key is kept as it is
-    emitter.instruction("add x0, x0, #1");                                      // key length, never an empty allocation
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the folded key
-    abi::store_at_offset(emitter, "x0", FOLDED);
+    elephc_memoir::frame_owners::emit_allocate_bytes_with_spare(emitter, FrameOffset::new(FOLDED));
     emitter.instruction("mov x11, x0");                                         // folded key pointer
     abi::load_at_offset(emitter, "x9", KEY_LO);
     abi::load_at_offset(emitter, "x10", KEY_HI);
@@ -152,9 +138,7 @@ fn emit_fold_key_linux_x86_64(emitter: &mut Emitter, p: &str) {
     abi::load_at_offset(emitter, "rax", KEY_HI);
     emitter.instruction("test rax, rax");                                       // is the key an integer?
     emitter.instruction(&format!("js {p}_store"));                              // yes: it is kept as it is
-    emitter.instruction("add rax, 1");                                          // key length, never an empty allocation
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the folded key
-    abi::store_at_offset(emitter, "rax", FOLDED);
+    elephc_memoir::frame_owners::emit_allocate_bytes_with_spare(emitter, FrameOffset::new(FOLDED));
     emitter.instruction("mov r10, rax");                                        // folded key pointer
     abi::load_at_offset(emitter, "r8", KEY_LO);
     abi::load_at_offset(emitter, "r9", KEY_HI);
@@ -185,14 +169,7 @@ fn emit_fold_key_linux_x86_64(emitter: &mut Emitter, p: &str) {
 
 /// Clears a frame slot without clobbering the current owner or any of the first four C arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
-    let scratch = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, scratch, 0);
-    abi::store_at_offset(emitter, scratch, offset);
-}
-
-/// Returns the register holding the unboxed low word after `__rt_mixed_unbox`.
-fn value_low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }
+    elephc_memoir::frame_owners::emit_clear(emitter, FrameOffset::new(offset));
 }
 
 #[cfg(test)]

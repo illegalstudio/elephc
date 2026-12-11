@@ -118,12 +118,12 @@ fn eval_iconv_offset_error(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let exception = values.new_object("ValueError")?;
-    let message = values.string(&elephc_iconv::offset_value_error_message(function))?;
-    let code = values.int(0)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception(
+        "ValueError",
+        &elephc_iconv::offset_value_error_message(function),
+        context,
+        values,
+    )
 }
 
 /// Evaluates any iconv builtin from its unevaluated arguments, in PHP source order.
@@ -134,11 +134,9 @@ pub(in crate::interpreter) fn eval_builtin_iconv_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_iconv_values(name, &evaluated, context, values)
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, context, _, values| {
+        eval_iconv_values(name, operands, context, values)
+    })
 }
 
 /// Applies any iconv builtin to already evaluated arguments.

@@ -10,6 +10,7 @@
 //! - Mixed roots detach their zval before nested writes, preserving other value copies.
 //! - Unsupported slot shapes are hard errors because the EIR result is borrowed.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 
 /// Lowers `PropGetForWrite`: separates the property's container before a by-reference
@@ -71,11 +72,9 @@ pub(in crate::codegen::lower_inst) fn lower_prop_get_for_write(
     if split.boxed {
         abi::emit_push_reg(ctx.emitter, result_reg);
         abi::emit_call_label(ctx.emitter, split.helper);
-        abi::emit_push_reg(ctx.emitter, result_reg);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-        abi::emit_pop_reg(ctx.emitter, result_reg);
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+            ctx.emitter, ResultShape::OwnedWord,
+        );
     } else {
         abi::emit_call_label(ctx.emitter, split.helper);
     }
@@ -111,13 +110,7 @@ fn lower_reference_mixed_property_split(
     abi::emit_push_reg(ctx.emitter, address);
     abi::emit_push_reg(ctx.emitter, result);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, address, 16);
-    abi::emit_store_to_address(ctx.emitter, result, address, 0);
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    mixed_transfer::emit_publish_stacked_box_replacement(ctx.emitter, address);
     store_if_result(ctx, inst)
 }
 

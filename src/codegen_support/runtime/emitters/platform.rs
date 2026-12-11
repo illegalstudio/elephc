@@ -27,6 +27,11 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_header(emitter, features.web, mbstring);
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
+    elephc_memoir::buffers::wrapper_handle_owners::emit_wrapper_handle_callbacks(emitter);
+    if features.eval_bridge {
+        let installer = emitter.target.extern_symbol("__elephc_eval_install_resource_retire_hook_v1");
+        elephc_memoir::values::eval_resource_retirement::emit_runtime(emitter, &installer);
+    }
     io::emit_fopen(emitter, features.user_stream_wrapper);
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);
@@ -72,6 +77,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_popen(emitter, features.web);
     io::emit_pclose(emitter);
     io::emit_opendir(emitter);
+    elephc_memoir::buffers::directory_owner::emit_runtime(emitter, features.user_stream_wrapper);
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);
@@ -91,6 +97,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_getservbyport(emitter);
     io::emit_stream_copy_to_stream(emitter);
     io::emit_stream_context_set_option_4(emitter);
+    elephc_memoir::buffers::stream_context_owners::emit_stores(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
     io::emit_apply_socket_client_opts(emitter);
@@ -101,7 +108,8 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_http_build_request(emitter);
     io::emit_fread(emitter);
     io::emit_fwrite(emitter);
-    io::emit_wrapper_unbox_int(emitter);
+    elephc_memoir::values::mixed_transfer::emit_conversion_callbacks(emitter);
+    io::emit_wrapper_result_adapters(emitter);
     io::emit_stream_close_mode(emitter);
     io::emit_user_wrapper_fclose(emitter);
     io::emit_user_wrapper_fread(emitter);
@@ -112,7 +120,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_user_wrapper_ftell(emitter);
     io::emit_user_wrapper_ftruncate(emitter);
     io::emit_user_wrapper_fflush(emitter);
-    io::emit_box_wrapper_stat_result(emitter);
+    elephc_memoir::buffers::wrapper_results::emit_stat_result(emitter);
+    elephc_memoir::buffers::wrapper_results::emit_owned_bool_result(emitter);
+    elephc_memoir::buffers::wrapper_results::emit_discard_reference_result(emitter);
     io::emit_user_wrapper_fstat(emitter);
     io::emit_user_wrapper_url_stat(emitter);
     io::emit_user_wrapper_url_stat_field(emitter);

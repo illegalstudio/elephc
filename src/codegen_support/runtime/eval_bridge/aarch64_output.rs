@@ -9,6 +9,7 @@
 //! - String-byte views borrow string payloads while Rust copies them, avoiding allocating casts.
 
 use super::*;
+use elephc_memoir::buffers::output::{self, ControlField, SlotField};
 
 /// Emits AArch64 output-buffer, string-byte, and lifetime wrappers.
 pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
@@ -39,15 +40,13 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("b __rt_ob_end_clean");                                 // discard, pop, and free the top buffer
 
     label_c_global(emitter, "__elephc_eval_ob_contents");
-    crate::codegen::abi::emit_symbol_address(emitter, "x9", "_ob_level");       // materialize the address of the buffer-stack depth
+    output::emit_depth_address(emitter, "x9");
     emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
     emitter.instruction("cbz x10, __elephc_eval_ob_contents_none");             // no active buffer — report failure to Rust
     emitter.instruction("sub x10, x10, #1");                                    // top slot index = depth - 1
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_ptrs");       // materialize the buffer-pointer slot array
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load the top buffer base pointer
+    output::emit_load_slot_field(emitter, "x12", "x10", "x11", SlotField::Pointer);
     emitter.instruction("str x12, [x0]");                                       // store the buffer pointer through the caller's out_ptr
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_lens");       // materialize the used-bytes slot array
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load the top buffer's used byte count
+    output::emit_load_slot_field(emitter, "x12", "x10", "x11", SlotField::Length);
     emitter.instruction("str x12, [x1]");                                       // store the byte count through the caller's out_len
     emitter.instruction("mov x0, #1");                                          // report success to Rust
     emitter.instruction("ret");                                                 // return to Rust (bytes are copied immediately)
@@ -56,15 +55,13 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to Rust
 
     label_c_global(emitter, "__elephc_eval_ob_stats");
-    crate::codegen::abi::emit_symbol_address(emitter, "x9", "_ob_level");       // materialize the address of the buffer-stack depth
+    output::emit_depth_address(emitter, "x9");
     emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
     emitter.instruction("cmp x0, x10");                                         // is the requested slot index within the stack?
     emitter.instruction("b.hs __elephc_eval_ob_stats_none");                    // out-of-range (or negative) index — report failure
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_lens");       // materialize the used-bytes slot array
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's used byte count
+    output::emit_load_slot_field(emitter, "x12", "x0", "x11", SlotField::Length);
     emitter.instruction("str x12, [x1]");                                       // store it through the caller's out_used
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_caps");       // materialize the capacity slot array
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's capacity
+    output::emit_load_slot_field(emitter, "x12", "x0", "x11", SlotField::Capacity);
     emitter.instruction("str x12, [x2]");                                       // store it through the caller's out_size
     emitter.instruction("mov x0, #1");                                          // report success to Rust
     emitter.instruction("ret");                                                 // return to Rust
@@ -73,7 +70,7 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to Rust
 
     label_c_global(emitter, "__elephc_eval_ob_implicit_flush");
-    crate::codegen::abi::emit_symbol_address(emitter, "x9", "_ob_implicit_flush"); // materialize the stored implicit-flush flag address
+    output::emit_control_address(emitter, "x9", ControlField::ImplicitFlush);
     emitter.instruction("str x0, [x9]");                                        // store the (inert) implicit-flush flag
     emitter.instruction("ret");                                                 // return to Rust
 
@@ -129,75 +126,10 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_ob_release_string");
     emitter.instruction("b __rt_decref_any");                                   // release one bridge-returned owned string
 
-    label_c_global(emitter, "__elephc_eval_ob_slot_meta");
-    crate::codegen::abi::emit_symbol_address(emitter, "x9", "_ob_level");       // materialize the address of the buffer-stack depth
-    emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
-    emitter.instruction("cmp x0, x10");                                         // is the requested slot index within the stack?
-    emitter.instruction("b.hs __elephc_eval_ob_slot_meta_none");                // out-of-range index — report failure
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_chunk_sizes"); // materialize the chunk-size slot array
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's chunk size
-    emitter.instruction("str x12, [x1]");                                       // store it through the caller's out_chunk
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_flags");      // materialize the flags slot array
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's stored flags word
-    emitter.instruction("str x12, [x2]");                                       // store it through the caller's out_flags
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_handler_stubs"); // materialize the handler-stub slot array
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's handler stub
-    emitter.instruction("cmp x12, #0");                                         // is a user handler installed?
-    emitter.instruction("cset x12, ne");                                        // bit 0 = user-handler flag
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_started");    // materialize the started-flag slot array
-    emitter.instruction("ldr x13, [x11, x0, lsl #3]");                          // load the slot's started flag
-    emitter.instruction("cmp x13, #0");                                         // has the handler run at least once?
-    emitter.instruction("cset x13, ne");                                        // normalize the started flag to 0/1
-    emitter.instruction("orr x12, x12, x13, lsl #1");                           // bit 1 = started flag
-    emitter.instruction("str x12, [x3]");                                       // store the packed user/started bits
-    emitter.instruction("mov x0, #1");                                          // report success to Rust
-    emitter.instruction("ret");                                                 // return to Rust
-    emitter.label("__elephc_eval_ob_slot_meta_none");
-    emitter.instruction("mov x0, #0");                                          // report "no such buffer" to Rust
-    emitter.instruction("ret");                                                 // return to Rust
-
-    label_c_global(emitter, "__elephc_eval_ob_slot_name");
-    crate::codegen::abi::emit_symbol_address(emitter, "x9", "_ob_level");       // materialize the address of the buffer-stack depth
-    emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
-    emitter.instruction("cmp x0, x10");                                         // is the requested slot index within the stack?
-    emitter.instruction("b.hs __elephc_eval_ob_slot_name_none");                // out-of-range index — report failure
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_name_ptrs");  // materialize the handler-name pointer array
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's display-name pointer
-    emitter.instruction("str x12, [x1]");                                       // store it through the caller's out_ptr
-    crate::codegen::abi::emit_symbol_address(emitter, "x11", "_ob_name_lens");  // materialize the handler-name length array
-    emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // load the slot's display-name length
-    emitter.instruction("str x12, [x2]");                                       // store it through the caller's out_len
-    emitter.instruction("mov x0, #1");                                          // report success to Rust (bytes copied immediately)
-    emitter.instruction("ret");                                                 // return to Rust
-    emitter.label("__elephc_eval_ob_slot_name_none");
-    emitter.instruction("mov x0, #0");                                          // report "no such buffer" to Rust
-    emitter.instruction("ret");                                                 // return to Rust
+    elephc_memoir::buffers::output::emit_handler_queries(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_string_bytes");
-    emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for output pointers
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across string casting
-    emitter.instruction("add x29, sp, #32");                                    // establish a stable wrapper frame pointer
-    emitter.instruction("str x1, [sp, #0]");                                    // save the caller's out_ptr storage address
-    emitter.instruction("str x2, [sp, #8]");                                    // save the caller's out_len storage address
-    emitter.instruction("str x0, [sp, #16]");                                   // preserve the source cell for non-string conversion
-    emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the final tag and borrow any existing string payload
-    emitter.instruction("cmp x0, #1");                                          // string payloads are already stable while Rust copies their bytes
-    emitter.instruction("b.eq __elephc_eval_value_string_bytes_store");         // skip the allocating string cast for existing strings
-    emitter.instruction("ldr x0, [sp, #16]");                                   // restore non-string input for the borrowed scalar formatting path
-    emitter.instruction("bl __rt_mixed_cast_string");                           // cast the boxed eval value to a PHP string pair
-    emitter.label("__elephc_eval_value_string_bytes_store");
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the optional out_ptr storage address
-    emitter.instruction("cbz x9, __elephc_eval_value_string_bytes_len");        // skip pointer storage when the caller passed null
-    emitter.instruction("str x1, [x9]");                                        // store the string pointer for Rust to copy immediately
-    emitter.label("__elephc_eval_value_string_bytes_len");
-    emitter.instruction("ldr x10, [sp, #8]");                                   // reload the optional out_len storage address
-    emitter.instruction("cbz x10, __elephc_eval_value_string_bytes_done");      // skip length storage when the caller passed null
-    emitter.instruction("str x2, [x10]");                                       // store the string byte length for Rust
-    emitter.label("__elephc_eval_value_string_bytes_done");
-    emitter.instruction("mov x0, #1");                                          // report successful string conversion to Rust
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the string-bytes wrapper frame
-    emitter.instruction("ret");                                                 // return the success flag to Rust
+    elephc_memoir::values::eval_raw_values::emit_borrowed_string_bytes(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_truthy");
     emitter.instruction("b __rt_mixed_cast_bool");                              // cast one boxed mixed value to PHP truthiness for eval
@@ -206,42 +138,16 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("b __rt_incref");                                       // retain one eval-owned boxed Mixed cell
 
     label_c_global(emitter, "__elephc_eval_pcntl_aot_signal_handler");
-    abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_handler_value");
-    emitter.instruction("ldr x0, [x9, x0, lsl #3]");                            // load the AOT table's original boxed PHP handler
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Value, "x0", "x0", "x9",
+    );
     emitter.instruction("cbz x0, __elephc_eval_pcntl_aot_signal_handler_none"); // untouched entries have no handler owner
     emitter.instruction("b __rt_incref");                                       // give eval an independent owner of the handler value
     emitter.label("__elephc_eval_pcntl_aot_signal_handler_none");
     emitter.instruction("ret");                                                 // return null for an empty AOT table entry
 
     label_c_global(emitter, "__elephc_eval_value_final_object_identity");
-    emitter.instruction("cbz x0, __elephc_eval_value_final_object_none");       // null handles cannot release an object
-    emitter.label("__elephc_eval_value_final_object_loop");
-    emitter.instruction("ldr w9, [x0, #-12]");                                  // load the current Mixed wrapper refcount
-    emitter.instruction("cmp w9, #1");                                          // only the last Mixed owner can free the wrapped payload
-    emitter.instruction("b.ne __elephc_eval_value_final_object_none");          // non-final wrapper releases cannot run destructors yet
-    emitter.instruction("ldr x9, [x0]");                                        // load the current Mixed runtime tag
-    emitter.instruction("cmp x9, #7");                                          // tag 7 means the payload is another boxed Mixed
-    emitter.instruction("b.ne __elephc_eval_value_final_object_check_object");  // concrete payloads can be tested for object ownership
-    emitter.instruction("ldr x0, [x0, #8]");                                    // follow the nested Mixed payload pointer
-    emitter.instruction("cbnz x0, __elephc_eval_value_final_object_loop");      // continue while nested Mixed payloads are present
-    emitter.instruction("b __elephc_eval_value_final_object_none");             // null nested payloads cannot release an object
-    emitter.label("__elephc_eval_value_final_object_check_object");
-    emitter.instruction("cmp x9, #6");                                          // tag 6 means the concrete payload is a PHP object
-    emitter.instruction("b.ne __elephc_eval_value_final_object_none");          // non-object releases have no dynamic destructor
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the object payload pointer from the Mixed cell
-    emit_branch_if_null_container(
-        emitter,
-        "x9",
-        "x10",
-        "__elephc_eval_value_final_object_none",
-    );
-    emitter.instruction("ldr w10, [x9, #-12]");                                 // load the object refcount that the Mixed release will decrement
-    emitter.instruction("cmp w10, #1");                                         // only the final object owner can run the destructor
-    emitter.instruction("csel x0, x9, xzr, eq");                                // return object identity only for the final release
-    emitter.instruction("ret");                                                 // return the candidate object identity to Rust
-    emitter.label("__elephc_eval_value_final_object_none");
-    emitter.instruction("mov x0, xzr");                                         // report that no dynamic destructor should run
-    emitter.instruction("ret");                                                 // return zero to Rust
+    elephc_memoir::heap_refcount::emit_final_object_identity(emitter);
 
     label_c_global(emitter, "__elephc_eval_warning");
     emitter.instruction("mov x2, x1");                                          // move warning length into the runtime diagnostic length register

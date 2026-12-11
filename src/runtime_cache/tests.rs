@@ -86,6 +86,7 @@ use super::*;
             RuntimeFeatures { popen_resource: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { pgsql_legacy_resources: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { directory_resource: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { process_resource: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { handler_state: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { object_clone: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { native_reference_validation: true, ..RuntimeFeatures::none() },
@@ -139,10 +140,16 @@ use super::*;
     #[test]
     fn runtime_build_identity_tracks_source_tree_membership() {
         let build_script = include_str!("../../build.rs");
-        assert!(
-            build_script.contains("cargo:rerun-if-changed=src"),
-            "runtime build identity must be recomputed when src tree membership changes"
-        );
+        for source in ["src", "crates/elephc-memoir/src"] {
+            assert!(
+                build_script.contains(&format!("cargo:rerun-if-changed={source}")),
+                "runtime build identity must track membership of {source}"
+            );
+            assert!(
+                build_script.contains(&format!("hash_rust_sources(Path::new(\"{source}\"), &mut state)")),
+                "runtime build identity must hash emitter sources under {source}"
+            );
+        }
     }
 
     /// Verifies the runtime cache directory is private to its owner so another

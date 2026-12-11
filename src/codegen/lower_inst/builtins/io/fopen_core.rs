@@ -97,13 +97,14 @@ fn emit_owned_descriptor(ctx: &mut FunctionContext<'_>, fd: i64) {
     //    greedy fread(), so a short read must not set EOF (a failed dup lands in the sink) --
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::PhpWrapperFds, "x0", "x9");
-            ctx.emitter.instruction("mov w10, #1");                             // php:// wrapper marker value
-            ctx.emitter.instruction("strb w10, [x9]");                          // _php_wrapper_fds[fd] = 1
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::PhpWrapperFds, "x0", 1, "x9", "w10",
+            );
         }
         Arch::X86_64 => {
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::PhpWrapperFds, "rax", "r9");
-            ctx.emitter.instruction("mov BYTE PTR [r9], 1");                    // _php_wrapper_fds[fd] = 1
+            fd_tables::emit_publish_fd_byte_immediate(
+                ctx.emitter, FdTable::PhpWrapperFds, "rax", 1, "r9", "r10d",
+            );
         }
     }
 }

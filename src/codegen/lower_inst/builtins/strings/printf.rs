@@ -99,9 +99,9 @@ fn lower_mixed_sprintf_int(
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x10, x0");                             // keep the boxed cell across the fast tag read
             ctx.emitter.instruction(&format!("cbz x10, {slow}"));               // a null cell takes the runtime coercion path
-            ctx.emitter.instruction("ldr x9, [x10]");                           // read the cell's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x10");
             ctx.emitter.instruction(&format!("cbnz x9, {slow}"));               // only a direct integer cell uses itoa
-            ctx.emitter.instruction("ldr x0, [x10, #8]");                       // load the integer payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x10");
             abi::emit_call_label(ctx.emitter, "__rt_itoa");                    // format the integer directly
             abi::emit_jump(ctx.emitter, &done);                                // join the general formatter result
         }
@@ -109,10 +109,10 @@ fn lower_mixed_sprintf_int(
             ctx.emitter.instruction("mov r10, rax");                            // keep the boxed cell across the fast tag read
             ctx.emitter.instruction(&format!("test r10, r10"));                 // is the boxed cell pointer null?
             ctx.emitter.instruction(&format!("jz {slow}"));                     // a null cell takes the runtime coercion path
-            ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                // read the cell's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "r10");
             ctx.emitter.instruction(&format!("test r11, r11"));                 // is this a direct integer cell?
             ctx.emitter.instruction(&format!("jnz {slow}"));                    // every other tag uses the runtime formatter
-            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 8]");            // load the integer payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "r10");
             abi::emit_call_label(ctx.emitter, "__rt_itoa");                    // format the integer directly
             abi::emit_jump(ctx.emitter, &done);                                // join the general formatter result
         }
@@ -439,24 +439,31 @@ pub(super) fn pack_static_sprintf_arg(
 }
 
 /// Returns the runtime record tag for a statically known non-scalar printf operand.
-fn sprintf_deferred_record_tag(ty: &PhpType) -> Option<i64> {
+fn sprintf_deferred_record_tag(
+    ty: &PhpType,
+) -> Option<elephc_memoir::strings::sprintf_record::SprintfRecordTag> {
+    use elephc_memoir::ValueTag;
+    use elephc_memoir::strings::sprintf_record::SprintfRecordTag;
     match ty {
-        PhpType::Array(_) => Some(4),
-        PhpType::AssocArray { .. } => Some(5),
-        PhpType::Object(_) => Some(6),
-        PhpType::Resource(_) => Some(9),
-        PhpType::Callable => Some(10),
-        PhpType::Iterable => Some(11),
+        PhpType::Array(_) => Some(ValueTag::INDEXED_ARRAY.into()),
+        PhpType::AssocArray { .. } => Some(ValueTag::ASSOC_ARRAY.into()),
+        PhpType::Object(_) => Some(ValueTag::OBJECT.into()),
+        PhpType::Resource(_) => Some(ValueTag::RESOURCE.into()),
+        PhpType::Callable => Some(ValueTag::CALLABLE.into()),
+        PhpType::Iterable => Some(SprintfRecordTag::ERASED_ITERABLE),
         _ => None,
     }
 }
 
 /// Pushes a raw non-scalar payload with the deferred tag consumed by `__rt_sprintf`.
-fn pack_sprintf_raw_deferred_arg(ctx: &mut FunctionContext<'_>, tag: i64) -> Result<()> {
+fn pack_sprintf_raw_deferred_arg(
+    ctx: &mut FunctionContext<'_>,
+    tag: elephc_memoir::strings::sprintf_record::SprintfRecordTag,
+) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("str x0, [sp, #-16]!");                     // push the borrowed non-scalar payload
-            abi::emit_load_int_immediate(ctx.emitter, "x9", tag);
+            elephc_memoir::strings::sprintf_record::emit_load(ctx.emitter, "x9", tag);
             ctx.emitter.instruction("str x9, [sp, #8]");                        // preserve its concrete runtime category
         }
         Arch::X86_64 => {
@@ -648,12 +655,12 @@ pub(super) fn pack_sprintf_arg_aarch64(
         PhpType::Float => {
             ctx.emitter.instruction("fmov x0, d0");                             // move the float bits into an integer register for packing
             ctx.emitter.instruction("str x0, [sp, #-16]!");                     // push the floating sprintf operand payload bits
-            ctx.emitter.instruction("mov x0, #2");                              // select runtime sprintf type tag 2 for floats
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // select runtime sprintf type tag 2 for floats
             ctx.emitter.instruction("str x0, [sp, #8]");                        // store the floating sprintf operand tag
         }
         PhpType::Bool => {
             ctx.emitter.instruction("str x0, [sp, #-16]!");                     // push the boolean sprintf operand payload
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime sprintf type tag 3 for bools
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime sprintf type tag 3 for bools
             ctx.emitter.instruction("str x0, [sp, #8]");                        // store the boolean sprintf operand tag
         }
         PhpType::Str => {
@@ -689,17 +696,17 @@ pub(super) fn pack_sprintf_arg_x86_64(
         PhpType::Int => {
             ctx.emitter.instruction("sub rsp, 16");                             // reserve one packed sprintf operand record
             ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // store the integer sprintf operand payload
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], 0");              // tag this sprintf operand record as integer
+            elephc_memoir::emit_store_value_tag(ctx.emitter, "rsp", 8, elephc_memoir::ValueTag::INT); // tag this sprintf operand record as integer
         }
         PhpType::Float => {
             ctx.emitter.instruction("sub rsp, 16");                             // reserve one packed sprintf operand record
             ctx.emitter.instruction("movsd QWORD PTR [rsp], xmm0");             // store the floating sprintf operand payload bits
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], 2");              // tag this sprintf operand record as float
+            elephc_memoir::emit_store_value_tag(ctx.emitter, "rsp", 8, elephc_memoir::ValueTag::FLOAT); // tag this sprintf operand record as float
         }
         PhpType::Bool => {
             ctx.emitter.instruction("sub rsp, 16");                             // reserve one packed sprintf operand record
             ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // store the boolean sprintf operand payload
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], 3");              // tag this sprintf operand record as bool
+            elephc_memoir::emit_store_value_tag(ctx.emitter, "rsp", 8, elephc_memoir::ValueTag::BOOL); // tag this sprintf operand record as bool
         }
         PhpType::Str => {
             ctx.emitter.instruction("sub rsp, 16");                             // reserve one packed sprintf operand record

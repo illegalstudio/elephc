@@ -34,6 +34,8 @@
 //! - Known deviations: arrays, objects, resources and callables only rank above the
 //!   scalar tags and compare equal to each other.
 
+use elephc_memoir::values::mixed_boxing;
+use elephc_memoir::strings::concat_cursor::SavedConcatCursor;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits `__rt_php_compare` and `__rt_php_truthy` for the active target.
@@ -63,15 +65,15 @@ fn emit_php_truthy_aarch64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: php_truthy ---");
     emitter.label_global("__rt_php_truthy");
 
-    emitter.instruction("cmp x0, #8");                                          // is the operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // is the operand PHP null?
     emitter.instruction("b.eq __rt_pt_false");                                  // null is the only always-falsy tag
-    emitter.instruction("cmp x0, #2");                                          // is the operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // is the operand a float?
     emitter.instruction("b.eq __rt_pt_float");                                  // floats need a numeric zero test
-    emitter.instruction("cmp x0, #1");                                          // is the operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the operand a string?
     emitter.instruction("b.eq __rt_pt_string");                                 // strings use PHP's "" / "0" rule
-    emitter.instruction("cmp x0, #0");                                          // is the operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // is the operand an int?
     emitter.instruction("b.eq __rt_pt_word");                                   // ints are falsy only at zero
-    emitter.instruction("cmp x0, #3");                                          // is the operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // is the operand a bool?
     emitter.instruction("b.eq __rt_pt_word");                                   // bools carry their truth value in the low word
     emitter.instruction("b __rt_pt_true");                                      // arrays, objects, resources and callables report true here
 
@@ -126,18 +128,20 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #104]");                                 // initialize the unordered IEEE result flag
 
     // -- internal class comparison adapters (GMP) run before scalar coercion --
-    emitter.instruction("cmp x0, #6");                                          // is the left operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the left operand an object?
     emitter.instruction("b.eq __rt_pcmp_internal_object");                      // ask the program-specific typed comparator
-    emitter.instruction("cmp x3, #6");                                          // is the right operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::OBJECT); // is the right operand an object?
     emitter.instruction("b.ne __rt_pcmp_standard");                             // scalar pairs skip the adapter dispatch
     emitter.label("__rt_pcmp_internal_object");
     emitter.instruction("ldp x0, x1, [sp, #0]");                                // borrow the saved left tag and payload word
     emitter.instruction("ldr x2, [sp, #16]");                                   // borrow the saved left high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the left operand for the typed comparator
+    // Box the left operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #56]");                                   // park the left box across the right boxing
     emitter.instruction("ldr x0, [sp, #24]");                                   // borrow the saved right tag
     emitter.instruction("ldp x1, x2, [sp, #32]");                               // borrow the saved right payload words
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the right operand for the typed comparator
+    // Box the right operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #64]");                                   // park the right box across the comparator call
     emitter.instruction("ldr x0, [sp, #56]");                                   // pass the left boxed operand
     emitter.instruction("ldr x1, [sp, #64]");                                   // pass the right boxed operand
@@ -158,15 +162,15 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x5, [sp, #40]");                                   // restore the right high payload word
 
     // -- PHP rule 1: a bool operand converts BOTH sides to bool --
-    emitter.instruction("cmp x0, #3");                                          // is the left operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // is the left operand a bool?
     emitter.instruction("b.eq __rt_pcmp_bools");                                // bool comparisons use truthiness on both sides
-    emitter.instruction("cmp x3, #3");                                          // is the right operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::BOOL);                                          // is the right operand a bool?
     emitter.instruction("b.eq __rt_pcmp_bools");                                // bool comparisons use truthiness on both sides
 
     // -- PHP rule 2: null becomes "" against a string and bool against everything else --
-    emitter.instruction("cmp x0, #8");                                          // is the left operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // is the left operand PHP null?
     emitter.instruction("b.eq __rt_pcmp_left_null");                            // null has its own conversion rules
-    emitter.instruction("cmp x3, #8");                                          // is the right operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::NULL);                                          // is the right operand PHP null?
     emitter.instruction("b.eq __rt_pcmp_right_null");                           // null has its own conversion rules
     emitter.instruction("b __rt_pcmp_no_null");                                 // neither operand needs the bool/null coercions
 
@@ -186,9 +190,9 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
 
     // -- null on the left --
     emitter.label("__rt_pcmp_left_null");
-    emitter.instruction("cmp x3, #8");                                          // is the right operand also null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::NULL); // is the right operand also null?
     emitter.instruction("b.eq __rt_pcmp_zero");                                 // null compares equal to null
-    emitter.instruction("cmp x3, #1");                                          // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("b.ne __rt_pcmp_null_vs_right");                        // non-string operands coerce to bool
     emitter.instruction("cbz x5, __rt_pcmp_zero");                              // null converts to "" and equals the empty string
     emitter.instruction("b __rt_pcmp_neg");                                     // "" sorts below every non-empty string
@@ -202,7 +206,7 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
 
     // -- null on the right --
     emitter.label("__rt_pcmp_right_null");
-    emitter.instruction("cmp x0, #1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("b.ne __rt_pcmp_left_vs_null");                         // non-string operands coerce to bool
     emitter.instruction("cbz x2, __rt_pcmp_zero");                              // the empty string equals null
     emitter.instruction("b __rt_pcmp_pos");                                     // every non-empty string sorts above ""
@@ -213,23 +217,23 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
 
     // -- neither operand is bool or null --
     emitter.label("__rt_pcmp_no_null");
-    emitter.instruction("cmp x0, #2");                                          // tags 0, 1 and 2 are the comparable scalar payloads
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT); // tags 0, 1 and 2 are the comparable scalar payloads
     emitter.instruction("cset x9, ls");                                         // record whether the left operand is a scalar
-    emitter.instruction("cmp x3, #2");                                          // tags 0, 1 and 2 are the comparable scalar payloads
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::FLOAT); // tags 0, 1 and 2 are the comparable scalar payloads
     emitter.instruction("cset x10, ls");                                        // record whether the right operand is a scalar
     emitter.instruction("and x11, x9, x10");                                    // are both operands comparable scalars?
     emitter.instruction("cbz x11, __rt_pcmp_nonscalar");                        // containers and objects use the coarse ranking below
-    emitter.instruction("cmp x0, #1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("b.ne __rt_pcmp_left_number");                          // only the right operand can still be a string
-    emitter.instruction("cmp x3, #1");                                          // is the right operand also a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING); // is the right operand also a string?
     emitter.instruction("b.eq __rt_pcmp_strings");                              // two strings use PHP's numeric-string promotion
     emitter.instruction("b __rt_pcmp_str_vs_num");                              // a string against a number parses the string
     emitter.label("__rt_pcmp_left_number");
-    emitter.instruction("cmp x3, #1");                                          // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("b.eq __rt_pcmp_num_vs_str");                           // a number against a string parses the string
-    emitter.instruction("cmp x0, #0");                                          // is the left operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // is the left operand an int?
     emitter.instruction("b.ne __rt_pcmp_numeric");                              // any float operand promotes both sides to double
-    emitter.instruction("cmp x3, #0");                                          // is the right operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::INT); // is the right operand an int?
     emitter.instruction("b.ne __rt_pcmp_numeric");                              // any float operand promotes both sides to double
     emitter.instruction("cmp x1, x4");                                          // compare two ints exactly, without losing precision
     emitter.instruction("b.lt __rt_pcmp_neg");                                  // the left int is smaller
@@ -245,14 +249,14 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
 
     // -- both operands are numbers: promote to double --
     emitter.label("__rt_pcmp_numeric");
-    emitter.instruction("cmp x0, #2");                                          // is the left operand already a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT); // is the left operand already a double?
     emitter.instruction("b.eq __rt_pcmp_numeric_left_double");                  // reinterpret its payload word
     emitter.instruction("scvtf d0, x1");                                        // widen the left int payload into a double
     emitter.instruction("b __rt_pcmp_numeric_right");                           // continue with the right operand
     emitter.label("__rt_pcmp_numeric_left_double");
     emitter.instruction("fmov d0, x1");                                         // reinterpret the left payload word as a double
     emitter.label("__rt_pcmp_numeric_right");
-    emitter.instruction("cmp x3, #2");                                          // is the right operand already a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::FLOAT); // is the right operand already a double?
     emitter.instruction("b.eq __rt_pcmp_numeric_right_double");                 // reinterpret its payload word
     emitter.instruction("scvtf d1, x4");                                        // widen the right int payload into a double
     emitter.instruction("b __rt_pcmp_fcmp");                                    // compare both operands as doubles
@@ -301,7 +305,7 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_pcmp_num_str_body");
     emitter.instruction("ldr x9, [sp, #64]");                                   // reload the staged number's runtime tag
-    emitter.instruction("cmp x9, #2");                                          // is the numeric operand a double that may be NaN?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT); // is the numeric operand a double that may be NaN?
     emitter.instruction("b.ne __rt_pcmp_num_str_parse");                        // integers cannot be unordered
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the staged double payload bits
     emitter.instruction("fmov d0, x10");                                        // reinterpret the payload for the NaN self-comparison
@@ -315,7 +319,7 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str d0, [sp, #48]");                                   // save the parsed string value
     emitter.instruction("ldr x9, [sp, #64]");                                   // reload the number's runtime tag
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the number's payload word
-    emitter.instruction("cmp x9, #2");                                          // is the number already a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT); // is the number already a double?
     emitter.instruction("b.eq __rt_pcmp_num_str_double");                       // reinterpret its payload word
     emitter.instruction("scvtf d0, x10");                                       // widen the int payload into a double
     emitter.instruction("b __rt_pcmp_num_str_cmp");                             // compare the number against the parsed string
@@ -334,12 +338,10 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pcmp_pos");                                     // PHP spaceship returns 1 whenever either operand is NaN
 
     emitter.label("__rt_pcmp_num_str_bytes");
-    abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [x9]");                                       // read the shared concat scratch cursor
-    emitter.instruction("str x10, [sp, #96]");                                  // save it so the rendered number cannot leak scratch space
+    SavedConcatCursor::Stack(96).emit_save(emitter, "x10");
     emitter.instruction("ldr x9, [sp, #64]");                                   // reload the number's runtime tag
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the number's payload word
-    emitter.instruction("cmp x9, #2");                                          // is the number a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT); // is the number a double?
     emitter.instruction("b.eq __rt_pcmp_num_str_ftoa");                         // doubles render through PHP's precision-14 formatter
     emitter.instruction("mov x0, x10");                                         // pass the int payload to the decimal formatter
     emitter.instruction("bl __rt_itoa");                                        // render the int exactly the way PHP casts it to string
@@ -351,9 +353,7 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #80]");                                   // reload the string pointer for the byte comparison
     emitter.instruction("ldr x4, [sp, #88]");                                   // reload the string length for the byte comparison
     emitter.instruction("bl __rt_strcmp");                                      // compare the rendered number with the string byte-wise
-    abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [sp, #96]");                                  // reload the saved concat scratch cursor
-    emitter.instruction("str x10, [x9]");                                       // release the scratch the rendered number occupied
+    SavedConcatCursor::Stack(96).emit_restore(emitter, "x10");
     emitter.instruction("cmp x0, #0");                                          // normalize the byte difference into a three-way result
     emitter.instruction("b.lt __rt_pcmp_maybe_neg");                            // the rendered number sorts first, before any swap correction
     emitter.instruction("b.gt __rt_pcmp_maybe_pos");                            // the string sorts first, before any swap correction
@@ -393,15 +393,15 @@ fn emit_php_truthy_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: php_truthy ---");
     emitter.label_global("__rt_php_truthy");
 
-    emitter.instruction("cmp rdi, 8");                                          // is the operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::NULL);                                          // is the operand PHP null?
     emitter.instruction("je __rt_pt_false");                                    // null is the only always-falsy tag
-    emitter.instruction("cmp rdi, 2");                                          // is the operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::FLOAT);                                          // is the operand a float?
     emitter.instruction("je __rt_pt_float");                                    // floats need a numeric zero test
-    emitter.instruction("cmp rdi, 1");                                          // is the operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING); // is the operand a string?
     emitter.instruction("je __rt_pt_string");                                   // strings use PHP's "" / "0" rule
-    emitter.instruction("cmp rdi, 0");                                          // is the operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INT); // is the operand an int?
     emitter.instruction("je __rt_pt_word");                                     // ints are falsy only at zero
-    emitter.instruction("cmp rdi, 3");                                          // is the operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::BOOL);                                          // is the operand a bool?
     emitter.instruction("je __rt_pt_word");                                     // bools carry their truth value in the low word
     emitter.instruction("jmp __rt_pt_true");                                    // arrays, objects, resources and callables report true here
 
@@ -465,20 +465,22 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 112], 0");                        // initialize the unordered IEEE result flag
 
     // -- internal class comparison adapters (GMP) run before scalar coercion --
-    emitter.instruction("cmp rdi, 6");                                          // is the left operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::OBJECT); // is the left operand an object?
     emitter.instruction("je __rt_pcmp_internal_object_x86");                    // ask the program-specific typed comparator
-    emitter.instruction("cmp rcx, 6");                                          // is the right operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::OBJECT); // is the right operand an object?
     emitter.instruction("jne __rt_pcmp_standard_x86");                          // scalar pairs skip the adapter dispatch
     emitter.label("__rt_pcmp_internal_object_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // borrow the saved left tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // borrow the saved left payload word
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // borrow the saved left high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the left operand for the typed comparator
+    // Box the left operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // park the left box across the right boxing
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // borrow the saved right tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // borrow the saved right payload word
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // borrow the saved right high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the right operand for the typed comparator
+    // Box the right operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // park the right box across the comparator call
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // pass the left boxed operand
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // pass the right boxed operand
@@ -501,15 +503,15 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // restore the right high payload word
 
     // -- PHP rule 1: a bool operand converts BOTH sides to bool --
-    emitter.instruction("cmp rdi, 3");                                          // is the left operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::BOOL);                                          // is the left operand a bool?
     emitter.instruction("je __rt_pcmp_bools");                                  // bool comparisons use truthiness on both sides
-    emitter.instruction("cmp rcx, 3");                                          // is the right operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::BOOL);                                          // is the right operand a bool?
     emitter.instruction("je __rt_pcmp_bools");                                  // bool comparisons use truthiness on both sides
 
     // -- PHP rule 2: null becomes "" against a string and bool against everything else --
-    emitter.instruction("cmp rdi, 8");                                          // is the left operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::NULL);                                          // is the left operand PHP null?
     emitter.instruction("je __rt_pcmp_left_null");                              // null has its own conversion rules
-    emitter.instruction("cmp rcx, 8");                                          // is the right operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::NULL);                                          // is the right operand PHP null?
     emitter.instruction("je __rt_pcmp_right_null");                             // null has its own conversion rules
     emitter.instruction("jmp __rt_pcmp_no_null");                               // neither operand needs the bool/null coercions
 
@@ -529,9 +531,9 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
 
     // -- null on the left --
     emitter.label("__rt_pcmp_left_null");
-    emitter.instruction("cmp rcx, 8");                                          // is the right operand also null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::NULL); // is the right operand also null?
     emitter.instruction("je __rt_pcmp_zero");                                   // null compares equal to null
-    emitter.instruction("cmp rcx, 1");                                          // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("jne __rt_pcmp_null_vs_right");                         // non-string operands coerce to bool
     emitter.instruction("test r9, r9");                                         // does the right string hold any byte?
     emitter.instruction("jz __rt_pcmp_zero");                                   // null converts to "" and equals the empty string
@@ -547,7 +549,7 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
 
     // -- null on the right --
     emitter.label("__rt_pcmp_right_null");
-    emitter.instruction("cmp rdi, 1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("jne __rt_pcmp_left_vs_null");                          // non-string operands coerce to bool
     emitter.instruction("test rdx, rdx");                                       // does the left string hold any byte?
     emitter.instruction("jz __rt_pcmp_zero");                                   // the empty string equals null
@@ -560,26 +562,26 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
 
     // -- neither operand is bool or null --
     emitter.label("__rt_pcmp_no_null");
-    emitter.instruction("cmp rdi, 2");                                          // tags 0, 1 and 2 are the comparable scalar payloads
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::FLOAT); // tags 0, 1 and 2 are the comparable scalar payloads
     emitter.instruction("setbe al");                                            // record whether the left operand is a scalar
     emitter.instruction("movzx r10, al");                                       // widen the left scalar predicate
-    emitter.instruction("cmp rcx, 2");                                          // tags 0, 1 and 2 are the comparable scalar payloads
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::FLOAT); // tags 0, 1 and 2 are the comparable scalar payloads
     emitter.instruction("setbe al");                                            // record whether the right operand is a scalar
     emitter.instruction("movzx r11, al");                                       // widen the right scalar predicate
     emitter.instruction("mov rax, r10");                                        // copy the left predicate for the combined tests
     emitter.instruction("and rax, r11");                                        // are both operands comparable scalars?
     emitter.instruction("jz __rt_pcmp_nonscalar");                              // containers and objects use the coarse ranking below
-    emitter.instruction("cmp rdi, 1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("jne __rt_pcmp_left_number");                           // only the right operand can still be a string
-    emitter.instruction("cmp rcx, 1");                                          // is the right operand also a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING); // is the right operand also a string?
     emitter.instruction("je __rt_pcmp_strings");                                // two strings use PHP's numeric-string promotion
     emitter.instruction("jmp __rt_pcmp_str_vs_num");                            // a string against a number parses the string
     emitter.label("__rt_pcmp_left_number");
-    emitter.instruction("cmp rcx, 1");                                          // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("je __rt_pcmp_num_vs_str");                             // a number against a string parses the string
-    emitter.instruction("cmp rdi, 0");                                          // is the left operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INT); // is the left operand an int?
     emitter.instruction("jne __rt_pcmp_numeric");                               // any float operand promotes both sides to double
-    emitter.instruction("cmp rcx, 0");                                          // is the right operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::INT); // is the right operand an int?
     emitter.instruction("jne __rt_pcmp_numeric");                               // any float operand promotes both sides to double
     emitter.instruction("cmp rsi, r8");                                         // compare two ints exactly, without losing precision
     emitter.instruction("jl __rt_pcmp_neg");                                    // the left int is smaller
@@ -597,14 +599,14 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
 
     // -- both operands are numbers: promote to double --
     emitter.label("__rt_pcmp_numeric");
-    emitter.instruction("cmp rdi, 2");                                          // is the left operand already a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::FLOAT); // is the left operand already a double?
     emitter.instruction("je __rt_pcmp_numeric_left_double");                    // reinterpret its payload word
     emitter.instruction("cvtsi2sd xmm0, rsi");                                  // widen the left int payload into a double
     emitter.instruction("jmp __rt_pcmp_numeric_right");                         // continue with the right operand
     emitter.label("__rt_pcmp_numeric_left_double");
     emitter.instruction("movq xmm0, rsi");                                      // reinterpret the left payload word as a double
     emitter.label("__rt_pcmp_numeric_right");
-    emitter.instruction("cmp rcx, 2");                                          // is the right operand already a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::FLOAT); // is the right operand already a double?
     emitter.instruction("je __rt_pcmp_numeric_right_double");                   // reinterpret its payload word
     emitter.instruction("cvtsi2sd xmm1, r8");                                   // widen the right int payload into a double
     emitter.instruction("jmp __rt_pcmp_fcmp");                                  // compare both operands as doubles
@@ -655,7 +657,7 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_pcmp_num_str_body");
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the staged number's runtime tag
-    emitter.instruction("cmp r10, 2");                                          // is the numeric operand a double that may be NaN?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT); // is the numeric operand a double that may be NaN?
     emitter.instruction("jne __rt_pcmp_num_str_parse");                         // integers cannot be unordered
     emitter.instruction("mov r11, QWORD PTR [rbp - 80]");                       // reload the staged double payload bits
     emitter.instruction("movq xmm0, r11");                                      // reinterpret the payload for the NaN self-comparison
@@ -670,7 +672,7 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movsd QWORD PTR [rbp - 56], xmm0");                    // save the parsed string value
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the number's runtime tag
     emitter.instruction("mov r11, QWORD PTR [rbp - 80]");                       // reload the number's payload word
-    emitter.instruction("cmp r10, 2");                                          // is the number already a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT); // is the number already a double?
     emitter.instruction("je __rt_pcmp_num_str_double");                         // reinterpret its payload word
     emitter.instruction("cvtsi2sd xmm0, r11");                                  // widen the int payload into a double
     emitter.instruction("jmp __rt_pcmp_num_str_cmp");                           // compare the number against the parsed string
@@ -688,12 +690,10 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_pcmp_pos");                                   // PHP spaceship returns 1 whenever either operand is NaN
 
     emitter.label("__rt_pcmp_num_str_bytes");
-    abi::emit_symbol_address(emitter, "r10", "_concat_off");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // read the shared concat scratch cursor
-    emitter.instruction("mov QWORD PTR [rbp - 104], r11");                      // save it so the rendered number cannot leak scratch space
+    SavedConcatCursor::Frame(elephc_memoir::FrameOffset::new(104)).emit_save(emitter, "r11");
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the number's runtime tag
     emitter.instruction("mov r11, QWORD PTR [rbp - 80]");                       // reload the number's payload word
-    emitter.instruction("cmp r10, 2");                                          // is the number a double?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT); // is the number a double?
     emitter.instruction("je __rt_pcmp_num_str_ftoa");                           // doubles render through PHP's precision-14 formatter
     emitter.instruction("mov rax, r11");                                        // pass the int payload to the decimal formatter
     emitter.instruction("call __rt_itoa");                                      // render the int exactly the way PHP casts it to string
@@ -707,9 +707,7 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // reload the string pointer for the byte comparison
     emitter.instruction("mov rcx, QWORD PTR [rbp - 96]");                       // reload the string length for the byte comparison
     emitter.instruction("call __rt_strcmp");                                    // compare the rendered number with the string byte-wise
-    abi::emit_symbol_address(emitter, "r10", "_concat_off");
-    emitter.instruction("mov r11, QWORD PTR [rbp - 104]");                      // reload the saved concat scratch cursor
-    emitter.instruction("mov QWORD PTR [r10], r11");                            // release the scratch the rendered number occupied
+    SavedConcatCursor::Frame(elephc_memoir::FrameOffset::new(104)).emit_restore(emitter, "r11");
     emitter.instruction("cmp rax, 0");                                          // normalize the byte difference into a three-way result
     emitter.instruction("jl __rt_pcmp_maybe_neg");                              // the rendered number sorts first, before any swap correction
     emitter.instruction("jg __rt_pcmp_maybe_pos");                              // the string sorts first, before any swap correction

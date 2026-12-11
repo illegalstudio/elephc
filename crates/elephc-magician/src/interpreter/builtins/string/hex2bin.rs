@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_hex2bin(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_hex2bin_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_hex2bin_result(operands[0], values)
+    })
 }
 
 /// Converts one eval value through PHP string conversion and decodes hexadecimal bytes.

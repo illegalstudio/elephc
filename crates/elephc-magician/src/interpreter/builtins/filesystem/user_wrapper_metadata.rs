@@ -10,7 +10,7 @@
 //!   builtins; non-wrapper paths return `None` so local host operations continue.
 
 use super::super::super::*;
-use super::user_wrapper_streams::eval_user_wrapper_method;
+use super::user_wrapper_streams::{eval_user_wrapper_method, with_temporary_user_wrapper};
 
 pub(in crate::interpreter) const EVAL_STREAM_META_TOUCH: i64 = 1;
 pub(in crate::interpreter) const EVAL_STREAM_META_OWNER_NAME: i64 = 2;
@@ -41,21 +41,16 @@ pub(in crate::interpreter) fn eval_user_wrapper_stream_metadata_result(
     else {
         return values.bool_value(false).map(Some);
     };
-    let mut scope = ElephcEvalScope::new();
-    let object = eval_dynamic_class_new_object(&class, Vec::new(), context, &mut scope, values)?;
-    let path = values.string(path)?;
-    let option = values.int(option)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        class.name(),
-        &stream_metadata,
-        object,
-        positional_args(vec![path, option, value.borrowed()]),
-        context,
-        values,
-    );
-    let result = finish_synthesized_method_arguments(result, vec![object], context, values)?;
-    let ok = values.truthy(result)?;
-    values.release(result)?;
+    let result = with_temporary_user_wrapper(&class, context, values, |object, context, values| {
+        eval_dynamic_method_with_staged_values(
+            &declaring_class, class.name(), &stream_metadata, object, context, values,
+            |values, owners| {
+                let path = owners.stage(values.string(path)?);
+                let option = owners.stage(values.int(option)?);
+                Ok(positional_args(vec![path, option, value.borrowed()]))
+            },
+        )
+    })?;
+    let ok = consume_eval_truthiness(result, values)?;
     values.bool_value(ok).map(Some)
 }

@@ -11,17 +11,16 @@
 //! - String keys are copied out of hash-owned storage before entering the result array.
 //! - Mixed key arrays box each normalized int/string key into an owned Mixed cell.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::context::FunctionContext;
 use crate::codegen::{CodegenIrError, Result};
 use crate::ir::{Instruction, ValueId};
 use crate::types::PhpType;
+use elephc_memoir::hash_layout::{self, HeaderField};
 
 use super::super::super::{expect_operand, store_if_result};
-
-/// Each supported `array_keys()` result element occupies one 8-byte slot.
-const INDEXED_KEY_ELEMENT_SIZE: usize = 8;
 
 /// Lowers `array_keys()` for indexed arrays and associative arrays.
 pub(super) fn lower_array_keys(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -68,7 +67,8 @@ fn lower_boxed_mixed_array_keys(
     let indexed_label = ctx.next_label("akeys_boxed_indexed");
     let assoc_label = ctx.next_label("akeys_boxed_assoc");
     let done_label = ctx.next_label("akeys_boxed_done");
-    let error_labels: Vec<(u64, &'static str, String)> = NON_ARRAY_TAG_TYPE_NAMES
+    let error_labels: Vec<(elephc_memoir::ValueTag, &'static str, String)> =
+        NON_ARRAY_TAG_TYPE_NAMES
         .iter()
         .map(|(tag, type_name)| (*tag, *type_name, ctx.next_label("akeys_boxed_type_error")))
         .collect();
@@ -79,14 +79,14 @@ fn lower_boxed_mixed_array_keys(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // runtime tag 4 = indexed-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);
             ctx.emitter.instruction(&format!("b.eq {}", indexed_label));        // positional integer keys come from the indexed path
-            ctx.emitter.instruction("cmp x0, #5");                              // runtime tag 5 = associative-hash payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);
             ctx.emitter.instruction(&format!("b.eq {}", assoc_label));          // insertion-order hash keys come from the associative path
-            ctx.emitter.instruction("cmp x0, #3");                              // runtime tag 3 = bool payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);
             ctx.emitter.instruction(&format!("b.eq {}", bool_dispatch_label));  // php-src names the literal `true`/`false`, not `bool`
             for (tag, _, label) in &error_labels {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", tag));          // identify the non-array payload kind for PHP's TypeError wording
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", *tag);
                 ctx.emitter.instruction(&format!("b.eq {}", label));            // raise the TypeError naming this payload kind
             }
             ctx.emitter.instruction(&format!("b {}", fallback_error_label));    // any remaining tag is still not an array
@@ -100,14 +100,14 @@ fn lower_boxed_mixed_array_keys(
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the error paths after indexed key materialization
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // runtime tag 4 = indexed-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);
             ctx.emitter.instruction(&format!("je {}", indexed_label));          // positional integer keys come from the indexed path
-            ctx.emitter.instruction("cmp rax, 5");                              // runtime tag 5 = associative-hash payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);
             ctx.emitter.instruction(&format!("je {}", assoc_label));            // insertion-order hash keys come from the associative path
-            ctx.emitter.instruction("cmp rax, 3");                              // runtime tag 3 = bool payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);
             ctx.emitter.instruction(&format!("je {}", bool_dispatch_label));    // php-src names the literal `true`/`false`, not `bool`
             for (tag, _, label) in &error_labels {
-                ctx.emitter.instruction(&format!("cmp rax, {}", tag));          // identify the non-array payload kind for PHP's TypeError wording
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", *tag);
                 ctx.emitter.instruction(&format!("je {}", label));              // raise the TypeError naming this payload kind
             }
             ctx.emitter.instruction(&format!("jmp {}", fallback_error_label));  // any remaining tag is still not an array
@@ -166,8 +166,12 @@ fn lower_boxed_mixed_array_keys(
 /// name. Tag 6 (object) and any unknown tag fall through to the generic `object` wording, which
 /// is where elephc diverges from php-src — php-src names the concrete class there, and the class
 /// name is not available at this lowering site.
-const NON_ARRAY_TAG_TYPE_NAMES: [(u64, &str); 4] =
-    [(0, "int"), (1, "string"), (2, "float"), (8, "null")];
+const NON_ARRAY_TAG_TYPE_NAMES: [(elephc_memoir::ValueTag, &str); 4] = [
+    (elephc_memoir::ValueTag::INT, "int"),
+    (elephc_memoir::ValueTag::STRING, "string"),
+    (elephc_memoir::ValueTag::FLOAT, "float"),
+    (elephc_memoir::ValueTag::NULL, "null"),
+];
 
 /// Formats php-src's `array_keys()` argument TypeError message for a given rejected type name.
 fn non_array_type_error_message(type_name: &str) -> String {
@@ -193,7 +197,7 @@ fn lower_dynamic_mixed_array_keys(
         Arch::AArch64 => {
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // detect associative hash storage hidden behind PHP array<mixed>
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // detect associative hash storage hidden behind PHP array<mixed>
             ctx.emitter.instruction(&format!("b.eq {}", assoc_label));          // use insertion-order hash keys when the runtime payload is a hash
             abi::emit_pop_reg(ctx.emitter, "x0");
             lower_indexed_array_keys_aarch64(ctx, result_elem_ty)?;
@@ -205,7 +209,7 @@ fn lower_dynamic_mixed_array_keys(
         Arch::X86_64 => {
             abi::emit_push_reg(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // detect associative hash storage hidden behind PHP array<mixed>
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // detect associative hash storage hidden behind PHP array<mixed>
             ctx.emitter.instruction(&format!("je {}", assoc_label));            // use insertion-order hash keys when the runtime payload is a hash
             abi::emit_pop_reg(ctx.emitter, "rax");
             lower_indexed_array_keys_x86_64(ctx, result_elem_ty)?;
@@ -240,11 +244,13 @@ fn lower_indexed_array_keys_aarch64(
     ctx: &mut FunctionContext<'_>,
     result_elem_ty: &PhpType,
 ) -> Result<()> {
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // load the source indexed-array length for exact result allocation
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0"); // load the source indexed-array length for exact result allocation
     ctx.emitter.instruction("str x9, [sp, #-16]!");                             // preserve the source length for the fill loop and final length stamp
     ctx.emitter.instruction("mov x0, x9");                                      // pass the source length as the result array capacity
-    ctx.emitter.instruction(&format!("mov x1, #{}", elem_size));                // choose the indexed-array element size for the key payload representation
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "x0", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "x0");
@@ -267,7 +273,7 @@ fn lower_indexed_array_keys_aarch64(
     ctx.emitter.instruction("add sp, sp, #16");                                 // drop the indexed-key fill counter stack slot
     ctx.emitter.instruction("ldr x0, [sp, #0]");                                // reload the result keys array pointer before finalizing it
     ctx.emitter.instruction("ldr x9, [sp, #16]");                               // reload the exact source indexed-array length
-    ctx.emitter.instruction("str x9, [x0]");                                    // stamp the logical length of the result keys array
+    elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x9");
     ctx.emitter.instruction("ldr x0, [sp], #16");                               // pop the result keys array pointer into the standard result register
     ctx.emitter.instruction("add sp, sp, #16");                                 // drop the preserved source indexed-array length
     Ok(())
@@ -278,12 +284,14 @@ fn lower_indexed_array_keys_x86_64(
     ctx: &mut FunctionContext<'_>,
     result_elem_ty: &PhpType,
 ) -> Result<()> {
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
-    ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                        // load the source indexed-array length for exact result allocation
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", "rax"); // load the source indexed-array length for exact result allocation
     ctx.emitter.instruction("sub rsp, 16");                                     // reserve a temporary slot for the source indexed-array length
     ctx.emitter.instruction("mov QWORD PTR [rsp], r10");                        // preserve the source length for the fill loop and final length stamp
     ctx.emitter.instruction("mov rdi, r10");                                    // pass the source length as the result array capacity
-    ctx.emitter.instruction(&format!("mov rsi, {}", elem_size));                // choose the indexed-array element size for the key payload representation
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "rax", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "rax");
@@ -307,7 +315,7 @@ fn lower_indexed_array_keys_x86_64(
     ctx.emitter.instruction("add rsp, 16");                                     // drop the indexed-key fill counter stack slot
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                        // reload the result keys array pointer before finalizing it
     ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                   // reload the exact source indexed-array length
-    ctx.emitter.instruction("mov QWORD PTR [rax], r10");                        // stamp the logical length of the result keys array
+    elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "rax", "r10");
     ctx.emitter.instruction("add rsp, 16");                                     // drop the preserved result keys array pointer
     ctx.emitter.instruction("add rsp, 16");                                     // drop the preserved source indexed-array length
     Ok(())
@@ -318,14 +326,18 @@ fn emit_indexed_key_payload_aarch64(ctx: &mut FunctionContext<'_>, result_elem_t
     match result_elem_ty {
         PhpType::Int | PhpType::Bool | PhpType::Callable => {
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // load the result keys array pointer from the fixed stack layout
-            ctx.emitter.instruction("add x10, x0, #24");                        // point at the result keys payload region after the array header
-            ctx.emitter.instruction("str x12, [x10, x12, lsl #3]");             // store the loop counter as the next integer key
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x12",
+                "x12",
+                "x10",
+            );
         }
         PhpType::Mixed => {
             ctx.emitter.instruction("mov x1, x12");                             // use the loop counter as the integer mixed-key payload
             ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer mixed key
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
             emit_append_word_key_aarch64(ctx, "x0");
         }
         other => {
@@ -343,13 +355,12 @@ fn emit_indexed_key_payload_x86_64(ctx: &mut FunctionContext<'_>, result_elem_ty
     match result_elem_ty {
         PhpType::Int | PhpType::Bool | PhpType::Callable => {
             ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");           // load the result keys array pointer from the fixed stack layout
-            ctx.emitter.instruction("mov QWORD PTR [rcx + r10 * 8 + 24], r10"); // store the loop counter as the next integer key
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(ctx.emitter, "rcx", "r10", "r10", "r11");
         }
         PhpType::Mixed => {
             ctx.emitter.instruction("mov rdi, r10");                            // use the loop counter as the integer mixed-key payload
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer mixed key
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
             emit_append_word_key_x86_64(ctx, "rax");
         }
         other => {
@@ -386,9 +397,11 @@ fn lower_assoc_array_keys_aarch64(
     result_elem_ty: &PhpType,
 ) -> Result<()> {
     abi::emit_push_reg(ctx.emitter, "x0");
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
-    ctx.emitter.instruction("ldr x0, [x0]");                                    // load the associative-array entry count to size the keys result exactly
-    ctx.emitter.instruction(&format!("mov x1, #{}", elem_size));                // choose the indexed-array element size for the key payload representation
+    hash_layout::emit_load_header_field(ctx.emitter, "x0", "x0", HeaderField::Count);
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "x0", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "x0");
@@ -420,9 +433,11 @@ fn lower_assoc_array_keys_x86_64(
     result_elem_ty: &PhpType,
 ) -> Result<()> {
     abi::emit_push_reg(ctx.emitter, "rax");
-    let elem_size = INDEXED_KEY_ELEMENT_SIZE;
-    ctx.emitter.instruction("mov rdi, QWORD PTR [rax]");                        // load the associative-array entry count to size the keys result exactly
-    ctx.emitter.instruction(&format!("mov rsi, {}", elem_size));                // choose the indexed-array element size for the key payload representation
+    hash_layout::emit_load_header_field(ctx.emitter, "rdi", "rax", HeaderField::Count);
+    elephc_memoir::values::packed_slots::emit_array_new_slot_width(
+        ctx.emitter,
+        elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(ctx.emitter, "rax", result_elem_ty);
     abi::emit_push_reg(ctx.emitter, "rax");
@@ -501,9 +516,7 @@ fn emit_assoc_key_append_x86_64(
 fn emit_assoc_mixed_key_append_aarch64(ctx: &mut FunctionContext<'_>, key_ty: &PhpType) -> Result<()> {
     match key_ty {
         PhpType::Int | PhpType::Bool | PhpType::Callable => {
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer mixed key
-            ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use a high word
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_low_payload(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Register);
             emit_append_word_key_aarch64(ctx, "x0");
         }
         // A hash's key is int-or-string at RUN TIME whatever the declared key type says, so a
@@ -519,9 +532,7 @@ fn emit_assoc_mixed_key_append_aarch64(ctx: &mut FunctionContext<'_>, key_ty: &P
             let key_boxed = ctx.next_label("akeys_assoc_key_boxed");
             ctx.emitter.instruction("cmn x2, #1");                              // check whether this normalized hash key is an integer
             ctx.emitter.instruction(&format!("b.ne {}", key_string));           // branch to string-key boxing when key_hi is not the integer sentinel
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer mixed key
-            ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use a high word
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_low_payload(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Register);
             ctx.emitter.instruction(&format!("b {}", key_boxed));               // skip string-key boxing after producing an integer mixed key
             ctx.emitter.label(&key_string);
             abi::emit_call_label(ctx.emitter, "__rt_str_persist");
@@ -544,8 +555,7 @@ fn emit_assoc_mixed_key_append_x86_64(ctx: &mut FunctionContext<'_>, key_ty: &Ph
     match key_ty {
         PhpType::Int | PhpType::Bool | PhpType::Callable => {
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 0");                              // runtime tag 0 = integer mixed key
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
             emit_append_word_key_x86_64(ctx, "rax");
         }
         // See the AArch64 twin: a hash key is int-or-string at run time, so `Str` shares the
@@ -556,8 +566,7 @@ fn emit_assoc_mixed_key_append_x86_64(ctx: &mut FunctionContext<'_>, key_ty: &Ph
             ctx.emitter.instruction("cmp rdx, -1");                             // check whether this normalized hash key is an integer
             ctx.emitter.instruction(&format!("jne {}", key_string));            // branch to string-key boxing when key_hi is not the integer sentinel
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 0");                              // runtime tag 0 = integer mixed key
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
             ctx.emitter.instruction(&format!("jmp {}", key_boxed));             // skip string-key boxing after producing an integer mixed key
             ctx.emitter.label(&key_string);
             ctx.emitter.instruction("mov rax, rdi");                            // pass the borrowed hash key pointer to the persistence helper
@@ -579,22 +588,27 @@ fn emit_assoc_mixed_key_append_x86_64(ctx: &mut FunctionContext<'_>, key_ty: &Ph
 /// Appends a pointer-sized AArch64 key payload into the result keys array.
 fn emit_append_word_key_aarch64(ctx: &mut FunctionContext<'_>, value_reg: &str) {
     ctx.emitter.instruction("ldr x9, [sp, #16]");                               // load the result keys array pointer from the fixed stack layout
-    ctx.emitter.instruction("ldr x10, [x9]");                                   // load the current result keys array length before appending
-    ctx.emitter.instruction("add x11, x9, #24");                                // point at the result keys payload region after the fixed header
-    ctx.emitter.instruction(&format!("str {}, [x11, x10, lsl #3]", value_reg)); // store the key payload into the next result keys slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x10", "x9"); // load the current result keys array length before appending
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        ctx.emitter,
+        "x9",
+        "x10",
+        value_reg,
+        "x11",
+    );
     ctx.emitter.instruction("add x10, x10, #1");                                // increment the result keys length after the append
-    ctx.emitter.instruction("str x10, [x9]");                                   // persist the updated result keys length in the array header
+    elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x9", "x10");
 }
 
 /// Appends a pointer-sized x86_64 key payload into the result keys array.
 fn emit_append_word_key_x86_64(ctx: &mut FunctionContext<'_>, value_reg: &str) {
     ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                   // load the result keys array pointer from the fixed stack layout
-    ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                        // load the current result keys array length before appending
-    ctx.emitter.instruction(
-        &format!("mov QWORD PTR [r10 + r11 * 8 + 24], {}", value_reg)
-    );                                                                          // store the key payload into the next result keys slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r10"); // load the current result keys array length before appending
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        ctx.emitter, "r10", "r11", value_reg, "r9",
+    );
     ctx.emitter.instruction("add r11, 1");                                      // increment the result keys length after the append
-    ctx.emitter.instruction("mov QWORD PTR [r10], r11");                        // persist the updated result keys length in the array header
+    elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "r10", "r11");
 }
 
 /// Returns the result array element type that controls the physical keys layout.

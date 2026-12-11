@@ -16,7 +16,7 @@ impl EvalStreamResources {
     pub(crate) fn open_tcp_listener(&mut self, address: &str) -> Option<i64> {
         let listener = TcpListener::bind(eval_tcp_address(address)).ok()?;
         let local = listener.local_addr().ok()?.to_string();
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.resource_types.insert(id, "stream");
         self.socket_names.insert(
             id,

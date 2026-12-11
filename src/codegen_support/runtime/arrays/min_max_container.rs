@@ -23,11 +23,10 @@
 //! - String payloads stay **borrowed** from the container: nothing is persisted, retained
 //!   or released here.
 
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-
-/// Byte offset of the first payload slot inside an indexed-array allocation.
-const ARRAY_DATA_OFFSET: i64 = 24;
 
 /// Emits `__rt_min_max_mixed`: reduces an indexed array of boxed `Mixed` cells.
 ///
@@ -57,12 +56,12 @@ pub fn emit_min_max_mixed(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #40]");                                  // clear the running low payload word
     emitter.instruction("str xzr, [sp, #48]");                                  // clear the running high payload word
     emitter.instruction("cbz x0, __rt_mmm_done");                               // a null container behaves like an empty array
-    emitter.instruction("ldr x9, [x0]");                                        // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("str x9, [sp, #8]");                                    // preserve the element count across the helper calls
     emitter.instruction("cbz x9, __rt_mmm_done");                               // an empty array yields the sentinel tag
 
     // -- seed the reduction with the first element --
-    emitter.instruction(&format!("ldr x0, [x0, #{}]", ARRAY_DATA_OFFSET));      // load the borrowed Mixed cell of element zero
+    packed_slots::emit_load_packed_word(emitter, "x0", "x0", 0);
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the cell into a concrete tag/lo/hi triple
     emitter.instruction("str x0, [sp, #32]");                                   // seed the running runtime tag
     emitter.instruction("str x1, [sp, #40]");                                   // seed the running low payload word
@@ -77,8 +76,7 @@ pub fn emit_min_max_mixed(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // has every element been folded in?
     emitter.instruction("b.ge __rt_mmm_done");                                  // finish once the payload slots are exhausted
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the source indexed-array pointer
-    emitter.instruction(&format!("add x10, x10, #{}", ARRAY_DATA_OFFSET));      // advance from the header to the payload slots
-    emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // load the borrowed Mixed cell the cursor points at
+    packed_slots::emit_load_indexed_word(emitter, "x10", "x9", "x0", "x11");
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the candidate into a concrete tag/lo/hi triple
     emitter.instruction("str x0, [sp, #56]");                                   // save the candidate runtime tag
     emitter.instruction("str x1, [sp, #64]");                                   // save the candidate low payload word
@@ -135,13 +133,13 @@ fn emit_min_max_mixed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // clear the running high payload word
     emitter.instruction("test rdi, rdi");                                       // is the container pointer null?
     emitter.instruction("jz __rt_mmm_done_x86");                                // a null container behaves like an empty array
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the element count across the helper calls
     emitter.instruction("test rax, rax");                                       // does the array hold any element?
     emitter.instruction("jz __rt_mmm_done_x86");                                // an empty array yields the sentinel tag
 
     // -- seed the reduction with the first element --
-    emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {}]", ARRAY_DATA_OFFSET)); // load the borrowed Mixed cell of element zero
+    packed_slots::emit_load_packed_word(emitter, "rax", "rdi", 0);
     emitter.instruction("call __rt_mixed_unbox");                               // peel the cell into a concrete tag/lo/hi triple
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // seed the running runtime tag
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // seed the running low payload word
@@ -154,7 +152,7 @@ fn emit_min_max_mixed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, QWORD PTR [rbp - 16]");                       // has every element been folded in?
     emitter.instruction("jge __rt_mmm_done_x86");                               // finish once the payload slots are exhausted
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer
-    emitter.instruction(&format!("mov rax, QWORD PTR [rax + r10 * 8 + {}]", ARRAY_DATA_OFFSET)); // load the borrowed Mixed cell the cursor points at
+    packed_slots::emit_load_indexed_word(emitter, "rax", "r10", "rax", "r11");
     emitter.instruction("call __rt_mixed_unbox");                               // peel the candidate into a concrete tag/lo/hi triple
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the candidate runtime tag
     emitter.instruction("mov QWORD PTR [rbp - 72], rdi");                       // save the candidate low payload word
@@ -222,15 +220,13 @@ pub fn emit_min_max_str(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #40]");                                  // clear the running string pointer
     emitter.instruction("str xzr, [sp, #48]");                                  // clear the running string length
     emitter.instruction("cbz x0, __rt_mms_done");                               // a null container behaves like an empty array
-    emitter.instruction("ldr x9, [x0]");                                        // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("str x9, [sp, #8]");                                    // preserve the element count across the helper calls
     emitter.instruction("cbz x9, __rt_mms_done");                               // an empty array yields the sentinel tag
 
     // -- seed the reduction with the first string slot --
-    emitter.instruction(&format!("add x10, x0, #{}", ARRAY_DATA_OFFSET));       // advance from the header to the 16-byte string slots
-    emitter.instruction("ldr x11, [x10]");                                      // load the first element's borrowed string pointer
-    emitter.instruction("ldr x12, [x10, #8]");                                  // load the first element's string length
-    emitter.instruction("mov x9, #1");                                          // runtime tag 1 = string
+    packed_slots::emit_load_packed_pair(emitter, "x11", "x12", "x0", 0);
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("str x9, [sp, #32]");                                   // seed the running runtime tag
     emitter.instruction("str x11, [sp, #40]");                                  // seed the running string pointer
     emitter.instruction("str x12, [sp, #48]");                                  // seed the running string length
@@ -243,11 +239,8 @@ pub fn emit_min_max_str(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // has every element been folded in?
     emitter.instruction("b.ge __rt_mms_done");                                  // finish once the payload slots are exhausted
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the source indexed-array pointer
-    emitter.instruction(&format!("add x10, x10, #{}", ARRAY_DATA_OFFSET));      // advance from the header to the string slots
-    emitter.instruction("add x10, x10, x9, lsl #4");                            // address the 16-byte slot the cursor points at
     emitter.instruction("mov x0, #1");                                          // the candidate is a string
-    emitter.instruction("ldr x1, [x10]");                                       // load the candidate's borrowed string pointer
-    emitter.instruction("ldr x2, [x10, #8]");                                   // load the candidate's string length
+    packed_slots::emit_load_indexed_pair(emitter, "x10", "x9", "x1", "x2", "x11");
     emitter.instruction("str x0, [sp, #56]");                                   // save the candidate runtime tag
     emitter.instruction("str x1, [sp, #64]");                                   // save the candidate string pointer
     emitter.instruction("str x2, [sp, #72]");                                   // save the candidate string length
@@ -301,18 +294,19 @@ fn emit_min_max_str_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // clear the running string length
     emitter.instruction("test rdi, rdi");                                       // is the container pointer null?
     emitter.instruction("jz __rt_mms_done_x86");                                // a null container behaves like an empty array
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the element count across the helper calls
     emitter.instruction("test rax, rax");                                       // does the array hold any element?
     emitter.instruction("jz __rt_mms_done_x86");                                // an empty array yields the sentinel tag
 
     // -- seed the reduction with the first string slot --
-    emitter.instruction(&format!("lea r10, [rdi + {}]", ARRAY_DATA_OFFSET));    // advance from the header to the 16-byte string slots
-    emitter.instruction("mov QWORD PTR [rbp - 40], 1");                         // runtime tag 1 = string
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the first element's borrowed string pointer
+    emitter.instruction(&format!(
+        "mov QWORD PTR [rbp - 40], {}",
+        elephc_memoir::ValueTag::STRING,
+    ));                                                                         // persist the canonical string runtime tag
+    packed_slots::emit_load_packed_pair(emitter, "rax", "rdx", "rdi", 0);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // seed the running string pointer
-    emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // load the first element's string length
-    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // seed the running string length
+    emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // seed the running string length
     emitter.instruction("mov QWORD PTR [rbp - 24], 1");                         // the reduction resumes at the second element
 
     // -- fold every remaining string into the running result --
@@ -320,12 +314,9 @@ fn emit_min_max_str_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the element cursor
     emitter.instruction("cmp r10, QWORD PTR [rbp - 16]");                       // has every element been folded in?
     emitter.instruction("jge __rt_mms_done_x86");                               // finish once the payload slots are exhausted
-    emitter.instruction("shl r10, 4");                                          // convert the cursor into a 16-byte slot offset
-    emitter.instruction("add r10, QWORD PTR [rbp - 8]");                        // address the payload slot inside the source array
-    emitter.instruction(&format!("add r10, {}", ARRAY_DATA_OFFSET));            // skip the indexed-array header
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the source indexed-array owner
     emitter.instruction("mov rdi, 1");                                          // the candidate is a string
-    emitter.instruction("mov rsi, QWORD PTR [r10]");                            // load the candidate's borrowed string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                        // load the candidate's string length
+    packed_slots::emit_load_indexed_pair(emitter, "r11", "r10", "rsi", "rdx", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 72], rsi");                       // save the candidate string pointer
     emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save the candidate string length
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // pass the running runtime tag as the right operand
@@ -395,7 +386,7 @@ pub fn emit_min_max_hash(emitter: &mut Emitter) {
     emitter.instruction("cmn x0, #1");                                          // did the iterator return its terminal negative-one cursor?
     emitter.instruction("b.eq __rt_mmh_done");                                  // finish once every entry has been folded in
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the next insertion-order cursor
-    emitter.instruction("cmp x5, #7");                                          // does the entry hold a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // does the entry hold a boxed Mixed cell?
     emitter.instruction("b.ne __rt_mmh_direct");                                // unboxed entries already carry a concrete triple
     emitter.instruction("mov x0, x3");                                          // pass the borrowed Mixed cell to the unboxing helper
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the cell into a concrete tag/lo/hi triple
@@ -467,7 +458,7 @@ fn emit_min_max_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, -1");                                         // did the iterator return its terminal cursor?
     emitter.instruction("je __rt_mmh_done_x86");                                // finish once every entry has been folded in
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the next insertion-order cursor
-    emitter.instruction("cmp r9, 7");                                           // does the entry hold a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // does the entry hold a boxed Mixed cell?
     emitter.instruction("jne __rt_mmh_direct_x86");                             // unboxed entries already carry a concrete triple
     emitter.instruction("mov rax, rcx");                                        // pass the borrowed Mixed cell to the unboxing helper
     emitter.instruction("call __rt_mixed_unbox");                               // peel the cell into a concrete tag/lo/hi triple

@@ -44,15 +44,18 @@ pub enum ResourceCleanupKind {
     PopenPipe,
     /// Kind 4: an `opendir()` stream released through `__rt_closedir`.
     Directory,
+    /// Kind 15: a `proc_open()` handle released through its bridge.
+    Process,
 }
 
 impl ResourceCleanupKind {
-    /// Returns the value written into the Mixed high payload word for this kind.
-    pub const fn stamp(self) -> u64 {
+    /// Returns the Memoir identity written into the Mixed high payload word.
+    pub const fn resource_kind(self) -> elephc_memoir::ResourceKind {
         match self {
-            Self::StreamFd => 1,
-            Self::PopenPipe => 3,
-            Self::Directory => 4,
+            Self::StreamFd => elephc_memoir::ResourceKind::STREAM,
+            Self::PopenPipe => elephc_memoir::ResourceKind::POPEN,
+            Self::Directory => elephc_memoir::ResourceKind::DIRECTORY,
+            Self::Process => elephc_memoir::ResourceKind::PROCESS,
         }
     }
 }
@@ -1699,8 +1702,10 @@ impl RuntimeFnId {
             // arbitrary PHP. Discarded calls must retain these observable effects.
             // I/O inside those callbacks is monitored at its own runtime boundary;
             // the join itself does not perform a network or blocking operation.
-            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip | RuntimeFnId::StripTags
-            | RuntimeFnId::ArrayChangeKeyCase => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip
+            | RuntimeFnId::StripTags | RuntimeFnId::ArrayChangeKeyCase
+            | RuntimeFnId::ArrayDiff | RuntimeFnId::ArrayDiffAssoc
+            | RuntimeFnId::ArrayIntersect | RuntimeFnId::ArrayIntersectAssoc => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
@@ -1709,12 +1714,8 @@ impl RuntimeFnId {
             RuntimeFnId::Acos |
             RuntimeFnId::Acosh |
             RuntimeFnId::ArrayColumn |
-            RuntimeFnId::ArrayDiff |
-            RuntimeFnId::ArrayDiffAssoc |
             RuntimeFnId::ArrayDiffKey |
             RuntimeFnId::ArrayFillKeys |
-            RuntimeFnId::ArrayIntersect |
-            RuntimeFnId::ArrayIntersectAssoc |
             RuntimeFnId::ArrayIntersectKey |
             RuntimeFnId::ArrayIsList |
             RuntimeFnId::ArrayKeyExists |
@@ -2021,7 +2022,8 @@ impl RuntimeFnId {
             ),
             RuntimeFnId::SplObjectHash => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_HEAP.bits()
-                    | crate::ir::Effects::ALLOC_CONCAT.bits(),
+                    | crate::ir::Effects::ALLOC_CONCAT.bits()
+                    | crate::ir::Effects::MAY_FATAL.bits(),
             ),
             // Both resolve the handle (a stale one is fatal) and read the descriptor.
             RuntimeFnId::BufferLen | RuntimeFnId::BufferPtr => crate::ir::Effects::from_bits_retain(
@@ -2952,7 +2954,7 @@ impl RuntimeFnId {
 
     /// Returns the scope-cleanup kind stamped into the resource this operation boxes.
     ///
-    /// Read twice, and that is the point: the lowering stamps `Some(kind).stamp()` into the
+    /// Read twice, and that is the point: the lowering stamps `Some(kind).resource_kind()` into the
     /// Mixed high payload word, and `lowered_runtime_features` turns the same answer into the
     /// runtime feature bit that decides whether `__rt_mixed_free_deep` emits the matching arm.
     /// One table, so the producer and the destructor cannot drift apart.
@@ -2964,6 +2966,7 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::Popen => Some(ResourceCleanupKind::PopenPipe),
             RuntimeFnId::Opendir => Some(ResourceCleanupKind::Directory),
+            RuntimeFnId::ElephcProcResource => Some(ResourceCleanupKind::Process),
             _ => None,
         }
     }
@@ -3076,6 +3079,14 @@ impl RuntimeFnId {
         )
     }
 
+    /// Reports runtime string results with checked scratch and adoptable heap fallback.
+    pub const fn creates_transient_string(self) -> bool {
+        matches!(
+            self, Self::Chr | Self::Long2ip | Self::Gethostname | Self::PhpUname
+                | Self::SplObjectHash | Self::Date | Self::Gmdate
+        )
+    }
+
     /// Returns the ownership and argument-aliasing contract for this operation.
     pub const fn result_ownership(
         self,
@@ -3117,6 +3128,13 @@ impl RuntimeFnId {
                 | RuntimeFnId::MemoryGetUsage
                 | RuntimeFnId::MemoryResetPeakUsage
                 | RuntimeFnId::IntvalBase
+                // Output formatters answer only the number of bytes written. Their result
+                // cannot keep a temporary format/value operand alive while conversion hooks
+                // throw through Memoir's exceptional owner ledger.
+                | RuntimeFnId::Fprintf
+                | RuntimeFnId::Printf
+                | RuntimeFnId::Vfprintf
+                | RuntimeFnId::Vprintf
                 // File writes return a bare byte count, never either input string.
                 | RuntimeFnId::FilePutContents
                 // The first byte is a scalar integer, independent of its source string.
@@ -3301,6 +3319,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayColumn
                 | RuntimeFnId::ArrayCombine
                 | RuntimeFnId::ArrayDiff
+                | RuntimeFnId::ArrayDiffAssoc
                 // The key-set helpers build their result with `__rt_hash_new` and retain each
                 // copied value, so the hash is never an argument. Left in the default
                 // `MayAliasArguments` bucket, the result of `array_diff_key($h, $g)` and
@@ -3321,6 +3340,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayFind | RuntimeFnId::ArrayFindKey
                 | RuntimeFnId::ArrayFilter
                 | RuntimeFnId::ArrayIntersect
+                | RuntimeFnId::ArrayIntersectAssoc
                 | RuntimeFnId::ArrayKeys
                 | RuntimeFnId::ArrayMap
                 | RuntimeFnId::ArrayMapSumAdd
@@ -3638,8 +3658,21 @@ impl RuntimeFnId {
                 // but scratch-backed results still need ordinary string persistence.
                 | RuntimeFnId::StrReplace
                 | RuntimeFnId::StrIreplace
+                // These producers format fresh bytes into scratch or a heap reservation.
+                | RuntimeFnId::SplObjectHash
+                | RuntimeFnId::Date
+                | RuntimeFnId::Gmdate
+                | RuntimeFnId::Chr
+                | RuntimeFnId::Long2ip
+                | RuntimeFnId::Gethostname
+                | RuntimeFnId::PhpUname
                 // Repetition uses separate concat storage and cannot alias its subject.
                 | RuntimeFnId::StrRepeat
+                // The string-returning formatters write into the shared format reservation,
+                // never into an argument allocation. Declaring that independence keeps fresh
+                // value operands visible to exceptional cleanup during `%s` user-code hooks.
+                | RuntimeFnId::Sprintf
+                | RuntimeFnId::Vsprintf
                 // The stepped or shuffled copy is written into its own concat reservation.
                 | RuntimeFnId::StrIncrement
                 | RuntimeFnId::Hebrev
@@ -4522,7 +4555,25 @@ mod tests {
         ] {
             assert_eq!(target.result_ownership(), BuiltinResultOwnership::Fresh);
         }
-        for target in [RuntimeFnId::StrRepeat, RuntimeFnId::StrReplace, RuntimeFnId::Fread] {
+        for target in [
+            RuntimeFnId::Fprintf,
+            RuntimeFnId::Printf,
+            RuntimeFnId::Vfprintf,
+            RuntimeFnId::Vprintf,
+        ] {
+            assert_eq!(target.result_ownership(), BuiltinResultOwnership::NonHeap);
+        }
+        for target in [
+            RuntimeFnId::StrRepeat,
+            RuntimeFnId::StrReplace,
+            RuntimeFnId::Fread,
+            RuntimeFnId::Chr,
+            RuntimeFnId::Long2ip,
+            RuntimeFnId::Gethostname,
+            RuntimeFnId::PhpUname,
+            RuntimeFnId::Sprintf,
+            RuntimeFnId::Vsprintf,
+        ] {
             assert_eq!(
                 target.result_ownership(),
                 BuiltinResultOwnership::Independent

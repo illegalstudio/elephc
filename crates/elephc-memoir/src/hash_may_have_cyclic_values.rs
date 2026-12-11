@@ -1,0 +1,149 @@
+//! Purpose:
+//! Emits the `__rt_hash_may_have_cyclic_values`, `__rt_hash_may_have_cyclic_values_no` runtime helper assembly for hash may have cyclic values.
+//! Keeps PHP array/hash storage, heap ownership, and target-specific ABI variants in one focused emitter.
+//!
+//! Called from:
+//! - The compiler runtime emitter through the public Memoir codegen boundary.
+//!
+//! Key details:
+//! - Hash helpers must normalize PHP keys and preserve bucket layout, ownership, and iteration conventions.
+
+use crate::hash_layout::{self, EntryField, HeaderField};
+use crate::{Arch, Emitter};
+
+/// hash_may_have_cyclic_values: detect whether any entry can participate in a cycle.
+/// Input:  x0 = hash table pointer
+/// Output: x0 = 1 if the hash contains array/hash/object/mixed graph values, else 0
+pub fn emit_hash_may_have_cyclic_values(emitter: &mut impl Emitter) {
+    if emitter.arch() == Arch::X86_64 {
+        emitter.blank();
+        emitter.comment("--- runtime: hash_may_have_cyclic_values ---");
+        emitter.label_global("__rt_hash_may_have_cyclic_values");
+
+        emitter.instruction("push r12");                                        // preserve the first callee-saved scratch register used by the x86_64 slot walker
+        emitter.instruction("push r13");                                        // preserve the second callee-saved scratch register used by the x86_64 slot walker
+        emitter.instruction("push r14");                                        // preserve the third callee-saved scratch register used by the x86_64 tag dispatcher
+        emitter.instruction("push r15");                                        // preserve the callee-saved register used by the nested mixed unwrapping loop
+        emitter.instruction("test rax, rax");                                   // null hashes are never cycle roots
+        emitter.instruction("jz __rt_hash_may_have_cyclic_values_no");          // skip the slot walk entirely for null hash pointers
+        hash_layout::emit_load_header_field(emitter, "r9", "rax", HeaderField::Capacity);
+        emitter.instruction("xor r10, r10");                                    // start scanning slots from index zero
+
+        emitter.label("__rt_hash_may_have_cyclic_values_loop");
+        emitter.instruction("cmp r10, r9");                                     // have all hash slots been scanned already?
+        emitter.instruction("jae __rt_hash_may_have_cyclic_values_no");         // yes — no cyclic-capable payloads were found
+        hash_layout::emit_entry_address(emitter, "r12", "rax", "r10");
+        hash_layout::emit_load_entry_field(emitter, "r13", "r12", EntryField::Occupied);
+        emitter.instruction("cmp r13, 1");                                      // is this slot currently occupied by a live hash entry?
+        emitter.instruction("jne __rt_hash_may_have_cyclic_values_next");       // skip empty and tombstone slots during the cycle-capability scan
+        hash_layout::emit_load_entry_field(emitter, "r14", "r12", EntryField::ValueTag);
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::INDEXED_ARRAY);
+        emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // indexed arrays can participate in reference cycles
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::ASSOC_ARRAY);
+        emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // associative arrays can participate in reference cycles
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::OBJECT);
+        emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // objects can participate in reference cycles
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::MIXED);
+        emitter.instruction("jne __rt_hash_may_have_cyclic_values_next");       // scalars and strings cannot form cycles through this helper
+        hash_layout::emit_load_entry_field(emitter, "r15", "r12", EntryField::ValueLow);
+        emitter.instruction("test r15, r15");                                   // does the mixed entry actually carry a boxed payload?
+        emitter.instruction("jz __rt_hash_may_have_cyclic_values_next");        // null mixed boxes behave like null scalars here
+
+        emitter.label("__rt_hash_may_have_cyclic_values_mixed_loop");
+        crate::layout::emit_load_mixed_tag(emitter, "r14", "r15");
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::INDEXED_ARRAY);
+        emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // boxed arrays can participate in reference cycles
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::ASSOC_ARRAY);
+        emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // boxed hashes can participate in reference cycles
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::OBJECT);
+        emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // boxed objects can participate in reference cycles
+        crate::emit_compare_value_tag(emitter, "r14", crate::ValueTag::MIXED);
+        emitter.instruction("jne __rt_hash_may_have_cyclic_values_next");       // scalar and string payloads do not need cycle collection
+        crate::layout::emit_load_mixed_low(emitter, "r15", "r15");
+        emitter.instruction("test r15, r15");                                   // did the nested mixed chain terminate with a null payload?
+        emitter.instruction("jz __rt_hash_may_have_cyclic_values_next");        // yes — terminate the nested mixed scan safely
+        emitter.instruction("jmp __rt_hash_may_have_cyclic_values_mixed_loop"); // continue unboxing nested mixed wrappers until a real payload appears
+
+        emitter.label("__rt_hash_may_have_cyclic_values_next");
+        emitter.instruction("add r10, 1");                                      // advance to the next hash slot after skipping or scanning this entry
+        emitter.instruction("jmp __rt_hash_may_have_cyclic_values_loop");       // keep scanning until a cyclic-capable payload is found or slots are exhausted
+
+        emitter.label("__rt_hash_may_have_cyclic_values_yes");
+        emitter.instruction("mov eax, 1");                                      // report that the hash may need cycle collection on x86_64
+        emitter.instruction("pop r15");                                         // restore the mixed-loop callee-saved scratch register before returning true
+        emitter.instruction("pop r14");                                         // restore the tag-dispatch callee-saved scratch register before returning true
+        emitter.instruction("pop r13");                                         // restore the slot-walk callee-saved scratch register before returning true
+        emitter.instruction("pop r12");                                         // restore the scaled-offset callee-saved scratch register before returning true
+        emitter.instruction("ret");                                             // return true to the caller
+
+        emitter.label("__rt_hash_may_have_cyclic_values_no");
+        emitter.instruction("xor eax, eax");                                    // report that ordinary decref can skip cycle collection
+        emitter.instruction("pop r15");                                         // restore the mixed-loop callee-saved scratch register before returning false
+        emitter.instruction("pop r14");                                         // restore the tag-dispatch callee-saved scratch register before returning false
+        emitter.instruction("pop r13");                                         // restore the slot-walk callee-saved scratch register before returning false
+        emitter.instruction("pop r12");                                         // restore the scaled-offset callee-saved scratch register before returning false
+        emitter.instruction("ret");                                             // return false to the caller
+        return;
+    }
+
+    emitter.blank();
+    emitter.comment("--- runtime: hash_may_have_cyclic_values ---");
+    emitter.label_global("__rt_hash_may_have_cyclic_values");
+
+    // -- null hashes cannot contain cyclic children --
+    emitter.instruction("cbz x0, __rt_hash_may_have_cyclic_values_no");         // null hashes are never cycle roots
+
+    // -- load capacity and start scanning slots --
+    hash_layout::emit_load_header_field(emitter, "x9", "x0", HeaderField::Capacity);
+    emitter.instruction("mov x10, #0");                                         // x10 = slot index
+
+    emitter.label("__rt_hash_may_have_cyclic_values_loop");
+    emitter.instruction("cmp x10, x9");                                         // have we scanned every slot?
+    emitter.instruction("b.ge __rt_hash_may_have_cyclic_values_no");            // stop once the table has no cyclic-capable entries
+
+    // -- compute the current slot address --
+    hash_layout::emit_entry_address(emitter, "x12", "x0", "x10");
+    hash_layout::emit_load_entry_field(emitter, "x13", "x12", EntryField::Occupied);
+    emitter.instruction("cmp x13, #1");                                         // is this slot occupied?
+    emitter.instruction("b.ne __rt_hash_may_have_cyclic_values_next");          // skip empty and tombstone slots
+
+    // -- direct array/hash/object payloads can obviously participate in cycles --
+    hash_layout::emit_load_entry_field(emitter, "x14", "x12", EntryField::ValueTag);
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::INDEXED_ARRAY);
+    emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // arrays can participate in reference cycles
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::ASSOC_ARRAY);
+    emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // hashes can participate in reference cycles
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::OBJECT);
+    emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // objects can participate in reference cycles
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::MIXED);
+    emitter.instruction("b.ne __rt_hash_may_have_cyclic_values_next");          // plain scalars and strings cannot form cycles
+
+    // -- mixed payloads only need GC if their nested payload graph can cycle --
+    hash_layout::emit_load_entry_field(emitter, "x15", "x12", EntryField::ValueLow);
+    emitter.instruction("cbz x15, __rt_hash_may_have_cyclic_values_next");      // null mixed boxes behave like null scalars
+    emitter.label("__rt_hash_may_have_cyclic_values_mixed_loop");
+    crate::layout::emit_load_mixed_tag(emitter, "x14", "x15");
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::INDEXED_ARRAY);
+    emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // boxed arrays can participate in reference cycles
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::ASSOC_ARRAY);
+    emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // boxed hashes can participate in reference cycles
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::OBJECT);
+    emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // boxed objects can participate in reference cycles
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::MIXED);
+    emitter.instruction("b.ne __rt_hash_may_have_cyclic_values_next");          // scalar and string payloads do not need cycle collection
+    crate::layout::emit_load_mixed_low(emitter, "x15", "x15");
+    emitter.instruction("cbz x15, __rt_hash_may_have_cyclic_values_next");      // null nested boxes terminate the scan safely
+    emitter.instruction("b __rt_hash_may_have_cyclic_values_mixed_loop");       // continue unboxing nested mixed wrappers
+
+    emitter.label("__rt_hash_may_have_cyclic_values_next");
+    emitter.instruction("add x10, x10, #1");                                    // advance to the next slot
+    emitter.instruction("b __rt_hash_may_have_cyclic_values_loop");             // keep scanning until we find a cyclic-capable payload
+
+    emitter.label("__rt_hash_may_have_cyclic_values_yes");
+    emitter.instruction("mov x0, #1");                                          // report that the hash may need cycle collection
+    emitter.instruction("ret");                                                 // return true to the caller
+
+    emitter.label("__rt_hash_may_have_cyclic_values_no");
+    emitter.instruction("mov x0, #0");                                          // report that ordinary decref can skip cycle collection
+    emitter.instruction("ret");                                                 // return false to the caller
+}

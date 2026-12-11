@@ -824,22 +824,8 @@ impl EvalValuesHook {
                 [subject, from, to] => eval_strtr_result(*subject, *from, Some(*to), values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
-            Self::Strstr => match evaluated_args {
-                [haystack, needle] => eval_strstr_result(*haystack, *needle, false, values),
-                [haystack, needle, before_needle] => {
-                    let before_needle = values.truthy(*before_needle)?;
-                    eval_strstr_result(*haystack, *needle, before_needle, values)
-                }
-                _ => Err(EvalStatus::RuntimeFatal),
-            },
-            Self::Stristr => match evaluated_args {
-                [haystack, needle] => eval_stristr_result(*haystack, *needle, false, values),
-                [haystack, needle, before_needle] => {
-                    let before_needle = values.truthy(*before_needle)?;
-                    eval_stristr_result(*haystack, *needle, before_needle, values)
-                }
-                _ => Err(EvalStatus::RuntimeFatal),
-            },
+            Self::Strstr => eval_string_search_values(evaluated_args, values, eval_strstr_result),
+            Self::Stristr => eval_string_search_values(evaluated_args, values, eval_stristr_result),
             Self::Substr => match evaluated_args {
                 [value, offset] => eval_substr_result(*value, *offset, None, values),
                 [value, offset, length] => {

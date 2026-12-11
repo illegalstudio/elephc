@@ -9,6 +9,31 @@
 
 use crate::support::*;
 
+/// Transfers an already-owned cast into a typed property and copies borrowed scalar bytes.
+#[test]
+fn test_mixed_static_string_cast_transfers_the_existing_owner() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class NameString {
+    public function __toString(): string { return str_repeat('yes', 12); }
+}
+class Storage {
+    public static string $name = '';
+}
+function makeName(int $argc): mixed {
+    return $argc > 1 ? 14 : new NameString();
+}
+Storage::$name = makeName($argc);
+echo strlen(Storage::$name), ':';
+Storage::$name = makeName($argc + 2);
+echo Storage::$name;
+"#,
+    );
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "36:14");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 // --- Single-quoted strings ---
 
 /// Compiles `<?php echo 'hello';` and asserts stdout is `hello`.

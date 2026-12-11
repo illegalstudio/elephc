@@ -12,6 +12,7 @@
 //! - Zero allow length is treated as no allow-list.
 
 use crate::codegen_support::emit::Emitter;
+use elephc_memoir::{FrameOffset, strings::concat_scratch};
 
 
 /// Emits the AArch64 `__rt_strip_tags` helper.
@@ -48,7 +49,7 @@ pub(super) fn emit_strip_tags_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.cs __rt_strip_tags_overflow");                       // reject a wrapped reservation size before allocating
     emitter.instruction("mov x0, x9");                                          // pass the checked total workspace size to the reservation helper
     emitter.label("__rt_strip_tags_reserve");
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve bounded output and allow-list workspace
+    concat_scratch::emit_reserve(emitter);                                      // reserve bounded output and allow-list workspace
     super::emit_mark_reserved_result_temporary(emitter);
     emitter.instruction("str x0, [x29, #-40]");                                 // preserve the output reservation start
     emitter.instruction("mov x23, x0");                                         // keep the output write cursor in a callee-saved register
@@ -137,20 +138,10 @@ pub(super) fn emit_strip_tags_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub x2, x2, x1");                                      // derive retained output length from the final write cursor
     emitter.instruction("ldr x9, [x29, #-152]");                                // reload the requested result mode
     emitter.instruction("cbz x9, __rt_strip_tags_publish");                     // full string results publish and persist the reservation
-    emitter.instruction("str x2, [x29, #-160]");                                // preserve the counted length across an optional heap release
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_concat_buf");
-    emitter.instruction("sub x10, x1, x9");                                     // classify the reservation by its offset from concat scratch
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x11", emitter.concat_capacity as i64);
-    emitter.instruction("cmp x10, x11");                                        // did this call fall back to owned heap storage?
-    emitter.instruction("b.lo __rt_strip_tags_count_return");                   // scratch reservations need no deallocation
-    emitter.instruction("mov x0, x1");                                          // pass the heap-backed reservation to the allocator
-    emitter.instruction("bl __rt_heap_free_safe");                              // discard output bytes the length-only caller never observes
-    emitter.label("__rt_strip_tags_count_return");
-    emitter.instruction("ldr x0, [x29, #-160]");                                // return the counted output length
+    concat_scratch::emit_abandon_counted_reservation(emitter, FrameOffset::new(160));
     emitter.instruction("b __rt_strip_tags_restore");                           // skip string publication
     emitter.label("__rt_strip_tags_publish");
-    emitter.instruction("bl __rt_concat_publish");                              // publish only the retained output bytes
-    emitter.instruction("bl __rt_str_persist");                                 // return independent storage while adopting a sole heap reservation in place
+    concat_scratch::emit_publish_owned_reservation(emitter);
     emitter.label("__rt_strip_tags_restore");
     emitter.instruction("ldp x19, x20, [x29, #-200]");                          // restore the caller's preserved subject registers
     emitter.instruction("ldp x21, x22, [x29, #-184]");                          // restore the caller's preserved cursor registers

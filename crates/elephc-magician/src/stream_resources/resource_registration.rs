@@ -18,6 +18,24 @@ impl EvalStreamResources {
         Some(self.insert_directory(directory))
     }
 
+    /// Borrows the last-opened live directory when the request has one.
+    pub(crate) fn directory_default(&self) -> Option<RuntimeCellHandle> {
+        let value = self.default_directory.borrowed();
+        (!value.is_null()).then_some(value)
+    }
+
+    /// Replaces the default owner and returns the displaced directory for immediate retirement.
+    pub(crate) fn set_directory_default(&self, directory: RuntimeCellHandle) -> Option<RuntimeCellHandle> {
+        self.default_directory.replace(Some(directory))
+    }
+
+    /// Clears the default only when it is this same canonical resource cell.
+    pub(crate) fn take_directory_default(&self, directory: RuntimeCellHandle) -> Option<RuntimeCellHandle> {
+        self.directory_default()
+            .filter(|default| default.as_ptr() == directory.as_ptr())
+            .and_then(|_| self.default_directory.take_optional())
+    }
+
     /// Opens an incremental hash context from a context spec and returns its resource id.
     ///
     /// A spec is an algorithm name, optionally followed by a NUL byte and a tagged HMAC
@@ -29,15 +47,14 @@ impl EvalStreamResources {
             // context handle on success.
             elephc_crypto::elephc_crypto_init_spec(spec.as_ptr(), spec.len())
         };
-        if handle.is_null() {
-            return None;
-        }
-        Some(self.insert_hash_context(EvalHashContext { handle }))
+        Some(self.insert_hash_context(EvalHashContext::new(handle)?))
     }
 
     /// Opens a stream context resource with optional persisted options.
     pub(crate) fn open_stream_context(&mut self, options: Option<RuntimeCellHandle>) -> i64 {
-        self.insert_stream_context(EvalStreamContext { options })
+        self.insert_stream_context(EvalStreamContext {
+            options: options.map(RuntimeOwnerSlot::new).unwrap_or_default(),
+        })
     }
 
     /// Registers a user stream wrapper protocol and class in eval-local state.
@@ -125,12 +142,12 @@ impl EvalStreamResources {
         uri: &str,
         mode: &str,
     ) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.resource_types.insert(id, "stream");
         self.user_wrapper_streams.insert(
             id,
             EvalUserWrapperStream {
-                object,
+                object: RuntimeOwnerSlot::new(object),
                 class_name: class_name.to_string(),
                 uri: uri.to_string(),
                 mode: mode.to_string(),
@@ -146,12 +163,12 @@ impl EvalStreamResources {
         object: RuntimeCellHandle,
         class_name: &str,
     ) -> i64 {
-        let id = self.take_next_id();
+        let id = reserve_eval_resource_payload();
         self.resource_types.insert(id, "stream");
         self.user_wrapper_directories.insert(
             id,
             EvalUserWrapperDirectory {
-                object,
+                object: RuntimeOwnerSlot::new(object),
                 class_name: class_name.to_string(),
             },
         );
@@ -185,7 +202,32 @@ impl EvalStreamResources {
     ) -> Option<EvalUserWrapperDirectoryInfo> {
         self.user_wrapper_directories
             .remove(&id)
-            .map(|directory| directory.info())
+            .map(EvalUserWrapperDirectory::into_info)
+    }
+
+    /// Removes a userspace-wrapper stream and transfers its object owner to close cleanup.
+    pub(crate) fn close_user_wrapper_stream(
+        &mut self,
+        id: i64,
+    ) -> Option<EvalUserWrapperStreamInfo> {
+        self.user_wrapper_streams
+            .remove(&id)
+            .map(EvalUserWrapperStream::into_info)
+    }
+
+    /// Acquires a lease that prohibits closing the resource during the active operation.
+    pub(crate) fn begin_wrapper_operation(&mut self, id: i64) -> bool {
+        self.active_wrapper_operations.try_acquire(id as usize)
+    }
+
+    /// Ends the current operation on both normal and exceptional returns.
+    pub(crate) fn end_wrapper_operation(&mut self, id: i64) {
+        self.active_wrapper_operations.release_and_take_if_unreferenced(id as usize, false);
+    }
+
+    /// Reports whether a callback currently prevents manual close for this stream.
+    pub(crate) fn wrapper_operation_blocks_close(&self, id: i64) -> bool {
+        self.active_wrapper_operations.is_active(id as usize)
     }
 
     /// Updates the cached EOF state for a userspace-wrapper stream.

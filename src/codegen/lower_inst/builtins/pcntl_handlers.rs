@@ -17,14 +17,13 @@ use crate::codegen_support::{
 };
 use crate::ir::Instruction;
 use crate::types::PhpType;
+use elephc_memoir::ValueTag;
 
 use super::super::callables;
 use super::super::predicates;
 use super::strings::load_as_int;
 use super::{ensure_arg_count_between, expect_operand, store_if_result};
 
-const MIXED_TAG_INT: i64 = 0;
-const MIXED_TAG_BOOL: i64 = 3;
 const SIGALRM: i64 = 14;
 
 /// Lowers `pcntl_signal()` and transfers one descriptor retain to the handler table on success.
@@ -54,7 +53,7 @@ pub(crate) fn lower_signal(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
             ctx.emitter.label(&failure);
             emit_signal_installation_fatal(ctx, signal)?;
             ctx.emitter.label(&success);
-            emit_replace_handler_table_entry_aarch64(ctx);
+            emit_replace_handler_table_entry(ctx);
             ctx.emitter.instruction("mov x0, #1");                              // return true after registration
         }
         Arch::X86_64 => {
@@ -69,7 +68,7 @@ pub(crate) fn lower_signal(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
             ctx.emitter.label(&failure);
             emit_signal_installation_fatal(ctx, signal)?;
             ctx.emitter.label(&success);
-            emit_replace_handler_table_entry_x86_64(ctx);
+            emit_replace_handler_table_entry(ctx);
             ctx.emitter.instruction("mov eax, 1");                              // return true after registration
         }
     }
@@ -214,8 +213,13 @@ pub(crate) fn lower_signal_get_handler(
             ctx.emitter.instruction(&format!("b.lt {invalid}"));                // reject values below the supported range
             ctx.emitter.instruction("cmp x9, x0");                              // compare against the target signal limit
             ctx.emitter.instruction(&format!("b.ge {invalid}"));                // reject values beyond the target range
-            abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_handler_value");
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load the preserved PHP handler value
+            elephc_memoir::pcntl_handlers::emit_load_field(
+                ctx.emitter,
+                elephc_memoir::pcntl_handlers::Field::Value,
+                "x0",
+                "x9",
+                "x10",
+            );
             ctx.emitter.instruction(&format!("cbnz x0, {registered}"));         // return an independent reference when a value was registered
             ctx.emitter.instruction("mov x0, #0");                              // an untouched signal has PHP's SIG_DFL disposition
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
@@ -234,8 +238,13 @@ pub(crate) fn lower_signal_get_handler(
             ctx.emitter.instruction(&format!("jl {invalid}"));                  // reject values below the supported range
             ctx.emitter.instruction("cmp r9, rax");                             // compare against the target signal limit
             ctx.emitter.instruction(&format!("jge {invalid}"));                 // reject values beyond the target range
-            abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_value");
-            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + r9*8]");         // load the preserved PHP handler value
+            elephc_memoir::pcntl_handlers::emit_load_field(
+                ctx.emitter,
+                elephc_memoir::pcntl_handlers::Field::Value,
+                "rax",
+                "r9",
+                "r10",
+            );
             ctx.emitter.instruction("test rax, rax");                           // distinguish registered values from untouched SIG_DFL
             ctx.emitter.instruction(&format!("jnz {registered}"));              // return an independent reference when a value was registered
             ctx.emitter.instruction("xor eax, eax");                            // an untouched signal has PHP's SIG_DFL disposition
@@ -413,17 +422,17 @@ fn emit_push_mixed_handler_pair(
         Arch::AArch64 => {
             ctx.load_value_to_reg(handler, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp x0, #{MIXED_TAG_INT}"));      // detect an integer signal disposition
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INT); // detect an integer signal disposition
             abi::emit_branch_if_equal_wide(ctx.emitter, &scalar);               // normalize an integer past the runtime-name case tables
-            ctx.emitter.instruction(&format!("cmp x0, #{MIXED_TAG_BOOL}"));     // detect PHP's rejected boolean case
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::BOOL); // detect PHP's rejected boolean case
             abi::emit_branch_if_equal_wide(ctx.emitter, &bool_error);           // throw the callable-or-int type error past those tables
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(handler, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp rax, {MIXED_TAG_INT}"));      // detect an integer signal disposition
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INT); // detect an integer signal disposition
             ctx.emitter.instruction(&format!("je {scalar}"));                   // normalize an integer through the scalar path
-            ctx.emitter.instruction(&format!("cmp rax, {MIXED_TAG_BOOL}"));     // detect PHP's rejected boolean case
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::BOOL); // detect PHP's rejected boolean case
             ctx.emitter.instruction(&format!("je {bool_error}"));               // throw the callable-or-int type error
         }
     }
@@ -586,64 +595,42 @@ fn emit_unboxed_handler_bool_type_error(ctx: &mut FunctionContext<'_>) {
     );
 }
 
-/// Replaces one AArch64 handler-table entry and releases its prior descriptor ownership.
-fn emit_replace_handler_table_entry_aarch64(ctx: &mut FunctionContext<'_>) {
-    ctx.emitter.instruction("ldr x9, [sp, #48]");                               // recover the staged signal number
-    abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_handler_kind");
-    ctx.emitter.instruction("ldr x11, [x10, x9, lsl #3]");                      // inspect the previous handler kind
-    ctx.emitter.instruction("cmp x11, #2");                                     // detect an owned callable descriptor
-    let skip_descriptor_release = ctx.next_label("pcntl_signal_no_old_descriptor");
-    ctx.emitter.instruction(&format!("b.ne {skip_descriptor_release}"));        // preserve non-callable dispositions
-    abi::emit_symbol_address(ctx.emitter, "x11", "__rt_pcntl_handler_descriptor");
-    ctx.emitter.instruction("ldr x0, [x11, x9, lsl #3]");                       // load the descriptor being replaced
-    callable_descriptor::emit_release_current_descriptor(ctx.emitter);
-    ctx.emitter.label(&skip_descriptor_release);
-    ctx.emitter.instruction("ldr x9, [sp, #48]");                               // recover the staged signal number after descriptor release
-    abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_handler_value");
-    ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");                       // load the prior PHP handler value
-    let skip_value_release = ctx.next_label("pcntl_signal_no_old_value");
-    ctx.emitter.instruction(&format!("cbz x0, {skip_value_release}"));          // untouched signals have no boxed value owner
-    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-    ctx.emitter.label(&skip_value_release);
-    ctx.emitter.instruction("ldr x9, [sp, #48]");                               // recover the staged signal number after value release
-    ctx.emitter.instruction("ldr x11, [sp, #32]");                              // recover the new handler kind
-    abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_handler_kind");
-    ctx.emitter.instruction("str x11, [x10, x9, lsl #3]");                      // publish the new handler kind
-    ctx.emitter.instruction("ldr x11, [sp, #16]");                              // recover the new callable descriptor
-    abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_handler_descriptor");
-    ctx.emitter.instruction("str x11, [x10, x9, lsl #3]");                      // transfer descriptor ownership to the table
-    ctx.emitter.instruction("ldr x11, [sp]");                                   // recover the preserved PHP handler value
-    abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_handler_value");
-    ctx.emitter.instruction("str x11, [x10, x9, lsl #3]");                      // transfer PHP-value ownership to the table
-}
-
-/// Replaces one x86_64 handler-table entry and releases its prior descriptor ownership.
-fn emit_replace_handler_table_entry_x86_64(ctx: &mut FunctionContext<'_>) {
-    ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 48]");                    // recover the staged signal number
-    abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_kind");
-    ctx.emitter.instruction("cmp QWORD PTR [r10 + r9*8], 2");                   // detect an owned callable descriptor
-    let skip_descriptor_release = ctx.next_label("pcntl_signal_no_old_descriptor");
-    ctx.emitter.instruction(&format!("jne {skip_descriptor_release}"));         // preserve non-callable dispositions
-    abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_descriptor");
-    ctx.emitter.instruction("mov rax, QWORD PTR [r10 + r9*8]");                 // load the descriptor being replaced
-    callable_descriptor::emit_release_current_descriptor(ctx.emitter);
-    ctx.emitter.label(&skip_descriptor_release);
-    ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 48]");                    // recover the staged signal number after descriptor release
-    abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_value");
-    ctx.emitter.instruction("mov rax, QWORD PTR [r10 + r9*8]");                 // load the prior PHP handler value
-    ctx.emitter.instruction("test rax, rax");                                   // untouched signals have no boxed value owner
-    let skip_value_release = ctx.next_label("pcntl_signal_no_old_value");
-    ctx.emitter.instruction(&format!("jz {skip_value_release}"));               // skip release for an empty value slot
-    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-    ctx.emitter.label(&skip_value_release);
-    ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 48]");                    // recover the staged signal number after value release
-    ctx.emitter.instruction("mov r11, QWORD PTR [rsp + 32]");                   // recover the new handler kind
-    abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_kind");
-    ctx.emitter.instruction("mov QWORD PTR [r10 + r9*8], r11");                 // publish the new handler kind
-    ctx.emitter.instruction("mov r11, QWORD PTR [rsp + 16]");                   // recover the new callable descriptor
-    abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_descriptor");
-    ctx.emitter.instruction("mov QWORD PTR [r10 + r9*8], r11");                 // transfer descriptor ownership to the table
-    ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                        // recover the preserved PHP handler value
-    abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_value");
-    ctx.emitter.instruction("mov QWORD PTR [r10 + r9*8], r11");                 // transfer PHP-value ownership to the table
+/// Publishes one complete handler row before retiring its displaced owners.
+fn emit_replace_handler_table_entry(ctx: &mut FunctionContext<'_>) {
+    let skip_descriptor = ctx.next_label("pcntl_signal_no_old_descriptor");
+    let skip_value = ctx.next_label("pcntl_signal_no_old_value");
+    elephc_memoir::pcntl_handlers::emit_replace_record(
+        ctx.emitter,
+        |emitter, index| match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("ldr {index}, [sp, #80]"));        // recover the signal number above Memoir's snapshot
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("mov {index}, QWORD PTR [rsp + 80]")); // recover the signal number above Memoir's snapshot
+            }
+        },
+        |emitter, field, result| {
+            let offset = match field {
+                elephc_memoir::pcntl_handlers::Field::Kind => 64,
+                elephc_memoir::pcntl_handlers::Field::Descriptor => 48,
+                elephc_memoir::pcntl_handlers::Field::Value => 32,
+            };
+            match emitter.target.arch {
+                Arch::AArch64 => emitter.instruction(&format!("ldr {result}, [sp, #{offset}]")), // recover one staged replacement word
+                Arch::X86_64 => emitter.instruction(&format!("mov {result}, QWORD PTR [rsp + {offset}]")), // recover one staged replacement word
+            }
+        },
+        |emitter, displaced| {
+            elephc_memoir::pcntl_handlers::emit_retire_displaced(
+                emitter,
+                &displaced,
+                elephc_memoir::cleanup::NativeOwnerRelease::Boxed,
+                &skip_descriptor,
+                &skip_value,
+            );
+        },
+    );
+    let exception = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, exception);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
 }

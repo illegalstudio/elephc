@@ -54,7 +54,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     // Allocate the destination hash with capacity 4 and value_type 7
     // (boxed mixed slots — every value is a Mixed pointer).
     emitter.instruction("mov x0, #4");                                          // initial capacity
-    emitter.instruction("mov x1, #7");                                          // value_type = 7 (boxed mixed)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value_type = 7 (boxed mixed)
     emitter.instruction("bl __rt_hash_new");                                    // call the hash new helper
     emitter.instruction("str x0, [sp, #24]");                                   // park hash ptr
     emitter.instruction("str xzr, [sp, #40]");                                  // no decoded key is owned before the first entry
@@ -210,8 +210,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     //                  x4=value_hi, x5=value_tag → returns x0=updated hash
     emitter.instruction("str x0, [sp, #48]");                                   // park value Mixed* while the key may be normalized
     emitter.instruction("ldr x10, [sp, #40]");                                  // key Mixed*
-    emitter.instruction("ldr x1, [x10, #8]");                                   // key_lo = ptr (offset 8 in Mixed cell)
-    emitter.instruction("ldr x2, [x10, #16]");                                  // key_hi = len (offset 16)
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x10");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_decode_assoc");
     emitter.instruction("ldr x9, [x9]");                                        // load the assoc flag to choose array-key versus property-name semantics
     emitter.instruction("cbz x9, __rt_json_decode_object_real_key_ready");      // stdClass mode keeps numeric-looking property names as strings
@@ -220,7 +219,11 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // hash ptr
     emitter.instruction("ldr x3, [sp, #48]");                                   // value_lo = Mixed*
     emitter.instruction("mov x4, #0");                                          // value_hi
-    emitter.instruction("mov x5, #7");                                          // value_tag = boxed mixed
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        "x5",
+        elephc_memoir::ValueTag::MIXED,
+    );
     emitter.instruction("bl __rt_hash_set");                                    // call the hash set helper
     emitter.instruction("str x0, [sp, #24]");                                   // updated hash ptr
     // -- the hash adopts the value and persists its key, so retire the key box --
@@ -262,7 +265,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x9]");                                        // load the assoc flag (0 → stdClass, non-zero → assoc array)
     emitter.instruction("cbz x9, __rt_json_decode_object_real_close_stdclass"); // 0 means PHP's default → wrap hash in a stdClass
 
-    emitter.instruction("mov x0, #5");                                          // tag = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = associative array
     emitter.instruction("mov x2, #0");                                          // mixed_from_value high word unused for assoc payload
     emitter.instruction("bl __rt_json_box_owned_container");                    // box the hash as Mixed(assoc)
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -273,7 +276,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x1");                                          // x0 = hash pointer for stdclass_from_hash
     emitter.instruction("bl __rt_stdclass_from_hash");                          // x0 = freshly allocated stdClass adopting the decoded hash
     emitter.instruction("mov x1, x0");                                          // shift the stdClass pointer into the mixed_from_value low-word slot
-    emitter.instruction("mov x0, #6");                                          // tag = object
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // tag = object
     emitter.instruction("mov x2, #0");                                          // mixed_from_value high word unused for object payload
     emitter.instruction("bl __rt_json_box_owned_container");                    // box the stdClass as Mixed(object)
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -332,7 +335,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // load or prepare JSON decoder state
 
     emitter.instruction("mov rdi, 4");                                          // initial capacity
-    emitter.instruction("mov rsi, 7");                                          // value_type = boxed mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value_type = boxed mixed
     emitter.instruction("call __rt_hash_new");                                  // call the hash new helper
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // load or prepare JSON decoder state
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // no decoded key is owned before the first entry
@@ -504,7 +507,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rax");                                        // key_lo = normalized key low word
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // hash ptr
     emitter.instruction("xor r8, r8");                                          // value_hi
-    emitter.instruction("mov r9, 7");                                           // value_tag = boxed mixed
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // value_tag = boxed mixed
     emitter.instruction("call __rt_hash_set");                                  // call the hash set helper
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // load or prepare JSON decoder state
     // -- the hash adopts the value and persists its key, so retire the key box --
@@ -546,7 +549,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r10, r10");                                       // zero means PHP's default
     emitter.instruction("je __rt_json_decode_object_real_close_stdclass_x");    // dispatch to stdClass wrapping
 
-    emitter.instruction("mov rax, 5");                                          // tag = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = associative array
     emitter.instruction("xor rsi, rsi");                                        // mixed_from_value high word unused for assoc payload
     emitter.instruction("call __rt_json_box_owned_container");                  // box the hash as Mixed(assoc)
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
@@ -557,7 +560,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     // rdi already holds the hash pointer (SysV first arg) for stdclass_from_hash.
     emitter.instruction("call __rt_stdclass_from_hash");                        // rax = freshly allocated stdClass adopting the decoded hash
     emitter.instruction("mov rdi, rax");                                        // shift the stdClass pointer into the mixed_from_value low-word slot
-    emitter.instruction("mov rax, 6");                                          // tag = object
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // tag = object
     emitter.instruction("xor rsi, rsi");                                        // mixed_from_value high word unused for object payload
     emitter.instruction("call __rt_json_box_owned_container");                  // box the stdClass as Mixed(object)
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer

@@ -116,9 +116,9 @@ pub(crate) const RESULT_STRING_OR_INT: i64 = 2;
 /// `crates/elephc-curl/src/callbacks.rs`'s own `TAG_*` constants (which in turn mirror
 /// `__rt_mixed_from_value`'s tag numbering). These are the ONLY three the bridge's six
 /// trampolines ever produce.
-pub(crate) const CALL_TAG_INT: i64 = 0;
-pub(crate) const CALL_TAG_STRING: i64 = 1;
-pub(crate) const CALL_TAG_NULL: i64 = 8;
+pub(crate) const CALL_TAG_INT: i64 = elephc_memoir::ValueTag::INT.abi_i64();
+pub(crate) const CALL_TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.abi_i64();
+pub(crate) const CALL_TAG_NULL: i64 = elephc_memoir::ValueTag::NULL.abi_i64();
 
 /// One PHP argument in the `(tag, lo, hi)` triple shape the bridge's trampolines build.
 /// LAYOUT IS LOAD-BEARING and copied verbatim from `crates/elephc-curl/src/callbacks.rs`'s
@@ -209,6 +209,7 @@ unsafe extern "C" {
     fn elephc_curl_multi_add(multi_id: i64, easy_id: i64) -> i32;
     /// Detaches an easy handle from a multi handle and returns the raw CURLMcode.
     fn elephc_curl_multi_remove(multi_id: i64, easy_id: i64) -> i32;
+    fn elephc_curl_multi_detach(multi_id: i64, easy_id: i64, report_error: i64) -> i32;
     /// Drives attached transfers and returns the running count in the high word and CURLMcode in the low word.
     fn elephc_curl_multi_perform(multi_id: i64) -> i64;
     /// Waits for ready transfer descriptors up to timeout_ms; returns minus one for native failure.
@@ -268,18 +269,9 @@ unsafe extern "C" {
 fn read_sized(
     mut call: impl FnMut(*mut u8, usize, *mut usize) -> i32,
 ) -> Vec<u8> {
-    let mut len: usize = 0;
-    call(std::ptr::null_mut(), 0, &mut len);
-    if len == 0 {
-        return Vec::new();
-    }
-    let mut buffer = vec![0_u8; len];
-    let mut written = 0_usize;
-    if call(buffer.as_mut_ptr(), buffer.len(), &mut written) == 0 {
-        return Vec::new();
-    }
-    buffer.truncate(written.min(buffer.len()));
-    buffer
+    elephc_memoir::runtime_bytes::copy_sized_output(|pointer, capacity, written| {
+        call(pointer, capacity, written) != 0
+    })
 }
 
 /// Classifies a `curl_setopt()` option number. See `KIND_*` above.
@@ -358,7 +350,7 @@ pub(crate) fn easy_str_op(id: i64, op: i32, argument: &[u8], number: i64) -> Opt
     if len == 0 || ptr.is_null() {
         return Some(Vec::new());
     }
-    Some(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+    unsafe { elephc_memoir::runtime_bytes::copy_borrowed(ptr, len) }
 }
 
 /// Returns the RETURNTRANSFER-captured body, copied out immediately (the same
@@ -372,7 +364,7 @@ pub(crate) fn easy_take_body(id: i64) -> Option<Vec<u8>> {
     if len == 0 || ptr.is_null() {
         return Some(Vec::new());
     }
-    Some(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+    unsafe { elephc_memoir::runtime_bytes::copy_borrowed(ptr, len) }
 }
 
 /// Resets every libcurl option on the handle to its default.
@@ -428,6 +420,11 @@ pub(crate) fn multi_add(multi: i64, easy: i64) -> i64 {
 /// Detaches an easy handle from a multi handle, returning libcurl's raw `CURLMcode`.
 pub(crate) fn multi_remove(multi: i64, easy: i64) -> i64 {
     i64::from(unsafe { elephc_curl_multi_remove(multi, easy) })
+}
+
+/// Detaches an easy handle during close while preserving the previous multi error.
+pub(crate) fn multi_detach_for_close(multi: i64, easy: i64) -> i64 {
+    i64::from(unsafe { elephc_curl_multi_detach(multi, easy, 0) })
 }
 
 /// Drives every attached transfer as far as it can go without blocking, answering
@@ -790,6 +787,11 @@ mod test_stubs {
     /// Accepts removing an easy handle from the fixed test multi handle.
     #[no_mangle]
     extern "C" fn elephc_curl_multi_remove(_multi_id: i64, _easy_id: i64) -> i32 {
+        0
+    }
+    /// Accepts closing an attachment without setting the test multi's last error.
+    #[no_mangle]
+    extern "C" fn elephc_curl_multi_detach(_multi_id: i64, _easy_id: i64, _report_error: i64) -> i32 {
         0
     }
     /// Reports a successful multi perform with no running transfers.

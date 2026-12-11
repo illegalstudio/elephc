@@ -20,6 +20,7 @@
 //!   next call can overwrite them.
 
 use std::cell::RefCell;
+use elephc_memoir::runtime_bytes::BorrowedBytesSlot;
 
 #[path = "../../../../src/opcache/rt_status_keys.rs"]
 mod rt_status_keys;
@@ -44,14 +45,14 @@ thread_local! {
     /// Thread-local rather than a `static`: the pointer escapes to the caller, and a
     /// process-global buffer would let another thread's call free what this caller is
     /// still reading.
-    static SCRIPT_PATH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static SCRIPT_PATH: RefCell<BorrowedBytesSlot> = const { RefCell::new(BorrowedBytesSlot::new()) };
 
     /// Holds the bytes of the most recently requested blacklist pattern.
     ///
     /// Its OWN buffer, not shared with `SCRIPT_PATH`: the prelude reads a script path and a
     /// blacklist entry in the same `opcache_get_status()` / `opcache_get_configuration()`
     /// pair, and one buffer would let the second read invalidate the first's borrow.
-    static BLACKLIST_ENTRY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static BLACKLIST_ENTRY: RefCell<BorrowedBytesSlot> = const { RefCell::new(BorrowedBytesSlot::new()) };
 
     /// The cached-script snapshot the current `opcache_get_status()` call is reading, with
     /// the cache generation it was taken at.
@@ -140,11 +141,10 @@ pub extern "C" fn __elephc_eval_opcache_rt_script_path(index: i64) -> BorrowedSt
     };
     SCRIPT_PATH.with(|buffer| {
         let mut buffer = buffer.borrow_mut();
-        buffer.clear();
-        buffer.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        let view = buffer.replace(path.as_os_str().as_encoded_bytes());
         BorrowedStr {
-            ptr: buffer.as_ptr(),
-            len: buffer.len(),
+            ptr: view.pointer,
+            len: view.length,
         }
     })
 }
@@ -170,11 +170,10 @@ pub extern "C" fn __elephc_eval_opcache_rt_blacklist_entry(index: i64) -> Borrow
     };
     BLACKLIST_ENTRY.with(|buffer| {
         let mut buffer = buffer.borrow_mut();
-        buffer.clear();
-        buffer.extend_from_slice(pattern.as_bytes());
+        let view = buffer.replace(pattern.as_bytes());
         BorrowedStr {
-            ptr: buffer.as_ptr(),
-            len: buffer.len(),
+            ptr: view.pointer,
+            len: view.length,
         }
     })
 }

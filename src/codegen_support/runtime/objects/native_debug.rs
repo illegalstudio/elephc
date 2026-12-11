@@ -8,6 +8,10 @@
 //! - A protected zero-argument hook returns a cell; a separate adapter produces the owned hash.
 //! - Cleanup records protect the receiver, snapshot, indentation, and recursion state.
 
+use elephc_memoir::values::diagnostic_stack::{self, DebugSnapshotSlot};
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
+use elephc_memoir::strings::capture_buffer::{self, CaptureField};
+
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::types::PhpType;
 
@@ -20,19 +24,22 @@ const PROJECTION: usize = 40;
 // A cleanup callback receives the address of HASH. Following words are saved
 // indentation, recursion depth, and an independently retained receiver.
 const HASH: usize = 128;
-const INDENT: usize = HASH - 8;
-const SEEN: usize = HASH - 16;
-const OWNER: usize = HASH - 24;
-const BUFFER: usize = HASH - 32;
-const PRINT_MODE: usize = HASH - 40;
-const PRINT_OFFSET: usize = HASH - 48;
-const CAPACITY: usize = HASH - 56;
-const CELL: usize = HASH - 64;
+const INDENT: usize = DebugSnapshotSlot::Indent.frame(HASH);
+const SEEN: usize = DebugSnapshotSlot::Seen.frame(HASH);
+const OWNER: usize = DebugSnapshotSlot::Receiver.frame(HASH);
+const BUFFER: usize = DebugSnapshotSlot::Buffer.frame(HASH);
+const PRINT_MODE: usize = DebugSnapshotSlot::PrintMode.frame(HASH);
+const PRINT_OFFSET: usize = DebugSnapshotSlot::PrintOffset.frame(HASH);
+const CAPACITY: usize = DebugSnapshotSlot::Capacity.frame(HASH);
+const CELL: usize = DebugSnapshotSlot::Cell.frame(HASH);
+const CLEANUP: &str = "__rt_cleanup_native_debug";
+const VISITOR: &str = "__rt_gc_native_debug_owners";
 
 /// Emits native snapshot dispatch and its non-escaping unwind cleanup callback.
 pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     super::super::exceptions::emit_protected_status(emitter, "__rt_native_debug_call", protected_projection);
     emit_native_debug_cleanup(emitter);
+    diagnostic_stack::emit_debug_snapshot_visitor(emitter, VISITOR);
     emitter.blank();
     emitter.label_global("__rt_try_native_debug_object");
     abi::emit_frame_prologue(emitter, FRAME_BYTES);
@@ -46,7 +53,7 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     load_argument(emitter, 0, RECEIVER);
     abi::emit_call_label(emitter, "__rt_vd_seen_find");
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_native_debug_miss");
-    for (offset, symbol) in [(INDENT, "_vd_indent"), (SEEN, "_vd_seen_n")] {
+    for (offset, symbol) in [(INDENT, "_vd_indent"), (SEEN, elephc_memoir::values::diagnostic_stack::DEPTH)] {
         abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
         abi::store_at_offset(emitter, result, offset);
     }
@@ -56,9 +63,8 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     abi::emit_store_zero_to_local_slot(emitter, CELL);
     let address = abi::tertiary_scratch_reg(emitter);
     abi::emit_frame_slot_address(emitter, address, HASH);
-    abi::emit_push_call_operand_owner(emitter, address, false);
-    abi::emit_symbol_address(emitter, address, "__rt_cleanup_native_debug");
-    abi::emit_store_to_sp(emitter, address, 8);
+    abi::emit_reserve_temporary_stack(emitter, elephc_memoir::owner_records::RECORD_BYTES);
+    abi::emit_link_call_operand_custom_cleanup_at_stack(emitter, address, CLEANUP, VISITOR, 0);
     abi::load_at_offset(emitter, result, RECEIVER);
     abi::emit_incref_if_refcounted(emitter, &PhpType::Object(String::new()));
     abi::store_at_offset(emitter, result, OWNER);
@@ -79,9 +85,7 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, address, PROJECTION);
     abi::emit_call_reg(emitter, address);
     abi::store_at_offset(emitter, result, HASH);
-    abi::load_at_offset(emitter, result, CELL);
-    abi::emit_store_zero_to_local_slot(emitter, CELL);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(CELL), "__rt_decref_any");
     restore_output_state(emitter);
     restore_walk_state(emitter);
     load_argument(emitter, 0, RECEIVER);
@@ -123,9 +127,7 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     save_output_state(emitter);
     restore_walk_state(emitter);
     for offset in [HASH, OWNER] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_zero_to_local_slot(emitter, offset);
-        abi::emit_call_label(emitter, "__rt_decref_any");
+        elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), "__rt_decref_any");
     }
     restore_output_state(emitter);
     restore_walk_state(emitter);
@@ -134,7 +136,7 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_native_debug_done");
     emitter.label("__rt_native_debug_hook_failed");
     abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HASH);
-    abi::emit_call_label(emitter, "__rt_cleanup_native_debug");
+    abi::emit_call_label(emitter, CLEANUP);
     abi::emit_pop_call_operand_owner(emitter);
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 2);
     abi::emit_symbol_address(emitter, abi::int_arg_reg_name(emitter.target, 1), "_native_debug_info_fatal");
@@ -151,11 +153,11 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
 /// Invokes only the PHP debug hook inside a complete exception boundary and stores its owned cell.
 fn protected_projection(emitter: &mut Emitter) {
     let entry = abi::tertiary_scratch_reg(emitter);
-    abi::emit_load_temporary_stack_slot(emitter, abi::int_arg_reg_name(emitter.target, 0), 224);
-    abi::emit_load_temporary_stack_slot(emitter, entry, 232);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 0, abi::int_arg_reg_name(emitter.target, 0));
+    ProtectedCallbackFrame::emit_load_argument(emitter, 1, entry);
     abi::emit_call_reg(emitter, entry);
     let output = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_temporary_stack_slot(emitter, output, 240);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 2, output);
     abi::emit_store_to_address(emitter, abi::int_result_reg(emitter), output, 0);
     abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 0);
 }
@@ -165,7 +167,7 @@ fn emit_lookup_hook(emitter: &mut Emitter) {
     let object = abi::int_arg_reg_name(emitter.target, 0);
     let class = abi::secondary_scratch_reg(emitter);
     let result = abi::int_result_reg(emitter);
-    abi::emit_load_from_address(emitter, class, object, 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, class, object);
     abi::emit_load_symbol_to_reg(emitter, result, "_class_gc_desc_count", 0);
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -206,56 +208,74 @@ fn load_argument(emitter: &mut Emitter, index: usize, offset: usize) {
 /// Restores the containing renderer after PHP callbacks or nested debug walks.
 fn restore_walk_state(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
-    for (offset, symbol) in [(INDENT, "_vd_indent"), (SEEN, "_vd_seen_n")] {
+    for (offset, symbol) in [(INDENT, "_vd_indent"), (SEEN, elephc_memoir::values::diagnostic_stack::DEPTH)] {
         abi::load_at_offset(emitter, scratch, offset);
         abi::emit_store_reg_to_symbol(emitter, scratch, symbol, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::{Arch, Target};
+
+    /// Both callback protocols use the same record and only the PHP owners are visited.
+    #[test]
+    fn native_debug_snapshot_visits_all_php_owners_on_all_targets() {
+        for name in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_native_debug(&mut emitter);
+            let asm = emitter.output();
+            let visitor = asm.split_once(&format!("{VISITOR}:")).unwrap().1
+                .split_once("__rt_try_native_debug_object:").unwrap().0;
+            assert_eq!(visitor.matches("__rt_gc_frame_owner_slot").count(), 3, "{name}");
+            let operand = |offset| match target.arch {
+                Arch::AArch64 => format!("add x0, x0, #{offset}"),
+                Arch::X86_64 => format!("add rdi, {offset}"),
+            };
+            for offset in [0, 24, 64] {
+                assert!(visitor.contains(&operand(offset)), "{name}: {visitor}");
+            }
+            assert!(!visitor.contains(&operand(32)), "{name}: raw capture has no graph edge");
+            let publication = asm.split_once("__rt_try_native_debug_object:").unwrap().1;
+            assert!(publication.contains(CLEANUP) && publication.contains(VISITOR), "{name}");
+        }
     }
 }
 
 /// Restores renderer globals and retires remaining owners during a caught PHP exception.
 fn emit_native_debug_cleanup(emitter: &mut Emitter) {
     emitter.blank();
-    emitter.label_global("__rt_cleanup_native_debug");
+    emitter.label_global(CLEANUP);
     abi::emit_frame_prologue(emitter, 32);
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 8);
-    let state = abi::tertiary_scratch_reg(emitter);
-    let result = abi::int_result_reg(emitter);
     restore_callback_walk(emitter);
     discard_capture(emitter);
-    for (offset, release) in [(0, "__rt_decref_any"), (24, "__rt_decref_any"),
-        (32, "__rt_heap_free_safe"), (64, "__rt_decref_any")] {
-        abi::load_at_offset(emitter, state, 8);
-        abi::emit_load_from_address(emitter, result, state, offset);
-        abi::emit_store_zero_to_address(emitter, state, offset);
-        abi::emit_unary_cleanup_preserving_exception(emitter, release, result);
-    }
+    diagnostic_stack::emit_retire_debug_snapshot(emitter, elephc_memoir::FrameOffset::new(8));
     restore_callback_walk(emitter);
     discard_capture(emitter);
     abi::emit_frame_restore(emitter, 32);
     abi::emit_return(emitter);
 }
 
+
+const CAPTURE_FIELDS: [(CaptureField, usize); 4] = [
+    (CaptureField::Buffer, BUFFER),
+    (CaptureField::Capacity, CAPACITY),
+    (CaptureField::Mode, PRINT_MODE),
+    (CaptureField::Length, PRINT_OFFSET),
+];
+
 /// Moves the outer capture owner into the guarded frame before arbitrary PHP code runs.
 fn save_output_state(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (offset, symbol) in [(BUFFER, "_print_r_ptr"), (CAPACITY, "_print_r_cap"),
-        (PRINT_MODE, "_print_r_mode"), (PRINT_OFFSET, "_print_r_off")] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
-    }
+    capture_buffer::emit_save_state(emitter, &CAPTURE_FIELDS);
 }
 
 /// Transfers the saved capture owner back after nested PHP calls have finalized their own output.
 fn restore_output_state(emitter: &mut Emitter) {
-    discard_capture(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
-    for (offset, symbol) in [(BUFFER, "_print_r_ptr"), (CAPACITY, "_print_r_cap"),
-        (PRINT_MODE, "_print_r_mode"), (PRINT_OFFSET, "_print_r_off")] {
-        abi::load_at_offset(emitter, scratch, offset);
-        abi::emit_store_reg_to_symbol(emitter, scratch, symbol, 0);
-    }
-    abi::emit_store_zero_to_local_slot(emitter, BUFFER);
+    capture_buffer::emit_restore_state(emitter, &CAPTURE_FIELDS, scratch);
 }
 
 /// Discards an abandoned raw capture without retaining a stale pointer across request reset.
@@ -267,9 +287,12 @@ fn discard_capture(emitter: &mut Emitter) {
 fn restore_callback_walk(emitter: &mut Emitter) {
     let state = abi::tertiary_scratch_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
-    for (offset, symbol) in [(8, "_vd_indent"), (16, "_vd_seen_n")] {
+    for (offset, symbol) in [
+        (DebugSnapshotSlot::Indent, "_vd_indent"),
+        (DebugSnapshotSlot::Seen, diagnostic_stack::DEPTH),
+    ] {
         abi::load_at_offset(emitter, state, 8);
-        abi::emit_load_from_address(emitter, scratch, state, offset);
+        abi::emit_load_from_address(emitter, scratch, state, offset.record().bytes());
         abi::emit_store_reg_to_symbol(emitter, scratch, symbol, 0);
     }
 }

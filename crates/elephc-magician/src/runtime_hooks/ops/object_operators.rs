@@ -11,6 +11,9 @@
 use super::*;
 use crate::abi::ElephcEvalContext;
 use crate::interpreter::{self, EvalOutcome};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 impl ElephcRuntimeOps {
     /// Calls a static adapter with the same binding rules as an explicit PHP method call.
@@ -52,18 +55,25 @@ impl ElephcRuntimeOps {
             } else {
                 args.push(cell.borrowed());
             }
-            Some(cell)
+            Some(RuntimeOwnerSlot::new(cell))
         } else { None };
-        let outcome = interpreter::execute_context_method_call_outcome(context, object.borrowed(),
-            eval_method.unwrap_or(method), args, self)
+        with_runtime_owners(&caller, || {
+            let outcome = interpreter::execute_context_method_call_outcome(
+                context,
+                object.borrowed(),
+                eval_method.unwrap_or(method),
+                args,
+                self,
+            )
             .and_then(|outcome| Self::operator_outcome(context, outcome));
-        if let Some(caller) = caller {
-            if let Err(status) = self.release(caller) {
-                if let Ok(value) = outcome { self.release(value)?; }
-                return Err(status);
-            }
-        }
-        outcome
+            finish_runtime_result(
+                outcome,
+                ResultErrorPrecedence::Cleanup,
+                self,
+                |values| caller.as_ref().map_or(Ok(()), |caller| values.release(caller.take())),
+                |values, result| values.release(result),
+            )
+        })
     }
 
     /// Transfers a callback exception back to the active evaluator without losing its owner.

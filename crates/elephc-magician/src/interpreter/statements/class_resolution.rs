@@ -9,6 +9,8 @@
 //! - Instantiation initializes the class first; per-object default evaluation stays silent.
 
 use super::*;
+use super::property_write_receivers::release_receivers;
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
 
 /// Resolves a static method using private-method scope rules.
 pub(in crate::interpreter) fn eval_dynamic_static_method_for_call(
@@ -176,7 +178,7 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let object = eval_dynamic_class_allocate_object(class, context, caller_scope, values)?;
-    let initialized = (|| {
+    with_initialized_dynamic_object(object, context, values, |object, context, values| {
         if let Some((constructor_class, constructor)) =
             context.class_method(class.name(), "__construct")
         {
@@ -236,12 +238,24 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
             }
         }
         Ok(())
-    })();
-    if let Err(status) = initialized {
-        discard_failed_dynamic_object(object, context, values);
-        return Err(status);
-    }
-    Ok(object)
+    })
+}
+
+/// Roots a partly initialized object until it is published or retired with failed-constructor semantics.
+pub(super) fn with_initialized_dynamic_object<V: RuntimeValueOps>(
+    object: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    initialize: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<(), EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = RuntimeOwnerSlot::new(object);
+    with_runtime_owners(&object, || {
+        let initialized = initialize(object.borrowed(), context, values);
+        object.finish(initialized, |object| {
+            discard_failed_dynamic_object(object, context, values);
+            Ok(())
+        })
+    })
 }
 
 /// Releases a partial receiver while preserving its error and suppressing its destructor.
@@ -396,52 +410,49 @@ fn eval_apply_clone_properties(
     let len = values.array_len(properties)?;
     for position in 0..len {
         let key = values.array_iter_key(properties, position)?;
-        let mut owners = vec![key];
-        let mut result = (|| {
-            let value = values.array_get(properties, key)?;
-            owners.push(value);
-            let key_string = values.cast_string(key)?;
-            owners.push(key_string);
-            let key_bytes = values.string_bytes(key_string)?;
-            let property_name =
-                String::from_utf8(key_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
-            if property_name.starts_with('\0') {
-                return eval_throw_error(
-                    "Cannot access property starting with \"\\0\"",
-                    context,
-                    values,
+        let owners = StagedRuntimeOwners::default();
+        owners.stage(key);
+        with_runtime_owners(&owners, || {
+            let result = (|| {
+                let value = values.array_get(properties, key)?;
+                owners.stage(value);
+                let key_string = values.cast_string(key)?;
+                owners.stage(key_string);
+                let key_bytes = values.string_bytes(key_string)?;
+                let property_name =
+                    String::from_utf8(key_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
+                if property_name.starts_with('\0') {
+                    return eval_throw_error(
+                        "Cannot access property starting with \"\\0\"",
+                        context,
+                        values,
+                    );
+                }
+                // Two independent sources can prove this entry is still part of a reference set.
+                // The eval alias table describes targets a hash entry cannot (variables, nested
+                // elements, object and static properties, cells, invoker slots), and it only knows
+                // arrays eval itself built. An override array generated code built carries its
+                // state in the native hash entry instead. Both are read for every entry, and
+                // either one refusing throws at this exact point in php's iteration order.
+                let alias_is_shared = eval_array_reference_key(key, values)?
+                    .and_then(|key| context.array_element_alias(properties, &key).cloned())
+                    .is_some_and(|reference| eval_clone_property_reference_is_shared(&reference, scope));
+                let entry_is_shared = crate::runtime_hooks::array_entry_is_shared_reference(
+                    properties,
+                    &property_name,
+                    Some(value),
                 );
-            }
-            // Two independent sources can prove this entry is still part of a reference set.
-            // The eval alias table describes targets a hash entry cannot (variables, nested
-            // elements, object and static properties, cells, invoker slots), and it only knows
-            // arrays eval itself built. An override array generated code built carries its
-            // state in the native hash entry instead. Both are read for every entry, and
-            // either one refusing throws at this exact point in php's iteration order.
-            let alias_is_shared = eval_array_reference_key(key, values)?
-                .and_then(|key| context.array_element_alias(properties, &key).cloned())
-                .is_some_and(|reference| eval_clone_property_reference_is_shared(&reference, scope));
-            let entry_is_shared = crate::runtime_hooks::array_entry_is_shared_reference(
-                properties,
-                &property_name,
-                Some(value),
-            );
-            if alias_is_shared || entry_is_shared {
-                return eval_throw_error(
-                    "Cannot assign by reference when cloning with updated properties",
-                    context,
-                    values,
-                );
-            }
-            eval_property_set_result(clone, &property_name, value, context, values)
-        })();
-        for owner in owners.into_iter().rev() {
-            let released = eval_release_value(context, values, owner);
-            if result.is_ok() {
-                result = released;
-            }
-        }
-        result?;
+                if alias_is_shared || entry_is_shared {
+                    return eval_throw_error(
+                        "Cannot assign by reference when cloning with updated properties",
+                        context,
+                        values,
+                    );
+                }
+                eval_property_set_result(clone, &property_name, value, context, values)
+            })();
+            result.and(release_receivers(&owners, context, values))
+        })?;
     }
     Ok(())
 }
@@ -706,10 +717,7 @@ pub(super) fn eval_runtime_object_class_name(
     object: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<String, EvalStatus> {
-    let class_name = values.object_class_name(object)?;
-    let bytes = values.string_bytes(class_name)?;
-    values.release(class_name)?;
-    String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
+    runtime_object_class_name(object, values)
 }
 
 /// Creates a backing object for an eval-declared class without running its constructor.
@@ -749,7 +757,7 @@ fn eval_dynamic_class_allocate_object_inner(
         .class_native_parent_name(class.name())
         .unwrap_or_else(|| String::from("stdClass"));
     let object = values.new_object(&backing_class)?;
-    let initialized = (|| {
+    with_initialized_dynamic_object(object, context, values, |object, context, values| {
         let identity = values.object_identity(object)?;
         context.register_dynamic_object(identity, class.name());
         let object_class_name = class.name().to_string();
@@ -799,21 +807,16 @@ fn eval_dynamic_class_allocate_object_inner(
                 };
                 let storage_name = eval_instance_property_storage_name(class.name(), property);
                 if let Some(value) = value {
-                    let written = eval_with_native_property_storage_scope(
-                        class.name(), &storage_name, context, values,
-                        |values| values.property_set(object, &storage_name, value),
-                    );
-                    let released = release_expr_result(value, context, values);
-                    written.and(released)?;
+                    with_consumed_eval_cell(value, context, values, |value, context, values| {
+                        eval_with_native_property_storage_scope(
+                            class.name(), &storage_name, context, values,
+                            |values| values.property_set(object, &storage_name, value),
+                        )
+                    })?;
                     context.mark_dynamic_property_initialized(identity, &storage_name);
                 }
             }
         }
         Ok(())
-    })();
-    if let Err(status) = initialized {
-        discard_failed_dynamic_object(object, context, values);
-        return Err(status);
-    }
-    Ok(object)
+    })
 }

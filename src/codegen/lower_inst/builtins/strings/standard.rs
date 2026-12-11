@@ -104,9 +104,13 @@ fn emit_out_of_decrement_range(ctx: &mut FunctionContext<'_>, subject: ValueId) 
     abi::emit_symbol_address(ctx.emitter, pointer, &prefix);
     abi::emit_load_int_immediate(ctx.emitter, length, prefix_len as i64);
     abi::emit_call_label(ctx.emitter, "__rt_concat");
-    abi::emit_symbol_address(ctx.emitter, right_pointer, &suffix);
-    abi::emit_load_int_immediate(ctx.emitter, right_length, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix,
+        suffix_len,
+        right_pointer,
+        right_length,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_value_error_from_string_result(ctx);
     Ok(())
@@ -410,30 +414,19 @@ pub(crate) fn lower_escapeshell(ctx: &mut FunctionContext<'_>, inst: &Instructio
 /// Throws `ValueError("<prefix><cmd_max_len> bytes")`, php-src's wording for the escapers'
 /// length limits, with the limit the escape helper cached in `_rt_cmd_max_len`.
 fn emit_cmd_max_len_value_error(ctx: &mut FunctionContext<'_>, prefix: &str) {
+    use elephc_memoir::strings::concat_owners;
+
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
     let (suffix_label, suffix_len) = ctx.data.add_string(b" bytes");
     let limit = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, limit, crate::codegen_support::runtime::CMD_MAX_LEN_SYMBOL, 0);
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
-    let (pointer, length) = abi::string_result_regs(ctx.emitter);
     let (right_pointer, right_length) = match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x3, x1");                              // the digits are the right operand of the first concat
-            ctx.emitter.instruction("mov x4, x2");                              // pass their length with them
-            ("x3", "x4")
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, rax");                            // the digits are the right operand of the first concat
-            ctx.emitter.instruction("mov rsi, rdx");                            // pass their length with them
-            ("rdi", "rsi")
-        }
+        Arch::AArch64 => ("x3", "x4"),
+        Arch::X86_64 => ("rdi", "rsi"),
     };
-    abi::emit_symbol_address(ctx.emitter, pointer, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, length, prefix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
-    abi::emit_symbol_address(ctx.emitter, right_pointer, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_length, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    concat_owners::emit_prepend_static(ctx.emitter, &prefix_label, prefix_len, right_pointer, right_length);
+    concat_owners::emit_append_static(ctx.emitter, &suffix_label, suffix_len, right_pointer, right_length);
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_value_error_from_string_result(ctx);
 }

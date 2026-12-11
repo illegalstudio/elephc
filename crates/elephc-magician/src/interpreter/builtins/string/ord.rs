@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_ord(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_ord_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_ord_result(operands[0], values)
+    })
 }
 
 /// Returns the first byte of one converted string, or zero for an empty string.
