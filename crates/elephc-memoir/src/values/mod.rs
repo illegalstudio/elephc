@@ -26,6 +26,7 @@ pub mod mixed_clone;
 pub mod deep_cleanup;
 pub mod native_reference_source_retirement;
 pub mod hash_write_guard;
+pub mod hash_set;
 pub mod hash_set_reference_layout;
 pub mod hash_selection_owners;
 pub mod hash_sort_owners;

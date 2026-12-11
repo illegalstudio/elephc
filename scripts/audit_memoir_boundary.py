@@ -4138,11 +4138,11 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/hash_set.rs": {
         "required": (
-            "hash_set_reference_layout::emit_shared_tagged_reference_selection(",
-            "hash_write_guard::emit_claim_hash_set_update(",
-            "hash_bucket::emit_replace_owned_payload(",
-            "mixed_payload::emit_publish_staged_payload(",
-            "mixed_payload::emit_retire_displaced_raw_payload(",
+            "elephc_memoir::values::hash_set::emit_hash_set(",
+            "container_refusal_owner::emit_throw",
+        ),
+        "production_forbidden": (
+            '__rt_hash_set', 'hash_bucket::', 'hash_write_guard::', 'emitter.instruction(',
         ),
     },
     "src/codegen_support/runtime/arrays/array_intersect_hash.rs": {
