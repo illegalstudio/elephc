@@ -412,3 +412,40 @@ A::s 1
 A::s(): Argument #1 ($a) must be of type array, int given, called in F on line 7
 "#);
 }
+
+/// `static::s()` on a private static method runs a subclass's public redeclaration, and the
+/// `array` check names the method that runs (`B::s()` for `B` and its child, `A::s()` for the
+/// scope class and a child without a redeclaration), even when both declare one signature.
+#[test]
+fn test_array_parameter_check_names_the_late_static_redeclaration() {
+    let out = compile_and_run(
+        r#"<?php
+function msg(TypeError $e): string { return str_replace(__FILE__, "F", $e->getMessage()); }
+class A {
+    private static function s(array $a): string { return "A::s " . count($a); }
+    public static function gos(mixed $v): string { return static::s($v); }
+}
+class B extends A {
+    public static function s(array $a): string { return "B::s " . count($a); }
+}
+class C extends B {}
+class D extends A {}
+echo A::gos([1]), "\n";
+echo B::gos([1, 2]), "\n";
+echo C::gos([1, 2, 3]), "\n";
+echo D::gos([]), "\n";
+foreach (["A", "B", "C", "D"] as $class) {
+    try { echo $class::gos("str"), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+}
+"#,
+    );
+    assert_eq!(out, r#"A::s 1
+B::s 2
+B::s 3
+A::s 0
+A::s(): Argument #1 ($a) must be of type array, string given, called in F on line 5
+B::s(): Argument #1 ($a) must be of type array, string given, called in F on line 5
+B::s(): Argument #1 ($a) must be of type array, string given, called in F on line 5
+A::s(): Argument #1 ($a) must be of type array, string given, called in F on line 5
+"#);
+}
