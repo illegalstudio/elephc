@@ -2179,13 +2179,26 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/builtins/pcntl_handlers.rs": {
-        "required": ("pcntl_handlers::emit_replace_record(",),
+        "required": (
+            "pcntl_handlers::emit_replace_record(",
+            "pcntl_handlers::emit_retire_displaced(",
+        ),
+        "production_forbidden": ("displaced.emit_load(",),
     },
     "src/codegen_support/runtime/system/pcntl.rs": {
         "required": (
+            "CallbackArguments::for_target(emitter).emit_call(",
             "pcntl_handlers::emit_dispatch_mask_address(",
             "pcntl_handlers::emit_load_field(",
             "pcntl_handlers::emit_take_record(",
+            "pcntl_handlers::emit_retire_displaced(",
+        ),
+        "production_forbidden": (
+            '"__rt_array_new"',
+            "__rt_decref_any",
+            "displaced.emit_load(",
+            "emit_push_call_operand_owner(",
+            "emit_pop_call_operand_owner(",
         ),
     },
     "src/codegen/lower_inst/builtins/system.rs": {

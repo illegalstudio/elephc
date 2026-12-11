@@ -181,21 +181,12 @@ fn emit_publish(emitter: &mut impl Emitter, slot: usize, pushed: usize) {
             "r11"
         }
     };
-    emitter.emit_reserve_temporary_stack(RECORD_BYTES);
-    owner_records::publish_stack(emitter, address, 0, owner_records::Context {
-        head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
-        cleanup: "__rt_cleanup_call_operand_owner",
-        visitor: "__rt_gc_operand_frame_owners",
-    });
+    owner_records::push_call_operand(emitter, address, false);
 }
 
 /// Detaches the innermost offset argument record before ordinary cleanup.
 fn emit_detach(emitter: &mut impl Emitter) {
-    let record = emitter.secondary_scratch_reg();
-    emitter.comment("detach temporary call operand owner");
-    emitter.emit_temporary_stack_address(record, 0);
-    owner_records::unlink_record(emitter, crate::exception_state::CALL_FRAME_CHAIN.symbol());
-    emitter.emit_release_temporary_stack(RECORD_BYTES);
+    owner_records::pop_call_operand(emitter);
 }
 
 /// Releases the owner from a caller-selected slot using the requested native discipline.

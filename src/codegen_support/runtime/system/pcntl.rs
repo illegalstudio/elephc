@@ -8,11 +8,8 @@
 //! - The resource-usage input is the 17-word `ElephcPcntlRUsage` C ABI, not libc's
 //!   target-specific `rusage` layout.
 
-use elephc_memoir::values::mixed_boxing::{self, TagWidth};
-use elephc_memoir::callables::{
-    argument_storage,
-    layout::{self as callable_layout, DescriptorField},
-};
+use elephc_memoir::callables::layout::{self as callable_layout, DescriptorField};
+use elephc_memoir::pcntl_handlers::CallbackArguments;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -247,43 +244,23 @@ fn emit_pcntl_invoke_descriptor_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #64");                                    // establish the callback adapter frame
     emitter.instruction("stp x0, x1, [sp, #0]");                                // preserve descriptor and signal number
     emitter.instruction("str x2, [sp, #16]");                                   // preserve the stable siginfo record pointer
-    emitter.instruction("mov x2, #0");                                          // clear the unused high payload word
-    // Box the signal number
-    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
-    emitter.instruction("str x0, [sp, #24]");                                   // preserve the boxed signal owner
-    emitter.instruction("ldr x0, [sp, #16]");                                   // pass the stable siginfo record
-    emitter.instruction("bl __rt_pcntl_siginfo_array");                         // materialize the PHP siginfo array
-    emitter.instruction("str x0, [sp, #32]");                                   // preserve the raw siginfo array owner
-    emitter.instruction("mov x1, x0");                                          // Mixed payload = siginfo array pointer
-    emitter.instruction("mov x2, #0");                                          // clear the unused high payload word
-    // Box the siginfo array
-    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word64);
-    emitter.instruction("str x0, [sp, #40]");                                   // preserve the boxed siginfo owner
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the raw siginfo array owner
-    emitter.instruction("bl __rt_decref_any");                                  // transfer ownership to its Mixed box
-    emitter.instruction("mov x0, #2");                                          // allocate two callback arguments
-    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
-    emitter.instruction("bl __rt_array_new");                                   // allocate the callback argument array
-    emitter.instruction("ldr x1, [sp, #24]");                                   // append the boxed signal
-    argument_storage::emit_append_owned_cell(emitter, 32, 24);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the callback argument array
-    emitter.instruction("ldr x1, [sp, #40]");                                   // append the boxed siginfo value
-    argument_storage::emit_append_owned_cell(emitter, 32, 40);
-    argument_storage::emit_box_arguments(emitter, 32, 48);
-    emitter.instruction("add x11, sp, #48");                                    // address the boxed arguments before reserving their unwind record
-    abi::emit_push_call_operand_owner(emitter, "x11", false);
-    emitter.instruction("ldr x9, [sp, #48]");                                   // reload the descriptor above the 48-byte unwind record
-    callable_layout::emit_load_descriptor_field(emitter, "x10", "x9", DescriptorField::Invoker);
-    emitter.instruction("cbz x10, __rt_pcntl_invoke_cleanup");                  // tolerate descriptors without an invoker
-    emitter.instruction("mov x0, x9");                                          // invocation arg0 = callable descriptor
-    emitter.instruction("ldr x1, [sp, #96]");                                   // invocation arg1 = boxed arguments above the unwind record
-    emitter.instruction("blr x10");                                             // invoke the PHP signal handler
-    emitter.instruction("cbz x0, __rt_pcntl_invoke_cleanup");                   // a void/null result needs no release
-    emitter.instruction("bl __rt_decref_any");                                  // release the ignored callback result
-    emitter.label("__rt_pcntl_invoke_cleanup");
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload the boxed argument owner
-    emitter.instruction("bl __rt_decref_any");                                  // release both callback arguments deeply
+    CallbackArguments::for_target(emitter).emit_call(
+        emitter,
+        "__rt_pcntl_invoke_cleanup",
+        |emitter| {
+            emitter.instruction("ldr x0, [sp, #16]");                           // pass the stable siginfo record
+            emitter.instruction("bl __rt_pcntl_siginfo_array");                 // materialize the PHP siginfo array
+        },
+        |emitter, arguments, cleanup| {
+            let frame = elephc_memoir::owner_records::RECORD_BYTES;
+            abi::emit_load_temporary_stack_slot(emitter, "x9", frame);
+            callable_layout::emit_load_descriptor_field(emitter, "x10", "x9", DescriptorField::Invoker);
+            emitter.instruction(&format!("cbz x10, {cleanup}"));                // tolerate descriptors without an invoker
+            emitter.instruction("mov x0, x9");                                  // invocation arg0 = callable descriptor
+            arguments.emit_load_for_call(emitter);
+            emitter.instruction("blr x10");                                     // invoke the PHP signal handler
+        },
+    );
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release callback adapter storage
     emitter.instruction("ret");                                                 // resume the masked dispatcher
@@ -301,47 +278,23 @@ fn emit_pcntl_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the callable descriptor
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the signal number
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the stable siginfo record pointer
-    emitter.instruction("mov rdi, rsi");                                        // Mixed payload = signal number
-    emitter.instruction("xor esi, esi");                                        // clear the unused high payload word
-    // Box the signal number
-    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the boxed signal owner
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // pass the stable siginfo record
-    emitter.instruction("call __rt_pcntl_siginfo_array");                       // materialize the PHP siginfo array
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the raw siginfo array owner
-    // Box the siginfo array
-    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word32);
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the boxed siginfo owner
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the raw siginfo array owner
-    emitter.instruction("call __rt_decref_any");                                // transfer ownership to its Mixed box
-    emitter.instruction("mov edi, 2");                                          // allocate two callback arguments
-    elephc_memoir::values::packed_slots::emit_load_slot_width(
-        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    CallbackArguments::for_target(emitter).emit_call(
+        emitter,
+        "__rt_pcntl_invoke_cleanup_x86",
+        |emitter| {
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");               // pass the stable siginfo record
+            emitter.instruction("call __rt_pcntl_siginfo_array");               // materialize the PHP siginfo array
+        },
+        |emitter, arguments, cleanup| {
+            emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the callable descriptor
+            callable_layout::emit_load_descriptor_field(emitter, "r11", "r10", DescriptorField::Invoker);
+            emitter.instruction("test r11, r11");                               // does the descriptor provide an invoker?
+            emitter.instruction(&format!("jz {cleanup}"));                      // tolerate an absent invoker defensively
+            emitter.instruction("mov rdi, r10");                                // invocation arg0 = callable descriptor
+            arguments.emit_load_for_call(emitter);
+            emitter.instruction("call r11");                                    // invoke the PHP signal handler
+        },
     );
-    emitter.instruction("call __rt_array_new");                                 // allocate the callback argument array
-    emitter.instruction("mov rdi, rax");                                        // mutation arg0 = argument array
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // mutation arg1 = boxed signal
-    argument_storage::emit_append_owned_cell(emitter, 40, 32);
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the callback argument array
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // mutation arg1 = boxed siginfo
-    argument_storage::emit_append_owned_cell(emitter, 40, 48);
-    argument_storage::emit_box_arguments(emitter, 40, 56);
-    emitter.instruction("lea r11, [rbp - 56]");                                 // address the boxed callback argument owner
-    abi::emit_push_call_operand_owner(emitter, "r11", false);
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the callable descriptor
-    callable_layout::emit_load_descriptor_field(emitter, "r11", "r10", DescriptorField::Invoker);
-    emitter.instruction("test r11, r11");                                       // does the descriptor provide an invoker?
-    emitter.instruction("jz __rt_pcntl_invoke_cleanup_x86");                    // tolerate an absent invoker defensively
-    emitter.instruction("mov rdi, r10");                                        // invocation arg0 = callable descriptor
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // invocation arg1 = boxed arguments
-    emitter.instruction("call r11");                                            // invoke the PHP signal handler
-    emitter.instruction("test rax, rax");                                       // did the handler return an owned value?
-    emitter.instruction("jz __rt_pcntl_invoke_cleanup_x86");                    // a void/null result needs no release
-    emitter.instruction("call __rt_decref_any");                                // release the ignored callback result
-    emitter.label("__rt_pcntl_invoke_cleanup_x86");
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reload the boxed argument owner
-    emitter.instruction("call __rt_decref_any");                                // release both callback arguments deeply
     emitter.instruction("leave");                                               // release adapter storage and restore rbp
     emitter.instruction("ret");                                                 // resume the masked dispatcher
 }
@@ -744,18 +697,13 @@ fn emit_pcntl_release_handlers_aarch64(emitter: &mut Emitter) {
             emitter.instruction(&format!("ldr {index}, [sp, #128]"));           // recover the table index above Memoir's snapshot
         },
         |emitter, displaced| {
-            displaced.emit_load(emitter, 0, "x0");
-            emitter.instruction("cmp x0, #2");                                  // only callable rows own descriptors
-            emitter.instruction("b.ne __rt_pcntl_release_handlers_value");      // skip descriptor cleanup for non-callable rows
-            displaced.emit_load(emitter, 1, "x0");
-            abi::emit_unary_cleanup_preserving_exception(
-                emitter, "__rt_callable_descriptor_release", "x0",
+            elephc_memoir::pcntl_handlers::emit_retire_displaced(
+                emitter,
+                &displaced,
+                elephc_memoir::cleanup::NativeOwnerRelease::Dynamic,
+                "__rt_pcntl_release_handlers_value",
+                "__rt_pcntl_release_handlers_taken",
             );
-            emitter.label("__rt_pcntl_release_handlers_value");
-            displaced.emit_load(emitter, 2, "x0");
-            emitter.instruction("cbz x0, __rt_pcntl_release_handlers_taken");   // untouched signals own no boxed value
-            abi::emit_unary_cleanup_preserving_exception(emitter, "__rt_decref_any", "x0");
-            emitter.label("__rt_pcntl_release_handlers_taken");
         },
     );
     emitter.instruction("b __rt_pcntl_release_handlers_loop");                  // drain a same-signal replacement before advancing
@@ -828,19 +776,13 @@ fn emit_pcntl_release_handlers_x86_64(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov {index}, QWORD PTR [rbp - 104]")); // recover the stable table index
         },
         |emitter, displaced| {
-            displaced.emit_load(emitter, 0, "rax");
-            emitter.instruction("cmp rax, 2");                                  // only callable rows own descriptors
-            emitter.instruction("jne __rt_pcntl_release_handlers_value_x86");   // skip descriptor cleanup for non-callable rows
-            displaced.emit_load(emitter, 1, "rax");
-            abi::emit_unary_cleanup_preserving_exception(
-                emitter, "__rt_callable_descriptor_release", "rax",
+            elephc_memoir::pcntl_handlers::emit_retire_displaced(
+                emitter,
+                &displaced,
+                elephc_memoir::cleanup::NativeOwnerRelease::Dynamic,
+                "__rt_pcntl_release_handlers_value_x86",
+                "__rt_pcntl_release_handlers_taken_x86",
             );
-            emitter.label("__rt_pcntl_release_handlers_value_x86");
-            displaced.emit_load(emitter, 2, "rax");
-            emitter.instruction("test rax, rax");                               // untouched signals own no boxed value
-            emitter.instruction("jz __rt_pcntl_release_handlers_taken_x86");    // skip release for an empty boxed-value slot
-            abi::emit_unary_cleanup_preserving_exception(emitter, "__rt_decref_any", "rax");
-            emitter.label("__rt_pcntl_release_handlers_taken_x86");
         },
     );
     emitter.instruction("jmp __rt_pcntl_release_handlers_loop_x86");            // drain a same-signal replacement before advancing

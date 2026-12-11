@@ -25,6 +25,30 @@ pub struct Context<'a> {
     pub visitor: &'a str,
 }
 
+/// Pushes an unwind activation for an initialized caller-owned operand.
+pub fn push_call_operand(emitter: &mut impl crate::Emitter, address: &str, callable: bool) {
+    let cleanup = if callable {
+        "__rt_cleanup_call_operand_descriptor"
+    } else {
+        "__rt_cleanup_call_operand_owner"
+    };
+    emitter.emit_reserve_temporary_stack(RECORD_BYTES);
+    publish_stack(emitter, address, 0, Context {
+        head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
+        cleanup,
+        visitor: "__rt_gc_operand_frame_owners",
+    });
+}
+
+/// Detaches and releases the innermost temporary operand activation.
+pub fn pop_call_operand(emitter: &mut impl crate::Emitter) {
+    let record = emitter.secondary_scratch_reg();
+    emitter.comment("detach temporary call operand owner");
+    emitter.emit_temporary_stack_address(record, 0);
+    unlink_record(emitter, crate::exception_state::CALL_FRAME_CHAIN.symbol());
+    emitter.emit_release_temporary_stack(RECORD_BYTES);
+}
+
 /// A caller-owned temporary value followed by its unwind activation record.
 #[derive(Clone, Copy)]
 pub struct StackOperandOwner(usize);

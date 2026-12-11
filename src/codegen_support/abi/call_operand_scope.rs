@@ -43,8 +43,7 @@ pub(crate) fn emit_unguard_owned_at_stack(emitter: &mut Emitter, record_offset: 
 
 /// Links a caller-owned slot into the cleanup chain without consuming its current payload.
 pub(crate) fn emit_push_call_operand_owner(emitter: &mut Emitter, owner_address: &str, callable: bool) {
-    emit_reserve_temporary_stack(emitter, CALL_OPERAND_OWNER_RECORD_BYTES);
-    emit_link_call_operand_owner_at_stack(emitter, owner_address, callable, 0);
+    elephc_memoir::owner_records::push_call_operand(emitter, owner_address, callable);
 }
 
 /// Links an owner record in preallocated temporary storage without moving the caller's stack base.
@@ -82,8 +81,7 @@ fn emit_link_owner_with_cleanup(
 
 /// Detaches the innermost temporary record before normal-path owner retirement can throw.
 pub(crate) fn emit_pop_call_operand_owner(emitter: &mut Emitter) {
-    emit_unlink_call_operand_owner_at_stack(emitter, 0);
-    emit_release_temporary_stack(emitter, CALL_OPERAND_OWNER_RECORD_BYTES);
+    elephc_memoir::owner_records::pop_call_operand(emitter);
 }
 
 /// Unlinks the exact temporary record while retaining newer fixed-frame return guards.

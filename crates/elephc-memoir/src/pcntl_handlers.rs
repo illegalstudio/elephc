@@ -8,7 +8,15 @@
 //! - The compiler decides handler semantics while Memoir owns row geometry and publication order.
 //! - Every three-word replacement becomes visible before displaced descriptor and value owners retire.
 
-use crate::{Arch, Emitter, data::StaticStorage, symbol_owners::DisplacedOwnerRecord};
+use crate::{
+    Arch, Emitter, cleanup::NativeOwnerRelease, data::StaticStorage,
+    symbol_owners::DisplacedOwnerRecord,
+};
+
+#[path = "pcntl_callback_arguments.rs"]
+mod callback_arguments;
+
+pub use callback_arguments::CallbackArguments;
 
 /// Number of signal rows available to the generated runtime.
 pub(crate) use crate::pcntl_storage::SIGNAL_CAPACITY as CAPACITY;
@@ -36,6 +44,11 @@ impl Field {
             Self::Descriptor => DESCRIPTOR,
             Self::Value => VALUE,
         }
+    }
+
+    /// Loads a detached field in its original row order.
+    fn emit_load_displaced(self, emitter: &mut impl Emitter, record: &DisplacedOwnerRecord) {
+        record.emit_load(emitter, self as usize, emitter.int_result_reg());
     }
 }
 
@@ -187,4 +200,42 @@ where
         |emitter, _field, result| emitter.emit_load_int_immediate(result, 0),
         retire,
     );
+}
+
+/// Retires the displaced descriptor and value while retaining any pending exception.
+pub fn emit_retire_displaced(
+    emitter: &mut impl Emitter,
+    displaced: &DisplacedOwnerRecord,
+    value_release: NativeOwnerRelease,
+    skip_descriptor: &str,
+    skip_value: &str,
+) {
+    let result = emitter.int_result_reg();
+    use crate::cleanup_preserve::emit_unary_cleanup_preserving_exception;
+
+    Field::Kind.emit_load_displaced(emitter, displaced);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x0, #2");                                  // only callable rows own descriptors
+            emitter.instruction(&format!("b.ne {skip_descriptor}"));            // skip the unowned descriptor slot
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rax, 2");                                  // only callable rows own descriptors
+            emitter.instruction(&format!("jne {skip_descriptor}"));             // skip the unowned descriptor slot
+        }
+    }
+    Field::Descriptor.emit_load_displaced(emitter, displaced);
+    emit_unary_cleanup_preserving_exception(emitter, NativeOwnerRelease::Callable.entry(), result);
+    emitter.label(skip_descriptor);
+
+    Field::Value.emit_load_displaced(emitter, displaced);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("cbz x0, {skip_value}")), // skip the empty value slot
+        Arch::X86_64 => {
+            emitter.instruction("test rax, rax");                               // test the optional value owner
+            emitter.instruction(&format!("jz {skip_value}"));                   // skip the empty value slot
+        }
+    }
+    emit_unary_cleanup_preserving_exception(emitter, value_release.entry(), result);
+    emitter.label(skip_value);
 }
