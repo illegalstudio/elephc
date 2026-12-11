@@ -229,8 +229,39 @@ pub(crate) fn lower_fwrite(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
             abi::emit_call_label(ctx.emitter, "__rt_fwrite");
         }
     }
+    emit_write_failure_notice(ctx, "fwrite");
     box_negative_int_or_false_result(ctx, "fwrite");
     store_if_result(ctx, inst)
+}
+
+/// Emits PHP's "Write of N bytes failed" notice when `__rt_fwrite` returned a negative
+/// result, preserving that result in the integer result register.
+///
+/// The runtime helper reports only failures of a raw descriptor write (it reads the errno
+/// `__rt_fwrite`/`__rt_fputcsv` recorded). User-wrapper, phar, TLS, and zlib/bzip2/iconv
+/// filter-helper failures record no errno and stay silent, as do `EAGAIN` and `EINTR`.
+pub(super) fn emit_write_failure_notice(ctx: &mut FunctionContext<'_>, name: &str) {
+    let ok_label = ctx.next_label(&format!("{name}_write_ok"));
+    let (label, len) = ctx.data.add_string(name.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #0");                              // did the stream write fail?
+            ctx.emitter.instruction(&format!("b.ge {}", ok_label));             // no: keep the byte count without a notice
+            abi::emit_push_reg(ctx.emitter, "x0");
+            abi::emit_symbol_address(ctx.emitter, "x0", &label);
+            ctx.emitter.instruction(&format!("mov x1, #{}", len));              // byte length of the PHP function name
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // did the stream write fail?
+            ctx.emitter.instruction(&format!("jns {}", ok_label));              // no: keep the byte count without a notice
+            abi::emit_push_reg(ctx.emitter, "rax");
+            abi::emit_symbol_address(ctx.emitter, "rdi", &label);
+            ctx.emitter.instruction(&format!("mov esi, {}", len));              // byte length of the PHP function name
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_stream_write_notice");
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    ctx.emitter.label(&ok_label);
 }
 
 /// Lowers `fprintf(stream, format, values...)` as `sprintf()` plus stream write.
@@ -266,13 +297,18 @@ pub(crate) fn lower_fprintf(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_pop_reg(ctx.emitter, "x0");
+            abi::emit_push_reg(ctx.emitter, "x2");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // pass the formatted string pointer to fwrite
             abi::emit_pop_reg(ctx.emitter, "rdi");
+            abi::emit_push_reg(ctx.emitter, "rdx");
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+    emit_write_failure_notice(ctx, "fprintf");
+    // PHP's fprintf() returns the formatted length whatever the write reported.
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     store_if_result(ctx, inst)
 }
 
@@ -294,7 +330,10 @@ pub(crate) fn lower_vfprintf(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             super::super::strings::load_optional_sprintf_eval_context(ctx, 3)?;
             abi::emit_call_label(ctx.emitter, "__rt_vsprintf");
             ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the destination descriptor
+            ctx.emitter.instruction("str x2, [sp, #24]");                       // keep the formatted length: PHP returns it whatever the write reports
             abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+            emit_write_failure_notice(ctx, "vfprintf");
+            ctx.emitter.instruction("ldr x0, [sp, #24]");                       // return the formatted length
             ctx.emitter.instruction("add sp, sp, #32");                         // release vfprintf scratch storage
         }
         Arch::X86_64 => {
@@ -311,7 +350,10 @@ pub(crate) fn lower_vfprintf(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             abi::emit_call_label(ctx.emitter, "__rt_vsprintf");
             ctx.emitter.instruction("mov rsi, rax");                            // pass the formatted string pointer to fwrite
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // reload the destination descriptor
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 24], rdx");           // keep the formatted length: PHP returns it whatever the write reports
             abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+            emit_write_failure_notice(ctx, "vfprintf");
+            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 24]");           // return the formatted length
             ctx.emitter.instruction("add rsp, 32");                             // release vfprintf scratch storage
         }
     }

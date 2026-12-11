@@ -329,6 +329,15 @@ pub(crate) fn emit_runtime_data_fixed(
     // byte count; _print_r_ptr owns raw growable storage finalized by
     // __rt_pr_finish into an owned heap string. Only non-zero during an active
     // print_r rendering, so ordinary output is unaffected.
+    // Last failed raw descriptor write (errno, attempted byte count, fd), recorded by
+    // __rt_fwrite and read by __rt_stream_write_notice for PHP's write-failure notice.
+    out.push_str(&comm_directive("_rt_stream_write_errno", 8, target));
+    out.push_str(&comm_directive("_rt_stream_write_len", 8, target));
+    out.push_str(&comm_directive("_rt_stream_write_fd", 8, target));
+    // __rt_fd_write's own failure record (latest real errno, requested byte total),
+    // consumed by fputcsv(), which writes one record as several segments.
+    out.push_str(&comm_directive("_rt_fd_write_errno", 8, target));
+    out.push_str(&comm_directive("_rt_fd_write_len", 8, target));
     out.push_str(&comm_directive("_print_r_mode", 8, target));
     out.push_str(&comm_directive("_print_r_off", 8, target));
     out.push_str(&comm_directive("_print_r_ptr", 8, target));

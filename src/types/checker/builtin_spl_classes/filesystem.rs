@@ -402,7 +402,7 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
             Some(TypeExpr::Str),
             return_body(function_call("fread", vec![file_stream_expr(), var_expr("length")])),
         ),
-        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(TypeExpr::Int), spl_file_object_fwrite_body()),
+        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(int_or_false_type()), spl_file_object_fwrite_body()),
         method_with_body("fflush", Vec::new(), Some(TypeExpr::Bool), return_body(function_call("fflush", vec![file_stream_expr()]))),
         method_with_body("flock", vec![param("operation", TypeExpr::Int)], Some(TypeExpr::Bool), return_body(function_call("flock", vec![file_stream_expr(), var_expr("operation")]))),
         method_with_body("ftruncate", vec![param("size", TypeExpr::Int)], Some(TypeExpr::Bool), spl_file_object_ftruncate_body()),
@@ -448,7 +448,7 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
                 spl_file_object_csv_control_param("escape"),
                 spl_file_object_csv_control_param("eol"),
             ],
-            Some(TypeExpr::Int),
+            Some(int_or_false_type()),
             spl_file_object_fputcsv_body(),
         ),
         method_with_body("hasChildren", Vec::new(), Some(TypeExpr::Bool), return_body(bool_expr(false))),
@@ -1323,6 +1323,11 @@ fn spl_file_object_fgets_body() -> Vec<Stmt> {
         ),
         return_stmt(var_expr("line")),
     ]
+}
+
+/// PHP's `int|false` return of `SplFileObject::fwrite()` / `fputcsv()`.
+fn int_or_false_type() -> TypeExpr {
+    TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::False])
 }
 
 /// Builds SplFileObject fwrite().
