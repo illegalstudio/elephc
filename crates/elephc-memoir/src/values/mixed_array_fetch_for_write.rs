@@ -1,0 +1,425 @@
+//! Purpose:
+//! Emits the fetch-for-write runtime helpers used by nested array assignments
+//! whose parent element may be missing (`$a[7][1] = ...` when `$a[7]` does not
+//! exist): `__rt_mixed_array_get_for_write`, `__rt_array_ensure_elem_for_write`,
+//! `__rt_mixed_cell_promote_to_hash`, and
+//! `__rt_mixed_new_empty_array_cell`.
+//!
+//! Called from:
+//! - The compiler runtime adapter for storage-backed fetches in a write context.
+//!
+//! Key details:
+//! - `__rt_mixed_array_get_for_write(cell, key_lo, key_hi, pending_append)` mirrors
+//!   `__rt_mixed_array_get` but with PHP write-context semantics (issue #555):
+//!   a missing / null-gap / boxed-null element is autovivified as an empty
+//!   indexed array whose boxed cell is INSTALLED into the parent storage, and
+//!   the STORED cell is returned (retained) so a following
+//!   `__rt_mixed_array_set` writes through the parent container. No
+//!   undefined-key warning is emitted: PHP is silent for legal autovivifying
+//!   writes.
+//! - Indexed payloads are first normalized through `__rt_array_to_mixed`
+//!   (COW split + boxed slots) and the unique pointer is republished into the
+//!   receiver cell; this also returns STORED cells for concrete intermediate
+//!   slots, fixing write-through for 3+ level chains (#553 residual).
+//! - A string key on an indexed payload promotes the payload to hash storage
+//!   via `__rt_mixed_cell_promote_to_hash` (PHP arrays accept mixed keys);
+//!   incompatible scalar parents are NOT converted: the stored cell is
+//!   returned unchanged and the following set drops the write.
+//! - `__rt_array_ensure_elem_for_write(container, tag, key_lo, key_hi)` wraps
+//!   the same logic for concrete `array<mixed>` / assoc locals: it builds a
+//!   transient cell on the stack, delegates to the fetch-for-write helper,
+//!   drops the returned child reference (the slot keeps its own), and returns
+//!   the possibly reallocated container pointer for the local storeback.
+//! - The receiver cell is never refcounted by these helpers, so transient
+//!   stack cells are safe receivers.
+//! - A null/sentinel receiver cell is initialized in place before nested writes,
+//!   keeping the autovivified container attached to the original local/slot.
+//! - Write fetches detach existing child zvals and install typed hash entries before
+//!   returning them, so nested mutations do not bypass COW or modify detached read boxes.
+//! - Pending append mode preserves a payload-only survivor selected before a diagnostic
+//!   callback. Ordinary nested writes retain the normal cell and payload COW boundaries.
+
+use super::attached_array::{AttachedArrayOwner, AttachedHashChild, SelectedPayload};
+use super::mixed_boxing;
+use super::packed_slots::{self, AttachedPackedSlots};
+use crate::layout::emit_branch_if_null_container;
+use crate::{Arch, Emitter};
+
+/// Dispatches the fetch-for-write helper family to the target-specific emitters.
+pub fn emit_mixed_array_fetch_for_write(emitter: &mut impl Emitter) {
+    crate::values::boxed_array::emit_storage_helpers(emitter);
+    if emitter.arch() == Arch::X86_64 {
+        emit_mixed_array_get_for_write_x86_64(emitter);
+        emit_array_ensure_elem_for_write_x86_64(emitter);
+        return;
+    }
+    emit_mixed_array_get_for_write_aarch64(emitter);
+    emit_array_ensure_elem_for_write_aarch64(emitter);
+}
+
+/// Emits `__rt_mixed_array_get_for_write` for ARM64 (AAPCS64 ABI).
+///
+/// Inputs arrive in `x0` = mixed cell, `x1` = key_lo, `x2` = key_hi, and `x3`
+/// selects pending-append ownership (integer keys use the `-1` sentinel). Returns
+/// an OWNED pointer to a boxed Mixed cell in `x0`.
+///
+/// Write-context lookup: missing indexed elements (beyond length), null gap
+/// slots, and boxed `Mixed(null)` slots are autovivified as empty arrays
+/// whose cells are installed into the parent storage; missing hash keys are
+/// inserted the same way. Existing non-null child zvals are detached and installed
+/// before returning a retained reference to the writable stored cell. Non-container
+/// receivers fall back to quiet `__rt_mixed_array_get` read semantics. Canonical
+/// or legacy container-shaped null receivers are initialized as indexed arrays
+/// in the original cell before lookup, so nested writes remain attached.
+fn emit_mixed_array_get_for_write_aarch64(emitter: &mut impl Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: mixed_array_get_for_write ---");
+    emitter.label_global("__rt_mixed_array_get_for_write");
+
+    // Stack:
+    //   [sp, #0]  = mixed cell
+    //   [sp, #8]  = key_lo
+    //   [sp, #16] = key_hi
+    //   [sp, #24] = unique array pointer (indexed path)
+    //   [sp, #32] = target index / fresh child cell
+    //   [sp, #40] = original logical length
+    //   [sp, #48] = selected shared-payload mode
+    //   [sp, #64] = saved x29
+    //   [sp, #72] = saved x30
+    emitter.instruction("sub sp, sp, #80");                                     // reserve inputs, scratch, selected-payload mode, and saved fp/lr
+    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #64");                                    // establish the helper frame pointer
+    emitter.instruction("str x0, [sp, #0]");                                    // save the receiver cell
+    emitter.instruction("str x1, [sp, #8]");                                    // save key_lo
+    emitter.instruction("str x2, [sp, #16]");                                   // save key_hi
+    crate::values::boxed_array::emit_pending_append_mode(emitter);
+
+    emitter.instruction("cbz x0, __rt_mixed_array_gfw_detached_null");          // null receivers yield a detached Mixed(null); the set drops the write
+    crate::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::INDEXED_ARRAY);                                          // is the payload an indexed array?
+    emitter.instruction("b.eq __rt_mixed_array_gfw_indexed");                   // route indexed payloads to the slot-based write-context lookup
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::ASSOC_ARRAY);                                          // is the payload an associative array?
+    emitter.instruction("b.eq __rt_mixed_array_gfw_assoc");                     // route hash payloads to the key-based write-context lookup
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::NULL);                                          // is the receiver canonical PHP null?
+    emitter.instruction("b.eq __rt_mixed_array_gfw_autovivify_receiver");       // nested writes autovivify the root null cell
+    // Objects and scalars keep the plain reader's behavior:
+    // PHP raises for scalar intermediates and elephc's set drops the write.
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the receiver cell for the plain reader
+    emitter.instruction("ldr x1, [sp, #8]");                                    // reload key_lo for the plain reader
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload key_hi for the plain reader
+    emitter.instruction("mov x3, #2");                                          // request attached SPL storage while suppressing ordinary read warnings
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address before the tail call
+    emitter.instruction("add sp, sp, #80");                                     // release the helper frame before the tail call
+    emitter.instruction("b __rt_mixed_array_get");                              // delegate non-container receivers to the plain reader
+
+    // Indexed array payload: integer keys mutate slots, string keys promote.
+    emitter.label("__rt_mixed_array_gfw_indexed");
+    crate::layout::emit_load_mixed_low(emitter, "x10", "x0");
+    emit_branch_if_null_container(
+        emitter,
+        "x10",
+        "x9",
+        "__rt_mixed_array_gfw_autovivify_receiver",
+    );
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi
+    emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
+    emitter.instruction("b.ne __rt_mixed_array_gfw_promote");                   // string keys promote the indexed payload to hash storage
+    emitter.instruction("ldr x9, [sp, #8]");                                    // reload the requested integer index
+    emitter.instruction("cmp x9, #0");                                          // negative indexes are not representable in dense storage
+    emitter.instruction("b.lt __rt_mixed_array_gfw_promote");                   // negative integer keys require associative PHP-array storage
+    let selection = AttachedPackedSlots { array: 24, index: 32, owner: 0 };
+    selection.emit_prepare_mixed_write(emitter, 8, 40, Some(SelectedPayload {
+        flag: 48, shared: "__rt_mixed_array_gfw_indexed_shared", ready: "__rt_mixed_array_gfw_indexed_ready",
+    }));
+    emitter.instruction("cmp x9, x11");                                         // is the requested index beyond the logical length?
+    emitter.instruction("b.hs __rt_mixed_array_gfw_extend");                    // missing elements extend the array and autovivify
+    crate::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x9", "x0", "x13",
+    );
+    emitter.instruction("cbz x0, __rt_mixed_array_gfw_fill_slot");              // null gap slots autovivify in place
+    crate::layout::emit_load_mixed_tag(emitter, "x11", "x0");
+    crate::emit_compare_value_tag(emitter, "x11", crate::ValueTag::NULL);                                         // does the slot hold a boxed Mixed(null)?
+    emitter.instruction("b.eq __rt_mixed_array_gfw_replace_null");              // PHP autovivifies null elements: replace the slot cell
+    selection.emit_detach_child(emitter, 40);
+    emitter.instruction("b __rt_mixed_array_gfw_return");                       // return the cell now installed in the unique parent
+    emitter.label("__rt_mixed_array_gfw_replace_null");
+    emitter.instruction("bl __rt_decref_mixed");                                // drop the slot's reference; aliases keep their own null value
+    emitter.label("__rt_mixed_array_gfw_fill_slot");
+    emitter.instruction("bl __rt_mixed_new_empty_array_cell");                  // allocate the autovivified empty-array cell
+    selection.emit_install_child(emitter);
+    emitter.instruction("b __rt_mixed_array_gfw_return");                       // finish after installing the autovivified element
+
+    emitter.label("__rt_mixed_array_gfw_extend");
+    selection.emit_grow_to_index(emitter, "__rt_mixed_array_gfw");
+    emitter.instruction("ldr x11, [sp, #40]");                                  // start filling at the captured logical length
+    packed_slots::emit_publish_mixed_extension(emitter, "__rt_mixed_array_gfw", true);
+    emitter.instruction("b __rt_mixed_array_gfw_fill_slot");                    // install the autovivified element into the new slot
+
+    emitter.label("__rt_mixed_array_gfw_autovivify_receiver");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // pass the existing null-shaped receiver cell
+    emitter.instruction("bl __rt_mixed_cell_autovivify_array");                 // install a fresh empty indexed array in the receiver
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the now-indexed receiver cell
+    emitter.instruction("b __rt_mixed_array_gfw_indexed");                      // resolve the original key through normal write-context logic
+
+    // String key on an indexed payload: promote to hash, then use the hash path.
+    emitter.label("__rt_mixed_array_gfw_promote");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the receiver cell for the promotion helper
+    emitter.instruction("bl __rt_mixed_cell_promote_to_hash");                  // convert the indexed payload to hash storage in the cell
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the receiver cell (now tag 5)
+    emitter.instruction("b __rt_mixed_array_gfw_assoc");                        // continue with the associative write-context lookup
+
+    // Associative array payload: hash lookup with write-context semantics.
+    emitter.label("__rt_mixed_array_gfw_assoc");
+    crate::layout::emit_load_mixed_low(emitter, "x10", "x0");
+    emit_branch_if_null_container(
+        emitter,
+        "x10",
+        "x9",
+        "__rt_mixed_array_gfw_autovivify_receiver",
+    );
+    AttachedArrayOwner(0).emit_hash_for_fetch(emitter, 48, "__rt_mixed_array_gfw_assoc_ready");
+    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the normalized key low word
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
+    emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=value_lo, x2=value_hi, x3=value_tag
+    emitter.instruction("cbz x0, __rt_mixed_array_gfw_assoc_create");           // missing keys autovivify a fresh element
+    crate::emit_compare_value_tag(emitter, "x3", crate::ValueTag::MIXED);                                          // is the entry already a boxed Mixed cell?
+    emitter.instruction("b.ne __rt_mixed_array_gfw_assoc_box");                 // typed entries must be boxed and installed before mutation
+    emitter.instruction("cbz x1, __rt_mixed_array_gfw_assoc_create");           // defensive: boxed entries without a cell are treated as missing
+    crate::layout::emit_load_mixed_tag(emitter, "x9", "x1");
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::NULL);                                          // does the entry hold a boxed Mixed(null)?
+    emitter.instruction("b.eq __rt_mixed_array_gfw_assoc_create");              // PHP autovivifies null elements: overwrite (hash_set releases it)
+    emitter.instruction("mov x0, x1");                                          // pass the existing boxed child to value cloning
+    emitter.instruction("bl __rt_mixed_clone");                                 // detach the child zval from copies of the outer hash
+    emitter.instruction("b __rt_mixed_array_gfw_assoc_install");                // publish the detached child through the owning parent boundary
+    emitter.label("__rt_mixed_array_gfw_assoc_box");
+    emitter.instruction("mov x0, x3");                                          // x0 = value_tag for mixed_from_value (x1/x2 hold the payload)
+    // Acquire the typed entry payload in a writable Mixed cell
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("b __rt_mixed_array_gfw_assoc_install");                // install the box so the following write reaches the parent hash
+    emitter.label("__rt_mixed_array_gfw_assoc_create");
+    emitter.instruction("bl __rt_mixed_new_empty_array_cell");                  // allocate the autovivified empty-array cell
+    emitter.label("__rt_mixed_array_gfw_assoc_install");
+    AttachedHashChild { owner: AttachedArrayOwner(0), key_low: 8, key_high: 16, child: 32 }
+        .emit_install_and_retain(emitter, SelectedPayload {
+            flag: 48, shared: "__rt_mixed_array_gfw_assoc_set_shared", ready: "__rt_mixed_array_gfw_assoc_set_done",
+        });
+    emitter.instruction("b __rt_mixed_array_gfw_return");                       // finish after installing the autovivified element
+
+    emitter.label("__rt_mixed_array_gfw_detached_null");
+    crate::values::mixed_boxing::emit_null(emitter);
+    emitter.label("__rt_mixed_array_gfw_return");
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the helper frame
+    emitter.instruction("ret");                                                 // return the owned Mixed cell in x0
+}
+
+/// Emits `__rt_array_ensure_elem_for_write` for ARM64.
+///
+/// Inputs: `x0` = container pointer (indexed array or hash), `x1` = payload
+/// tag (4 = indexed, 5 = hash), `x2` = key_lo, `x3` = key_hi. Output: `x0` =
+/// the possibly promoted/reallocated container pointer to store back into the
+/// local. The container's slot for `key` is guaranteed to exist afterwards
+/// (unless the key shape is invalid), holding either its previous non-null
+/// value or an autovivified empty-array cell.
+fn emit_array_ensure_elem_for_write_aarch64(emitter: &mut impl Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_ensure_elem_for_write ---");
+    emitter.label_global("__rt_array_ensure_elem_for_write");
+
+    // Stack:
+    //   [sp, #0]  = spare (keeps the transient cell 16-byte aligned)
+    //   [sp, #16] = transient cell: payload tag
+    //   [sp, #24] = transient cell: container pointer (payload)
+    //   [sp, #32] = transient cell: high payload word
+    //   [sp, #48] = saved x29
+    //   [sp, #56] = saved x30
+    emitter.instruction("sub sp, sp, #64");                                     // reserve frame for the transient receiver cell and saved fp/lr
+    emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #48");                                    // establish the helper frame pointer
+    crate::values::stack_cell::emit_container_receiver(emitter, 16, "x1", "x0");
+    emitter.instruction("add x0, sp, #16");                                     // pass the transient cell as the fetch-for-write receiver
+    emitter.instruction("mov x1, x2");                                          // forward key_lo into the fetch-for-write key register
+    emitter.instruction("mov x2, x3");                                          // forward key_hi into the fetch-for-write key register
+    emitter.instruction("mov x3, xzr");                                         // concrete local writes retain ordinary COW semantics
+    emitter.instruction("bl __rt_mixed_array_get_for_write");                   // autovivify the element and publish container changes to the cell
+    emitter.instruction("bl __rt_decref_mixed");                                // drop the returned child reference; the container slot keeps its own
+    crate::values::stack_cell::emit_load_container_receiver(emitter, 16, "x0");
+    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
+    emitter.instruction("ret");                                                 // return the container pointer for the local storeback
+}
+
+/// Emits `__rt_mixed_array_get_for_write` for x86_64 (SysV ABI).
+///
+/// Inputs arrive in `rdi` = mixed cell, `rsi` = key_lo, `rdx` = key_hi, and
+/// `rcx` selects pending-append ownership.
+/// Returns an OWNED pointer to a boxed Mixed cell in `rax`. Same dispatch and
+/// autovivification semantics as the ARM64 emitter.
+fn emit_mixed_array_get_for_write_x86_64(emitter: &mut impl Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: mixed_array_get_for_write ---");
+    emitter.label_global("__rt_mixed_array_get_for_write");
+
+    // Frame slots:
+    //   [rbp - 8]  = mixed cell
+    //   [rbp - 16] = key_lo
+    //   [rbp - 24] = key_hi
+    //   [rbp - 32] = unique array pointer (indexed path)
+    //   [rbp - 40] = target index / fresh child cell
+    //   [rbp - 48] = original logical length
+    //   [rbp - 56] = selected shared-payload mode
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
+    emitter.instruction("sub rsp, 64");                                         // reserve inputs, scratch, and selected-payload mode
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the receiver cell
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save key_lo
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save key_hi
+    crate::values::boxed_array::emit_pending_append_mode(emitter);
+
+    emitter.instruction("test rdi, rdi");                                       // null receivers yield a detached Mixed(null); the set drops the write
+    emitter.instruction("je __rt_mixed_array_gfw_detached_null");               // branch to the detached-null fallback
+    crate::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY);                                          // is the payload an indexed array?
+    emitter.instruction("je __rt_mixed_array_gfw_indexed");                     // route indexed payloads to the slot-based write-context lookup
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::ASSOC_ARRAY);                                          // is the payload an associative array?
+    emitter.instruction("je __rt_mixed_array_gfw_assoc");                       // route hash payloads to the key-based write-context lookup
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::NULL);                                          // is the receiver canonical PHP null?
+    emitter.instruction("je __rt_mixed_array_gfw_autovivify_receiver");         // nested writes autovivify the root null cell
+    // Objects and scalars keep the plain reader's behavior.
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the receiver cell for the plain reader
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload key_lo for the plain reader
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload key_hi for the plain reader
+    emitter.instruction("mov ecx, 2");                                          // request attached SPL storage while suppressing ordinary read warnings
+    emitter.instruction("mov rsp, rbp");                                        // release the helper frame before the tail call
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer before the tail call
+    emitter.instruction("jmp __rt_mixed_array_get");                            // delegate non-container receivers to the plain reader
+
+    emitter.label("__rt_mixed_array_gfw_indexed");
+    crate::layout::emit_load_mixed_low(emitter, "r10", "rdi");
+    emit_branch_if_null_container(
+        emitter,
+        "r10",
+        "r11",
+        "__rt_mixed_array_gfw_autovivify_receiver",
+    );
+    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload key_hi
+    emitter.instruction("cmp r11, -1");                                         // does key_hi carry the integer-key sentinel?
+    emitter.instruction("jne __rt_mixed_array_gfw_promote");                    // string keys promote the indexed payload to hash storage
+    emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
+    emitter.instruction("cmp r9, 0");                                           // negative indexes are not representable in dense storage
+    emitter.instruction("jl __rt_mixed_array_gfw_promote");                     // negative integer keys require associative PHP-array storage
+    let selection = AttachedPackedSlots { array: 32, index: 40, owner: 8 };
+    selection.emit_prepare_mixed_write(emitter, 16, 48, Some(SelectedPayload {
+        flag: 56, shared: "__rt_mixed_array_gfw_indexed_shared", ready: "__rt_mixed_array_gfw_indexed_ready",
+    }));
+    emitter.instruction("cmp r9, r11");                                         // is the requested index beyond the logical length?
+    emitter.instruction("jae __rt_mixed_array_gfw_extend");                     // missing elements extend the array and autovivify
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the unique array pointer
+    crate::values::packed_slots::emit_load_indexed_word(emitter, "r10", "r9", "rax", "r11");
+    emitter.instruction("test rax, rax");                                       // null gap slots autovivify in place
+    emitter.instruction("je __rt_mixed_array_gfw_fill_slot");                   // branch to the slot-install path
+    crate::layout::emit_load_mixed_tag(emitter, "r11", "rax");
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::NULL);                                          // does the slot hold a boxed Mixed(null)?
+    emitter.instruction("je __rt_mixed_array_gfw_replace_null");                // PHP autovivifies null elements: replace the slot cell
+    selection.emit_detach_child(emitter, 48);
+    emitter.instruction("jmp __rt_mixed_array_gfw_return");                     // return the cell now installed in the unique parent
+    emitter.label("__rt_mixed_array_gfw_replace_null");
+    emitter.instruction("call __rt_decref_mixed");                              // drop the slot's reference; aliases keep their own null value
+    emitter.label("__rt_mixed_array_gfw_fill_slot");
+    emitter.instruction("call __rt_mixed_new_empty_array_cell");                // allocate the autovivified empty-array cell
+    selection.emit_install_child(emitter);
+    emitter.instruction("jmp __rt_mixed_array_gfw_return");                     // finish after installing the autovivified element
+
+    emitter.label("__rt_mixed_array_gfw_extend");
+    selection.emit_grow_to_index(emitter, "__rt_mixed_array_gfw");
+    emitter.load_at_offset("r11", 48);
+    packed_slots::emit_publish_mixed_extension(emitter, "__rt_mixed_array_gfw", true);
+    emitter.instruction("jmp __rt_mixed_array_gfw_fill_slot");                  // install the autovivified element into the new slot
+
+    emitter.label("__rt_mixed_array_gfw_autovivify_receiver");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the existing null-shaped receiver cell
+    emitter.instruction("call __rt_mixed_cell_autovivify_array");               // install a fresh empty indexed array in the receiver
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the now-indexed receiver cell
+    emitter.instruction("jmp __rt_mixed_array_gfw_indexed");                    // resolve the original key through normal write-context logic
+
+    emitter.label("__rt_mixed_array_gfw_promote");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the receiver cell for the promotion helper
+    emitter.instruction("call __rt_mixed_cell_promote_to_hash");                // convert the indexed payload to hash storage in the cell
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the receiver cell (now tag 5)
+    emitter.instruction("jmp __rt_mixed_array_gfw_assoc");                      // continue with the associative write-context lookup
+
+    emitter.label("__rt_mixed_array_gfw_assoc");
+    crate::layout::emit_load_mixed_low(emitter, "r10", "rdi");
+    emit_branch_if_null_container(
+        emitter,
+        "r10",
+        "r11",
+        "__rt_mixed_array_gfw_autovivify_receiver",
+    );
+    AttachedArrayOwner(8).emit_hash_for_fetch(emitter, 56, "__rt_mixed_array_gfw_assoc_ready");
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the normalized key low word
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
+    emitter.instruction("call __rt_hash_get");                                  // rax=found, rdi=value_lo, rsi=value_hi, rcx=value_tag
+    emitter.instruction("test rax, rax");                                       // was the key found?
+    emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // missing keys autovivify a fresh element
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::MIXED);                                          // is the entry already a boxed Mixed cell?
+    emitter.instruction("jne __rt_mixed_array_gfw_assoc_box");                  // typed entries must be boxed and installed before mutation
+    emitter.instruction("test rdi, rdi");                                       // defensive: boxed entries without a cell are treated as missing
+    emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // branch to the autovivify path
+    crate::layout::emit_load_mixed_tag(emitter, "r11", "rdi");
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::NULL);                                          // does the entry hold a boxed Mixed(null)?
+    emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // PHP autovivifies null elements: overwrite (hash_set releases it)
+    emitter.instruction("mov rax, rdi");                                        // pass the existing boxed child to value cloning
+    emitter.instruction("call __rt_mixed_clone");                               // detach the child zval from copies of the outer hash
+    emitter.instruction("jmp __rt_mixed_array_gfw_assoc_install");              // publish the detached child through the owning parent boundary
+    emitter.label("__rt_mixed_array_gfw_assoc_box");
+    emitter.instruction("mov rax, rcx");                                        // rax = value_tag for mixed_from_value (rdi/rsi hold the payload)
+    // Acquire the typed entry payload in a writable Mixed cell
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("jmp __rt_mixed_array_gfw_assoc_install");              // install the box so the following write reaches the parent hash
+    emitter.label("__rt_mixed_array_gfw_assoc_create");
+    emitter.instruction("call __rt_mixed_new_empty_array_cell");                // allocate the autovivified empty-array cell
+    emitter.label("__rt_mixed_array_gfw_assoc_install");
+    AttachedHashChild { owner: AttachedArrayOwner(8), key_low: 16, key_high: 24, child: 40 }
+        .emit_install_and_retain(emitter, SelectedPayload {
+            flag: 56, shared: "__rt_mixed_array_gfw_assoc_set_shared", ready: "__rt_mixed_array_gfw_assoc_set_done",
+        });
+    emitter.instruction("jmp __rt_mixed_array_gfw_return");                     // finish after installing the autovivified element
+
+    emitter.label("__rt_mixed_array_gfw_detached_null");
+    crate::values::mixed_boxing::emit_null(emitter);
+    emitter.label("__rt_mixed_array_gfw_return");
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return the owned Mixed cell in rax
+}
+
+/// Emits `__rt_array_ensure_elem_for_write` for x86_64.
+///
+/// Inputs (SysV): `rdi` = container pointer, `rsi` = payload tag (4/5),
+/// `rdx` = key_lo, `rcx` = key_hi. Output: `rax` = the possibly promoted or
+/// reallocated container pointer for the local storeback.
+fn emit_array_ensure_elem_for_write_x86_64(emitter: &mut impl Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_ensure_elem_for_write ---");
+    emitter.label_global("__rt_array_ensure_elem_for_write");
+
+    // Frame slots (transient receiver cell):
+    //   [rbp - 40] = transient cell: payload tag
+    //   [rbp - 32] = transient cell: container pointer (payload)
+    //   [rbp - 24] = transient cell: high payload word
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
+    emitter.instruction("sub rsp, 48");                                         // reserve the transient receiver cell (16-byte aligned)
+    crate::values::stack_cell::emit_container_receiver(emitter, 40, "rsi", "rdi");
+    emitter.instruction("lea rdi, [rbp - 40]");                                 // pass the transient cell as the fetch-for-write receiver
+    emitter.instruction("mov rsi, rdx");                                        // forward key_lo into the fetch-for-write key register
+    emitter.instruction("mov rdx, rcx");                                        // forward key_hi into the fetch-for-write key register
+    emitter.instruction("xor ecx, ecx");                                        // concrete local writes retain ordinary COW semantics
+    emitter.instruction("call __rt_mixed_array_get_for_write");                 // autovivify the element and publish container changes to the cell
+    emitter.instruction("call __rt_decref_mixed");                              // drop the returned child reference; the container slot keeps its own
+    crate::values::stack_cell::emit_load_container_receiver(emitter, 40, "rax");
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return the container pointer for the local storeback
+}
