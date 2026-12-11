@@ -22,10 +22,11 @@
 //! - A separate receiver owner spans PHP callbacks and SPL diagnostics, including replacement
 //!   of the property that supplied the object. It is released after the key on every path.
 
+use elephc_memoir::temporary_owners::OffsetUnsetOperands;
+
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::runtime::exceptions::guards;
 
 /// Emits `__rt_mixed_object_offset_unset` for the current target.
 ///
@@ -49,13 +50,8 @@ fn emit_mixed_object_offset_unset_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #112");                                    // reserve operands, two exceptional owners and saved linkage
     emitter.instruction("stp x29, x30, [sp, #96]");                             // preserve the caller frame and return address
     emitter.instruction("add x29, sp, #96");                                    // establish a stable frame
-    emitter.instruction("str x0, [sp, #0]");                                    // save the unboxed receiver
-    emitter.instruction("str x1, [sp, #8]");                                    // save the owned boxed offset
-    emitter.instruction("bl __rt_incref");                                      // retain the receiver before any callback can replace its property
-    emitter.instruction("ldr x0, [sp, #0]");                                    // publish the retained raw object as an exceptional owner
-    guards::guard(emitter, 64, 96);
-    emitter.instruction("ldr x0, [sp, #0]");                                    // restore the receiver after guard registration
-    emitter.instruction("ldr x1, [sp, #8]");                                    // restore the original offset before dispatch
+    let operands = OffsetUnsetOperands::for_target(emitter);
+    operands.emit_acquire_receiver(emitter);
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
     for (symbol, target) in [
         ("_spl_fixed_array_class_id", "__rt_mixed_object_offset_unset_spl_fixed"),
@@ -75,40 +71,26 @@ fn emit_mixed_object_offset_unset_aarch64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x12", "_class_offsetunset_ptrs");
     emitter.instruction("ldr x12, [x12, x11, lsl #3]");                         // resolve the concrete or inherited offsetUnset
     emitter.instruction("cbz x12, __rt_mixed_object_offset_unset_not_indexable"); // 0 means the class is not ArrayAccess
-    emitter.instruction("str x12, [sp, #24]");                                  // preserve the selected method across guard registration
-    emitter.instruction("mov x0, x1");                                          // register this frame's owned key before entering PHP
-    guards::guard(emitter, 32, 64);
-    emitter.instruction("ldr x12, [sp, #24]");                                  // restore the selected method after guard registration
-    emitter.instruction("ldr x0, [sp, #0]");                                    // restore the borrowed PHP receiver
-    emitter.instruction("ldr x1, [sp, #8]");                                    // restore the original key box borrowed by the method
-    emitter.instruction("blr x12");                                             // remove through PHP's ArrayAccess::offsetUnset (x0 receiver, x1 offset)
-    guards::unguard(emitter, 32, 64);
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed offset
-    emitter.instruction("bl __rt_decref_mixed");                                // a PHP method BORROWED it, so this frame frees it
+    operands.emit_call_borrowing_key(emitter, "x12");
     emitter.instruction("b __rt_mixed_object_offset_unset_done");               // the offset is gone
     for (entry, helper, what) in [
         ("__rt_mixed_object_offset_unset_spl_fixed", "__rt_spl_fixed_offset_unset", "SplFixedArray"),
         ("__rt_mixed_object_offset_unset_spl_list", "__rt_spl_dll_offset_unset", "SPL list"),
     ] {
         emitter.label(entry);
-        emitter.instruction("ldr x1, [sp, #8]");                                // transfer the original offset box to SPL
-        emitter.instruction("ldr x0, [sp, #0]");                                // restore the unboxed receiver
+        operands.emit_transfer_key(emitter);
         emitter.instruction(&format!("bl {helper}"));                           // remove through the container's offsetUnset, which consumes the box
         emitter.instruction("b __rt_mixed_object_offset_unset_done");           // nothing left to release
         emitter.comment(&format!("end of the {what} path"));
     }
     emitter.label("__rt_mixed_object_offset_unset_done");
-    guards::unguard(emitter, 64, 96);
-    emitter.instruction("ldr x0, [sp, #0]");                                    // transfer the retained receiver to ordinary cleanup
-    emitter.instruction("bl __rt_decref_object");                               // release the receiver after its callback and key have finished
+    operands.emit_retire_receiver(emitter);
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #112");                                    // release the local frame
     emitter.instruction("ret");                                                 // return to the unset site
 
     emitter.label("__rt_mixed_object_offset_unset_not_indexable");
-    emitter.instruction("ldr x0, [sp, #8]");                                    // the owned boxed offset nobody will take
-    emitter.instruction("bl __rt_decref_mixed");                                // free it before leaving through the Error
-    emitter.instruction("ldr x0, [sp, #0]");                                    // pass the receiver so the Error names its class
+    operands.emit_release_rejected_key(emitter);
     emitter.instruction("bl __rt_throw_object_not_array");                      // never returns
 }
 
@@ -121,14 +103,8 @@ fn emit_mixed_object_offset_unset_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
     emitter.instruction("sub rsp, 96");                                         // reserve operands, selected method and two exceptional owners
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the unboxed receiver
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the owned boxed offset
-    emitter.instruction("mov rax, rdi");                                        // retain the receiver through the native GC convention
-    emitter.instruction("call __rt_incref");                                    // keep it alive when a callback replaces its property
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // publish the retained receiver as an exceptional owner
-    guards::guard(emitter, 64, 96);
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the receiver after guard registration
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // restore the original offset before dispatch
+    let operands = OffsetUnsetOperands::for_target(emitter);
+    operands.emit_acquire_receiver(emitter);
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
     for (symbol, target) in [
         ("_spl_fixed_array_class_id", "__rt_mixed_object_offset_unset_spl_fixed"),
@@ -148,39 +124,25 @@ fn emit_mixed_object_offset_unset_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, QWORD PTR [r12 + r11 * 8]");                  // resolve the concrete or inherited offsetUnset
     emitter.instruction("test r12, r12");                                       // 0 means the class is not ArrayAccess
     emitter.instruction("jz __rt_mixed_object_offset_unset_not_indexable");     // raise PHP's object-as-array Error
-    emitter.instruction("mov QWORD PTR [rbp - 32], r12");                       // preserve the selected method across guard registration
-    emitter.instruction("mov rax, rsi");                                        // register this frame's owned key before entering PHP
-    guards::guard(emitter, 32, 64);
-    emitter.instruction("mov r12, QWORD PTR [rbp - 32]");                       // restore the selected method after guard registration
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the borrowed PHP receiver
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // restore the original key box borrowed by the method
-    emitter.instruction("call r12");                                            // remove through PHP's ArrayAccess::offsetUnset (rdi receiver, rsi offset)
-    guards::unguard(emitter, 32, 64);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed offset
-    emitter.instruction("call __rt_decref_mixed");                              // a PHP method BORROWED it, so this frame frees it
+    operands.emit_call_borrowing_key(emitter, "r12");
     emitter.instruction("jmp __rt_mixed_object_offset_unset_done");             // the offset is gone
     for (entry, helper) in [
         ("__rt_mixed_object_offset_unset_spl_fixed", "__rt_spl_fixed_offset_unset"),
         ("__rt_mixed_object_offset_unset_spl_list", "__rt_spl_dll_offset_unset"),
     ] {
         emitter.label(entry);
-        emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                   // transfer the original offset box to SPL
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                    // restore the unboxed receiver
+        operands.emit_transfer_key(emitter);
         emitter.instruction(&format!("call {helper}"));                         // remove through the container's offsetUnset, which consumes the box
         emitter.instruction("jmp __rt_mixed_object_offset_unset_done");         // nothing left to release
     }
     emitter.label("__rt_mixed_object_offset_unset_done");
-    guards::unguard(emitter, 64, 96);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // transfer the retained receiver to ordinary cleanup
-    emitter.instruction("call __rt_decref_object");                             // release the receiver after its callback and key have finished
+    operands.emit_retire_receiver(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore the stack pointer
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the unset site
 
     emitter.label("__rt_mixed_object_offset_unset_not_indexable");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the owned boxed offset nobody will take
-    emitter.instruction("call __rt_decref_mixed");                              // free it before leaving through the Error
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the receiver so the Error names its class
+    operands.emit_release_rejected_key(emitter);
     emitter.instruction("call __rt_throw_object_not_array");                    // never returns
 }
 
