@@ -16,7 +16,7 @@ sidebar:
 | `%` | `$a % $b` | Modulo. A zero divisor raises a catchable `DivisionByZeroError` ("Modulo by zero"); `PHP_INT_MIN % -1` is `0`. |
 | `**` | `$a ** $b` | Exponentiation (right-associative). Int-preserving like PHP: two `int` operands with a non-negative exponent give an `int` while the result fits (`2 ** 3` is `int(8)`), and promote to `double` at the multiplication that overflows (`2 ** 63`). A negative exponent or a `float` operand always gives a `float`. |
 | `+$x` | `+$x` | Numeric unary plus. Preserves the kind and sign of an existing `int` or `float`. |
-| `-$x` | `-$x` | Unary negation. Floating negation preserves signed zero and NaN payloads. |
+| `-$x` | `-$x` | Unary negation. Floating negation preserves signed zero and NaN payloads. In PHP mode, negating `PHP_INT_MIN` gives the `float` `2^63`. |
 
 Unary plus accepts numeric strings using the numeric conversion rules below. Its
 floating result preserves negative zero: `fdiv(1.0, +(-0.0))` is negative infinity.
@@ -64,8 +64,9 @@ operand is a constant string (`"hi" + 1` is a compile error). See
 runtime-value case.
 
 This coercion is scoped to the arithmetic operators above. Unary negation (`-"5"`) and the
-bitwise operators (`"6" << 1`, `&`, `|`, `^`) still require a numeric or integer operand and
-reject `string` at compile time.
+bitwise operators with one string and one number (`"6" << 1`, `"6" & 3`) still require a numeric
+or integer operand and reject `string` at compile time. `&`, `|` and `^` on two strings, and `~`
+on one, apply byte by byte as in PHP ([Bitwise](#bitwise)).
 
 ### Relational comparison between two strings
 
@@ -204,10 +205,10 @@ a different order are therefore not strictly equal.
 
 | Operator | Example | Notes |
 |---|---|---|
-| `&` | `$a & $b` | Bitwise AND |
-| `\|` | `$a \| $b` | Bitwise OR |
-| `^` | `$a ^ $b` | Bitwise XOR |
-| `~` | `~$a` | Bitwise NOT |
+| `&` | `$a & $b` | Bitwise AND. On two strings, byte by byte over the shorter one's length. |
+| `\|` | `$a \| $b` | Bitwise OR. On two strings, byte by byte over the longer one's length, the shorter padded with NUL bytes. |
+| `^` | `$a ^ $b` | Bitwise XOR. On two strings, byte by byte over the shorter one's length. |
+| `~` | `~$a` | Bitwise NOT. On a string, every byte flipped. |
 | `<<` | `$a << $b` | Left shift. A shift count of 64 or more yields `0`; a negative count raises a catchable `ArithmeticError` ("Bit shift by negative number"). |
 | `>>` | `$a >> $b` | Arithmetic right shift. A shift count of 64 or more yields `0` for a non-negative value and `-1` for a negative one; a negative count raises a catchable `ArithmeticError`. |
 
@@ -431,8 +432,12 @@ echo $b[ix()]++;   // prints "ix 10" — one call, not two
 echo $b[0];        // 11
 ```
 
-`int`, `float`, `bool`, and `null` values all increment like PHP. Floats add or
-subtract exactly `1.0` and stay floats:
+`int`, `float`, `bool`, and `null` values all increment like PHP. A `bool` local is left
+unchanged with PHP 8's `Warning: Increment on type bool has no effect, this will change in
+the next major version of PHP`, as `--` on `null` is, and so is a `bool` array element. Two
+gaps remain: a `bool` held in a `mixed` local still steps like an `int` (`true++` gives `2`),
+and a `bool` property keeps its value without the warning. Floats add or subtract exactly
+`1.0` and stay floats:
 
 ```php
 $f = 1.5;

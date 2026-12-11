@@ -387,6 +387,11 @@ pub struct CheckResult {
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`
     /// target, so EIR lowering can give them boxed `Mixed` storage from their first store.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// `(local name, value span)` of each store into a declared `int`, `float`, `string` or
+    /// `bool` local that binds like a parameter of that type, with the declared type; a `++`/`--`
+    /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks
+    /// exactly these stores (`Checker::record_declared_scalar_store`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// The `unset()` arguments whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed at that position, so EIR lowering abandons the old frame slot (after releasing
     /// its value) instead of null-storing into it.

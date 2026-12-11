@@ -138,6 +138,8 @@ impl ClassBuildState {
             class_id,
             declaration_span: class.span,
             is_internal,
+            php_name: None,
+            owns_php_name: false,
             parent: class.extends.clone(),
             is_abstract: class.is_abstract,
             is_final: class.is_final,

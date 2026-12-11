@@ -138,13 +138,23 @@ pub(super) fn lower_array_assign(
     value: &Expr,
     span: Span,
 ) {
-    // `$GLOBALS['name'] = value` (and its `.=` desugaring, whose right-hand side reads the
-    // same `$GLOBALS['name']`) writes the global `$name` directly. A non-literal key is left
-    // to the ordinary array path.
+    // At top level, `$GLOBALS` projects the main frame's locals. A string-keyed write
+    // therefore creates or updates the same local PHP's global `$name` addresses.
     if array == "GLOBALS" {
         if let ExprKind::StringLiteral(name) = &index.kind {
-            lower_global_table_write(ctx, name, value, span);
-            return;
+            if ctx.in_main {
+                let value = lower_expr(ctx, value);
+                let value_type = ctx.builder.value_php_type(value.value);
+                ctx.store_local(name, value, value_type, Some(span));
+                return;
+            }
+            // A function-scope write addresses the program-global symbol directly. It must not
+            // touch a same-named ordinary local in this frame.
+            if ctx.global_write_names.contains(name) {
+                let value = lower_expr(ctx, value);
+                ctx.store_program_global(name, value, Some(span));
+                return;
+            }
         }
     }
     let update = desugared_element_update(value, span, |read| {
@@ -172,30 +182,6 @@ pub(super) fn lower_array_assign(
         _ => None,
     };
     lower_array_assign_with_update(ctx, array, index, value, span, update.is_some(), incdec);
-}
-
-/// Writes global variable `name` for a `$GLOBALS['name'] = value` statement. The name is
-/// registered as a program-global so a top-level binding of the same name uses global storage
-/// too and the alias is real in both directions.
-fn lower_global_table_write(
-    ctx: &mut LoweringContext<'_, '_>,
-    name: &str,
-    value: &Expr,
-    span: Span,
-) {
-    let stored = crate::ir_lower::expr::lower_expr(ctx, value);
-    ctx.all_global_var_names.insert(name.to_string());
-    let data = ctx.intern_global_name(name);
-    ctx.builder.emit_with_effects(
-        Op::StoreGlobal,
-        vec![stored.value],
-        Some(Immediate::GlobalName(data)),
-        IrType::Void,
-        PhpType::Void,
-        Ownership::NonHeap,
-        Op::StoreGlobal.default_effects(),
-        Some(span),
-    );
 }
 
 /// How a statement value produced by the parser's update desugaring re-reads its own target.

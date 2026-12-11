@@ -26,12 +26,11 @@ SimpleXML uses the managed libxml2 package and is enabled automatically when
 one of these functions or classes is referenced. `--with-xml` also exposes it
 when XML source is only available to dynamic `eval()`.
 
-The committed PHP 8.5.8 `ext/simplexml/tests` corpus lives in
-`tests/php_src/simplexml/` and is replayed by
-`tests/codegen/simplexml_php_src.rs`. Each fixture is compiled as an ordinary
-Elephc program from inline Rust source; the test process never parses a
-`.phpt` file. Regenerate the cases with
-`python3 scripts/gen_php_src_simplexml_cases.py`, then run:
+The PHP 8.5.8 `ext/simplexml/tests` corpus is ported to inline Rust cases in
+`tests/codegen/simplexml_php_src_cases.rs`. Each fixture is compiled as an
+ordinary Elephc program from inline Rust source; the canonical cases live in
+that module and only the XML/DTD/entity assets remain under
+`tests/php_src/simplexml/`. Run:
 
 ```bash
 ELEPHC_TEST_REQUIRE_XML_NATIVE=1 cargo test --test codegen_tests_ext php_src_simplexml

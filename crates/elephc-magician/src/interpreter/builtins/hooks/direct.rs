@@ -18,6 +18,8 @@ use super::super::super::{
 /// Direct expression-level dispatch hooks for migrated builtins.
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) enum EvalDirectHook {
+    /// Forwards a PHP alias to the binding of the builtin it aliases.
+    Alias,
     /// Dispatches `array_sum(...)` and `array_product(...)`.
     ArrayAggregate,
     /// Dispatches non-mutating array and iterator builtins.
@@ -153,6 +155,9 @@ pub(in crate::interpreter) enum EvalDirectHook {
     HashContext,
     /// Dispatches `hash_equals(...)`.
     HashEquals,
+    /// Dispatches the rest of `ext/hash` by name: key derivation, file and stream
+    /// digests, `hash_hmac_algos()` and the deprecated `mhash*` family.
+    HashExtended,
     /// Dispatches one-shot hash digest builtins.
     HashOneShot,
     /// Dispatches `hex2bin(...)`.
@@ -199,6 +204,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Filter,
     /// Forwards the ftp surface to the compiled host prelude.
     Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -297,6 +304,18 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Sin,
     /// Dispatches `sinh(...)`.
     Sinh,
+    /// Dispatches `acosh(...)`.
+    Acosh,
+    /// Dispatches `asinh(...)`.
+    Asinh,
+    /// Dispatches `atanh(...)`.
+    Atanh,
+    /// Dispatches `expm1(...)`.
+    Expm1,
+    /// Dispatches `log1p(...)`.
+    Log1p,
+    /// Dispatches `fpow(...)`.
+    Fpow,
     /// Dispatches string ASCII case-conversion builtins.
     StringCase,
     /// Dispatches byte-string comparisons with and without a length limit.
@@ -323,6 +342,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
+    /// Dispatches `str_getcsv(...)`.
+    StrGetcsv,
     /// Dispatches `str_repeat(...)`.
     StrRepeat,
     /// Dispatches `strval(...)`.
@@ -368,6 +389,7 @@ impl EvalDirectHook {
         values: &mut impl RuntimeValueOps,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         match self {
+            Self::Alias => super::alias::direct(name, args, context, scope, values),
             Self::Acos => eval_builtin_acos(args, context, scope, values),
             Self::ArrayAggregate
             | Self::Array
@@ -443,6 +465,7 @@ impl EvalDirectHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::HashEquals => eval_builtin_hash_equals(args, context, scope, values),
+            Self::HashExtended => eval_builtin_hash_extended(name, args, context, scope, values),
             Self::HashOneShot => match name {
                 "hash" => eval_builtin_hash(args, context, scope, values),
                 "hash_file" => eval_builtin_hash_file(args, context, scope, values),
@@ -480,6 +503,7 @@ impl EvalDirectHook {
             Self::Tidy => eval_builtin_tidy_expr_call(name, args, context, scope, values),
             Self::Filter => eval_builtin_filter_expr_call(name, args, context, scope, values),
             Self::Ftp => eval_builtin_ftp_expr_call(name, args, context, scope, values),
+            Self::Readline => eval_builtin_readline_expr_call(name, args, context, scope, values),
             Self::Xml => eval_builtin_xml_expr_call(name, args, context, scope, values),
             Self::NumberFormat => eval_builtin_number_format(args, context, scope, values),
             Self::Openssl => {
@@ -532,6 +556,12 @@ impl EvalDirectHook {
             Self::PtrWriteString => eval_builtin_ptr_write_string(args, context, scope, values),
             Self::Sin => eval_builtin_sin(args, context, scope, values),
             Self::Sinh => eval_builtin_sinh(args, context, scope, values),
+            Self::Acosh => eval_builtin_acosh(args, context, scope, values),
+            Self::Asinh => eval_builtin_asinh(args, context, scope, values),
+            Self::Atanh => eval_builtin_atanh(args, context, scope, values),
+            Self::Expm1 => eval_builtin_expm1(args, context, scope, values),
+            Self::Log1p => eval_builtin_log1p(args, context, scope, values),
+            Self::Fpow => eval_builtin_fpow(args, context, scope, values),
             Self::Addcslashes => eval_builtin_addcslashes(args, context, scope, values),
             Self::Slashes => match name {
                 "addslashes" => eval_builtin_addslashes(args, context, scope, values),
@@ -602,6 +632,7 @@ impl EvalDirectHook {
                 "strlen" => eval_builtin_strlen(args, context, scope, values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::StrGetcsv => eval_builtin_str_getcsv(args, context, scope, values),
             Self::StrRepeat => eval_builtin_str_repeat(args, context, scope, values),
             Self::Strval => eval_builtin_strval(args, context, scope, values),
             Self::Strtr => eval_builtin_strtr(args, context, scope, values),

@@ -52,7 +52,7 @@ pub(super) fn named(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue,
         };
         // The enclosing dispatch owns the object until its property cell has been leased.
         ctx.builder.set_value_ownership(receiver.value, Ownership::Borrowed);
-        bind_property_reference_cell(ctx, alias, receiver, property, expr, span);
+        bind_property_reference_cell(ctx, alias, receiver, property, expr, span, None);
         let value = lower_invoker_ref_arg_marker(ctx, alias, span);
         store_value_into_temp(ctx, &result, PhpType::Mixed, value, span);
         merge_initialized_branch(ctx, &mut merged);

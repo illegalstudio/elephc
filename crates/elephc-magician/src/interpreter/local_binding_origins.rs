@@ -269,7 +269,11 @@ fn store_local_with_roles(context: &mut ElephcEvalContext,
             Err(status) => { let _ = eval_release_value(context, values, value); return Err(status); }
         }
     } else { None };
-    let replaced = set_owned_scope_cell(context, scope, name.clone(), value, values)?;
+    let replaced = if infer_kind {
+        assign_owned_scope_cell(context, scope, name.clone(), value, values)?
+    } else {
+        set_owned_scope_cell(context, scope, name.clone(), value, values)?
+    };
     if let Some(source) = source { scope.record_local_source_view(name.clone(), source, context.source_view_epoch()); }
     if let Some(origin) = array_origin {
         scope.infer_array_local_type(name.clone(), origin);

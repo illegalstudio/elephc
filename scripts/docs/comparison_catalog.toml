@@ -157,7 +157,7 @@ status   = "partial"
 php      = "https://www.php.net/manual/en/function.eval.php"
 docs     = "docs/php/eval.md"
 evidence = "tests/codegen/eval.rs"
-notes    = "Experimental; embeds an optional interpreter bridge when runtime parsing is required"
+notes    = "Compiles eligible literal fragments to native code and runs other supported fragments in the embedded Magician interpreter"
 
 [[extensions]]
 feature  = "PDO"
@@ -285,6 +285,15 @@ modules  = ["ftp"]
 notes    = "ext/ftp (36 functions, FTP\\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests"
 
 [[extensions]]
+feature  = "Readline"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.readline.php"
+docs     = "docs/php/readline.md"
+evidence = "tests/codegen/readline_terminal.rs"
+modules  = ["readline"]
+notes    = "ext/readline as a GNU Readline build exposes it (13 functions, READLINE_LIB) through a pure-Rust line editor with no native package: emacs key bindings, history and history files, completion callbacks, the callback interface and readline_info(); terminal sessions are checked screen by screen against PHP 8.5 with GNU Readline 8.3; redirected input is read without echo; auto-linked or forced with --with-readline"
+
+[[extensions]]
 feature  = "cURL"
 status   = "supported"
 php      = "https://www.php.net/manual/en/book.curl.php"
@@ -313,8 +322,8 @@ title = "eval() coverage of the prelude-implemented modules"
 notes = "Generated eval() counts track explicit interpreter bindings and supported contract routes; a zero for a prelude module does not by itself mean its linked declarations are unavailable at runtime. In particular, eval() can call the PDO and mysqli surface linked into the compiled program. Use --with-pdo or --with-mysqli when only opaque eval source names that surface. OPcache also has native prelude and dedicated interpreter routes. Consult each module page for its runtime availability, required capabilities and remaining limitations."
 
 [[limitations]]
-title = "Static subset, AOT only"
-notes = "Ordinary source is compiled ahead of time with no opcode fallback; runtime code loading exists only through the experimental eval() interpreter bridge."
+title = "Native compilation and runtime evaluation"
+notes = "Ordinary PHP source and eligible literal eval() fragments compile ahead of time. Magician handles runtime evaluation within the documented eval() subset."
 
 [[limitations]]
 title = "Coverage measured against a pinned baseline"

@@ -203,6 +203,26 @@ impl EvalStreamResources {
         self.directories.get_mut(&id)?.read()
     }
 
+    /// Returns whether `id` names an open directory handle, native or userspace.
+    ///
+    /// PHP types a directory handle "stream": it is an open stream whose reads fail.
+    pub(crate) fn has_directory(&self, id: i64) -> bool {
+        self.directories.contains_key(&id) || self.user_wrapper_directories.contains_key(&id)
+    }
+
+    /// Returns whether `id` names a stream context resource.
+    pub(crate) fn has_stream_context(&self, id: i64) -> bool {
+        self.stream_contexts.contains_key(&id)
+    }
+
+    /// Returns whether `id` names a hash context that is still live.
+    ///
+    /// `finalize_hash_context()` removes the entry, so a context that was handed out and is
+    /// no longer here is exactly PHP's "finalized HashContext".
+    pub(crate) fn has_hash_context(&self, id: i64) -> bool {
+        self.hash_contexts.contains_key(&id)
+    }
+
     /// Feeds bytes into an incremental hash context.
     pub(crate) fn update_hash_context(&mut self, id: i64, data: &[u8]) -> bool {
         let Some(context) = self.hash_contexts.get_mut(&id) else {
@@ -418,8 +438,12 @@ impl EvalStreamResources {
         let context = self.hash_contexts.remove(&id)?;
         let mut output = [0_u8; 64];
         let len = unsafe {
-            // elephc-crypto consumes and frees the owned context handle here.
-            elephc_crypto::elephc_crypto_final(context.handle, output.as_mut_ptr())
+            // `elephc_crypto_final` digests a clone and leaves the handle alive for its
+            // owner. The table entry was just removed, so this is the last owner and the
+            // handle is freed here; `Drop` only frees the contexts still in the table.
+            let len = elephc_crypto::elephc_crypto_final(context.handle, output.as_mut_ptr());
+            elephc_crypto::elephc_crypto_free(context.handle);
+            len
         };
         eval_hash_digest_bytes(len, &output)
     }

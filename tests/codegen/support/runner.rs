@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
+/// Set once this process has requested the FFI `php-src-fixtures` staticlib build.
+static FFI_FIXTURE_BRIDGE_BUILT: OnceLock<()> = OnceLock::new();
+
 /// Reports whether codegen fixtures should build the official CUBRID CCI profile.
 fn pdo_cubrid_enabled() -> bool {
     cfg!(feature = "pdo-cubrid") || std::env::var_os("ELEPHC_PDO_CUBRID").is_some()
@@ -77,6 +80,11 @@ struct TestBridgeStaticlib {
 
 /// Lists bridge staticlibs that codegen fixtures may link through `extra_link_libs`.
 const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
+    TestBridgeStaticlib {
+        lib_name: "elephc_sysv",
+        package: "elephc-sysv",
+        php_extensions: &["sysvmsg", "sysvsem", "sysvshm"],
+    },
     TestBridgeStaticlib {
         lib_name: "elephc_tidy",
         package: "elephc-tidy",
@@ -165,6 +173,11 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["pcntl", "posix"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_proc",
+        package: "elephc-proc",
+        php_extensions: &[],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_phar",
         package: "elephc-phar",
         php_extensions: &["Phar"],
@@ -210,9 +223,24 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["ftp"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_readline",
+        package: "elephc-readline",
+        php_extensions: &["readline"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_xml",
         package: "elephc-xml",
         php_extensions: &["xml", "xmlwriter", "SimpleXML"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_intl",
+        package: "elephc-intl",
+        php_extensions: &["intl"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_ffi",
+        package: "elephc-ffi",
+        php_extensions: &["ffi"],
     },
 ];
 
@@ -561,13 +589,22 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
         let requires_cubrid_profile = bridge.lib_name == "elephc_pdo"
             && pdo_cubrid_enabled()
             && CUBRID_BRIDGE_BUILT.get().is_none();
+        // The FFI corpus expects the php-src test-extension symbols (`bug79096`,
+        // `bug_gh9090`, …). They live behind `php-src-fixtures`, so this harness always asks
+        // cargo for that feature profile; an already-fresh archive is a no-op build.
+        let requires_ffi_fixture_profile = bridge.lib_name == "elephc_ffi"
+            && FFI_FIXTURE_BRIDGE_BUILT.get().is_none()
+            && (std::env::var_os("ELEPHC_TEST_PREBUILT_BRIDGES").is_none()
+                || !archive_path.exists());
         if !requires_libpq_profile
             && !requires_dblib_profile
             && !requires_firebird_profile
             && !requires_odbc_profile
             && !requires_oci_profile
             && !requires_cubrid_profile
-            && !bridge_staticlib_needs_build(&archive_path, bridge.package)
+            && !requires_ffi_fixture_profile
+            && (std::env::var_os("ELEPHC_TEST_PREBUILT_BRIDGES").is_some()
+                || !bridge_staticlib_needs_build(&archive_path, bridge.package))
         {
             continue;
         }
@@ -606,6 +643,8 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             if !features.is_empty() {
                 command.args(["--features", &features.join(",")]);
             }
+        } else if bridge.package == "elephc-ffi" {
+            command.args(["--features", "php-src-fixtures"]);
         }
         let status = command
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -650,6 +689,13 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
         }
         if requires_odbc_profile {
             let _ = ODBC_BRIDGE_BUILT.set(());
+        }
+        if requires_ffi_fixture_profile {
+            let _ = FFI_FIXTURE_BRIDGE_BUILT.set(());
+            // Tell the linker this process deliberately wants the fixture archive; without
+            // this, its stale-archive guard would rebuild the clean profile during the first
+            // FFI test compile.
+            std::env::set_var("ELEPHC_FFI_FIXTURES", "1");
         }
         if requires_oci_profile {
             let _ = OCI_BRIDGE_BUILT.set(());
@@ -1511,6 +1557,20 @@ fn test_link_plan(
     if named.contains("elephc_fileinfo") {
         if let Some(archives) = super::fileinfo_native::archives() {
             for archive in archives { plan.push(LinkItem::managed_archive(archive, "libmagic")); }
+        }
+    }
+    // Intl is the same shape: the Rust bridge reaches ICU through the managed shim and the
+    // three ICU static archives, then the target C++ runtime. The harness reads the durable
+    // cache structurally because it has no project manifest to resolve against.
+    if named.contains("elephc_intl") {
+        if let Some(archives) = super::intl_native::archives() {
+            for archive in archives { plan.push(LinkItem::managed_archive(archive, "icu")); }
+            for library in super::intl_native::system_libraries() {
+                plan.push(LinkItem::NamedLibrary {
+                    name: (*library).to_string(),
+                    origin: elephc::link_plan::LinkOrigin::Runtime,
+                });
+            }
         }
     }
     if named.contains("elephc_xml") && !xml_pushed {

@@ -36,6 +36,7 @@ AREAS: list[str] = [
     "Web",
     "Image",
     "XML",
+    "Intl",
     "Tidy",
     "Filter",
     "Sodium",
@@ -105,6 +106,25 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     # bridge. They join the "Network" docs area beside curl; the narrative page is
     # docs/php/ftp.md.
     "ftp": ("Network", "FTP"),
+    # ext/readline: the 13 prelude functions share `Area::Io` with the stream
+    # functions, so a per-name entry keeps them in one "Readline" family of the IO
+    # docs area; the narrative page is docs/php/readline.md.
+    "readline": ("IO", "Readline"),
+    "readline_add_history": ("IO", "Readline"),
+    "readline_callback_handler_install": ("IO", "Readline"),
+    "readline_callback_handler_remove": ("IO", "Readline"),
+    "readline_callback_read_char": ("IO", "Readline"),
+    "readline_clear_history": ("IO", "Readline"),
+    "readline_completion_function": ("IO", "Readline"),
+    "readline_info": ("IO", "Readline"),
+    "readline_list_history": ("IO", "Readline"),
+    "readline_on_new_line": ("IO", "Readline"),
+    "readline_read_history": ("IO", "Readline"),
+    "readline_redisplay": ("IO", "Readline"),
+    "readline_write_history": ("IO", "Readline"),
+    # `Area::Intl`: the 137 procedural functions the synthetic prelude injects next to
+    # the Intl class family; the narrative page stays in docs/php/intl.md.
+    "intl": ("Intl", "Intl"),
 }
 
 
@@ -147,6 +167,8 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'disk_total_space': ('Filesystem', 'Filesystem'),
     'empty': ('Misc', 'Variable'),
     'enum_exists': ('Class', 'Class'),
+    'escapeshellarg': ('Process', 'Process'),
+    'escapeshellcmd': ('Process', 'Process'),
     'exec': ('Process', 'Process'),
     'exit': ('Process', 'Process'),
     'exp': ('Math', 'Math'),
@@ -230,7 +252,6 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'putenv': ('Filesystem', 'Filesystem'),
     'rand': ('Math', 'Math'),
     'readfile': ('Filesystem', 'Filesystem'),
-    'readline': ('Process', 'Process'),
     'readlink': ('Filesystem', 'Filesystem'),
     'realpath': ('Filesystem', 'Filesystem'),
     'realpath_cache_get': ('Filesystem', 'Filesystem'),
@@ -683,7 +704,6 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'rawurlencode': ['string'],
     'readdir': ['resource'],
     'readfile': ['string'],
-    'readline': ['string'],
     'readlink': ['string'],
     'realpath': ['string'],
     'rename': ['string', 'string'],

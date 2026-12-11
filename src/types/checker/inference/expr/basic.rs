@@ -142,11 +142,16 @@ impl Checker {
                     Ok(result)
                 },
                 Some(PhpType::Int) => Ok(if self.has_fixed_tagged_reference_storage(name, env)
+                    || self.declared_scalar_binding(name, env) == Some(PhpType::Int)
                     || (self.semantic_source_mode != crate::source::SourceMode::Internal
                         && self.semantic_profile.contains(elephc_semantics::StrictFeature::Locals)) {
                     PhpType::Int
                 } else { PhpType::Mixed }),
                 Some(PhpType::Mixed) => Ok(PhpType::Mixed),
+                // A declared `string` local binds the step's result back to `string`.
+                Some(PhpType::Str) if self.declared_scalar_binding(name, env) == Some(PhpType::Str) => {
+                    Ok(PhpType::Str)
+                }
                 // PHP's string increment can change the value's type (`"9"++` is
                 // `int(10)`), so the pre-form's value is dynamically tagged. EIR lowering
                 // gives the local boxed Mixed frame storage for the same reason.
@@ -157,9 +162,9 @@ impl Checker {
                 }
                 // PHP's `++`/`--` on a float adds or subtracts 1.0 and keeps the float.
                 Some(PhpType::Float) => Ok(PhpType::Float),
-                Some(PhpType::Bool) | Some(PhpType::False) | Some(PhpType::Void) => {
-                    Ok(PhpType::Int)
-                }
+                // PHP 8 leaves a bool unchanged (with a warning).
+                Some(ty @ (PhpType::Bool | PhpType::False)) => Ok(ty.clone()),
+                Some(PhpType::Void) => Ok(PhpType::Int),
                 // What a PREVIOUS `++` left behind: an int that may have promoted at the
                 // overflow boundary. Incrementing it again stays `int|float`, and refusing it
                 // would make the second `$i++` in a row a compile error.
@@ -186,14 +191,16 @@ impl Checker {
                     }
                     Ok(ty.clone())
                 },
-                Some(PhpType::Int)
-                | Some(PhpType::Bool)
-                | Some(PhpType::False)
-                | Some(PhpType::Void) => Ok(PhpType::Int),
+                Some(ty @ (PhpType::Bool | PhpType::False)) => Ok(ty.clone()),
+                Some(PhpType::Int) | Some(PhpType::Void) => Ok(PhpType::Int),
                 Some(PhpType::Mixed) => Ok(PhpType::Mixed),
                 // The post-forms yield the value the local held BEFORE the update, so a
                 // string local still answers `string` even though the update itself can
-                // retype the local (see the pre-form arm).
+                // retype the local (see the pre-form arm). A declared `string` local keeps its
+                // string storage: the step binds back to `string`.
+                Some(PhpType::Str) if self.declared_scalar_binding(name, env) == Some(PhpType::Str) => {
+                    Ok(PhpType::Str)
+                }
                 Some(PhpType::Str) => {
                     self.reject_unboxable_string_incdec(name, expr.span)?;
                     self.record_string_incdec_local(name);

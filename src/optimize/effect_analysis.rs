@@ -117,12 +117,13 @@ pub(super) fn compute_program_callable_effects(
                             let mut instance_method_updates = Vec::new();
 
                             for (name, function) in &function_bodies {
+                                let body_effect = with_reference_parameter_scope(false, function.reference_parameters.clone(), ||
+                                    with_return_boundary_facts(Some(&function.return_boundary), || block_effect(function.body)));
+                                let body_effect = implicit_return_effect(function.implicit_return_may_throw, body_effect);
                                 let effect = never_declared_effect(
                                     function.declared_never,
                                     parameter_binding_effect(function.parameter_guard_may_throw,
-                                        !function.reference_parameters.is_empty(),
-                                        with_reference_parameter_scope(false, function.reference_parameters.clone(), ||
-                                            with_return_boundary_facts(Some(&function.return_boundary), || block_effect(function.body)))),
+                                        !function.reference_parameters.is_empty(), body_effect),
                                 );
                                 if function_effects.get(name).copied() != Some(effect) {
                                     function_updates.push((name.clone(), effect));
@@ -135,6 +136,7 @@ pub(super) fn compute_program_callable_effects(
                                     || with_reference_parameter_scope(false, method.reference_parameters.clone(), ||
                                         with_return_boundary_facts(Some(&method.return_boundary), || block_effect(method.body))),
                                 );
+                                let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
                                 let effect = never_declared_effect(method.declared_never,
                                     parameter_binding_effect(method.parameter_guard_may_throw,
                                         !method.reference_parameters.is_empty(), effect));
@@ -149,6 +151,7 @@ pub(super) fn compute_program_callable_effects(
                                     || with_reference_parameter_scope(false, method.reference_parameters.clone(), ||
                                         with_return_boundary_facts(Some(&method.return_boundary), || block_effect(method.body))),
                                 );
+                                let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
                                 let effect = never_declared_effect(method.declared_never,
                                     parameter_binding_effect(method.parameter_guard_may_throw,
                                         !method.reference_parameters.is_empty(), effect));
@@ -220,6 +223,7 @@ fn collect_program_function_bodies<'a>(
                     FunctionEffectBody {
                         body,
                         declared_never: is_never_return_type(return_type),
+                        implicit_return_may_throw: implicit_return_may_throw(return_type.as_ref(), body),
                         parameter_guard_may_throw: params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
                         reference_parameters: reference_parameter_names(params, variadic.as_deref(), *variadic_by_ref),
                         return_boundary: ReturnBoundaryFacts::new(return_type.as_ref(),
@@ -258,6 +262,7 @@ fn collect_program_static_method_bodies<'a>(
                                 context: context.clone(),
                                 body: &method.body,
                                 declared_never: is_never_return_type(&method.return_type),
+                                implicit_return_may_throw: implicit_return_may_throw(method.return_type.as_ref(), &method.body),
                                 parameter_guard_may_throw: method.params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
                                 reference_parameters: reference_parameter_names(&method.params,
                                     method.variadic.as_deref(), method.variadic_by_ref),
@@ -299,6 +304,7 @@ fn collect_program_instance_method_bodies<'a>(
                                 context: context.clone(),
                                 body: &method.body,
                                 declared_never: is_never_return_type(&method.return_type),
+                                implicit_return_may_throw: implicit_return_may_throw(method.return_type.as_ref(), &method.body),
                                 parameter_guard_may_throw: method.params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
                                 reference_parameters: reference_parameter_names(&method.params,
                                     method.variadic.as_deref(), method.variadic_by_ref),
@@ -423,7 +429,25 @@ fn is_never_return_type(return_type: &Option<TypeExpr>) -> bool {
 /// infinite loop) and the PHP-visible control flow never continues past it.
 fn never_declared_effect(declared_never: bool, effect: Effect) -> Effect {
     if declared_never {
-        effect.with_side_effects()
+        effect.with_side_effects().with_may_throw()
+    } else {
+        effect
+    }
+}
+
+/// Returns whether a declared non-void body can reach its implicit end.
+///
+/// Lowering turns that path into a runtime `TypeError`, so every call must stay observable even
+/// when its result is discarded and the body itself is pure.
+fn implicit_return_may_throw(return_type: Option<&TypeExpr>, body: &[Stmt]) -> bool {
+    return_type.is_some_and(|ty| !matches!(ty, TypeExpr::Void | TypeExpr::Never))
+        && !crate::termination::block_guarantees_function_exit_with_divergence(body, &|_| false)
+}
+
+/// Adds the implicit-return `TypeError` to a body effect.
+fn implicit_return_effect(may_throw: bool, effect: Effect) -> Effect {
+    if may_throw {
+        effect.with_may_throw()
     } else {
         effect
     }

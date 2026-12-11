@@ -21,8 +21,7 @@ use crate::ir::{
     IrType, LocalKind, LocalSlotId, Module, Op, Ownership, Terminator, ValueDef, ValueId,
 };
 use crate::names::{
-    function_symbol, ir_global_symbol, method_symbol, php_symbol_key,
-    static_method_symbol,
+    function_symbol, ir_global_symbol, method_symbol, php_symbol_key, static_method_symbol,
 };
 use crate::types::{callable_wrapper_sig, FunctionSig, PhpType};
 
@@ -186,8 +185,8 @@ pub(super) use instruction_helpers::instruction_php_only_profile;
 pub(super) use local_loads::coerce_loaded_local_to_result_type;
 pub(super) use local_loads::load_ref_cell_local_to_result_as;
 pub(super) use runtime_wrappers::{
-    emit_runtime_builtin_wrapper_inline, emit_runtime_extern_wrapper_inline,
-    runtime_builtin_wrapper_sig,
+    emit_eval_bridge_builtin_wrapper_inline, emit_runtime_builtin_wrapper_inline,
+    emit_runtime_extern_wrapper_inline, runtime_builtin_wrapper_sig,
 };
 
 const BORROWED_MIXED_ARG_CELL_BYTES: usize = 32;
@@ -263,6 +262,9 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::UnsetGlobal => globals_constants::lower_unset_global(ctx, &inst),
         Op::LoadGlobalRefCell => globals_constants::lower_load_global_ref_cell(ctx, &inst),
         Op::StoreGlobal => lower_store_global(ctx, &inst),
+        Op::GlobalWritten => lower_global_written(ctx, &inst),
+        Op::MarkGlobalWritten => lower_mark_global_written(ctx, &inst),
+        Op::ClearGlobalWritten => lower_clear_global_written(ctx, &inst),
         Op::ExternGlobalLoad => lower_extern_global_load(ctx, &inst),
         Op::ExternGlobalStore => lower_extern_global_store(ctx, &inst),
         Op::IAdd => arithmetic::lower_int_binop(ctx, &inst, "add", "add"),
@@ -425,6 +427,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PropInitialized => objects::lower_prop_initialized(ctx, &inst),
         Op::LoadPropRefCell => objects::lower_load_prop_ref_cell(ctx, &inst),
         Op::LoadPropRefCellChecked => objects::lower_load_prop_ref_cell_checked(ctx, &inst),
+        Op::BindPropertyRefCell => objects::lower_bind_property_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCell => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCellExisting => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::BindRefCellPtr | Op::AdoptRefCellPtr => lower_bind_ref_cell_ptr(ctx, &inst),
@@ -493,7 +496,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
             mixed_narrowing::lower_return_boundary_mixed_to_int(ctx, &inst)
         }
         Op::ScalarParamGuard => scalar_param_guard::lower_scalar_param_guard(ctx, &inst),
-        Op::PropertyBoundaryCheckedToInt => {
+        Op::PropertyBoundaryCheckedToInt | Op::TypedLocalCheckedToInt => {
             mixed_narrowing::lower_property_boundary_checked_to_int(ctx, &inst)
         }
         Op::ExternCall => externs::lower_extern_call(ctx, &inst),

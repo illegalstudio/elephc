@@ -42,6 +42,8 @@ mod encoding;
 mod ctype;
 #[path = "strings/setlocale.rs"]
 mod setlocale;
+#[path = "strings/escapeshell.rs"]
+mod escapeshell;
 #[path = "strings/inet.rs"]
 mod inet;
 #[path = "strings/iconv.rs"]
@@ -52,6 +54,10 @@ mod formatting;
 mod interpolation_and_hashes;
 #[path = "strings/misc.rs"]
 mod misc;
+#[path = "strings/standard_functions.rs"]
+mod standard_functions;
+#[path = "strings/standard_native_forms.rs"]
+mod standard_native_forms;
 #[path = "strings/transient_string_ownership.rs"]
 mod transient_string_ownership;
 #[path = "strings/openssl.rs"]

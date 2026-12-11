@@ -15,6 +15,7 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::exceptions::guards;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Emits close and refused-creation rollback entries that consume every selected table owner.
 pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
@@ -32,15 +33,17 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, 128);
     abi::emit_store_to_address(emitter, arg, frame, 0);
     abi::emit_store_to_address(emitter, selected, frame, 24);
-    emitter.instruction(if arm { "add x10, x0, x0" } else { "lea r10, [rdi + rdi]" }); // derive the read-direction table index
-    abi::emit_symbol_address(emitter, if arm { "x9" } else { "r9" }, "_user_filter_instances");
+    // x9/r9 = this fd's (read, write) instance pair, or the zero entry past the table.
+    if arm {
+        fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "x0", "x9", "x10");
+    } else {
+        fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "rdi", "r9", "r10");
+    }
     for direction in 0..2 {
         let detach = format!("__rt_user_filter_detach_{direction}");
         let saved = format!("__rt_user_filter_saved_{direction}");
-        if direction == 1 {
-            emitter.instruction(if arm { "add x10, x10, #1" } else { "inc r10" }); // select the write-direction table slot
-        }
-        emitter.instruction(if arm { "ldr x0, [x9, x10, lsl #3]" } else { "mov rax, QWORD PTR [r9 + r10 * 8]" }); // transfer the table's object reference
+        let entry = direction * 8;
+        emitter.instruction(&if arm { format!("ldr x0, [x9, #{entry}]") } else { format!("mov rax, QWORD PTR [r9 + {entry}]") }); // transfer the table's object reference
         emitter.instruction(if arm { "cmp x1, #0" } else { "test rsi, rsi" });  // zero selects the ordinary close of every direction
         emitter.instruction(&format!("{} {detach}", if arm { "b.eq" } else { "jz" })); // a full close has no object selection filter
         emitter.instruction(if arm { "cmp x0, x1" } else { "cmp rax, rsi" });   // a refused attach owns only matching provisional roots
@@ -48,12 +51,17 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, result, 0);
         abi::emit_jump(emitter, &saved);
         emitter.label(&detach);
-        emitter.instruction(if arm { "str xzr, [x9, x10, lsl #3]" } else { "mov QWORD PTR [r9 + r10 * 8], 0" }); // retire the root before any PHP callback
+        emitter.instruction(&if arm { format!("str xzr, [x9, #{entry}]") } else { format!("mov QWORD PTR [r9 + {entry}], 0") }); // retire the root before any PHP callback
         emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });  // preserve builtin filter IDs in slots without user objects
         emitter.instruction(&format!("{} {saved}", if arm { "b.eq" } else { "jz" })); // empty user slots have no filter ID to retire
         abi::emit_load_from_address(emitter, if arm { "x12" } else { "r8" }, frame, 0);
-        abi::emit_symbol_address(emitter, if arm { "x11" } else { "r11" }, if direction == 0 { "_stream_read_filters" } else { "_stream_write_filters" });
-        emitter.instruction(if arm { "strb wzr, [x11, x12]" } else { "mov BYTE PTR [r11 + r8], 0" }); // retire the matching user-filter ID with its instance
+        let filters = if direction == 0 { FdTable::ReadFilters } else { FdTable::WriteFilters };
+        if arm {
+            fd_tables::emit_fd_slot_address(emitter, filters, "x12", "x11", "x10");
+        } else {
+            fd_tables::emit_fd_slot_address(emitter, filters, "r8", "r11", "r10");
+        }
+        emitter.instruction(if arm { "strb wzr, [x11]" } else { "mov BYTE PTR [r11], 0" }); // retire the matching user-filter ID with its instance
         emitter.label(&saved);
         abi::emit_store_to_address(emitter, result, frame, 8 + direction * 8);
     }
@@ -135,16 +143,15 @@ fn emit_close_fd_guard(emitter: &mut Emitter) {
     let (arg, result, frame) = if arm { ("x0", "x0", "sp") } else { ("rdi", "rax", "rsp") };
     emitter.label_global("__rt_user_filter_close_fd");
     // -- ordinary descriptors need no exception guard when no filter object can run PHP --
-    emitter.instruction(if arm { "add x10, x0, x0" } else { "lea r10, [rdi + rdi]" }); // select both user-filter direction entries
-    abi::emit_symbol_address(emitter, if arm { "x9" } else { "r9" }, "_user_filter_instances");
     if arm {
-        emitter.instruction("add x9, x9, x10, lsl #3");                         // derive the adjacent read/write instance pair
+        fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "x0", "x9", "x10");
         emitter.instruction("ldp x11, x12, [x9]");                              // inspect both owners without consuming them
         emitter.instruction("orr x11, x11, x12");                               // either live instance can run a PHP lifecycle hook
         emitter.instruction("cbnz x11, __rt_user_filter_close_guard");          // guard descriptor ownership before running PHP
     } else {
-        emitter.instruction("mov r11, QWORD PTR [r9 + r10 * 8]");               // inspect the read-direction instance
-        emitter.instruction("or r11, QWORD PTR [r9 + r10 * 8 + 8]");            // include the write-direction instance
+        fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "rdi", "r9", "r10");
+        emitter.instruction("mov r11, QWORD PTR [r9]");                         // inspect the read-direction instance
+        emitter.instruction("or r11, QWORD PTR [r9 + 8]");                      // include the write-direction instance
         emitter.instruction("jnz __rt_user_filter_close_guard");                // publish cleanup when either instance is live
     }
     abi::emit_jump(emitter, "__rt_user_filter_release_fd");
@@ -172,9 +179,13 @@ fn emit_close_fd_guard(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, if arm { "x9" } else { "r9" }, -1);
     abi::emit_store_to_address(emitter, if arm { "x9" } else { "r9" }, arg, 24);
     emitter.instruction(if arm { "mov x0, x1" } else { "mov rdi, rax" });       // transfer the descriptor into the native close ABI
-    for symbol in ["_stream_read_filters", "_stream_write_filters"] {
-        abi::emit_symbol_address(emitter, if arm { "x9" } else { "r9" }, symbol);
-        emitter.instruction(if arm { "strb wzr, [x9, x0]" } else { "mov BYTE PTR [r9 + rdi], 0" }); // prevent filter IDs surviving descriptor reuse
+    for table in [FdTable::ReadFilters, FdTable::WriteFilters, FdTable::PhpWrapperFds] {
+        if arm {
+            fd_tables::emit_fd_slot_address(emitter, table, "x0", "x9", "x10");
+        } else {
+            fd_tables::emit_fd_slot_address(emitter, table, "rdi", "r9", "r10");
+        }
+        emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // prevent filter IDs surviving descriptor reuse
     }
     if arm {
         emitter.syscall(6);

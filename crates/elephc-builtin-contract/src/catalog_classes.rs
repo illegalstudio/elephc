@@ -13,6 +13,9 @@
 
 use crate::{BuiltinId, ClassContract, ClassKind, ClassRoute, PhpModule, PhpVersion};
 
+/// System V IPC handles are available on desktop Unix targets.
+const IPC_HOSTS: &[&str] = &["linux-x86_64", "linux-aarch64", "macos-aarch64"];
+
 macro_rules! class {
     (
         $name:literal, $canonical:literal, $kind:ident, $module:ident, $route:ident
@@ -147,7 +150,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("DateTime", "datetime", Class, Date, CheckerInjected),
     class!("DateTimeImmutable", "datetimeimmutable", Class, Date, CheckerInjected),
     class!("DateTimeInterface", "datetimeinterface", Interface, Date, CheckerInjected),
-    class!("DateTimeZone", "datetimezone", Class, Date, CheckerInjected),
+    class!("DateTimeZone", "datetimezone", Class, Date, CheckerInjected, hidden_properties: &["name", "__elephc_fixed", "__elephc_fixed_offset"]),
     class!("DateUnknownException", "dateunknownexception", Class, Date, CheckerInjected, extension: true),
     class!("DelayedTargetValidation", "delayedtargetvalidation", Class, Core, Prelude, since: Php85),
     class!("Deprecated", "deprecated", Class, Core, Prelude, since: Php84),
@@ -173,6 +176,11 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("Error", "error", Class, Core, CheckerInjected),
     class!("ErrorException", "errorexception", Class, Core, Prelude),
     class!("Exception", "exception", Class, Core, CheckerInjected),
+    class!("FFI", "ffi", Class, Ffi, Prelude, operators: &crate::FFI_OPERATORS, visible_methods: &["cdef", "load", "scope", "new", "free", "cast", "type", "typeof", "arrayType", "addr", "sizeof", "alignof", "memcpy", "memcmp", "memset", "string", "isNull"]),
+    class!("FFI\\CData", "ffi\\cdata", Class, Ffi, Prelude, operators: &crate::FFI_CDATA_OPERATORS, hidden_properties: &["__elephc_handle", "__elephc_type_name"], visible_methods: &[]),
+    class!("FFI\\CType", "ffi\\ctype", Class, Ffi, Prelude, hidden_properties: &["__elephc_handle", "__elephc_type_name"], visible_methods: &["getName", "getKind", "getSize", "getAlignment", "getAttributes", "getEnumKind", "getArrayElementType", "getArrayLength", "getPointerType", "getStructFieldNames", "getStructFieldOffset", "getStructFieldType", "getFuncABI", "getFuncReturnType", "getFuncParameterCount", "getFuncParameterType"]),
+    class!("FFI\\Exception", "ffi\\exception", Class, Ffi, Prelude),
+    class!("FFI\\ParserException", "ffi\\parserexception", Class, Ffi, Prelude),
     class!("Fiber", "fiber", Class, Core, CheckerInjected, since: Php81),
     class!("FiberError", "fibererror", Class, Core, CheckerInjected, since: Php81),
     class!("FilesystemIterator", "filesystemiterator", Class, Spl, CheckerInjected),
@@ -340,5 +348,8 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("WeakReference", "weakreference", Class, Core, Prelude),
     class!("XMLParser", "xmlparser", Class, Xml, Prelude),
     class!("XMLWriter", "xmlwriter", Class, Xmlwriter, Prelude),
+    class!("SysvMessageQueue", "sysvmessagequeue", Class, Sysvmsg, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["id"], visible_methods: &[]),
+    class!("SysvSemaphore", "sysvsemaphore", Class, Sysvsem, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["id", "key", "count", "auto"], visible_methods: &[]),
+    class!("SysvSharedMemory", "sysvsharedmemory", Class, Sysvshm, Prelude, targets: IPC_HOSTS, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle"], visible_methods: &[]),
     class!("ZipArchive", "ziparchive", Class, Zip, Prelude),
 ];

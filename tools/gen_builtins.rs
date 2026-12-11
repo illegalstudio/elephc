@@ -220,18 +220,27 @@ fn eval_support_json(contract: &BuiltinContract) -> Value {
         });
     }
 
-    // Sodium mutators are native prelude functions, not Magician registry bindings: eval
-    // resolves the same synthetic PHP declaration the AOT program calls.
-    if contract.area == Area::Sodium
-        && matches!(
-            eval_support(contract),
-            BackendSupport::Implemented(BackendImplementation::Prelude)
-        )
-    {
+    // Magician invokes these compiled PHP declarations through its native-function catalog.
+    if matches!(eval_support(contract), BackendSupport::Implemented(BackendImplementation::Prelude)) {
+        let home_file = match contract.area {
+            Area::Sodium => "src/sodium_prelude/mutators.rs",
+            Area::Io if contract.requirements.contains(&elephc_builtin_contract::BuiltinRequirement::Bridge("elephc_sysv")) => "src/sysv_prelude/surface.php",
+            _ => panic!("missing native eval prelude for {}", contract.name),
+        };
         return json!({
             "supported": true,
             "kind": "native-prelude",
-            "home_file": "src/sodium_prelude/mutators.rs",
+            "home_file": home_file,
+        });
+    }
+
+    // Magician reaches these compiled runtime routines through the builtin's callable wrapper,
+    // which the eval host registers in the native-function catalog.
+    if matches!(eval_support(contract), BackendSupport::Implemented(BackendImplementation::RuntimeBridge)) {
+        return json!({
+            "supported": true,
+            "kind": "runtime-bridge",
+            "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
         });
     }
 
@@ -317,6 +326,7 @@ fn area_name(area: Area) -> &'static str {
         Area::Random => "random",
         Area::Sodium => "sodium",
         Area::Password => "password",
+        Area::Intl => "intl",
     }
 }
 
@@ -343,6 +353,7 @@ fn implementation_name(implementation: BackendImplementation) -> &'static str {
         BackendImplementation::LanguageIntrinsic => "language-intrinsic",
         BackendImplementation::Interpreter => "interpreter",
         BackendImplementation::NameResolverRewrite => "name-resolver-rewrite",
+        BackendImplementation::RuntimeBridge => "runtime-bridge",
     }
 }
 
@@ -358,7 +369,7 @@ fn unsupported_reason_name(reason: UnsupportedReason) -> &'static str {
 fn aot_override_reason_name(reason: AotSignatureOverrideReason) -> &'static str {
     match reason {
         AotSignatureOverrideReason::InternalOverload => "internal-overload",
-        AotSignatureOverrideReason::PreludeSignatureSubset => "prelude-signature-subset",
+        AotSignatureOverrideReason::PreludeRoutedParameters => "prelude-routed-parameters",
         AotSignatureOverrideReason::RuntimeArityValidation => "runtime-arity-validation",
     }
 }

@@ -102,6 +102,24 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, &description)?;
         self.record_member_receiver_type(expr.span, &obj_ty);
         if let PhpType::Object(class_name) = &obj_ty {
+            // `$ffi->new()/type()/cast()` dispatch through `FFI::__call`, which is declared
+            // `mixed`; the FFI-specific helpers still have statically known result types.
+            if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI") {
+                if let Some(return_ty) = ffi_instance_helper_return(method) {
+                    return Ok(return_ty);
+                }
+            }
+            // php-src's CData object has no PHP methods at all: every method call raises
+            // `Error: Object of type FFI\CData does not support method calls` when it
+            // executes, so the call type is left open and EIR lowering emits the throw.
+            // The prelude's internal dispatch is checked under the Internal source mode and
+            // stays exempt.
+            let ffi_cdata = class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData");
+            if ffi_cdata
+                && crate::php_only::current_source_mode() != crate::source::SourceMode::Internal
+            {
+                return Ok(PhpType::Mixed);
+            }
             if !class_name.is_empty() {
                 if let Some(stream_type) = self.zip_stream_method_return(class_name, method) {
                     self.infer_method_call_on_class_type(class_name, method, args, expr, env)?;
@@ -267,6 +285,15 @@ impl Checker {
     fn mixed_receiver_method_return_type(&self, method: &str, arg_count: usize) -> Option<PhpType> {
         let method_key = php_symbol_key(method);
         if method_key == "__invoke" { return Some(PhpType::Mixed); }
+        // A constructor parameter with no type hint is `mixed`, yet `$ffi->new()` must keep
+        // the FFI helper result so a property initialized from it stays CData-typed. The
+        // FFI class exists only in programs that use ext/ffi, and these names are its
+        // documented instance helpers.
+        if self.classes.contains_key("FFI") {
+            if let Some(ty) = ffi_instance_helper_return(method) {
+                return Some(ty);
+            }
+        }
         let mut arity_matched: Vec<PhpType> = Vec::new();
         let mut any_matched: Vec<PhpType> = Vec::new();
         for class_info in self.classes.values() {
@@ -336,6 +363,16 @@ impl Checker {
         else {
             return Ok(PhpType::Void);
         };
+        if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+            && crate::php_only::current_source_mode() != crate::source::SourceMode::Internal
+        {
+            let return_ty = if nullable {
+                self.normalize_union_type(vec![PhpType::Mixed, PhpType::Void])
+            } else {
+                PhpType::Mixed
+            };
+            return Ok(return_ty);
+        }
         let return_ty = if self.interfaces.contains_key(&class_name) {
             self.infer_method_call_on_interface_type(&class_name, method, args, expr, env)?
         } else if let Some(stream_type) = self.zip_stream_method_return(&class_name, method) {
@@ -1189,7 +1226,7 @@ impl Checker {
             StaticReceiver::Self_ | StaticReceiver::Static => self.current_class.clone(),
             StaticReceiver::Parent => self.current_class.as_ref().and_then(|name|
                 self.classes.get(name).and_then(|class| class.parent.clone())),
-            StaticReceiver::Generic(_) => None,
+            StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
         };
         let description = named_class.map(|class| format!("Static method {class}::{method}"))
             .unwrap_or_else(|| "Static method call".to_string());
@@ -1217,6 +1254,12 @@ impl Checker {
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
             StaticReceiver::Named(class_name) => class_name.as_str().to_string(),
+            StaticReceiver::Dynamic(_) => {
+                return Err(CompileError::new(
+                    expr.span,
+                    "Dynamic class access is not supported for a static method",
+                ));
+            }
             StaticReceiver::Self_ => self.current_class.as_ref().cloned().ok_or_else(|| {
                 CompileError::new(expr.span, "Cannot use self:: outside class method scope")
             })?,
@@ -1552,12 +1595,26 @@ impl Checker {
             return Ok(return_ty);
         }
         let mut arg_types = Vec::new();
-        for arg in &normalized_args {
-            arg_types.push(if allow_by_ref_spread {
-                self.infer_descriptor_call_arg_type(arg, env)?
+        let static_ref_params = self
+            .classes
+            .get(class_name)
+            .and_then(|info| info.static_methods.get(&method_key))
+            .map(|method_sig| method_sig.ref_params.clone())
+            .unwrap_or_default();
+        for (index, arg) in normalized_args.iter().enumerate() {
+            // A never-declared variable bound by reference is created by the call. Pre-inferring
+            // it here raised `Undefined variable` even though the callee writes it.
+            let undefined_by_ref = static_ref_params.get(index).copied().unwrap_or(false)
+                && matches!(&arg.kind, ExprKind::Variable(name) if !env.contains_key(name));
+            if undefined_by_ref {
+                arg_types.push(PhpType::Mixed);
             } else {
-                self.infer_type(arg, env)?
-            });
+                arg_types.push(if allow_by_ref_spread {
+                    self.infer_descriptor_call_arg_type(arg, env)?
+                } else {
+                    self.infer_type(arg, env)?
+                });
+            }
         }
 
         let direct_impl_class_name = if parent_call || self_call {
@@ -1889,5 +1946,23 @@ fn spread_source_keeps_runtime_keys(expr: &Expr, env: &TypeEnv, profile: elephc_
             crate::types::checker::infer_expr_type_syntactic(expr, profile),
             PhpType::AssocArray { .. } | PhpType::Iterable
         ),
+    }
+}
+
+/// Returns the statically known result type of an `ext/ffi` instance helper.
+///
+/// The instance forms dispatch through `FFI::__call`, whose declared return is `mixed`, but
+/// php-src's own helpers have fixed PHP-visible results; inferring them keeps later lowering
+/// (iteration, method dispatch, `iterator_to_array`) on the FFI-specific path.
+fn ffi_instance_helper_return(method: &str) -> Option<PhpType> {
+    match crate::names::php_symbol_key(method).as_str() {
+        "new" | "cast" | "addr" => Some(PhpType::Object("FFI\\CData".to_string())),
+        "type" | "arraytype" | "typeof" => Some(PhpType::Object("FFI\\CType".to_string())),
+        "cdef" | "load" | "scope" => Some(PhpType::Object("FFI".to_string())),
+        "string" => Some(PhpType::Str),
+        "isnull" => Some(PhpType::Bool),
+        "sizeof" | "alignof" | "memcmp" => Some(PhpType::Int),
+        "memcpy" | "memset" | "free" => Some(PhpType::Void),
+        _ => None,
     }
 }

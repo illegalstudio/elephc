@@ -120,15 +120,24 @@ pub(crate) fn lower_ref_assign_property(
     let ExprKind::PropertyAccess { object, property } = &source.kind else {
         return;
     };
+    // Call-boundary rewrites re-read the receiver to write the property back. A plain
+    // variable (or `$this`) stays addressable for the alias lifetime; any other receiver is
+    // lowered once and not recorded, because re-evaluating it would not name the same object.
+    let stable_object = matches!(object.kind, ExprKind::Variable(_) | ExprKind::This)
+        .then(|| (**object).clone());
     let object = lower_expr(ctx, object);
     // SimpleXML properties are views into the document tree, not shared reference cells.
     // PHP seeds the new reference with the (auto-vivified) child view, so writes through
     // `$ref` replace only that independent cell and leave the XML tree untouched.
     if reference_targets_native_xml_property(ctx, object.value, property) {
-        lower_native_xml_property_reference(ctx, target, object, property, source, span);
+        lower_native_xml_property_reference(
+            ctx, target, object, property, source, span, stable_object.as_ref(),
+        );
         return;
     }
-    bind_property_reference_cell(ctx, target, object, property, source, span);
+    bind_property_reference_cell(
+        ctx, target, object, property, source, span, stable_object.as_ref(),
+    );
 }
 
 /// Returns whether a property reference must follow the native XML selection protocol.
@@ -155,7 +164,7 @@ fn reference_targets_native_xml_property(
 /// Binds the target to the XML reference selection or to the ordinary shared property cell.
 fn lower_native_xml_property_reference(
     ctx: &mut LoweringContext<'_, '_>, target: &str, object: LoweredValue,
-    property: &str, source: &Expr, span: Span,
+    property: &str, source: &Expr, span: Span, stable_object: Option<&Expr>,
 ) {
     let method = elephc_builtin_contract::lookup_class("SimpleXMLElement")
         .and_then(|class| class.operators)
@@ -199,7 +208,7 @@ fn lower_native_xml_property_reference(
     let native_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(regular);
     ctx.restore_initialized_slots(initial.clone());
-    bind_property_reference_cell(ctx, target, object, property, source, span);
+    bind_property_reference_cell(ctx, target, object, property, source, span, stable_object);
     branch_to(ctx, merge);
     let regular_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(merge);
@@ -220,7 +229,7 @@ fn bind_independent_property_reference(
 /// Binds the target to the object's shared reference-property cell.
 fn bind_property_reference_cell(
     ctx: &mut LoweringContext<'_, '_>, target: &str, object: LoweredValue,
-    property: &str, source: &Expr, span: Span,
+    property: &str, source: &Expr, span: Span, stable_object: Option<&Expr>,
 ) {
     let value_type = property_get_result_type(ctx, object.value, property, Op::PropGet, source);
     let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
@@ -247,11 +256,46 @@ fn bind_property_reference_cell(
         Op::LoadPropRefCell.default_effects(),
         Some(span),
     );
+    // A later write-back re-reads this alias source for a *borrowed* property cell. Snapshot a
+    // stable receiver now so a subsequent `$object = ...` cannot redirect the write to a
+    // different object's property. An owned cell is written directly through the alias, so it
+    // needs no receiver snapshot and must not keep an extra owning local across `eval()`.
+    let alias_object = if owns_cell {
+        None
+    } else {
+        stable_object.map(|_| {
+            let ty = ctx.builder.value_php_type(object.value).clone();
+            let temp = ctx.declare_synthetic_php_local(ty.clone());
+            store_value_into_temp(
+                ctx,
+                &temp,
+                ty,
+                LoweredValue { value: object.value, ir_type: object.ir_type },
+                span,
+            );
+            temp
+        })
+    };
     if owns_cell {
         ctx.bind_owned_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
         release_owning_receiver_temporary(ctx, object, span);
     } else {
         ctx.bind_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
+    }
+    if let Some(alias_object) = alias_object {
+        ctx.property_ref_alias_sources.insert(
+            target.to_string(),
+            Expr::new(
+                ExprKind::PropertyAccess {
+                    object: Box::new(Expr::new(
+                        ExprKind::Variable(alias_object),
+                        source.span,
+                    )),
+                    property: property.to_string(),
+                },
+                source.span,
+            ),
+        );
     }
 }
 
@@ -287,6 +331,30 @@ pub(crate) fn lower_ref_assign_static_property(
         });
     if managed { ctx.bind_owned_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span)); }
     else { ctx.bind_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span)); }
+}
+
+/// Lowers `$local = &$GLOBALS['name']`: binds the local to the program global's reference
+/// cell.
+///
+/// The cell is the same storage `global $name` uses, so writes through either name observe
+/// each other. An absent global gets the symbol's zero-initialized cell; the first write through
+/// the alias creates PHP's global value.
+pub(crate) fn lower_ref_assign_program_global(
+    ctx: &mut LoweringContext<'_, '_>,
+    target: &str,
+    name: &str,
+    span: Span,
+) {
+    let data = ctx.intern_global_name(name);
+    let cell = ctx.emit_value(
+        Op::LoadGlobalRefCell,
+        Vec::new(),
+        Some(Immediate::GlobalName(data)),
+        PhpType::Pointer(None),
+        Op::LoadGlobalRefCell.default_effects(),
+        Some(span),
+    );
+    ctx.bind_local_ref_cell_ptr(target, cell, PhpType::Mixed, Some(span));
 }
 
 /// Lowers `$target = &call()`: binds `$target` to the reference cell returned by a
@@ -747,6 +815,11 @@ fn property_result_type(
         };
     }
     let Some((_, (_, property_ty))) = class_info.visible_property(property) else {
+        if normalized.eq_ignore_ascii_case("FFI\\CData") && property == "cdata" {
+            // php-src returns the scalar payload for a scalar CData and a CData view for
+            // aggregate/pointer storage; the prelude's `__get` selects between them.
+            return PhpType::Mixed;
+        }
         // A stored dynamic entry wins over `__get()` and keeps the type it was assigned. The
         // hash answers an undeclared name exactly like the attribute's or clone override's does,
         // so all of them reserve the same boxed `mixed` result rather than the accessor's type.
@@ -1099,6 +1172,25 @@ pub(super) fn lower_dynamic_property_fetch(
     mode: PropertyFetchMode,
     expr: &Expr,
 ) -> LoweredValue {
+    // A runtime name on CData reads a C field through the prelude's place view; the generic
+    // dynamic ladder treats CData as an object with no declared slot and answers null.
+    if mode == PropertyFetchMode::Read
+        && !matches!(property.kind, ExprKind::StringLiteral(_))
+        && matches!(
+            super::array_cast_source::array_cast_source_type_for_ir(ctx, object).codegen_repr(),
+            PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+        )
+    {
+        let rewrite = Expr::new(
+            ExprKind::StaticMethodCall {
+                receiver: crate::parser::ast::StaticReceiver::Named(crate::names::Name::unqualified("FFI")),
+                method: "__elephc_read_field".to_string(),
+                args: vec![object.clone(), property.clone()],
+            },
+            expr.span,
+        );
+        return lower_expr(ctx, &rewrite);
+    }
     if matches!(object.kind, ExprKind::Variable(_))
         && !matches!(property.kind, ExprKind::StringLiteral(_))
     {
@@ -1117,6 +1209,21 @@ pub(super) fn lower_dynamic_property_fetch(
         let object = lower_member_receiver(ctx, object, expr);
         super::call_operand_owners::unpin_in_flight_owners(ctx, pins, expr.span);
         let ty = ctx.builder.value_php_type(object.value);
+        // A runtime name on an FFI context still reads a C global through the bridge.
+        if matches!(
+            ctx.builder.value_php_type(object.value).codegen_repr(),
+            PhpType::Object(class) if class.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+        ) {
+            let method = ctx.intern_string("__elephc_global_cdata");
+            return ctx.emit_value(
+                Op::MethodCall,
+                vec![object.value, name.value],
+                Some(Immediate::Data(method)),
+                PhpType::Mixed,
+                Op::MethodCall.default_effects(),
+                Some(expr.span),
+            );
+        }
         known_native |= singular_object_class(&ty).is_some_and(|(class, nullable)| !nullable
             && crate::types::builtin_classes::has_native_dimensions(class, ctx.classes));
         let result_type = dynamic_property_fetch_result_type(ctx, object.value, property, mode, expr);
@@ -1129,6 +1236,21 @@ pub(super) fn lower_dynamic_property_fetch(
     } else {
         lower_subscript_receiver_silently(ctx, object)
     };
+    if matches!(
+        ctx.builder.value_php_type(object.value).codegen_repr(),
+        PhpType::Object(class) if class.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+    ) {
+        let property_value = lower_expr(ctx, property);
+        let method = ctx.intern_string("__elephc_global_cdata");
+        return ctx.emit_value(
+            Op::MethodCall,
+            vec![object.value, property_value.value],
+            Some(Immediate::Data(method)),
+            PhpType::Mixed,
+            Op::MethodCall.default_effects(),
+            Some(expr.span),
+        );
+    }
     lower_dynamic_property_fetch_from_value(ctx, object, property, mode, expr)
 }
 

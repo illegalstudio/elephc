@@ -414,6 +414,39 @@ impl Checker {
             if expected_ty.codegen_repr() == PhpType::Mixed && can_widen_local {
                 return Ok(());
             }
+            // A property-backed reference cannot be passed as the property's concrete cell to a
+            // mixed by-reference parameter. EIR lowering rewrites the argument to the property
+            // place, passes a boxed temporary, and writes it back through the property with
+            // PHP's typed-property coercion. Direct property arguments use the same rewrite.
+            if expected_ty.codegen_repr() == PhpType::Mixed {
+                match &arg.kind {
+                    ExprKind::Variable(name)
+                        if self.property_ref_aliased_locals.contains(name) =>
+                    {
+                        return Ok(());
+                    }
+                    ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } => {
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            // A previous by-reference call already promoted this local to a boxed Mixed cell
+            // (for example the OO parseCurrency call followed by the procedural one on the same
+            // offset). The static value type stays concrete, but the storage is the boxed cell
+            // every later mixed reference expects.
+            if expected_ty.codegen_repr() == PhpType::Mixed
+                && self.boxed_reference_layout_precedes(arg)
+            {
+                return Ok(());
+            }
+            if expected_ty.codegen_repr() == PhpType::Mixed {
+                if let ExprKind::Variable(name) = &arg.kind {
+                    if self.mixed_storage_locals.contains(name) {
+                        return Ok(());
+                    }
+                }
+            }
             // `lower_by_ref_array_element_arg_with_signature` widens a local
             // indexed array to Mixed slots before taking the element address.
             // Only an addressable element or property has this conversion, not arbitrary
@@ -488,6 +521,17 @@ impl Checker {
             ));
         }
         if *actual_ty == PhpType::Void && !Self::declared_type_accepts_null(expected_ty) {
+            // `parse_str()` is PHP's untyped by-reference output: `zend_try_array_init()`
+            // replaces an unset variable with the parsed array. Lowering seeds the caller's
+            // slot before the call, so the checker must not reject the documented
+            // `array &$result` contract here. A shared reference cell keeps the general
+            // diagnostic because its static read type cannot be replaced safely.
+            if expected_ty.is_php_array()
+                && context.eq_ignore_ascii_case("Function 'parse_str' parameter $result")
+                && matches!(by_ref_storage_place(arg).kind, ExprKind::Variable(_))
+            {
+                return Ok(());
+            }
             return Err(CompileError::new(
                 arg.span,
                 // The recovery names the VARIABLE in both branches, deliberately. Saying
@@ -964,8 +1008,19 @@ impl Checker {
         let (sites, dependents) = super::super::numeric_regions::find(body, &pre_bound_own_storage);
         self.numeric_region_sites = sites;
         self.numeric_region_dependents = dependents;
+        let saved_converting_locals = std::mem::replace(
+            &mut self.converting_typed_locals,
+            super::super::integer_locals::converting_typed_locals(body),
+        );
+        let integer_locals = super::super::integer_locals::find(
+            self, body, &pre_bound_own_storage, &self.active_ref_params,
+        );
+        let saved_integer_locals = std::mem::replace(&mut self.integer_valued_locals, integer_locals);
 
         let result = f(self);
+
+        self.integer_valued_locals = saved_integer_locals;
+        self.converting_typed_locals = saved_converting_locals;
 
         self.promotable_array_candidates = saved_promotable_array_candidates;
         self.key_sort_alias_sites = saved_key_sort_alias_sites;
@@ -1004,6 +1059,10 @@ fn requires_by_ref_boxed_storage(ty: &PhpType) -> bool {
 }
 
 /// Returns true when an argument variable's storage can accept boxed or nullable writebacks.
+///
+/// A `Void` slot holds PHP null (for example a `mixed &$position = null` parameter), which a
+/// boxed reference cell can replace without changing any concrete storage representation.
 fn supports_by_ref_boxed_storage(ty: &PhpType) -> bool {
     matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::TaggedScalar)
+        || matches!(ty, PhpType::Void)
 }

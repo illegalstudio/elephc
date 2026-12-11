@@ -10,44 +10,6 @@
 use super::*;
 use crate::codegen::lower_inst::receiver_place::ReceiverPlace;
 
-/// Calls a value set-operation helper after validating compatible indexed-array layouts.
-pub(super) fn lower_indexed_array_set_op(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-    scalar_helper: &str,
-    refcounted_helper: &str,
-) -> Result<()> {
-    super::super::ensure_arg_count(inst, name, 2)?;
-    let first = expect_operand(inst, 0)?;
-    let second = expect_operand(inst, 1)?;
-    let first_elem_ty = set_op_indexed_array_element_type(ctx.value_php_type(first)?, name)?;
-    let second_elem_ty = set_op_indexed_array_element_type(ctx.value_php_type(second)?, name)?;
-    require_set_op_compatible_element_types(name, &first_elem_ty, &second_elem_ty)?;
-    require_set_op_result_type(name, &first_elem_ty, &inst.result_php_type.codegen_repr())?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.load_value_to_reg(first, "x0")?;
-            ctx.load_value_to_reg(second, "x1")?;
-        }
-        Arch::X86_64 => {
-            ctx.load_value_to_reg(first, "rdi")?;
-            ctx.load_value_to_reg(second, "rsi")?;
-        }
-    }
-    let helper = if first_elem_ty.is_refcounted() {
-        refcounted_helper
-    } else {
-        scalar_helper
-    };
-    abi::emit_call_label(ctx.emitter, helper);
-    crate::codegen::emit_array_value_type_stamp(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        &first_elem_ty,
-    );
-    store_if_result(ctx, inst)
-}
 
 /// Calls a key set-operation helper after validating associative-array hash operands.
 pub(super) fn lower_assoc_array_key_set_op(
@@ -405,6 +367,9 @@ pub(super) fn lower_user_sort_static_callback(
     };
     let sort_helper = if !preserving_hash {
         user_sort_runtime_label(&elem_ty)
+    } else if name == "uksort" && elem_ty == PhpType::Mixed {
+        // Mixed keys are integers and strings side by side: the runtime boxes each one.
+        "__rt_hash_uksort_boxed"
     } else if name == "uksort" {
         "__rt_hash_uksort"
     } else {
@@ -539,8 +504,10 @@ fn hash_preserving_user_sort(
 
 /// Returns the type the user comparator receives for a hash-preserving sort.
 ///
-/// `uksort` compares integer keys. `uasort` compares 8-byte value payloads. String keys and
-/// string values stay unsupported: the comparator ABI for those is two registers per operand.
+/// `uksort` compares integer keys raw, or `mixed` keys (integers and strings side by side) as
+/// boxed cells through `__rt_hash_uksort_boxed`. `uasort` compares 8-byte value payloads.
+/// Statically string keys and string values stay unsupported: the comparator ABI for those is
+/// two registers per operand.
 fn hash_user_sort_compared_type(
     ctx: &FunctionContext<'_>,
     array: ValueId,

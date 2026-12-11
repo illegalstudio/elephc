@@ -1044,7 +1044,8 @@ fn substitute_class_constants(
                 } else {
                     checker.classes.get(owner).and_then(|info| info.parent.clone())
                 },
-                crate::parser::ast::StaticReceiver::Generic(_) => None,
+                crate::parser::ast::StaticReceiver::Generic(_)
+                | crate::parser::ast::StaticReceiver::Dynamic(_) => None,
             };
             let resolved = receiver_class.and_then(|receiver| typing_constant_value(&receiver, name, class, checker));
             return match resolved {

@@ -36,6 +36,7 @@ int32_t elephc_pcre2_v1_exec(
     int64_t *offset_pairs,
     uint32_t eflags
 );
+int32_t elephc_pcre2_v1_last_mark(void *opaque_handle, const char **mark_out, uint64_t *mark_len_out);
 void elephc_pcre2_v1_free(void *opaque_handle);
 int32_t elephc_pcre2_v1_mime_compile(void **handle, const uint8_t *pattern, uint64_t length, uint64_t *offset);
 int32_t elephc_pcre2_v1_mime_match(void *handle, const uint8_t *subject, uint64_t length);
@@ -325,6 +326,45 @@ static int check_php_modifier_flags(void) {
     return 0;
 }
 
+/* The mark PHP reports as $matches['MARK'] is the last (*MARK:name) on the matching path of
+ * the latest successful exec; a match that passed none reports nothing. */
+static int check_last_mark(void) {
+    void *handle = NULL;
+    uint64_t slots = 0;
+    const char *mark = "stale";
+    uint64_t length = 99;
+
+    CHECK(elephc_pcre2_v1_compile(&handle, "a(*MARK:one)|b(*MARK:two)", 0, &slots) == 0,
+        "mark fixture must compile");
+    CHECK(elephc_pcre2_v1_exec(handle, "b", 0, NULL, 0) == 0, "second alternative matches");
+    CHECK(elephc_pcre2_v1_last_mark(handle, &mark, &length) == 0, "the matching path passed a mark");
+    CHECK(length == 3 && memcmp(mark, "two", 3) == 0, "the mark of the matching alternative is reported");
+    CHECK(elephc_pcre2_v1_exec(handle, "a", 0, NULL, 0) == 0, "first alternative matches");
+    CHECK(elephc_pcre2_v1_last_mark(handle, &mark, &length) == 0, "the next exec replaces the mark");
+    CHECK(length == 3 && memcmp(mark, "one", 3) == 0, "the mark follows the latest exec");
+    CHECK(elephc_pcre2_v1_last_mark(handle, NULL, &length) == 1 && length == 0,
+        "a null name output reports no mark and clears the length");
+    CHECK(elephc_pcre2_v1_last_mark(handle, &mark, NULL) == 1 && mark == NULL,
+        "a null length output reports no mark and clears the name");
+    elephc_pcre2_v1_free(handle);
+
+    mark = "stale";
+    length = 99;
+    CHECK(elephc_pcre2_v1_compile(&handle, "a(*MARK:m)x|ab", 0, &slots) == 0,
+        "backtracked mark fixture must compile");
+    CHECK(elephc_pcre2_v1_exec(handle, "ab", 0, NULL, 0) == 0, "the unmarked alternative matches");
+    CHECK(elephc_pcre2_v1_last_mark(handle, &mark, &length) == 1,
+        "a mark off the matching path is not reported");
+    CHECK(mark == NULL && length == 0, "no mark clears both outputs");
+    elephc_pcre2_v1_free(handle);
+
+    mark = "stale";
+    length = 99;
+    CHECK(elephc_pcre2_v1_last_mark(NULL, &mark, &length) == 1, "a null handle reports no mark");
+    CHECK(mark == NULL && length == 0, "a null handle clears both outputs");
+    return 0;
+}
+
 int main(void) {
     int result;
 
@@ -357,6 +397,10 @@ int main(void) {
         return result;
     }
     result = check_php_modifier_flags();
+    if (result != 0) {
+        return result;
+    }
+    result = check_last_mark();
     if (result != 0) {
         return result;
     }

@@ -320,6 +320,8 @@ pub struct FunctionFlags {
     pub is_internal: bool,
     /// Generated implementation statements invoke a public builtin contract for caller values.
     pub is_builtin_contract_wrapper: bool,
+    /// Eval reports the wrapped builtin deprecation before argument binding.
+    pub suppress_builtin_deprecation: bool,
     pub is_main: bool,
     pub is_method: bool,
     pub is_closure: bool,
@@ -330,6 +332,9 @@ pub struct FunctionFlags {
     pub is_static: bool,
     /// `true` when the function/closure returns by reference (`function &f()` / `fn &()`).
     pub by_ref_return: bool,
+    /// The source declared PHP's standalone `null` return type. Its EIR body storage is Mixed
+    /// so a fallthrough can throw, but diagnostics still spell the type as `null`.
+    pub is_null_return: bool,
     /// `true` for compiler-generated bodies that have no user-written PHP source:
     /// property-default init thunks and builtin class methods (Reflection, SPL,
     /// DateTime) lowered into the module. Consumed by source-map emission.

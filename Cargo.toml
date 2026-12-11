@@ -27,7 +27,8 @@ autotests = false
 # libelephc_web.a (--web prefork HTTP server), libelephc_pcntl.a (process
 # control), libelephc_magician.a (optional eval runtime),
 # libelephc_reference.a (native reference coordination), libelephc_curl.a
-# (ext/curl bridge), and libelephc_zip.a (libzip-backed ext/zip bridge)
+# (ext/curl bridge), libelephc_zip.a (libzip-backed ext/zip bridge), and
+# libelephc_intl.a (ICU-backed ext/intl bridge)
 # into target/<profile>/, where linker.rs locates
 # them for programs that use those features. elephc-curl declares libcurl's
 # `extern "C"` symbols without linking them, so being a default member never
@@ -35,8 +36,8 @@ autotests = false
 # see crates/elephc-curl/build.rs for how its own gated tests opt into a real
 # link.
 [workspace]
-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-semantics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql"]
-default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-semantics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql"]
+members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-semantics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
+default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-semantics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
 resolver = "2"
 exclude = ["third_party/mysql-28.0.4"]
 
@@ -59,6 +60,12 @@ path = "tools/gen_builtins.rs"
 # rebuild in parallel, and `cargo test --test codegen_tests_<domain> <filter>` rebuilds only
 # one. The suite that can abort its process keeps a binary too. Every other tests/*.rs is a
 # module of `integration`; tests/integration.rs fails if a file is left out of all of them.
+# The CLI contract: help, defaults, result statuses, stream routing and every command
+# family. It spawns the built binary but compiles no PHP fixture, so it stays fast.
+[[test]]
+name = "cli_tests"
+path = "tests/cli_tests.rs"
+
 [[test]]
 name = "codegen_tests_core"
 path = "tests/codegen_tests_core.rs"
@@ -180,11 +187,14 @@ elephc-magician = { path = "crates/elephc-magician" }
 elephc-curl = { path = "crates/elephc-curl" }
 elephc-tidy = { path = "crates/elephc-tidy" }
 elephc-zip = { path = "crates/elephc-zip" }
+elephc-intl = { path = "crates/elephc-intl" }
 elephc-random = { path = "crates/elephc-random" }
 elephc-filter = { path = "crates/elephc-filter" }
 elephc-ftp = { path = "crates/elephc-ftp" }
+elephc-readline = { path = "crates/elephc-readline" }
 elephc-zend = { path = "crates/elephc-zend" }
 elephc-uri = { workspace = true }
+elephc-ffi = { path = "crates/elephc-ffi", features = ["php-src-fixtures"] }
 # flate2 lets the phar:// codegen tests build gzip (raw-DEFLATE) fixture entries
 # with the same encoder the compiler decodes, guaranteeing a version-stable
 # round-trip without shelling out to php.
@@ -271,10 +281,12 @@ opt-level = 1
 opt-level = 3
 
 [workspace.dependencies]
+elephc-sysv = { path = "crates/elephc-sysv" }
 elephc-fileinfo = { path = "crates/elephc-fileinfo" }
 elephc-pgsql = { path = "crates/elephc-pgsql" }
 elephc-tidy = { path = "crates/elephc-tidy" }
 elephc-uri = { path = "crates/elephc-uri" }
+elephc-proc = { path = "crates/elephc-proc" }
 
 # mysqli needs three things the upstream `mysql` client tracks but does not expose — the OK
 # packet's server status flags, COM_REFRESH, and COM_DEBUG — so the bridge links a copy of

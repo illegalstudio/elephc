@@ -34,7 +34,7 @@
 
 use crate::parser::ast::{BinOp, CastType, Program, Stmt, TypeExpr};
 use crate::synthetic_class::{
-    e_array, e_binop, e_bool, e_call, e_cast, e_float, e_index, e_int, e_neg, e_null,
+    e_array, e_binop, e_bool, e_call, e_cast, e_float, e_index, e_int, e_method_call, e_neg, e_null,
     e_post_inc, e_str, e_ternary, e_var, function, internal_declarations, s_array_push, s_assign, s_break,
     s_continue, s_echo, s_expr, s_for, s_foreach, s_if, s_return, t_mixed,
 };
@@ -303,6 +303,7 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
                 vec![
                     s_assign("class", e_call("get_class", vec![e_var("value")])),
                     s_assign("pad", e_call("str_repeat", vec![e_str(" "), e_var("indent")])),
+                    datetime_export(),
                     s_if(
                         e_call("__elephc_object_is_enum", vec![e_var("value")]),
                         vec![
@@ -357,6 +358,109 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
             s_return(e_str("")),
         ])
         .build()
+}
+
+/// Exports a `DateTime` / `DateTimeImmutable` object through the same virtual
+/// `date`/`timezone_type`/`timezone` projection `var_dump()` and `print_r()` use.
+///
+/// PHP's internal date handler, not a user `__debugInfo()`, supplies those fields to
+/// `var_export`; the synthetic method carries that projection because the backing slots are
+/// compiler storage. A subclass keeps its own public properties first, matching PHP.
+fn datetime_export() -> Stmt {
+    s_if(
+        e_call("is_a", vec![e_var("value"), e_str("DateTimeInterface")]),
+        vec![
+            s_assign(
+                "dt_props",
+                e_method_call(e_var("value"), "__debugInfo", vec![]),
+            ),
+            s_assign(
+                "out",
+                e_binop(
+                    e_binop(e_str("\\"), BinOp::Concat, e_var("class")),
+                    BinOp::Concat,
+                    e_str("::__set_state(array(\n"),
+                ),
+            ),
+            s_foreach(
+                e_var("dt_props"),
+                Some("dt_key"),
+                "dt_value",
+                vec![
+                    s_assign("dt_key_text", e_cast(CastType::String, e_var("dt_key"))),
+                    s_assign(
+                        "out",
+                        e_binop(
+                            e_binop(
+                                e_binop(
+                                    e_binop(
+                                        e_binop(e_var("out"), BinOp::Concat, e_var("pad")),
+                                        BinOp::Concat,
+                                        e_str("   '"),
+                                    ),
+                                    BinOp::Concat,
+                                    e_call(
+                                        "__elephc_var_export_escape",
+                                        vec![e_var("dt_key_text")],
+                                    ),
+                                ),
+                                BinOp::Concat,
+                                e_str("' => "),
+                            ),
+                            BinOp::Concat,
+                            e_str(""),
+                        ),
+                    ),
+                    s_if(
+                        e_binop(
+                            e_call("is_array", vec![e_var("dt_value")]),
+                            BinOp::Or,
+                            e_call("is_object", vec![e_var("dt_value")]),
+                        ),
+                        vec![s_assign(
+                            "out",
+                            e_binop(
+                                e_binop(
+                                    e_binop(e_var("out"), BinOp::Concat, e_str("\n")),
+                                    BinOp::Concat,
+                                    e_var("pad"),
+                                ),
+                                BinOp::Concat,
+                                e_str("  "),
+                            ),
+                        )],
+                        Vec::new(),
+                        None,
+                    ),
+                    s_assign(
+                        "out",
+                        e_binop(
+                            e_binop(
+                                e_var("out"),
+                                BinOp::Concat,
+                                e_call(
+                                    "__elephc_var_export_str",
+                                    vec![
+                                        e_var("dt_value"),
+                                        e_binop(e_var("indent"), BinOp::Add, e_int(2)),
+                                    ],
+                                ),
+                            ),
+                            BinOp::Concat,
+                            e_str(",\n"),
+                        ),
+                    ),
+                ],
+            ),
+            s_return(e_binop(
+                e_binop(e_var("out"), BinOp::Concat, e_var("pad")),
+                BinOp::Concat,
+                e_str("))"),
+            )),
+        ],
+        Vec::new(),
+        None,
+    )
 }
 
 /// Exports native XML properties without making ordinary var_export programs link XML.

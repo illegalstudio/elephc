@@ -490,10 +490,13 @@ fn validate_instruction_effects_with_operand(
     } else if matches!(
         inst.op,
         Op::ICheckedAddToInt | Op::ICheckedSubToInt | Op::ICheckedMulToInt
-    ) && matches!(inst.immediate, Some(Immediate::Data(_)))
+    ) && matches!(inst.immediate, Some(Immediate::IntBoundary(_)))
+        || inst.op == Op::ICheckedNumericChainToInt
+            && matches!(&inst.immediate, Some(Immediate::CheckedNumericChain(chain))
+                if chain.boundary().is_some())
     {
-        // A declared-int return boundary turns the checked arithmetic overflow into PHP's
-        // catchable TypeError, so the specialized producer carries throw/fatal effects.
+        // A declared-int return or typed-local boundary turns the checked arithmetic overflow
+        // into a catchable TypeError, so the specialized producer carries throw/fatal effects.
         inst.op.default_effects() | Effects::MAY_THROW | Effects::MAY_FATAL
     } else {
         inst.op.default_effects()
@@ -817,6 +820,7 @@ fn validate_instruction_immediate(
         ConstStr | ConstClassName | DataAddr | Warn | IncludeOnceMark | IncludeOnceGuard | IncludeOnceTest
         | FunctionVariantMark | FunctionVariantDispatch | LoadPropRefCell
         | LoadPropRefCellChecked
+        | BindPropertyRefCell
         | LoadStaticPropertyRefCell
         | EvalFunctionCallArray | EvalFunctionExists | EvalClassExists | EvalConstantExists
         | EvalConstantFetch
@@ -835,6 +839,9 @@ fn validate_instruction_immediate(
         | ReflectionStaticPropertyInitialized => {
             require_immediate(inst_id, inst, "data id", |imm| matches!(imm, Imm::Data(_)))
         }
+        TypedLocalCheckedToInt => require_immediate(inst_id, inst, "int boundary", |imm| {
+            matches!(imm, Imm::IntBoundary(_))
+        }),
         MethodLookup => match inst.immediate {
             Some(Imm::Data(_)) | None => Ok(()),
             _ => Err(ValidationError::UnexpectedImmediate(inst_id)),
@@ -1222,6 +1229,9 @@ fn validate_opcode_rules(
         | LoadLocalRefCellPtr
         | LoadRefCell
         | LoadGlobal
+        | GlobalWritten
+        | MarkGlobalWritten
+        | ClearGlobalWritten
         | LoadStaticLocal
         | StaticLocalUninitialized
         | LoadStaticProperty
@@ -1564,7 +1574,7 @@ fn validate_opcode_rules(
         | InstanceOfDynamic => {
             check_count_at_least(inst_id, inst, 1, "at least 1")
         }
-        PropSet => check_count(inst_id, inst, 2, "2"),
+        PropSet | BindPropertyRefCell => check_count(inst_id, inst, 2, "2"),
         PropUnset => check_count(inst_id, inst, 1, "1"),
         // The receiver plus the runtime name. `PropUnset` names its property in an immediate, so
         // it takes one operand; this op takes the name as a VALUE, which is the whole difference

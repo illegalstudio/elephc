@@ -66,7 +66,7 @@ fn strict_default_evidence_union_initializer_effects_on_all_targets() {
         let target = Target::parse(name).unwrap();
         let checked = crate::types::checker::check_staged_semantics(&program, target, profile).unwrap();
         let _policy = crate::optimize::scoped_semantic_profile(profile);
-        let program = crate::optimize::eliminate_dead_code(program.clone(), checked.local_binding_decision_spans());
+        let program = crate::optimize::eliminate_dead_code(program.clone(), checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone());
         let module = crate::ir_lower::lower_program(&program, &checked, target, false).unwrap();
         let function = module.functions.iter().find(|f| f.name == "scopedUnion").unwrap();
         assert!(function.instructions.iter().any(|i| i.op == crate::ir::Op::CatchBind), "{name}");
@@ -91,7 +91,7 @@ fn strict_default_evidence_native_pure_union_failures_and_owners() {
             program = crate::optimize::propagate_constants(program, checked.mixed_storage_local_names(), checked.buffer_read_sites.clone());
             program = crate::optimize::prune_constant_control_flow(program, checked.local_binding_decision_spans());
             program = crate::optimize::normalize_control_flow(program, checked.local_binding_decision_spans());
-            program = crate::optimize::eliminate_dead_code(program, checked.local_binding_decision_spans());
+            program = crate::optimize::eliminate_dead_code(program, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone());
         }
         let mut module = crate::ir_lower::lower_program(&program, &checked, target, false).unwrap();
         if optimize { crate::ir_passes::optimize_module(&mut module); }

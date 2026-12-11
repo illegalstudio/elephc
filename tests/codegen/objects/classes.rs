@@ -953,6 +953,69 @@ try {
     assert_eq!(out, "ArgumentCountError\n");
 }
 
+/// Verifies `new $c(...)` with MORE arguments than a non-variadic constructor declares still runs
+/// the constructor, as PHP does: every argument is evaluated once, in source order, and the
+/// surplus is ignored.
+///
+/// The ladder used to drop such a class (no padding thunk covers a surplus), so the site fell to
+/// the by-name allocator and returned an object whose constructor never ran: only the class name
+/// was printed. Typed, mixed and literal arguments, a constructor with a default, a zero-parameter
+/// constructor, and a `func_get_args()` constructor (whose hidden collector already took the
+/// thunk path and must keep seeing every argument) are all covered.
+#[test]
+fn test_dynamic_new_surplus_arguments_run_the_constructor() {
+    let out = compile_and_run(
+        r#"<?php
+class SurplusTyped { public function __construct(string $s) { echo "typed ", $s, "\n"; } }
+class SurplusDefault { public function __construct(string $a, string $b = "dflt") { echo "default ", $a, " ", $b, "\n"; } }
+class SurplusNone { public function __construct() { echo "none\n"; } }
+class SurplusCollect { public function __construct() { echo "collect ", implode(",", func_get_args()), "\n"; } }
+function surplusTrace(string $tag): string { echo "eval ", $tag, "\n"; return $tag; }
+function surplusMixed(string $c, mixed $v) { $o = new $c($v, 2); echo get_class($o), "\n"; }
+function surplusLiteral(string $c) { $o = new $c("x", 2, 3.5); echo get_class($o), "\n"; }
+function surplusOrdered(string $c) { $o = new $c(surplusTrace("one"), surplusTrace("two"), surplusTrace("three")); echo get_class($o), "\n"; }
+surplusMixed("SurplusTyped", "z");
+surplusLiteral("SurplusTyped");
+surplusLiteral("SurplusNone");
+surplusOrdered("SurplusTyped");
+surplusOrdered("SurplusDefault");
+surplusOrdered("SurplusCollect");
+"#,
+    );
+    assert_eq!(
+        out,
+        "typed z\nSurplusTyped\ntyped x\nSurplusTyped\nnone\nSurplusNone\n\
+         eval one\neval two\neval three\ntyped one\nSurplusTyped\n\
+         eval one\neval two\neval three\ndefault one two\nSurplusDefault\n\
+         eval one\neval two\neval three\ncollect one,two,three\nSurplusCollect\n"
+    );
+}
+
+/// Verifies owned surplus arguments to `new $c(...)` are released once the constructor runs.
+///
+/// The constructor receives only the declared prefix, so the heap-allocated surplus (a string and
+/// an array holding a string) must still be freed by the caller. Before the fix the by-name
+/// fallback also left the constructor-less objects' storage behind.
+#[test]
+fn test_dynamic_new_surplus_owned_arguments_do_not_leak() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class SurplusOwnedOne { public $v; public function __construct(string $a) { $this->v = $a; echo "one ", strlen($a), "\n"; } }
+class SurplusOwnedTwo { public function __construct(string $s, array $x = []) { echo "two ", strlen($s), " ", count($x), "\n"; } }
+function surplusOwned(string $c) { $o = new $c(str_repeat("x", 40), [1, 2, str_repeat("z", 30)], str_repeat("y", 50)); echo get_class($o), "\n"; }
+surplusOwned("SurplusOwnedOne");
+surplusOwned("SurplusOwnedTwo");
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "one 40\nSurplusOwnedOne\ntwo 40 3\nSurplusOwnedTwo\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected surplus constructor arguments to be released, got: {}",
+        out.stderr
+    );
+}
+
 /// Verifies dynamic instantiation rejects non-string class expressions instead of returning null.
 #[test]
 fn test_dynamic_instantiation_non_string_class_name_is_fatal() {
@@ -1844,4 +1907,26 @@ class Child extends Base {
 "#,
     );
     assert_eq!(out, "run\n");
+}
+
+/// A builtin constructor counts its arguments like any internal function: `new $c(...)` with
+/// surplus arguments throws php's `ArgumentCountError`, also for a user subclass that inherits
+/// it, while a user-declared constructor ignores the surplus (php 8.5 output).
+#[test]
+fn test_dynamic_new_surplus_arguments_to_a_builtin_constructor_throw() {
+    let out = compile_and_run(
+        r#"<?php
+class MyEx extends Exception {}
+class MyInfo extends SplFileInfo {}
+class U { function __construct(string $s) { echo "U $s\n"; } }
+function t(callable $f) { try { $o = $f(); echo get_class($o), " ok\n"; } catch (Throwable $t) { echo get_class($t), ": ", $t->getMessage(), "\n"; } }
+function e4(string $c) { return new $c("m", 3, null, "extra"); }
+function s2(string $c) { return new $c("/tmp", 2); }
+t(fn() => e4("Exception")); t(fn() => e4("MyEx")); t(fn() => s2("MyInfo")); t(fn() => s2("U"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: SplFileInfo::__construct() expects exactly 1 argument, 2 given\nU /tmp\nU ok\n"
+    );
 }

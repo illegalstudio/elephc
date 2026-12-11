@@ -159,6 +159,27 @@ fn set_scope_cell_unchecked(
     })
 }
 
+/// Stores a fresh owner through an assignment (`$x = ...`, `$x++`): a declared scalar local
+/// first converts the value like a parameter of its type (`coerce_declared_scalar_local`), as
+/// AOT code does for the same store. Other scope writes (`foreach`, reference write-back) only
+/// validate, matching AOT, which does not convert them either. Consumes `cell` on failure.
+pub(in crate::interpreter) fn assign_owned_scope_cell(
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    name: String,
+    cell: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
+    let cell = match coerce_declared_scalar_local_contracts(scope, &name, cell, true, context, values) {
+        Ok(converted) => converted.unwrap_or(cell),
+        Err(status) => {
+            let _ = eval_release_value(context, values, cell);
+            return Err(status);
+        }
+    };
+    set_owned_scope_cell(context, scope, name, cell, values)
+}
+
 /// Consumes a fresh owner on success or failure, balancing identical local and global aliases.
 pub(in crate::interpreter) fn set_owned_scope_cell(
     context: &mut ElephcEvalContext,

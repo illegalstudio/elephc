@@ -115,6 +115,8 @@ pub(super) fn lower_load_static_property_ref_cell(
     store_if_result(ctx, inst)
 }
 
+
+
 /// Returns an eval dynamic static-property target when no AOT class owns the receiver.
 fn eval_dynamic_static_property_target(
     ctx: &FunctionContext<'_>,

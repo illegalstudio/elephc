@@ -172,3 +172,6 @@ mod loop_counter_checked_bounds;
 
 #[path = "optimizer/memory_metrics.rs"]
 mod memory_metrics;
+
+#[path = "optimizer/literal_foreach_and_callables.rs"]
+mod literal_foreach_and_callables;

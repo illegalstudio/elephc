@@ -24,9 +24,9 @@
 use crate::parser::ast::{BinOp, CastType, Program, Stmt, TypeExpr};
 pub use crate::autoload::prelude_probe::AutoloadedFunctions;
 use crate::synthetic_class::{
-    e_binop, e_bool, e_call, e_cast, e_concat, e_concat_all, e_const, e_index, e_new_fq, e_not,
-    e_str, e_var, function, internal_declarations, s_assign, s_global, s_if, s_return, s_throw,
-    t_mixed,
+    e_binop, e_bool, e_call, e_cast, e_concat, e_concat_all, e_const, e_index, e_int, e_new_fq,
+    e_not, e_str, e_var, function, internal_declarations, s_assign, s_expr, s_global, s_if,
+    s_return, s_throw, t_mixed,
 };
 use crate::web_prelude::PhpVersion;
 
@@ -39,6 +39,7 @@ pub(crate) const PROBED_FUNCTIONS: &[&str] = &[
     "uniqid",
     "constant",
     "get_debug_type",
+    "socket_set_timeout",
 ];
 
 /// `zend_version()`: the Zend Engine version string for the compile target.
@@ -123,6 +124,10 @@ fn dynamic_constant_decl() -> Stmt {
 
 /// Declares `uniqid()`, reproducing php-src's time-based identifier and the optional
 /// `more_entropy` suffix.
+///
+/// php-src formats the suffix as `%.8F` of a random 32-bit value scaled to `[0, 10]`, so it
+/// is one digit, a dot and eight decimals (`4b3403665fea6.84932563`). The value comes from
+/// the CSPRNG, as in php-src, so it leaves the seeded Mt19937 sequence untouched.
 fn uniqid_decl() -> Stmt {
     function("uniqid")
         .param_default("prefix", TypeExpr::Str, e_str(""))
@@ -137,13 +142,17 @@ fn uniqid_decl() -> Stmt {
                     e_call(
                         "sprintf",
                         vec![
-                            e_str("%08x%05x.%08x"),
+                            e_str("%08x%05x%.8F"),
                             e_index(e_var("tv"), e_str("sec")),
                             e_index(e_var("tv"), e_str("usec")),
                             e_binop(
-                                e_index(e_var("tv"), e_str("usec")),
-                                BinOp::BitXor,
-                                e_index(e_var("tv"), e_str("sec")),
+                                e_binop(
+                                    e_call("random_int", vec![e_int(0), e_int(4_294_967_295)]),
+                                    BinOp::Div,
+                                    e_int(4_294_967_295),
+                                ),
+                                BinOp::Mul,
+                                e_int(10),
                             ),
                         ],
                     ),
@@ -245,6 +254,34 @@ fn get_debug_type_decl() -> Stmt {
         .build()
 }
 
+/// Declares `socket_set_timeout()`, the alias of `stream_set_timeout()` that PHP 8.5
+/// deprecates.
+///
+/// It is a prelude wrapper rather than a registry alias because the deprecation is a runtime
+/// diagnostic every call form must raise, direct or through a callable string. Profiles
+/// before 8.5 get the plain forward.
+fn socket_set_timeout_decl(php_version: PhpVersion) -> Stmt {
+    let mut body = Vec::new();
+    if php_version >= PhpVersion::Php85 {
+        body.push(s_expr(e_call(
+            "__elephc_builtin_deprecated",
+            vec![e_str(
+                "Function socket_set_timeout() is deprecated since 8.5, use stream_set_timeout() instead",
+            )],
+        )));
+    }
+    body.push(s_return(e_call(
+        "stream_set_timeout",
+        vec![e_var("stream"), e_var("seconds"), e_var("microseconds")],
+    )));
+    function("socket_set_timeout")
+        .param("stream", t_mixed())
+        .param("seconds", TypeExpr::Int)
+        .param_default("microseconds", TypeExpr::Int, e_int(0))
+        .returns(TypeExpr::Bool)
+        .body(body)
+        .build()
+}
 
 /// Prepends the version-surface functions this program actually references.
 ///
@@ -288,7 +325,10 @@ fn inject_if_used_on_compiler_stack(
             (autoloaded.references(name)
                 || crate::opcache_prelude::detect::program_references(&program, name))
                 && !autoloaded.declares(name)
-                && !crate::opcache_prelude::detect::program_declares(&program, name)
+                // Only a GLOBAL user declaration replaces the builtin: a same-named function
+                // inside a namespace never collides with it, and `\name()` or the unqualified
+                // fallback from another namespace still needs the global one.
+                && !crate::opcache_prelude::detect::program_declares_global(&program, name)
         })
         .collect();
     if selected.is_empty() {
@@ -340,6 +380,9 @@ pub(crate) fn version_declarations(
         }
         if selected.contains(&"get_debug_type") {
             declarations.push(get_debug_type_decl());
+        }
+        if selected.contains(&"socket_set_timeout") {
+            declarations.push(socket_set_timeout_decl(php_version));
         }
         declarations
     })
@@ -401,6 +444,23 @@ mod tests {
                 StmtKind::FunctionDecl { name, .. } if name.eq_ignore_ascii_case(expected)
             )
         })
+    }
+
+    /// Regression: a function of the same name inside a namespace is a different function, so
+    /// the global builtin is still injected next to it.
+    #[test]
+    fn namespaced_homonym_does_not_hide_the_global_function() {
+        let injected = inject_for_test(
+            parse(
+                "<?php namespace App; function uniqid(): string { return \"x\"; } \
+                 function get_debug_type(string $a, string $b): string { return $a; } \
+                 echo \\uniqid(), \\get_debug_type(1);",
+            ),
+            PhpVersion::default(),
+        );
+        let global = |name| crate::opcache_prelude::detect::program_declares_global(&injected, name);
+        assert!(global("uniqid"));
+        assert!(global("get_debug_type"));
     }
 
     /// A program that references nothing carries no version-prelude declaration.

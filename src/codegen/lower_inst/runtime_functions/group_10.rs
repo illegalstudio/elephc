@@ -213,6 +213,9 @@ pub(super) fn lower(
                     "__rt_str_ends_with",
                 )
         }),
+        RuntimeFnId::StrGetcsv => Some({
+            crate::codegen::lower_inst::builtins::io::lower_str_getcsv(ctx, inst)
+        }),
         RuntimeFnId::StrIreplace => Some({
             crate::codegen::lower_inst::builtins::strings::lower_string_replace(
                     ctx,
@@ -368,6 +371,15 @@ pub(super) fn lower(
         RuntimeFnId::Strstr => Some({
             crate::codegen::lower_inst::builtins::strings::lower_strstr(ctx, inst)
         }),
+        RuntimeFnId::Strrchr => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strrchr(ctx, inst)
+        }),
+        RuntimeFnId::Strspn => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strspn(ctx, inst, false)
+        }),
+        RuntimeFnId::Strcspn => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strspn(ctx, inst, true)
+        }),
         RuntimeFnId::ParseUrl => Some({
             crate::codegen::lower_inst::builtins::strings::lower_parse_url(ctx, inst)
         }),
@@ -376,6 +388,78 @@ pub(super) fn lower(
         }),
         RuntimeFnId::Substr => Some({
             crate::codegen::lower_inst::builtins::strings::lower_substr(ctx, inst)
+        }),
+        RuntimeFnId::Strnatcmp => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strnatcmp(ctx, inst, false)
+        }),
+        RuntimeFnId::Strnatcasecmp => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strnatcmp(ctx, inst, true)
+        }),
+        RuntimeFnId::StrIncrement => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_str_step(ctx, inst, false)
+        }),
+        RuntimeFnId::StrDecrement => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_str_step(ctx, inst, true)
+        }),
+        RuntimeFnId::StrShuffle => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_str_shuffle(ctx, inst)
+        }),
+        RuntimeFnId::SimilarText => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_similar_text(ctx, inst)
+        }),
+        RuntimeFnId::Hebrev => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_string_with_limit(
+                ctx,
+                inst,
+                "hebrev",
+                "__rt_hebrev",
+                None,
+            )
+        }),
+        RuntimeFnId::Metaphone => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_string_with_limit(
+                ctx,
+                inst,
+                "metaphone",
+                "__rt_metaphone",
+                Some("metaphone(): Argument #2 ($max_phonemes) must be greater than or equal to 0"),
+            )
+        }),
+        RuntimeFnId::Strcoll => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strcoll(ctx, inst)
+        }),
+        RuntimeFnId::EscapeShellArg => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_escapeshell(ctx, inst, false)
+        }),
+        RuntimeFnId::EscapeShellCmd => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_escapeshell(ctx, inst, true)
+        }),
+        RuntimeFnId::HttpBuildQuery => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_http_build_query(ctx, inst)
+        }),
+        RuntimeFnId::GetHtmlTranslationTable => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_get_html_translation_table(ctx, inst)
+        }),
+        RuntimeFnId::Unpack => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_unpack(ctx, inst)
+        }),
+        RuntimeFnId::Levenshtein => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_levenshtein(ctx, inst)
+        }),
+        RuntimeFnId::Strtok => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strtok(ctx, inst)
+        }),
+        RuntimeFnId::ConvertUudecode => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_convert_uudecode(ctx, inst)
+        }),
+        RuntimeFnId::HtmlspecialcharsDecode => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_htmlspecialchars_decode(ctx, inst)
+        }),
+        RuntimeFnId::VersionCompare => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_version_compare(ctx, inst)
+        }),
+        RuntimeFnId::SubstrCompare => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_substr_compare(ctx, inst)
         }),
         RuntimeFnId::SubstrCount => Some({
             crate::codegen::lower_inst::builtins::strings::lower_substr_count(ctx, inst)

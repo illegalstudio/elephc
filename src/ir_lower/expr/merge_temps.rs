@@ -965,6 +965,7 @@ pub(super) fn receiver_name(receiver: &StaticReceiver) -> String {
         StaticReceiver::Self_ => "self".to_string(),
         StaticReceiver::Static => "static".to_string(),
         StaticReceiver::Parent => "parent".to_string(),
+        StaticReceiver::Dynamic(_) => "dynamic".to_string(),
     }
 }
 
@@ -980,7 +981,7 @@ pub(super) fn callable_target_name(target: &CallableTarget) -> String {
 }
 
 /// Returns a syntactic fallback PHP type for an expression.
-pub(super) fn fallback_expr_type(expr: &Expr, profile: elephc_semantics::SemanticProfile) -> PhpType {
+pub(crate) fn fallback_expr_type(expr: &Expr, profile: elephc_semantics::SemanticProfile) -> PhpType {
     normalize_value_php_type(infer_expr_type_syntactic(expr, profile))
 }
 

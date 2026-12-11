@@ -11,9 +11,13 @@
 //!   `__rt_concat_reserve` window that doubles through `__rt_concat_grow` whenever it fills.
 //!   A line longer than the 64 KiB concat scratch therefore produces owned heap storage
 //!   instead of running past `_concat_buf` into the adjacent BSS globals.
+//! - `__rt_fgets_max` is the bounded entry `fgetcsv()` uses (x1/rsi = byte budget, 0 =
+//!   unbounded); `__rt_fgets` branches to it with a zero budget. It must branch, not fall
+//!   through: each global label is its own atom on Mach-O and its own section on Linux.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Initial reserved line capacity, in bytes. Long enough that ordinary text lines never grow,
 /// small enough that a `while (fgets($f))` loop still stays inside the shared concat scratch.
@@ -41,6 +45,11 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fgets ---");
     emitter.label_global("__rt_fgets");
+    emitter.instruction("mov x1, #0");                                          // plain fgets reads without a byte budget
+    emitter.instruction("b __rt_fgets_max");                                    // global labels start separate atoms: never fall through
+
+    // -- bounded entry: x1 = maximum bytes to read, 0 = unbounded --
+    emitter.label_global("__rt_fgets_max");
 
     // -- check for invalid fd (negative = fopen failed) --
     emitter.instruction("cmp x0, #0");                                          // check if fd is negative
@@ -57,6 +66,7 @@ pub fn emit_fgets(emitter: &mut Emitter) {
 
     // -- save fd and reserve an initial line window --
     emitter.instruction("str x0, [sp, #0]");                                    // save file descriptor on stack
+    emitter.instruction("str x1, [sp, #40]");                                   // save the byte budget (0 = unbounded) across the read loop
     emitter.instruction(&format!("mov x9, #{}", INITIAL_LINE_CAPACITY));        // start from the initial line capacity
     emitter.instruction("str x9, [sp, #24]");                                   // save the current line capacity
     emitter.instruction("mov x0, x9");                                          // request the initial capacity from the reservation front end
@@ -76,6 +86,12 @@ pub fn emit_fgets(emitter: &mut Emitter) {
 
     // -- read loop: one byte at a time until \n or EOF --
     emitter.label("__rt_fgets_loop");
+    emitter.instruction("ldr x10, [sp, #40]");                                  // reload the byte budget
+    emitter.instruction("cbz x10, __rt_fgets_room_check");                      // an unbounded read only stops at newline or EOF
+    emitter.instruction("ldr x9, [sp, #8]");                                    // current line length
+    emitter.instruction("cmp x9, x10");                                         // has the line reached the caller's byte budget?
+    emitter.instruction("b.hs __rt_fgets_done");                                // a spent budget ends the line without EOF
+    emitter.label("__rt_fgets_room_check");
 
     // -- make room for one more byte before reading it --
     emitter.instruction("ldr x9, [sp, #8]");                                    // current line length
@@ -138,6 +154,12 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_concat_publish");                              // hand the unused line window back to the shared scratch buffer
     emitter.instruction("str xzr, [sp, #8]");                                   // line length = 0
     emitter.label("__rt_fgets_wrapper_loop");
+    emitter.instruction("ldr x10, [sp, #40]");                                  // reload the byte budget
+    emitter.instruction("cbz x10, __rt_fgets_wrapper_read");                    // an unbounded read only stops at newline or EOF
+    emitter.instruction("ldr x9, [sp, #8]");                                    // current line length
+    emitter.instruction("cmp x9, x10");                                         // has the line reached the caller's byte budget?
+    emitter.instruction("b.hs __rt_fgets_wrapper_done");                        // a spent budget ends the wrapper line
+    emitter.label("__rt_fgets_wrapper_read");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the wrapper fd
     emitter.instruction("bl __rt_feof");                                        // check stream_eof FIRST (x0 = 1 at EOF)
     emitter.instruction("cbnz x0, __rt_fgets_wrapper_done");                    // at EOF: return the bytes gathered so far
@@ -179,9 +201,9 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     // -- EOF reached: set eof flag for this fd --
     emitter.label("__rt_fgets_eof");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_eof_flags");
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "x0", "x9");
     emitter.instruction("mov w10, #1");                                         // eof marker value
-    emitter.instruction("strb w10, [x9, x0]");                                  // set _eof_flags[fd] = 1
+    emitter.instruction("strb w10, [x9]");                                      // set _eof_flags[fd] = 1
 
     // -- return result string --
     emitter.label("__rt_fgets_done");
@@ -203,6 +225,11 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fgets ---");
     emitter.label_global("__rt_fgets");
+    emitter.instruction("xor esi, esi");                                        // plain fgets reads without a byte budget
+    emitter.instruction("jmp __rt_fgets_max");                                  // global labels start separate sections: never fall through
+
+    // -- bounded entry: rsi = maximum bytes to read, 0 = unbounded --
+    emitter.label_global("__rt_fgets_max");
 
     emitter.instruction("cmp rdi, 0");                                          // does fgets() have a valid non-negative file descriptor to read from?
     emitter.instruction("jge __rt_fgets_fd_ok_x86");                            // continue to the normal line-read path when the file descriptor is valid
@@ -213,9 +240,10 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fgets_fd_ok_x86");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while fgets() uses local spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved file descriptor and concat-buffer start metadata
-    emitter.instruction("sub rsp, 48");                                         // reserve aligned stack space for the stream read loop temporaries
+    emitter.instruction("sub rsp, 64");                                         // reserve aligned stack space for the stream read loop temporaries
 
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the file descriptor across the repeated libc read() calls in the fgets() loop
+    emitter.instruction("mov QWORD PTR [rbp - 56], rsi");                       // preserve the byte budget (0 = unbounded) across the read loop
     emitter.instruction(&format!("mov QWORD PTR [rbp - 40], {}", INITIAL_LINE_CAPACITY)); // start from the initial line capacity
     emitter.instruction(&format!("mov rax, {}", INITIAL_LINE_CAPACITY));        // request the initial capacity from the reservation front end
     emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the line
@@ -231,6 +259,12 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_fgets_wrapper_entry_x86");                    // wrappers read via the feof-gated stream_read loop below
 
     emitter.label("__rt_fgets_loop_x86");
+    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload the byte budget
+    emitter.instruction("test r9, r9");                                         // is this an unbounded read?
+    emitter.instruction("jz __rt_fgets_room_check_x86");                        // an unbounded read only stops at newline or EOF
+    emitter.instruction("cmp QWORD PTR [rbp - 16], r9");                        // has the line reached the caller's byte budget?
+    emitter.instruction("jae __rt_fgets_done_x86");                             // a spent budget ends the line without EOF
+    emitter.label("__rt_fgets_room_check_x86");
 
     // -- make room for one more byte before reading it --
     emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // current line length
@@ -272,7 +306,7 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer for the fgets() line
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // return the accumulated line length in the x86_64 elephc string-length result register
     emitter.instruction("call __rt_concat_publish");                            // shrink the claimed window down to the bytes actually read
-    emitter.instruction("add rsp, 48");                                         // release the fgets() spill slots before returning the line slice
+    emitter.instruction("add rsp, 64");                                         // release the fgets() spill slots before returning the line slice
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the x86_64 fgets() helper completes
     emitter.instruction("ret");                                                 // return the fgets() line slice to the caller
 
@@ -289,6 +323,12 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_concat_publish");                            // hand the unused line window back to the shared scratch buffer
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // line length = 0
     emitter.label("__rt_fgets_wrapper_loop_x86");
+    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload the byte budget
+    emitter.instruction("test r9, r9");                                         // is this an unbounded read?
+    emitter.instruction("jz __rt_fgets_wrapper_read_x86");                      // an unbounded read only stops at newline or EOF
+    emitter.instruction("cmp QWORD PTR [rbp - 16], r9");                        // has the line reached the caller's byte budget?
+    emitter.instruction("jae __rt_fgets_wrapper_done_x86");                     // a spent budget ends the wrapper line
+    emitter.label("__rt_fgets_wrapper_read_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the wrapper fd
     emitter.instruction("call __rt_feof");                                      // check stream_eof FIRST (rax = 1 at EOF)
     emitter.instruction("test rax, rax");                                       // at EOF?
@@ -317,7 +357,7 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fgets_wrapper_done_x86");
     abi::emit_symbol_address(emitter, "rax", "_user_wrapper_drain_buf");        // line pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // line length
-    emitter.instruction("add rsp, 48");                                         // release the fgets() spill slots
+    emitter.instruction("add rsp, 64");                                         // release the fgets() spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the wrapper line (ptr/len)
 
@@ -329,7 +369,7 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fgets_eof_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor so the eof-flag table can mark this stream as exhausted
-    abi::emit_symbol_address(emitter, "r11", "_eof_flags");                     // materialize the eof-flag table base address for the current stream descriptor
-    emitter.instruction("mov BYTE PTR [r11 + r10], 1");                         // mark the current file descriptor as EOF-reached after the zero-byte or failed read
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r11], 1");                               // mark the current file descriptor as EOF-reached after the zero-byte or failed read
     emitter.instruction("jmp __rt_fgets_done_x86");                             // return the possibly empty borrowed slice accumulated before EOF or read failure
 }

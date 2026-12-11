@@ -27,7 +27,8 @@ mod random;
 
 pub(crate) use binary::{lower_fdiv, lower_fmod, lower_intdiv, lower_pow};
 pub(crate) use libm::{
-    lower_atan2, lower_deg2rad, lower_hypot, lower_log, lower_rad2deg, lower_unary_libm,
+    lower_atan2, lower_deg2rad, lower_fpow, lower_hypot, lower_log, lower_rad2deg,
+    lower_unary_libm,
 };
 pub(crate) use random::{lower_rand, lower_random_int};
 

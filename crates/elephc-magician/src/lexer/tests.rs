@@ -576,6 +576,9 @@ fn float_literals_keep_their_fraction_and_exponent() {
     assert_eq!(kinds("1E3"), vec![TokenKind::Float(1000.0), TokenKind::Eof]);
     assert_eq!(kinds("1.5e-2"), vec![TokenKind::Float(0.015), TokenKind::Eof]);
     assert_eq!(kinds("2e+2"), vec![TokenKind::Float(200.0), TokenKind::Eof]);
+    assert_eq!(kinds("1."), vec![TokenKind::Float(1.0), TokenKind::Eof]);
+    assert_eq!(kinds("1000."), vec![TokenKind::Float(1000.0), TokenKind::Eof]);
+    assert_eq!(kinds("1.e3"), vec![TokenKind::Float(1000.0), TokenKind::Eof]);
 }
 
 /// An integer literal past `PHP_INT_MAX` becomes a float in PHP rather than an error, in

@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
+//! - A static callback can name a user function, a first-class method, or a registry
+//!   builtin; a builtin is reached through its PHP-ABI callable wrapper.
 
 use super::*;
 
@@ -81,6 +83,11 @@ pub(super) fn static_sort_callback_binding(
             return_ty,
         });
     }
+    if let Some(binding) =
+        builtin_sort_callback_binding(ctx, &callback.name, owner, visible_arg_types)?
+    {
+        return Ok(binding);
+    }
     if callback.kind == StaticCallbackOperandKind::FirstClassCallable {
         if let Some(target) =
             instance_method_sort_callback_target(ctx, &callback, owner, visible_arg_types)?
@@ -111,6 +118,101 @@ pub(super) fn static_sort_callback_binding(
         "{} '{}' is not a user function or supported first-class static method",
         owner, callback.name
     )))
+}
+
+/// Binds a registry builtin named by a static callback (`'strnatcmp'`, `strcmp(...)`).
+///
+/// The callback runtimes call a PHP-ABI entry, which a builtin does not have, so the binding
+/// targets the same synthetic wrapper a callable descriptor of the builtin uses. Returns
+/// `None`, leaving the caller's diagnostic in place, when the name is not a builtin visible
+/// in the calling file's profile, when the runtime does not report the argument types, when
+/// the builtin is variadic, takes a reference, or requires more arguments than the runtime
+/// passes, or when the wrapper takes the hidden invocation-scope word the callback runtimes
+/// do not supply. Optional parameters past the passed arguments are left to the builtin's
+/// own defaults.
+fn builtin_sort_callback_binding(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    owner: &str,
+    visible_arg_types: Option<&[PhpType]>,
+) -> Result<Option<StaticSortCallbackBinding>> {
+    let Some(visible_arg_types) = visible_arg_types else {
+        return Ok(None);
+    };
+    let name = php_symbol_key(name.trim_start_matches('\\'));
+    let php_only = ctx
+        .current_inst()
+        .and_then(|id| ctx.function.instruction(id))
+        .is_some_and(crate::codegen::lower_inst::instruction_php_only_profile);
+    if !crate::types::checker::builtins::is_php_visible_builtin_function_for_profile(
+        &name, php_only,
+    ) {
+        return Ok(None);
+    }
+    let Some(def) = crate::builtins::registry::lookup(&name) else {
+        return Ok(None);
+    };
+    let takes_invocation_scope = matches!(
+        def.spec.semantics.argument_lowering,
+        crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { .. }
+    ) || matches!(
+        def.spec.semantics.lowering,
+        crate::builtins::semantics::BuiltinLowering::Eir(_)
+    ) || def.spec.semantics.runtime_functions
+        == crate::builtins::semantics::BuiltinRuntimeFunctions::One(
+            crate::ir::RuntimeFnId::CloneWith,
+        );
+    if takes_invocation_scope {
+        return Ok(None);
+    }
+    let Some(sig) = crate::types::first_class_callable_builtin_sig(&name) else {
+        return Ok(None);
+    };
+    let mut wrapper_sig = crate::codegen::lower_inst::runtime_builtin_wrapper_sig(
+        &name,
+        &crate::types::callable_wrapper_sig(&sig),
+    );
+    // The caller passes fewer arguments than the builtin declares (`version_compare` as a
+    // comparator): when every parameter past them is optional, the wrapper declares only the
+    // ones it receives and the builtin applies its own defaults to the rest.
+    let passed = visible_arg_types.len();
+    if wrapper_sig.variadic.is_none()
+        && wrapper_sig.params.len() > passed
+        && wrapper_sig.defaults.len() == wrapper_sig.params.len()
+        && wrapper_sig.defaults[passed..].iter().all(Option::is_some)
+    {
+        wrapper_sig.params.truncate(passed);
+        wrapper_sig.param_type_exprs.truncate(passed);
+        wrapper_sig.param_attributes.truncate(passed);
+        wrapper_sig.defaults.truncate(passed);
+        wrapper_sig.ref_params.truncate(passed);
+        wrapper_sig.declared_params.truncate(passed);
+    }
+    if wrapper_sig.variadic.is_some()
+        || wrapper_sig.params.len() != visible_arg_types.len()
+        || wrapper_sig.ref_params.iter().any(|by_ref| *by_ref)
+    {
+        return Ok(None);
+    }
+    let param_types = wrapper_sig
+        .params
+        .iter()
+        .map(|(_, php_type)| php_type.codegen_repr())
+        .collect::<Vec<_>>();
+    let return_ty = wrapper_sig.return_type.codegen_repr();
+    let label = crate::codegen::lower_inst::emit_runtime_builtin_wrapper_inline(
+        ctx,
+        &name,
+        &wrapper_sig,
+        php_only,
+    )?;
+    let (label, env_source) =
+        adapt_direct_callback_visible_args(ctx, label, &param_types, Some(visible_arg_types), owner)?;
+    Ok(Some(StaticSortCallbackBinding {
+        label,
+        env_source,
+        return_ty,
+    }))
 }
 
 /// Adapts boxed runtime callback arguments to a direct callback's declared ABI types.

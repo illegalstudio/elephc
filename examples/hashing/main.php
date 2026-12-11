@@ -41,6 +41,35 @@ hash_update($branch, "right");
 echo "branch A: " . hash_final($base) . "\n";
 echo "branch B: " . hash_final($branch) . "\n";
 
+echo "\n--- HMAC streaming ---\n";
+$mac = hash_init("sha256", HASH_HMAC, "the key");
+hash_update($mac, "the ");
+hash_update($mac, "message");
+echo "streamed hmac:  " . hash_final($mac) . "\n";
+
+echo "\n--- seeds (MurmurHash3, xxHash) ---\n";
+echo "xxh32 seed 42:  " . hash("xxh32", "hello", false, ["seed" => 42]) . "\n";
+echo "xxh64 seed 42:  " . hash("xxh64", "hello", options: ["seed" => 42]) . "\n";
+echo "murmur3a seed:  " . hash("murmur3a", "hello", false, ["seed" => 1]) . "\n";
+
+echo "\n--- key derivation ---\n";
+echo "pbkdf2-sha256:  " . hash_pbkdf2("sha256", "password", "salt", 1000, 32) . "\n";
+echo "hkdf-sha256:    " . bin2hex(hash_hkdf("sha256", "key material", 16, "info", "salt")) . "\n";
+
+echo "\n--- files and streams ---\n";
+echo "md5_file:       " . md5_file("greeting.txt") . "\n";
+echo "sha1_file:      " . sha1_file("greeting.txt") . "\n";
+echo "hash_hmac_file: " . hash_hmac_file("sha256", "greeting.txt", "the key") . "\n";
+$whole = hash_init("sha256");
+hash_update_file($whole, "greeting.txt");
+echo "update_file:    " . hash_final($whole) . "\n";
+$partial = hash_init("sha256");
+$stream = fopen("greeting.txt", "rb");
+echo "bytes consumed: " . hash_update_stream($partial, $stream, 3) . "\n";
+fclose($stream);
+echo "first 3 bytes:  " . hash_final($partial) . "\n";
+echo "hmac algos:     " . count(hash_hmac_algos()) . "\n";
+
 // A context that is never finalized is auto-freed at scope exit: the runtime
 // calls elephc_crypto_free through __rt_mixed_free_deep (tag-9 kind-2) when
 // the Mixed box's refcount reaches zero. No leak, no double-free.

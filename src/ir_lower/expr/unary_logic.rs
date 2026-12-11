@@ -38,16 +38,10 @@ pub(super) fn lower_numeric_unary(
             if crate::semantics::numeric::operation_policy(ctx.semantic_profile, ctx.source_mode).checked_overflow() {
                 return crate::ir_lower::checked_arithmetic::negate(ctx, value, expr.span);
             }
-            let safe_literal =
-                matches!(&inner.kind, ExprKind::IntLiteral(value) if *value != i64::MIN);
-            if safe_literal {
+            if negation_cannot_overflow(inner) {
                 return ctx.emit_value(Op::INeg, vec![value.value], None, PhpType::Int, Op::INeg.default_effects(), Some(expr.span));
             }
-            // The result can promote to float. Use checked subtraction so later range proofs
-            // can eliminate boxing without assuming the source integer excludes PHP_INT_MIN.
-            let zero = lower_int_literal(ctx, 0, expr);
-            return ctx.emit_value(Op::ICheckedSub, vec![zero.value, value.value], None,
-                PhpType::Mixed, Op::ICheckedSub.default_effects(), Some(expr.span));
+            return lower_checked_int_negation(ctx, value, expr);
         }
     }
     let zero = lower_int_literal(ctx, 0, expr);
@@ -77,6 +71,32 @@ fn lower_boxed_numeric_unary(
     result
 }
 
+/// Returns whether negating `operand` always yields an `int`: an integer literal other than
+/// `PHP_INT_MIN`. The checker types every other int negation `mixed` for that overflow.
+fn negation_cannot_overflow(operand: &Expr) -> bool {
+    matches!(operand.kind, ExprKind::IntLiteral(value) if value != i64::MIN)
+}
+
+/// Negates an `i64` as PHP does, `0 - value`: `-PHP_INT_MIN` promotes to the float `2^63`
+/// instead of wrapping back to `PHP_INT_MIN`, so a declared `int` local or `array<int>`
+/// element that stores the result can refuse it. It is the checked subtraction `0 - $x`
+/// lowers to, so the checked-integer passes narrow and fuse it the same way.
+fn lower_checked_int_negation(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expr: &Expr,
+) -> LoweredValue {
+    let zero = lower_int_literal(ctx, 0, expr);
+    ctx.emit_value(
+        Op::ICheckedSub,
+        vec![zero.value, value.value],
+        None,
+        PhpType::Mixed,
+        Op::ICheckedSub.default_effects(),
+        Some(expr.span),
+    )
+}
+
 /// Returns the PHP type `lower_int_unary` stamps for `~` and the other integer unaries.
 ///
 /// An `i64` or tagged scalar is `int`. A float or any other operand is the mixed runtime
@@ -93,6 +113,9 @@ pub(super) fn int_unary_result_type(ir_type: IrType) -> PhpType {
 pub(super) fn lower_int_unary(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, op: Op, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
     if op == Op::IBitNot {
+        if let Some(result) = crate::ir_lower::string_bitwise::lower_not(ctx, value, expr) {
+            return result;
+        }
         if let Some(result) = object_operators::lower_object_bitnot(ctx, value, expr) {
             return result;
         }

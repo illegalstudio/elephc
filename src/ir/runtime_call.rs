@@ -523,6 +523,12 @@ pub enum UnaryStringRuntime {
     StrToUpper,
     UrlDecode,
     UrlEncode,
+    Utf8Encode,
+    Utf8Decode,
+    StripCSlashes,
+    QuotedPrintableDecode,
+    ConvertUuencode,
+    Soundex,
 }
 
 impl UnaryStringRuntime {
@@ -545,6 +551,12 @@ impl UnaryStringRuntime {
             UnaryStringRuntime::StrToUpper => "string.to_upper",
             UnaryStringRuntime::UrlDecode => "string.url_decode",
             UnaryStringRuntime::UrlEncode => "string.url_encode",
+            UnaryStringRuntime::Utf8Encode => "string.utf8_encode",
+            UnaryStringRuntime::Utf8Decode => "string.utf8_decode",
+            UnaryStringRuntime::StripCSlashes => "string.strip_c_slashes",
+            UnaryStringRuntime::QuotedPrintableDecode => "string.quoted_printable_decode",
+            UnaryStringRuntime::ConvertUuencode => "string.convert_uuencode",
+            UnaryStringRuntime::Soundex => "string.soundex",
         }
     }
 

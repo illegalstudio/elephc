@@ -15,6 +15,87 @@ use super::ops::{
     try_fold_array_access, try_fold_binary_op, try_fold_bit_not, try_fold_negate, try_fold_not, try_fold_unary_plus,
     try_fold_null_coalesce, try_fold_short_ternary, try_fold_ternary,
 };
+use std::cell::{Cell, RefCell};
+
+thread_local! {
+    /// Local read substitutions active while a literal-foreach body is being folded.
+    ///
+    /// A loop with both a key and a value nests one substitution inside the other, and a read
+    /// has to see the innermost scope that names it: the key must not hide the value.
+    static VARIABLE_SUBSTITUTIONS: RefCell<Vec<(String, Expr)>> = const { RefCell::new(Vec::new()) };
+    /// Variable watched by the literal-foreach reflection probe.
+    static REFLECTION_PROBE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Whether the watched variable reached a Reflection constructor argument.
+    static REFLECTION_MATCH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `fold` with reads of `name` replaced by `replacement`.
+///
+/// The literal-foreach unroller substitutes the loop variable before the checker sees the
+/// body, which is what turns `new ReflectionFunction($fn)` into a statically-known target.
+/// The thread-local keeps every existing `fold_expr` call site unchanged; the guard clears it
+/// even if a fold panics.
+pub(in crate::optimize) fn with_variable_substitution<R>(
+    name: &str,
+    replacement: &Expr,
+    fold: impl FnOnce() -> R,
+) -> R {
+    struct PopSubstitution;
+    impl Drop for PopSubstitution {
+        /// Removes this scope's substitution, revealing the enclosing one again.
+        fn drop(&mut self) {
+            VARIABLE_SUBSTITUTIONS.with(|slot| {
+                slot.borrow_mut().pop();
+            });
+        }
+    }
+    VARIABLE_SUBSTITUTIONS.with(|slot| {
+        slot.borrow_mut()
+            .push((name.to_string(), replacement.clone()));
+    });
+    let _pop = PopSubstitution;
+    fold()
+}
+
+/// Normalizes one literal array-key expression to the int-or-string key PHP stores.
+///
+/// Returns the literal the loop variable observes and whether it is an integer, so the
+/// literal-foreach unroller can also track PHP's next auto index. Delegates key identity to the
+/// shared `fold::array_key` rule, which is the single compile-time twin of the runtime hash
+/// table's conversions.
+///
+/// Lossy float keys decline because the shared rule refuses to fold a conversion PHP 8.5
+/// deprecates; an unrolled loop has no array creation left to warn from. A `null` key still
+/// normalizes to `""`, matching the compiler's existing handling of the same literal outside a
+/// loop.
+pub(in crate::optimize) fn normalized_literal_array_key(expr: &Expr) -> Option<(Expr, bool)> {
+    let value = super::scalar_value(expr)?;
+    match super::array_key::array_key(&value)? {
+        super::array_key::ArrayKey::Int(value) => Some((
+            Expr::new(ExprKind::IntLiteral(value), expr.span),
+            true,
+        )),
+        super::array_key::ArrayKey::Str(value) => Some((
+            Expr::new(ExprKind::StringLiteral(value), expr.span),
+            false,
+        )),
+    }
+}
+
+/// Returns whether a simple loop body constructs a Reflection object from the loop variable.
+///
+/// The unroller is intentionally limited to this shape: arbitrary literal loops must keep
+/// their ordinary iterator lowering, while `new ReflectionFunction($name)` and its siblings
+/// need a literal constructor target before the checker runs.
+pub(in crate::optimize) fn body_mentions_reflection_constructor(body: &[Stmt], variable: &str) -> bool {
+    REFLECTION_MATCH.with(|flag| flag.set(false));
+    REFLECTION_PROBE.with(|probe| *probe.borrow_mut() = Some(variable.to_string()));
+    for statement in body {
+        let _ = fold_stmt(statement.clone());
+    }
+    REFLECTION_PROBE.with(|probe| *probe.borrow_mut() = None);
+    REFLECTION_MATCH.with(Cell::get)
+}
 
 /// Folds default expressions in function parameters.
 /// Returns a new parameter list with each parameter's default expression folded.
@@ -148,7 +229,16 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
         ExprKind::StringLiteral(value) => ExprKind::StringLiteral(value),
         ExprKind::IntLiteral(value) => ExprKind::IntLiteral(value),
         ExprKind::FloatLiteral(value) => ExprKind::FloatLiteral(value),
-        ExprKind::Variable(name) => ExprKind::Variable(name),
+        ExprKind::Variable(name) => {
+            let replacement = VARIABLE_SUBSTITUTIONS.with(|slot| {
+                slot.borrow()
+                    .iter()
+                    .rev()
+                    .find(|(target, _)| name == *target)
+                    .map(|(_, replacement)| replacement.kind.clone())
+            });
+            replacement.unwrap_or(ExprKind::Variable(name))
+        }
         ExprKind::BinaryOp { left, op, right } => {
             let left = fold_expr(*left);
             let right = fold_expr(*right);
@@ -231,6 +321,113 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
         ExprKind::PostDecrement(name) => ExprKind::PostDecrement(name),
         ExprKind::FunctionCall { name, args } => {
             let args = args.into_iter().map(fold_expr).collect::<Vec<_>>();
+            // `array_values(array_intersect($assoc, ...))` only needs the intersection's
+            // VALUES. Feeding each operand's values to the intersection lets it use the
+            // indexed Mixed/string path; the outer call still renumbers the sparse result
+            // keys, so values and order are unchanged.
+            if name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("array_values")
+                && args.len() == 1
+            {
+                if let ExprKind::FunctionCall {
+                    name: inner_name,
+                    args: inner_args,
+                } = &args[0].kind
+                {
+                    let inner_is_intersect = inner_name
+                        .as_canonical()
+                        .trim_start_matches('\\')
+                        .eq_ignore_ascii_case("array_intersect");
+                    let first_is_values = matches!(
+                        inner_args.first().map(|arg| &arg.kind),
+                        Some(ExprKind::FunctionCall { name, .. })
+                            if name
+                                .as_canonical()
+                                .trim_start_matches('\\')
+                                .eq_ignore_ascii_case("array_values")
+                    );
+                    if inner_is_intersect && inner_args.len() >= 2 && !first_is_values
+                        && inner_args.iter().all(|arg| {
+                            !matches!(
+                                arg.kind,
+                                ExprKind::Spread(_) | ExprKind::NamedArg { .. }
+                            )
+                        })
+                    {
+                        let mut rewritten = inner_args.clone();
+                        for operand in &mut rewritten {
+                            if !matches!(
+                                operand.kind,
+                                ExprKind::FunctionCall { ref name, .. }
+                                    if name
+                                        .as_canonical()
+                                        .trim_start_matches('\\')
+                                        .eq_ignore_ascii_case("array_values")
+                            ) {
+                                *operand = Expr::new(
+                                    ExprKind::FunctionCall {
+                                        name: crate::names::Name::unqualified("array_values"),
+                                        args: vec![operand.clone()],
+                                    },
+                                    operand.span,
+                                );
+                            }
+                        }
+                        let inner = Expr::new(
+                            ExprKind::FunctionCall {
+                                name: inner_name.clone(),
+                                args: rewritten,
+                            },
+                            args[0].span,
+                        );
+                        return Expr::new(
+                            ExprKind::FunctionCall {
+                                name,
+                                args: vec![inner],
+                            },
+                            span,
+                        );
+                    }
+                }
+            }
+            // The runtime `strtotime` parser does not know tzdb abbreviations and cannot
+            // combine a textual date with a trailing numeric offset. A literal argument can
+            // be split here: parse the zone-free text and apply the fixed offset.
+            if name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("strtotime")
+                && args.len() <= 2
+            {
+                if let Some(Expr {
+                    kind: ExprKind::StringLiteral(literal),
+                    span: arg_span,
+                    ..
+                }) = args.first()
+                {
+                    if let Some(zone) = crate::date_time_zone::split_fixed_zone(literal) {
+                        let mut call_args = vec![
+                            Expr::new(ExprKind::StringLiteral(zone.stripped), *arg_span),
+                            Expr::new(ExprKind::IntLiteral(zone.offset), span),
+                        ];
+                        if let Some(base) = args.get(1) {
+                            call_args.push(base.clone());
+                        }
+                        return Expr::new(
+                            ExprKind::StaticMethodCall {
+                                receiver: crate::parser::ast::StaticReceiver::Named(
+                                    crate::names::Name::unqualified("DateTime"),
+                                ),
+                                method: "__elephc_strtotime_zone".to_string(),
+                                args: call_args,
+                            },
+                            span,
+                        );
+                    }
+                }
+            }
             // `str_replace([literal, ...], 'replacement', $subject)` is a chain of scalar
             // replacements. Folding it before lowering keeps the runtime's string-only
             // helper while matching PHP's array-search form for the common literal case.
@@ -272,11 +469,87 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
                     }
                 }
             }
+            // `array_intersect([...], [...])` over two literal arrays can be computed at
+            // compile time. PHP preserves the first array's keys, including sparse integer
+            // and string keys that the indexed runtime helper would renumber.
+            if name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("array_intersect")
+                && args.len() == 2
+            {
+                if let Some(folded) =
+                    fold_literal_array_intersect(&args[0], &args[1], span)
+                {
+                    return fold_expr(folded);
+                }
+            }
+            // Numeric HTML character references decode to UTF-8 at compile time. Only a
+            // literal call whose entities are all numeric is folded; named entities and
+            // non-UTF-8 encodings keep the runtime decoder's full table.
+            if name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("html_entity_decode")
+            {
+                if let Some(decoded) = fold_numeric_html_entities(&args) {
+                    return Expr::new(ExprKind::StringLiteral(decoded), span);
+                }
+            }
             if let Some(rebound) = namespace_fallbacks::resolve_call(&name, &args, span) {
                 return fold_expr(rebound);
             }
             if let Some(folded) = try_fold_scalar_builtin(&name, &args, span) {
                 return fold_expr(Expr { kind: folded, span, source_profile, producer_binding });
+            }
+            // `get_extension_funcs('intl')` enumerates the extension's compiled surface. The
+            // contract owns that list, so a literal request folds to the same names the linked
+            // bridge exposes; the literal-foreach unroller can then resolve each iteration.
+            if name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("get_extension_funcs")
+                && args.len() == 1
+            {
+                if let ExprKind::StringLiteral(extension) = &args[0].kind {
+                    if extension.eq_ignore_ascii_case("intl") {
+                        let names = elephc_builtin_contract::contracts()
+                            .iter()
+                            .filter(|contract| {
+                                contract.module == elephc_builtin_contract::PhpModule::Intl
+                                    && !contract.internal
+                                    && !contract.extension
+                            })
+                            .map(|contract| Expr::new(
+                                ExprKind::StringLiteral(contract.name.to_string()),
+                                span,
+                            ))
+                            .collect();
+                        return Expr::new(ExprKind::ArrayLiteral(names), span);
+                    }
+                }
+            }
+            // `range('A', 'D')` over two single-byte literals is the common enumeration idiom.
+            // Folding it before the checker lets a literal-foreach unroller see the elements;
+            // every other range shape keeps the runtime implementation.
+            if name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("range")
+                && args.len() == 2
+            {
+                if let Some(values) = fold_literal_range(&args[0], &args[1]) {
+                    return Expr::new(ExprKind::ArrayLiteral(values), span);
+                }
+            }
+            if name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("range")
+            {
+                if let Some(items) = fold_string_range(&args, span) {
+                    return Expr::new(ExprKind::ArrayLiteral(items), span);
+                }
             }
             if name
                 .as_canonical()
@@ -411,12 +684,28 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
             capture_refs,
             by_ref_return,
         } => {
+            // A closure parameter shadows the unrolled loop variable. Do not substitute the
+            // loop literal inside a body where a parameter reuses that name; the body's read
+            // must stay the parameter. Captures without a matching parameter keep the
+            // substitution, so arrow functions and `use` captures still fold correctly.
+            let shadowed = VARIABLE_SUBSTITUTIONS.with(|slot| {
+                let slot = slot.borrow();
+                params.iter().any(|(name, _, _, _)| {
+                    slot.iter().any(|(target, _)| target == name)
+                })
+            });
+            let saved = shadowed.then(|| {
+                VARIABLE_SUBSTITUTIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
+            });
             let body = super::super::target_guards::fold_callable_body(
                 body,
                 params.iter().filter(|(_, _, _, by_ref)| *by_ref)
                     .map(|(name, _, _, _)| name.as_str())
                     .chain(capture_refs.iter().map(String::as_str)),
             );
+            if let Some(saved) = saved {
+                VARIABLE_SUBSTITUTIONS.with(|slot| *slot.borrow_mut() = saved);
+            }
             ExprKind::Closure {
                 params: fold_params(params),
                 param_attributes,
@@ -457,10 +746,24 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
             }
             _ => ExprKind::ConstRef(name),
         },
-        ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
-            class_name,
-            args: args.into_iter().map(fold_expr).collect(),
-        },
+        ExprKind::NewObject { class_name, args } => {
+            REFLECTION_PROBE.with(|probe| {
+                if let Some(target) = probe.borrow().as_ref() {
+                    let key = class_name.as_str().trim_start_matches('\\').to_ascii_lowercase();
+                    if matches!(key.as_str(), "reflectionfunction" | "reflectionmethod" | "reflectionclass")
+                        && args.iter().any(|arg| {
+                            matches!(&arg.kind, ExprKind::Variable(name) if name == target)
+                        })
+                    {
+                        REFLECTION_MATCH.with(|flag| flag.set(true));
+                    }
+                }
+            });
+            ExprKind::NewObject {
+                class_name,
+                args: args.into_iter().map(fold_expr).collect(),
+            }
+        }
         ExprKind::NewGeneric { class_type, args } => ExprKind::NewGeneric {
             class_type,
             args: args.into_iter().map(fold_expr).collect(),
@@ -499,6 +802,27 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
             }
         }
         ExprKind::StaticPropertyAccess { receiver, property } => {
+            let receiver = match receiver {
+                crate::parser::ast::StaticReceiver::Dynamic(class_expr) => {
+                    let class_expr = fold_expr(*class_expr);
+                    if let ExprKind::StringLiteral(class_name) = &class_expr.kind {
+                        let parts = class_name
+                            .trim_start_matches('\\')
+                            .split('\\')
+                            .map(str::to_string)
+                            .collect();
+                        crate::parser::ast::StaticReceiver::Named(
+                            crate::names::Name::from_parts(
+                                crate::names::NameKind::FullyQualified,
+                                parts,
+                            ),
+                        )
+                    } else {
+                        crate::parser::ast::StaticReceiver::Dynamic(Box::new(class_expr))
+                    }
+                }
+                receiver => receiver,
+            };
             ExprKind::StaticPropertyAccess { receiver, property }
         }
         ExprKind::MethodCall {
@@ -585,6 +909,132 @@ fn fold_instanceof_target(target: InstanceOfTarget) -> InstanceOfTarget {
         InstanceOfTarget::Generic(class_type) => InstanceOfTarget::Generic(class_type),
         InstanceOfTarget::Expr(expr) => InstanceOfTarget::Expr(Box::new(fold_expr(*expr))),
     }
+}
+
+
+/// Resolves the common `ENT_*` flag combinations to their integer mask.
+///
+/// A constant reference still names its flag before constant folding runs; resolving the
+/// supported names here lets the numeric-reference fold reason about quote policies.
+fn html_entity_flag_value(expr: &Expr) -> Option<i64> {
+    match &expr.kind {
+        ExprKind::IntLiteral(flags) => Some(*flags),
+        ExprKind::ConstRef(name) => match name.as_str().trim_start_matches('\\') {
+            "ENT_QUOTES" => Some(3),
+            "ENT_SUBSTITUTE" => Some(8),
+            "ENT_HTML401" => Some(0),
+            "ENT_NOQUOTES" => Some(0),
+            "ENT_COMPAT" => Some(2),
+            _ => None,
+        },
+        ExprKind::BinaryOp {
+            left,
+            op: BinOp::BitOr,
+            right,
+        } => Some(html_entity_flag_value(left)? | html_entity_flag_value(right)?),
+        _ => None,
+    }
+}
+
+/// Which numeric quote references `html_entity_decode()` may decode at compile time.
+#[derive(Clone, Copy)]
+enum HtmlQuotePolicy {
+    /// `ENT_QUOTES` (3) or the default combination (11): decode both quotes.
+    All,
+    /// `ENT_COMPAT` (2): decode double quotes only.
+    DoubleOnly,
+    /// `ENT_NOQUOTES` (0): decode neither quote.
+    None,
+}
+
+/// Resolves the quote policy of a literal `html_entity_decode()` call.
+///
+/// The returned policy only authorizes folding when every numeric reference in the input is
+/// allowed by it; a quote reference outside the policy makes the fold return `None` and the
+/// checker refuses the unsupported flag value.
+fn html_quote_policy(flags: Option<&Expr>) -> Option<HtmlQuotePolicy> {
+    let Some(flags) = flags else { return Some(HtmlQuotePolicy::All); };
+    match html_entity_flag_value(flags)? {
+        3 | 11 => Some(HtmlQuotePolicy::All),
+        2 => Some(HtmlQuotePolicy::DoubleOnly),
+        0 => Some(HtmlQuotePolicy::None),
+        _ => None,
+    }
+}
+
+/// Decodes a literal `html_entity_decode()` argument that contains only numeric references.
+///
+/// Returns `None` when any argument is not a literal, the encoding is not UTF-8, the input
+/// contains a named entity, or a reference is malformed/out of range: the runtime decoder owns
+/// those cases. A quote reference the flags suppress stays verbatim while the remaining
+/// references still decode, so a mixed literal keeps PHP's per-reference policy. At least one
+/// reference must decode, so ordinary literal strings stay untouched.
+fn fold_numeric_html_entities(args: &[Expr]) -> Option<String> {
+    let ExprKind::StringLiteral(input) = &args.first()?.kind else {
+        return None;
+    };
+    let quote_policy = html_quote_policy(args.get(1))?;
+    if let Some(encoding) = args.get(2) {
+        let ExprKind::StringLiteral(encoding) = &encoding.kind else {
+            return None;
+        };
+        if !matches!(encoding.to_ascii_uppercase().as_str(), "UTF-8" | "UTF8") {
+            return None;
+        }
+    }
+    let mut output = String::with_capacity(input.len());
+    let mut chars = input.char_indices().peekable();
+    let mut decoded_any = false;
+    while let Some((reference_start, character)) = chars.next() {
+        if character != '&' {
+            output.push(character);
+            continue;
+        }
+        let Some((_, '#')) = chars.peek().copied() else {
+            return None;
+        };
+        chars.next();
+        let hex = matches!(chars.peek().map(|(_, c)| *c), Some('x' | 'X'));
+        if hex {
+            chars.next();
+        }
+        let mut value: u32 = 0;
+        let mut digits = 0usize;
+        while let Some((_, digit)) = chars.peek().copied() {
+            let digit_value = if hex {
+                digit.to_digit(16)
+            } else {
+                digit.to_digit(10)
+            };
+            let Some(digit_value) = digit_value else { break };
+            value = value.checked_mul(if hex { 16 } else { 10 })?.checked_add(digit_value)?;
+            digits += 1;
+            chars.next();
+        }
+        if digits == 0 || !matches!(chars.next(), Some((_, ';'))) {
+            return None;
+        }
+        if value == 0 || value > 0x10FFFF || (0xD800..=0xDFFF).contains(&value) {
+            return None;
+        }
+        let kept_by_quote_policy = match quote_policy {
+            HtmlQuotePolicy::All => false,
+            HtmlQuotePolicy::DoubleOnly => value == 0x27,
+            HtmlQuotePolicy::None => value == 0x27 || value == 0x22,
+        };
+        if kept_by_quote_policy {
+            // A quote policy only suppresses that reference; it does not suppress the other
+            // references in the same literal. Keep the disallowed spelling verbatim so the
+            // fold can still decode the rest. Declining the whole literal instead left the
+            // entire input to the runtime decoder, which does not decode numeric references.
+            let reference_end = chars.peek().map_or(input.len(), |(offset, _)| *offset);
+            output.push_str(&input[reference_start..reference_end]);
+            continue;
+        }
+        output.push(char::from_u32(value)?);
+        decoded_any = true;
+    }
+    decoded_any.then_some(output)
 }
 
 /// Folds the target of a first-class callable, recursing into object expressions.
@@ -834,4 +1284,208 @@ fn token_constant_name(id: i64) -> Option<&'static str> {
                 _ => None,
             }
         })
+}
+
+/// Folds `range()` over two integer or two single-byte string literals.
+///
+/// Only the two-argument form with the implicit step is handled: its values are exactly the
+/// inclusive ascending or descending sequence, so the folded literal array is PHP-equivalent.
+fn fold_literal_range(start: &Expr, end: &Expr) -> Option<Vec<Expr>> {
+    match (&start.kind, &end.kind) {
+        (ExprKind::IntLiteral(first), ExprKind::IntLiteral(last)) => {
+            let step = if first <= last { 1 } else { -1 };
+            let mut values = Vec::new();
+            let mut current = *first;
+            loop {
+                values.push(Expr::new(ExprKind::IntLiteral(current), start.span));
+                if current == *last {
+                    break;
+                }
+                // Only the tiny literal ranges used by enum-style loops are worth folding;
+                // a large range must stay a runtime allocation instead of inflating the AST.
+                if values.len() > 256 {
+                    return None;
+                }
+                current = current.checked_add(step)?;
+            }
+            Some(values)
+        }
+        (ExprKind::StringLiteral(first), ExprKind::StringLiteral(last))
+            if first.len() == 1 && last.len() == 1 =>
+        {
+            let first = first.as_bytes()[0];
+            let last = last.as_bytes()[0];
+            let step: i16 = if first <= last { 1 } else { -1 };
+            let mut values = Vec::new();
+            let mut current = i16::from(first);
+            loop {
+                values.push(Expr::new(
+                    ExprKind::StringLiteral(char::from(current as u8).to_string()),
+                    start.span,
+                ));
+                if current == i16::from(last) {
+                    break;
+                }
+                if values.len() > 256 {
+                    return None;
+                }
+                current += step;
+            }
+            Some(values)
+        }
+        _ => None,
+    }
+}
+
+/// Folds `array_intersect($first, $second)` when both arrays and all compared values are
+/// literal scalars, preserving the first array's keys.
+///
+/// PHP compares `array_intersect` values by their string rendering. A float, nested array,
+/// object, or any non-literal value keeps the runtime path because its rendering is either
+/// precision-sensitive or has observable side effects.
+fn fold_literal_array_intersect(
+    first: &Expr,
+    second: &Expr,
+    span: crate::span::Span,
+) -> Option<Expr> {
+    let first_entries = literal_array_entries(first)?;
+    let second_entries = literal_array_entries(second)?;
+    let mut wanted: Vec<String> = Vec::new();
+    for (_, value) in &second_entries {
+        let text = literal_array_value_string(value)?;
+        if !wanted.contains(&text) {
+            wanted.push(text);
+        }
+    }
+    let mut result = Vec::new();
+    for (key, value) in first_entries {
+        let text = literal_array_value_string(&value)?;
+        if wanted.contains(&text) {
+            result.push((key, value));
+        }
+    }
+    Some(Expr::new(ExprKind::ArrayLiteralAssoc(result), span))
+}
+
+/// Returns the explicit `(key, value)` pairs of a literal array, or `None` for a shape the
+/// fold cannot enumerate (a spread, a reference element, or a non-literal array).
+fn literal_array_entries(expr: &Expr) -> Option<Vec<(Expr, Expr)>> {
+    match &expr.kind {
+        ExprKind::ArrayLiteral(items) => Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    (
+                        Expr::new(ExprKind::IntLiteral(index as i64), value.span),
+                        value.clone(),
+                    )
+                })
+                .collect(),
+        ),
+        ExprKind::ArrayLiteralAssoc(pairs) => Some(pairs.clone()),
+        ExprKind::ArrayLiteralMixed(entries) => {
+            // PHP's next auto-index is one past the largest integer key seen so far, not a
+            // simple counter: `[5 => 'a', 'b']` stores the second value at key 6.
+            let mut next_key: Option<i64> = None;
+            let mut pairs = Vec::with_capacity(entries.len());
+            for entry in entries {
+                match entry {
+                    crate::parser::ast::ArrayEntry::Keyed(key, value) => {
+                        if let Some((normalized, true)) = normalized_literal_array_key(key) {
+                            if let ExprKind::IntLiteral(index) = normalized.kind {
+                                if index == i64::MAX {
+                                    return None;
+                                }
+                                let candidate = index + 1;
+                                next_key = Some(next_key.map_or(candidate, |current| current.max(candidate)));
+                            }
+                        }
+                        pairs.push((key.clone(), value.clone()));
+                    }
+                    crate::parser::ast::ArrayEntry::Value(value) => {
+                        let index = next_key.unwrap_or(0);
+                        if index == i64::MAX {
+                            return None;
+                        }
+                        pairs.push((
+                            Expr::new(ExprKind::IntLiteral(index), value.span),
+                            value.clone(),
+                        ));
+                        next_key = Some(index + 1);
+                    }
+                    crate::parser::ast::ArrayEntry::Spread(_)
+                    | crate::parser::ast::ArrayEntry::Reference(_)
+                    | crate::parser::ast::ArrayEntry::KeyReference(_, _) => return None,
+                }
+            }
+            Some(pairs)
+        }
+        _ => None,
+    }
+}
+
+/// Returns the PHP string rendering of one literal scalar, or `None` for a value whose
+/// rendering the fold cannot reproduce exactly.
+fn literal_array_value_string(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::StringLiteral(value) => Some(value.clone()),
+        ExprKind::IntLiteral(value) => Some(value.to_string()),
+        ExprKind::BoolLiteral(value) => Some(if *value { "1" } else { "" }.to_string()),
+        ExprKind::Null => Some(String::new()),
+        ExprKind::Negate(inner) => match &inner.kind {
+            ExprKind::IntLiteral(value) => Some(value.checked_neg()?.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Folds `range()` over two single-byte string endpoints.
+///
+/// Only the single-byte ASCII form php-src treats as a character range is folded; multi-byte
+/// endpoints keep the runtime call so their coercion and increment rules stay in one place.
+/// A step larger than the spanned distance is also left to runtime, because PHP raises a
+/// `ValueError` there instead of returning the start element.
+fn fold_string_range(args: &[Expr], span: Span) -> Option<Vec<Expr>> {
+    if !(2..=3).contains(&args.len()) {
+        return None;
+    }
+    let start = match &args[0].kind {
+        ExprKind::StringLiteral(text) if text.chars().count() == 1 => text.chars().next()? as i64,
+        _ => return None,
+    };
+    let end = match &args[1].kind {
+        ExprKind::StringLiteral(text) if text.chars().count() == 1 => text.chars().next()? as i64,
+        _ => return None,
+    };
+    let step = match args.get(2) {
+        None => 1,
+        Some(Expr {
+            kind: ExprKind::IntLiteral(value),
+            ..
+        }) if *value > 0 => *value,
+        _ => return None,
+    };
+    if !(0x20..=0x7e).contains(&start) || !(0x20..=0x7e).contains(&end) {
+        return None;
+    }
+    // PHP rejects a step larger than the spanned distance; folding it would return the start
+    // element and swallow the ValueError.
+    if step > (end - start).abs() {
+        return None;
+    }
+    let step = step as usize;
+    let values: Vec<i64> = if start <= end {
+        (start..=end).step_by(step).collect()
+    } else {
+        (end..=start).rev().step_by(step).collect()
+    };
+    values
+        .into_iter()
+        .map(|value| {
+            let text = char::from_u32(value as u32)?.to_string();
+            Some(Expr::new(ExprKind::StringLiteral(text), span))
+        })
+        .collect()
 }

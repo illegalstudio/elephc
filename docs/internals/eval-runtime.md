@@ -1,6 +1,6 @@
 ---
 title: "Eval Runtime Architecture"
-description: "How literal eval is planned for AOT lowering, when Magician is linked, and how native and interpreted scopes share values."
+description: "How Magician executes PHP at runtime, how Elephc compiles eligible literal fragments, and how the two paths share values and scope."
 sidebar:
   order: 9
 ---
@@ -9,7 +9,24 @@ sidebar:
 `src/ir_lower/program.rs`, `src/codegen/lower_inst/builtins/eval.rs`,
 `src/codegen_support/runtime/eval_bridge.rs`,
 `src/codegen_support/runtime/eval_scope.rs`, and
-`crates/elephc-magician/`.
+[`crates/elephc-magician/`](../../crates/elephc-magician/README.md).
+
+## Runtime roles
+
+Magician is Elephc's embedded PHP interpreter. It lowers parsed runtime source
+to EvalIR and executes it through a bytecode engine for eligible fragments and
+a tree walker for the wider supported subset. It runs `eval()` fragments that
+require runtime evaluation, handles includes reached by interpreted code, and
+powers the [interactive REPL](../compiling/repl.md). The compiler links Magician
+as a static library when a program needs it.
+
+Ordinary Elephc source and eligible literal `eval()` fragments compile ahead of
+time. Both paths use Elephc's runtime value representation. The native bridge
+synchronizes caller scope, registers native declarations for lookup, and transfers
+values and exceptions across the boundary. See [Eval and Magician](../php/eval.md)
+for the PHP-visible behavior and compatibility limits.
+
+## Scope and value synchronization
 
 Dynamic eval scope flushes mark imported native snapshots clean with the private
 scope-set flag `SCOPE_FLAG_NATIVE_SNAPSHOT`. Interpreter assignments, in-place
@@ -99,15 +116,6 @@ factories with no eval local borrow the context of the active interpreter-to-nat
 frame. The existing dynamic allocator initializes defaults and registers the new
 object in that context without invoking its constructor. A missing context or class
 returns the normal class-lookup miss; an escaping Throwable keeps the outcome ABI.
-
-Eval is an experimental hybrid feature. Ordinary elephc source and eligible
-literal eval fragments are compiled ahead of time. Only fragments that require
-runtime parsing or dynamic symbol behavior use the optional Magician
-interpreter. The resulting executable remains standalone: Magician is a static
-bridge library, not an external PHP or Zend dependency.
-
-For PHP-visible behavior and the supported fragment subset, see
-[Eval](../php/eval.md). This page documents the compiler/runtime boundary.
 
 ## Pipeline position
 
@@ -372,6 +380,23 @@ When interpreter fallback is required, generated code performs these steps:
    then restore that class scope.
 8. Reload dirty, created or unset scope entries and propagate return/fatal/
    throwable state through the normal generated runtime paths.
+
+The catalog also carries the runtime-bridge builtins: registry builtins the
+interpreter does not implement, listed by
+`elephc_builtin_contract::eval_runtime_bridge_names()`. Registration
+(`src/codegen/lower_inst/builtins/eval/runtime_bridge.rs`) publishes each one
+as an internal native function whose entry is the builtin's callable wrapper,
+so a fragment that calls it runs the `__rt_*` routine compiled code runs.
+Scalar parameters the contract declares nullable keep `null` in the registered
+signature. Magician binds these functions with PHP's internal-function rules
+(`crates/elephc-magician/src/interpreter/builtins/runtime_bridge.rs`): the
+contract deprecation, the deprecation and cast of `null` passed to a
+non-nullable scalar, and the internal `ArgumentCountError` wording. A builtin
+deprecated under the selected profile registers a wrapper variant that does not
+raise the deprecation again; the wrapper compiled dynamic calls use (first-class
+callables, string callables, callbacks) raises it at its entry. Because the
+wrappers are emitted for every eval host, the host links the bridge libraries
+they reference even when the program never names the builtin.
 
 A bounded proof permits the first 512 straight-line numeric scalar evals in
 one activation to execute while the native catalog remains unpublished. The

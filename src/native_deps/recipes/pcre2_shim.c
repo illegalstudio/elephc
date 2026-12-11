@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <limits.h>
+#include <locale.h>
 #include <stdlib.h>
 #include <string.h>
 #define PCRE2_CODE_UNIT_WIDTH 8
@@ -44,7 +45,25 @@ static int32_t elephc_pcre2_match_status(int result)
     return REG_ASSERT;
 }
 
-/* Compiles one pattern with character tables for the current libc locale.
+/* Reports whether a pattern needs character tables built from the current LC_CTYPE.
+ *
+ * php-src builds them only once setlocale() has selected an LC_CTYPE other than "C"
+ * (BG(ctype_string)); until then it compiles with PCRE2's built-in tables. A compiled
+ * program starts in PHP's startup LC_CTYPE, "C.UTF-8" or "C", so both names keep the
+ * built-in tables: glibc classifies single bytes alike under them, but Darwin's
+ * C.UTF-8 maps Latin-1 and would widen \w and /i. The one difference left is a program
+ * that selects C.UTF-8 itself, where php-src on Darwin builds the Latin-1 tables. */
+static int elephc_pcre2_wants_locale_tables(void)
+{
+    const char *name = setlocale(LC_CTYPE, NULL);
+
+    if (name == NULL) return 0;
+    return strcmp(name, "C") != 0 && strcmp(name, "C.UTF-8") != 0
+        && strcmp(name, "C.utf8") != 0;
+}
+
+/* Compiles one pattern, with character tables for the current libc locale when
+ * elephc_pcre2_wants_locale_tables() asks for them.
  *
  * PHP's pcre extension does not change LC_CTYPE; PCRE2 receives the locale's ctype
  * tables explicitly. pcre2_code_copy_with_tables gives the compiled code its own copy
@@ -57,7 +76,7 @@ static pcre2_code *elephc_pcre2_compile_locale(
     int *errorcode,
     PCRE2_SIZE *erroffset)
 {
-    const uint8_t *tables = pcre2_maketables(NULL);
+    const uint8_t *tables = elephc_pcre2_wants_locale_tables() ? pcre2_maketables(NULL) : NULL;
     pcre2_compile_context *context = pcre2_compile_context_create(NULL);
     pcre2_code *code;
 
@@ -360,6 +379,43 @@ int32_t elephc_pcre2_v1_exec(
         offset_pairs[index * 2 + 1] = vector[index * 2 + 1] == PCRE2_UNSET
             ? -1 : (int64_t)vector[index * 2 + 1];
     }
+    return 0;
+}
+
+/* Reports the name of the last (*MARK:name) verb the most recent match passed, which PHP
+ * exposes as $matches['MARK'].
+ *
+ * Returns zero and writes the name when there is one, and one otherwise, with the outputs
+ * cleared. The caller asks only after a successful exec: pcre2_get_mark() also reports a
+ * mark passed on the way to a failed match, which PHP does not surface.
+ *
+ * The name is NUL-terminated inside the compiled pattern, so it stays valid until
+ * elephc_pcre2_v1_free(). Its length stops at the first NUL, like php-src's
+ * add_assoc_string(). */
+int32_t elephc_pcre2_v1_last_mark(
+    void *opaque_handle,
+    const char **mark_out,
+    uint64_t *mark_len_out
+) {
+    elephc_pcre2_v1_handle *handle = (elephc_pcre2_v1_handle *)opaque_handle;
+    PCRE2_SPTR mark;
+
+    if (mark_out != NULL) {
+        *mark_out = NULL;
+    }
+    if (mark_len_out != NULL) {
+        *mark_len_out = 0;
+    }
+    if (handle == NULL || mark_out == NULL || mark_len_out == NULL
+        || handle->regex.re_match_data == NULL) {
+        return 1;
+    }
+    mark = pcre2_get_mark((pcre2_match_data *)handle->regex.re_match_data);
+    if (mark == NULL) {
+        return 1;
+    }
+    *mark_out = (const char *)mark;
+    *mark_len_out = (uint64_t)strlen((const char *)mark);
     return 0;
 }
 

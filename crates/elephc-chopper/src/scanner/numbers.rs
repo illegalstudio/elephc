@@ -45,8 +45,27 @@ pub(crate) fn scan_number(source: &[u8], profile: NumberProfile) -> Number {
 
     let starts_with_dot = source[0] == b'.';
     let mut len = digits_len(source, 10);
+    // PHP accepts a trailing-dot float (`1000.`, `1.e3`). A dot only starts the fraction
+    // when it cannot be an identifier separator: a digit, an exponent marker, or a
+    // non-alphanumeric delimiter such as `)`, `,`, `;`, whitespace, or EOF.
+    let trailing_dot_terminates = |next: Option<u8>| match next {
+        None => true,
+        Some(byte) => {
+            byte == b'e'
+                || byte == b'E'
+                || !(byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
+        }
+    };
     let fraction = source.get(len) == Some(&b'.')
-        && (profile == NumberProfile::Zend || source.get(len + 1).is_some_and(u8::is_ascii_digit));
+        && match profile {
+            NumberProfile::Zend => true,
+            NumberProfile::Runtime
+            | NumberProfile::Compiler
+            | NumberProfile::Validation => {
+                source.get(len + 1).is_some_and(u8::is_ascii_digit)
+                    || trailing_dot_terminates(source.get(len + 1).copied())
+            }
+        };
     if fraction {
         len += 1;
         len += digits_len(&source[len..], 10);
@@ -97,7 +116,8 @@ mod tests {
     #[test]
     fn numeric_boundaries_follow_the_source_profile() {
         let cases: &[(&[u8], [usize; 4])] = &[
-            (b"1.e3", [4, 1, 1, 1]),
+            (b"1.e3", [4, 4, 4, 4]),
+            (b"1000.", [5, 5, 5, 5]),
             (b"0xZ", [1, 1, 2, 1]),
             (b"1.2e+", [3, 3, 5, 5]),
             (b".5e+", [2, 2, 4, 2]),

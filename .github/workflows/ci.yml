@@ -50,21 +50,27 @@ env:
     -p elephc-tz
     -p elephc-image
     -p elephc-pcntl
+    -p elephc-proc
     -p elephc-xml
     -p elephc-tidy
+    -p elephc-sysv
     -p elephc-fileinfo
     -p elephc-ftp
+    -p elephc-readline
     -p elephc-pgsql
     -p elephc-zip
     -p elephc-tokenizer
     -p elephc-filter
     -p elephc-magician
     -p elephc-reference
+    -p elephc-intl
     -p elephc-web
     -p elephc-instr
     -p elephc-probe
     -p elephc-curl
+    -p elephc-ffi
     -p elephc-zend
+    --features elephc-ffi/php-src-fixtures
 
 jobs:
   cancel-rebuilt-queue-runs:
@@ -706,7 +712,7 @@ jobs:
       artifact-run: ${{ github.run_id }}
       artifact-attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
       ci-image: ${{ needs.plan.outputs.ci-image }}
-      job-timeout: 60
+      job-timeout: 90
       job-key: codegen-tests-macos-aarch64
 
   codegen-tests-linux-x86_64:
@@ -827,7 +833,7 @@ jobs:
       artifact-run: ${{ github.run_id }}
       artifact-attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
       ci-image: ${{ needs.plan.outputs.ci-image }}
-      job-timeout: 40
+      job-timeout: 75
       job-key: pdo-codegen-tests-macos-aarch64
 
   pdo-codegen-tests-linux-x86_64:
@@ -889,7 +895,7 @@ jobs:
     needs: [plan, build-archive-macos-aarch64]
     if: needs.plan.outputs.extended == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -935,6 +941,12 @@ jobs:
             --extract-overwrite --no-run \
             -E 'binary(/^codegen_tests_/)'
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target macos-aarch64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl/libssh2/nghttp2/openssl/zlib
         # Cross-run cache keyed on the committed lock plus the recipe sources that
         # decide what gets built; a cold key costs one source build here instead of
@@ -942,9 +954,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/elephc/native/artifacts
-          key: curl-native-macos-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-macos-aarch64-
+            curl-native-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1008,6 +1020,12 @@ jobs:
             --extract-overwrite --no-run \
             -E 'binary(/^codegen_tests_/)'
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl/libssh2/nghttp2/openssl/zlib
         # Cross-run cache keyed on the committed lock plus the recipe sources that
         # decide what gets built; a cold key costs one source build here instead of
@@ -1015,9 +1033,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/elephc/native/artifacts
-          key: curl-native-linux-x86_64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-linux-x86_64-
+            curl-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1081,6 +1099,12 @@ jobs:
             --extract-overwrite --no-run \
             -E 'binary(/^codegen_tests_/)'
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-aarch64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl/libssh2/nghttp2/openssl/zlib
         # Cross-run cache keyed on the committed lock plus the recipe sources that
         # decide what gets built; a cold key costs one source build here instead of
@@ -1088,9 +1112,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/elephc/native/artifacts
-          key: curl-native-linux-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-linux-aarch64-
+            curl-native-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1154,7 +1178,7 @@ jobs:
       artifact-run: ${{ github.run_id }}
       artifact-attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
       ci-image: ${{ needs.plan.outputs.ci-image }}
-      job-timeout: 45
+      job-timeout: 75
       job-key: curl-codegen-tests-macos-aarch64
 
   curl-codegen-tests-linux-x86_64:
@@ -1251,13 +1275,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: curl-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-${{ matrix.elephc_target }}-
+            curl-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1324,12 +1354,18 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libxml2 for iOS
         uses: actions/cache@v6
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libxml2
-          key: xml-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: xml-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1388,14 +1424,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libzip for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: zip-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/util.rs') }}
+          key: zip-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            zip-native-${{ matrix.elephc_target }}-
-            zip-native-
+            zip-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1435,6 +1476,12 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libmagic, pcre2 and libzip
         uses: actions/cache@v6
         with:
@@ -1446,9 +1493,9 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: fileinfo-native-linux-x86_64-${{ hashFiles('examples/fileinfo/elephc.lock', 'examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipe.rs') }}
+          key: fileinfo-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            fileinfo-native-linux-x86_64-
+            fileinfo-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
       - name: Restore shared compiler
         uses: ./.github/actions/restore-build-artifact
         with:
@@ -1540,13 +1587,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libmagic for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: fileinfo-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/util.rs') }}
+          key: fileinfo-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            fileinfo-native-${{ matrix.elephc_target }}-
+            fileinfo-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1567,8 +1620,8 @@ jobs:
         if: always()
         uses: ./.github/actions/assert-consumer-builds
 
-  gmp-phpt-corpus:
-    name: GMP PHPT corpus
+  gmp-php-src-corpus:
+    name: GMP php-src corpus
     needs: [plan, build-archive-linux-x86_64]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1584,6 +1637,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native gmp
         # The corpus test is `#[ignore]` so only this dedicated job runs it. Reuse the
         # same managed libgmp cache as the other Linux x86_64 test jobs; a warm run
@@ -1592,9 +1651,9 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-          key: gmp-native-v2-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            gmp-native-v2-linux-x86_64-
+            gmp-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Ensure GMP configure dependency
         # The image contract includes m4; provisioning belongs to its build.
@@ -1628,12 +1687,12 @@ jobs:
           ./target/debug/elephc native install --locked \
             --manifest-path examples/gmp/elephc.toml
 
-      - name: Run the whole ext/gmp PHPT corpus
+      - name: Run the whole ext/gmp php-src corpus
         env:
           ELEPHC_TEST_REQUIRE_GMP_NATIVE: "1"
         run: |
           bash scripts/ci/run_prebuilt_tests.sh \
-            'binary(/^codegen_tests_/) and test(test_gmp_php_src_phpt_corpus)' --run-ignored only --nocapture
+            'binary(/^codegen_tests_/) and test(test_gmp_php_src_corpus)' --run-ignored only --nocapture
 
       - name: Audit consumer compilation
         if: always()
@@ -1654,15 +1713,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libsodium
         uses: actions/cache@v6
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libsodium-native-v2-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            libsodium-native-v2-linux-x86_64-
+            libsodium-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Restore shared compiler
         uses: ./.github/actions/restore-build-artifact
@@ -1739,13 +1804,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native GMP for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: gmp-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: gmp-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            gmp-native-${{ matrix.elephc_target }}-
+            gmp-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1801,13 +1872,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libsodium for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native
-          key: libsodium-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            libsodium-native-${{ matrix.elephc_target }}-
+            libsodium-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Build and link sodium with the managed libsodium
         env:
@@ -1858,12 +1935,18 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libtidy for iOS
         uses: actions/cache@v6
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libtidy
-          key: libtidy-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libtidy-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -2013,6 +2096,52 @@ jobs:
       - name: Compile and link the FTP bridge
         run: |
           bash scripts/ci/test_ios_ftp_link.sh \
+            "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
+            "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  readline-ios-compile-link:
+    name: Readline iOS Compile & Link (${{ matrix.elephc_target }})
+    needs: [plan, build-archive-macos-aarch64, build-ios]
+    if: needs.plan.outputs.extended == 'true'
+    runs-on: macos-15
+    env:
+      ELEPHC_CI_PREBUILT_COMPILER: "1"
+      ELEPHC_CI_PREBUILT_IOS_BRIDGES: "1"
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elephc_target: ios-arm64
+            rust_target: aarch64-apple-ios
+            sdk: iphoneos
+            clang_target: arm64-apple-ios13.0
+          - elephc_target: ios-sim-arm64
+            rust_target: aarch64-apple-ios-sim
+            sdk: iphonesimulator
+            clang_target: arm64-apple-ios13.0-simulator
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the shared macOS compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: macos-aarch64
+          kind: compiler
+          attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
+
+      - name: Restore shared iOS bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: ${{ matrix.elephc_target }}
+          kind: ios
+          attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
+      - name: Compile and link the readline bridge
+        run: |
+          bash scripts/ci/test_ios_readline_link.sh \
             "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
             "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
 
@@ -2663,11 +2792,12 @@ jobs:
       - gmp-ios-compile-link
       - sodium-ios-compile-link
       - tidy-ios-compile-link
-      - gmp-phpt-corpus
+      - gmp-php-src-corpus
       - fileinfo-php-src-corpus
       - sodium-corpus
       - uri-ios-compile-link
       - ftp-ios-compile-link
+      - readline-ios-compile-link
       - eval-codegen-tests-macos-aarch64
       - eval-codegen-tests-linux-x86_64
       - eval-codegen-tests-linux-aarch64
@@ -2714,7 +2844,7 @@ jobs:
             *) echo '::error::Missing or invalid tier outputs'; exit 1 ;;
           esac
           always="plan build phpext-host-sdk image-api-sync security-audit action-pins benchmark-tooling"
-          run_tier="gmp-phpt-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
+          run_tier="gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
             build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release
             non-codegen-tests-linux-x86_64 non-codegen-tests-linux-aarch64
@@ -2727,7 +2857,7 @@ jobs:
           extended_tier="non-codegen-tests-macos-aarch64 cli-tests-macos-aarch64
             web-tests-macos-aarch64 codegen-tests-macos-aarch64 pdo-codegen-tests-macos-aarch64
             curl-native-macos-aarch64 curl-codegen-tests-macos-aarch64
-            eval-codegen-tests-macos-aarch64 curl-ios-compile-link xml-ios-compile-link zip-ios-compile-link fileinfo-ios-compile-link tokenizer-ios-compile-link gmp-ios-compile-link sodium-ios-compile-link tidy-ios-compile-link uri-ios-compile-link ftp-ios-compile-link"
+            eval-codegen-tests-macos-aarch64 curl-ios-compile-link xml-ios-compile-link zip-ios-compile-link fileinfo-ios-compile-link tokenizer-ios-compile-link gmp-ios-compile-link sodium-ios-compile-link tidy-ios-compile-link uri-ios-compile-link ftp-ios-compile-link readline-ios-compile-link"
           in_list() { case " $(echo $2) " in *" $1 "*) return 0 ;; esac; return 1; }
           echo "tiers: run=$RUN_TIER extended=$EXTENDED_TIER"
           status=0

@@ -53,7 +53,9 @@ mod codegen {
     mod pdo_pgsql;
     mod image;
     mod pcntl;
+    mod sysv;
     mod posix;
+    mod proc_open;
     mod xml;
     mod tokenizer;
     mod calendar;
@@ -67,6 +69,7 @@ mod codegen {
     mod uri_php_src;
     mod uri;
     mod preg_match_window;
+    mod preg_match_mark;
     mod serialize;
     mod random;
     mod sodium;
@@ -84,10 +87,15 @@ mod codegen {
     mod ftp_harness;
     mod ftp;
     mod ftp_php_src;
-    mod gmp_phpt;
+    mod readline;
+    mod readline_php_src;
+    mod readline_terminal;
+    mod gmp_php_src;
     mod gmp_eval;
     mod gmp_class;
     mod gmp_math;
+    mod intl_php_src;
+    mod intl_review_fixes;
     mod simplexml;
     mod simplexml_php_src;
     mod tidy_php_src;

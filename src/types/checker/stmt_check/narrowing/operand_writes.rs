@@ -4,6 +4,8 @@
 //! Called from:
 //! - `super::conditions`, when a later `&&` / `||` operand is not provably effect-free and the
 //!   guards established by earlier operands must be kept or dropped one binding at a time.
+//! - `crate::types::checker::integer_locals`, which needs the locals each call of a body may
+//!   rebind before deciding which locals hold only integer arithmetic.
 //!
 //! Key details:
 //! - The walk is syntactic and conservative: an expression shape it does not know ends the
@@ -35,7 +37,7 @@ const CALLBACK_FORWARDING_BUILTINS: &[&str] = &["call_user_func", "call_user_fun
 
 impl Checker {
     /// Returns the locals `expr` may rebind directly, or `None` when its effects are unknown.
-    pub(super) fn boolean_operand_local_writes(&self, expr: &Expr) -> Option<HashSet<String>> {
+    pub(in crate::types::checker) fn boolean_operand_local_writes(&self, expr: &Expr) -> Option<HashSet<String>> {
         let mut written = HashSet::new();
         self.collect_operand_local_writes(expr, &mut written).then_some(written)
     }

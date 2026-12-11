@@ -34,6 +34,8 @@ pub fn core_environment_constant(name: &str, apple: bool) -> Option<ConstValue> 
         "LC_NUMERIC" => ConstValue::Int(if apple { 4 } else { 1 }),
         "LC_TIME" => ConstValue::Int(if apple { 5 } else { 2 }),
         "LC_MESSAGES" => ConstValue::Int(if apple { 6 } else { 5 }),
+        // AF_INET6 is 30 in Apple's socket.h and 10 on Linux.
+        "STREAM_PF_INET6" => ConstValue::Int(if apple { 30 } else { 10 }),
         "ZEND_VM_KIND" => ConstValue::Str("ZEND_VM_KIND_NONE"),
         _ => return None,
     })

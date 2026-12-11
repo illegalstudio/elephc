@@ -16,6 +16,8 @@
 //!   of register-neutral instructions, so the unwinder, frame cleanup callbacks, generator
 //!   wrappers and native hosts that keep state in it across PHP calls get it back intact.
 //! - Web handlers preserve every host callee-saved register before request reset can run.
+//! - The CLI and `--web` process entries select PHP's startup `LC_CTYPE` (`C.UTF-8`, else
+//!   `C`) before any PHP code runs; library entries leave the host's locale alone.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,7 +36,7 @@ use crate::ir::{
     Terminator, ValueDef, ValueId,
 };
 use crate::ir_passes::{allocate_registers, Allocation};
-use crate::names::ir_global_symbol;
+use crate::names::{ir_global_symbol, ir_global_written_symbol};
 use crate::types::PhpType;
 
 use super::context::FunctionContext;
@@ -491,6 +493,9 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     // ordinary call and clobbers the C-ABI argument registers they arrive in. `main` itself
     // is never guarded — it is the root of every call chain and runs before the floor exists.
     stack_guard::emit_stack_limit_init_call(ctx.emitter);
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
+    // php_module_startup() selects C.UTF-8 for LC_CTYPE before any script runs.
+    crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
     if module_uses_gc_timing(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_gc_request_start");
     }
@@ -859,6 +864,8 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
         abi::emit_call_label(ctx.emitter, "__rt_mbstring_release_catalog");
     }
     abi::emit_call_label(ctx.emitter, "__rt_stream_registry_cleanup");
+    // php-src frees the string `strtok()` holds at request shutdown.
+    abi::emit_call_label(ctx.emitter, "__rt_strtok_release");
     // The exact root brackets every PHP callback that shutdown can invoke:
     // output handlers above and object destructors from the cleanup paths. If
     // it exits earlier, those functions become disconnected graph roots and
@@ -1407,6 +1414,9 @@ pub(super) fn emit_web_entry_stub(
     // request. (A `--no-web-heap-guard` opt-out for benchmarking is a follow-up.)
     ctx.emitter.comment("enable web heap-guard flag");
     abi::emit_enable_web_heap_guard_flag(ctx.emitter);
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
+    // Once in the master, like php_module_startup(): every forked worker inherits it.
+    crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
     // `--heap-debug` turns on its validation the same way: once, here in the master, so every
     // forked worker inherits it. `emit_main_prologue` does this for a CLI program, but a `--web`
     // build never runs that prologue, so the flag stayed 0 and `--heap-debug` did nothing.
@@ -3057,6 +3067,9 @@ fn store_argc_global_if_needed(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_global_argc", 0);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
+    let marker = ir_global_written_symbol("argc");
+    ctx.data.add_comm(marker.clone(), 8);
+    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);
 }
 
 /// Initializes program-global `$argv` storage for eval or static `global $argv`.
@@ -3071,6 +3084,9 @@ fn store_argv_global_if_needed(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_build_argv");
     crate::codegen_support::emit_box_current_owned_value_as_mixed(ctx.emitter, &array_ty);
     abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
+    let marker = ir_global_written_symbol("argv");
+    ctx.data.add_comm(marker.clone(), 8);
+    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);
 }
 
 /// Returns true when a process superglobal needs program-global storage.

@@ -12,7 +12,7 @@ use std::fmt::Write;
 
 use crate::ir::block::{SwitchCase, Terminator};
 use crate::ir::function::Function;
-use crate::ir::instr::{Immediate, Instruction};
+use crate::ir::instr::{Immediate, Instruction, IntBoundary};
 use crate::ir::module::{DataPool, Module};
 use crate::ir::value::{Ownership, ValueId};
 
@@ -338,6 +338,7 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::MixedNumericOp(op) => {
             let _ = write!(out, " {}", op.as_eir());
         }
+        Immediate::IntBoundary(boundary) => write_int_boundary(out, *boundary),
         Immediate::CheckedNumericChain(chain) => {
             let ops = chain
                 .operations()
@@ -346,6 +347,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
                 .collect::<Vec<_>>()
                 .join(",");
             let _ = write!(out, " [{}]", ops);
+            if let Some(boundary) = chain.boundary() {
+                write_int_boundary(out, boundary);
+            }
         }
         Immediate::CmpPredicate(predicate) => {
             let _ = write!(out, " {:?}", predicate);
@@ -386,6 +390,12 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
 }
 
 /// Prints one terminator line.
+/// Prints a declared-`int` binding as ` throws data[N]`, then its mode.
+fn write_int_boundary(out: &mut String, boundary: IntBoundary) {
+    let mode = if boundary.strict { "strict" } else { "coercive" };
+    let _ = write!(out, " throws data[{}] {mode}", boundary.message.as_raw());
+}
+
 fn print_terminator(out: &mut String, term: &Terminator) {
     match term {
         Terminator::Br { target, args } => {

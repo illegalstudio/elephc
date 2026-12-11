@@ -97,6 +97,9 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
     if eval_ftp_bridge_extension(name, context) {
         return true;
     }
+    if eval_readline_bridge_extension(name, context) {
+        return true;
+    }
     eval_extension_is_loaded(name)
 }
 
@@ -107,8 +110,15 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
 /// inside and outside `eval()`.
 ///
 /// KEEP IN SYNC with `src/pipeline.rs` (`linked_php_surfaces`).
-pub(in crate::interpreter) const EVAL_PRELUDE_SURFACES: &[(&str, &str)] =
-    &[("PDO", "pdo_drivers"), ("mysqli", "mysqli_init"), ("pgsql", "pg_connect")];
+pub(in crate::interpreter) const EVAL_PRELUDE_SURFACES: &[(&str, &str)] = &[
+    ("PDO", "pdo_drivers"),
+    ("mysqli", "mysqli_init"),
+    ("pgsql", "pg_connect"),
+    // The host injects all three System V modules together and retains this probe.
+    ("sysvmsg", "msg_queue_exists"),
+    ("sysvsem", "msg_queue_exists"),
+    ("sysvshm", "msg_queue_exists"),
+];
 
 /// Returns the probe function of a prelude-backed surface named `name` (case-insensitive).
 fn eval_prelude_surface_probe(name: &str) -> Option<&'static str> {

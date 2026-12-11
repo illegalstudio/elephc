@@ -697,6 +697,7 @@ pub(super) fn coerce_unpacked_sort_flag(
                 release_on_refusal: true,
                 also_release: Vec::new(),
                 diagnostic_span: span,
+                complete: false,
             },
         ) {
             return converted.value;

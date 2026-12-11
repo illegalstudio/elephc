@@ -164,7 +164,7 @@ impl StrictFixture {
             program = elephc::optimize::propagate_constants(program, checked.mixed_storage_local_names(), checked.buffer_read_sites.clone());
             program = elephc::optimize::prune_constant_control_flow(program, checked.local_binding_decision_spans());
             program = elephc::optimize::normalize_control_flow(program, checked.local_binding_decision_spans());
-            program = elephc::optimize::eliminate_dead_code(program, checked.local_binding_decision_spans());
+            program = elephc::optimize::eliminate_dead_code(program, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone());
         }
         let mut module = elephc::ir_lower::lower_program(&program, &checked, target(), false).unwrap();
         module.required_runtime_features.eval_bridge |= options.eval_bridge;

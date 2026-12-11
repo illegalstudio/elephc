@@ -139,6 +139,9 @@ pub(super) fn lower_numeric_binary_from_values(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue,
     left: &Expr, right: &Expr, expr: &Expr,
 ) -> LoweredValue {
+    if let Some(result) = crate::ir_lower::string_bitwise::lower_binary(ctx, lhs, op, rhs, expr) {
+        return result;
+    }
     if let Some(result) = object_operators::lower_object_binary_values(ctx, lhs, op, rhs, expr) {
         return result;
     }

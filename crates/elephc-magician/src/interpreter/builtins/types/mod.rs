@@ -10,6 +10,7 @@
 //!   PHP-visible direct/by-value wrappers.
 
 mod boolval;
+mod doubleval;
 mod floatval;
 mod gettype;
 mod intval;

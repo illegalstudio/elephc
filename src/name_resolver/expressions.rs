@@ -84,6 +84,60 @@ fn deprecated_constant_read(span: Span, message: &str, value: ExprKind) -> ExprK
     }
 }
 
+/// Returns the value and deprecation text for a global Intl constant PHP 8.3 deprecates.
+///
+/// The Intl surface is injected later than name resolution, so these constants are not in
+/// the builtin contract's predefined-constant table when `ConstRef` is rewritten here.
+fn intl_deprecated_constant(name: &str) -> Option<(i64, &'static str)> {
+    match name.trim_start_matches('\\') {
+        "U_MULTIPLE_DECIMAL_SEPERATORS" => Some((
+            65793,
+            "Constant U_MULTIPLE_DECIMAL_SEPERATORS is deprecated since 8.3, use U_MULTIPLE_DECIMAL_SEPARATORS instead",
+        )),
+        _ => None,
+    }
+}
+
+/// Builds the inline `trigger_error(...) ? value : value` read for one Intl deprecation.
+fn intl_deprecated_value_read(value: i64, message: &str, span: Span) -> ExprKind {
+    let at = |kind| Expr::new(kind, span);
+    ExprKind::Ternary {
+        condition: Box::new(at(ExprKind::FunctionCall {
+            name: resolved_name("trigger_error".to_string()),
+            args: vec![
+                at(ExprKind::StringLiteral(message.to_string())),
+                at(ExprKind::ConstRef(resolved_name(
+                    "E_USER_DEPRECATED".to_string(),
+                ))),
+            ],
+        })),
+        then_expr: Box::new(at(ExprKind::IntLiteral(value))),
+        else_expr: Box::new(at(ExprKind::IntLiteral(value))),
+    }
+}
+
+/// Builds the read for a deprecated Intl global constant.
+fn intl_deprecated_constant_read(name: &str, span: Span) -> Option<ExprKind> {
+    let (value, message) = intl_deprecated_constant(name)?;
+    Some(intl_deprecated_value_read(value, message, span))
+}
+
+/// Builds the read for a deprecated Intl class constant (`NumberFormatter::TYPE_CURRENCY`).
+fn intl_deprecated_class_constant_read(
+    class_name: &str,
+    constant: &str,
+    span: Span,
+) -> Option<ExprKind> {
+    match (class_name.trim_start_matches('\\'), constant) {
+        ("NumberFormatter", "TYPE_CURRENCY") => Some(intl_deprecated_value_read(
+            4,
+            "Constant NumberFormatter::TYPE_CURRENCY is deprecated since 8.3",
+            span,
+        )),
+        _ => None,
+    }
+}
+
 /// Recursively resolves names in an expression, returning a new expression with
 /// all name references rewritten according to namespace and import rules.
 ///
@@ -151,7 +205,40 @@ pub(super) fn resolve_expr(
             callable: Box::new(resolve_expr(callable, current_namespace, imports, symbols)),
         },
         ExprKind::FunctionCall { name, args } => {
-            let function_name = resolve_function_reference(name, current_namespace, imports, symbols);
+            let mut function_name = resolve_function_reference(name, current_namespace, imports, symbols);
+            // `ini_set("intl.*")` reaches the Intl prelude wrapper; declaring `ini_set` itself
+            // would collide with the opcache/CLI wrapper when both preludes are injected.
+            if function_name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("ini_set")
+                && args.first().is_some_and(|arg| matches!(
+                    &arg.kind,
+                    ExprKind::StringLiteral(option) if option.starts_with("intl.")
+                ))
+            {
+                function_name = resolved_name("__elephc_intl_ini_set".to_string());
+            }
+            if function_name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("constant")
+            {
+                if let Some(Expr {
+                    kind: ExprKind::StringLiteral(name),
+                    ..
+                }) = args.first()
+                {
+                    if let Some((class, constant)) = name.split_once("::") {
+                        if let Some(read) = intl_deprecated_class_constant_read(class, constant, expr.span) {
+                            return expr.with_kind(read);
+                        }
+                    }
+                    if let Some(read) = intl_deprecated_constant_read(name, expr.span) {
+                        return expr.with_kind(read);
+                    }
+                }
+            }
             let resolved_args: Vec<Expr> = rewrite_callback_literal_args(
                 &function_name,
                 args,
@@ -162,6 +249,29 @@ pub(super) fn resolve_expr(
             .into_iter()
             .map(|arg| resolve_expr(&arg, current_namespace, imports, symbols))
             .collect();
+            // php accepts a seventh/eighth positional argument and reports php's own
+            // "Too many arguments" from the entry point. The synthetic declaration has six
+            // parameters, so route the overflow through the prelude helper that evaluates the
+            // arguments (array literal preserves source order) and throws the same error.
+            if function_name
+                .as_canonical()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("intlgregcal_create_instance")
+                && resolved_args.len() > 6
+                && resolved_args.iter().all(|arg| {
+                    !matches!(
+                        arg.kind,
+                        ExprKind::NamedArg { .. } | ExprKind::Spread(_)
+                    )
+                })
+            {
+                return expr.with_kind(ExprKind::FunctionCall {
+                        name: resolved_name(
+                            "__elephc_intl_gregcal_create_instance_arity".to_string(),
+                        ),
+                        args: vec![Expr::new(ExprKind::ArrayLiteral(resolved_args), expr.span)],
+                });
+            }
             // `var_export($v, true)` / `var_export($v)` desugar to the prelude helper that
             // matches the mode's PHP return type exactly. This arm runs BEFORE the
             // `declares_function` guard below because the elephc prelude declares
@@ -187,6 +297,10 @@ pub(super) fn resolve_expr(
                 rewritten
             } else if let Some(rewritten) =
                 rewrite_random_procedural_alias(&function_name, &resolved_args)
+            {
+                rewritten
+            } else if let Some(rewritten) =
+                rewrite_hash_options_call(&function_name, &resolved_args, symbols)
             {
                 rewritten
             } else {
@@ -326,6 +440,11 @@ pub(super) fn resolve_expr(
                         elephc_builtin_contract::lookup_constant(resolved.as_str())?.value,
                     )?;
                     Some(deprecated_constant_read(expr.span, deprecation.message, value))
+                })
+                .or_else(|| {
+                    (!in_constant_expression())
+                        .then(|| intl_deprecated_constant_read(&resolved.as_canonical(), expr.span))
+                        .flatten()
                 });
             deprecated_read.unwrap_or(ExprKind::ConstRef(resolved))
         }
@@ -404,8 +523,8 @@ pub(super) fn resolve_expr(
         ExprKind::ObjectClassName { object } => ExprKind::ObjectClassName {
             object: Box::new(resolve_expr(object, current_namespace, imports, symbols)),
         },
-        ExprKind::ScopedConstantAccess { receiver, name } => ExprKind::ScopedConstantAccess {
-            receiver: match receiver {
+        ExprKind::ScopedConstantAccess { receiver, name } => {
+            let resolved_receiver = match receiver {
                 StaticReceiver::Named(name) => StaticReceiver::Named(resolved_name(
                     resolve_special_or_class_name(name, current_namespace, imports, symbols),
                 )),
@@ -415,9 +534,25 @@ pub(super) fn resolve_expr(
                     resolve_type_expr(class_type, current_namespace, imports, symbols),
                 ),
                 _ => receiver.clone(),
-            },
-            name: name.clone(),
-        },
+            };
+            if !in_constant_expression() {
+                if let StaticReceiver::Named(class) = &resolved_receiver {
+                    if let Some(read) =
+                        intl_deprecated_class_constant_read(
+                            class.as_canonical().as_str(),
+                            name,
+                            expr.span,
+                        )
+                    {
+                        return expr.with_kind(read);
+                    }
+                }
+            }
+            ExprKind::ScopedConstantAccess {
+                receiver: resolved_receiver,
+                name: name.clone(),
+            }
+        }
         ExprKind::NewScopedObject { receiver, args } => ExprKind::NewScopedObject {
             receiver: match receiver {
                 StaticReceiver::Named(name) => StaticReceiver::Named(resolved_name(
@@ -751,6 +886,34 @@ fn rewrite_random_procedural_alias(name: &str, args: &[Expr]) -> Option<ExprKind
     }
     Some(ExprKind::FunctionCall {
         name: resolved_name("__elephc_array_rand".to_string()),
+        args: args.to_vec(),
+    })
+}
+
+/// Renames a `hash()` / `hash_file()` call that passes `$options` to the hash prelude
+/// helper implementing that form.
+///
+/// The native builtins keep the three-argument shape their runtime helpers implement.
+/// The `seed` and `secret` options need an incremental context, which the prelude helper
+/// opens; it takes the same parameter names, so positional, named and spread arguments
+/// carry over unchanged. `crate::hash_prelude::call_passes_options` is the predicate the
+/// prelude's own detection uses, and the `declares_function` guard keeps a program that
+/// was compiled without the prelude on the builtin's arity diagnostic. A call with more
+/// argument expressions than PHP declares also stays on the builtin, so its arity error
+/// names `hash()` rather than the internal helper. A spread is one expression whatever
+/// its length: the helper counts the arguments it received and raises PHP's
+/// `ArgumentCountError` under the public name.
+fn rewrite_hash_options_call(name: &str, args: &[Expr], symbols: &Symbols) -> Option<ExprKind> {
+    let global = name.trim_start_matches('\\');
+    let helper = crate::hash_prelude::options_helper(global)?;
+    if !crate::hash_prelude::call_passes_options(args)
+        || args.len() > crate::hash_prelude::HASH_PARAM_COUNT
+        || !symbols.declares_function(helper)
+    {
+        return None;
+    }
+    Some(ExprKind::FunctionCall {
+        name: resolved_name(helper.to_string()),
         args: args.to_vec(),
     })
 }

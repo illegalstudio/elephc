@@ -19,6 +19,8 @@ use super::arity::{one_arg, three_args, two_args};
 /// Evaluated-argument dispatch hooks for migrated builtins.
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) enum EvalValuesHook {
+    /// Forwards a PHP alias to the binding of the builtin it aliases.
+    Alias,
     /// Dispatches `array_sum(...)` and `array_product(...)`.
     ArrayAggregate,
     /// Dispatches non-mutating array and iterator builtins.
@@ -158,6 +160,9 @@ pub(in crate::interpreter) enum EvalValuesHook {
     HashContext,
     /// Dispatches `hash_equals(...)`.
     HashEquals,
+    /// Dispatches the rest of `ext/hash` by name: key derivation, file and stream
+    /// digests, `hash_hmac_algos()` and the deprecated `mhash*` family.
+    HashExtended,
     /// Dispatches one-shot hash digest builtins.
     HashOneShot,
     /// Dispatches `hex2bin(...)`.
@@ -204,6 +209,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Filter,
     /// Forwards the ftp surface to the compiled host prelude.
     Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -303,6 +310,18 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Sin,
     /// Dispatches `sinh(...)`.
     Sinh,
+    /// Dispatches `acosh(...)`.
+    Acosh,
+    /// Dispatches `asinh(...)`.
+    Asinh,
+    /// Dispatches `atanh(...)`.
+    Atanh,
+    /// Dispatches `expm1(...)`.
+    Expm1,
+    /// Dispatches `log1p(...)`.
+    Log1p,
+    /// Dispatches `fpow(...)`.
+    Fpow,
     /// Dispatches string ASCII case-conversion builtins.
     StringCase,
     /// Dispatches byte-string comparisons with and without a length limit.
@@ -329,6 +348,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
+    /// Dispatches `str_getcsv(...)`.
+    StrGetcsv,
     /// Dispatches `str_repeat(...)`.
     StrRepeat,
     /// Dispatches `strval(...)`.
@@ -374,6 +395,9 @@ impl EvalValuesHook {
         values: &mut impl RuntimeValueOps,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         match self {
+            Self::Alias => {
+                super::alias::from_values(name, evaluated_args, lexical_scope, context, values)
+            }
             Self::Acos => one_arg(evaluated_args, values, eval_acos_result),
             Self::ArrayAggregate
             | Self::Array
@@ -501,9 +525,12 @@ impl EvalValuesHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::HashEquals => two_args(evaluated_args, values, eval_hash_equals_result),
+            Self::HashExtended => {
+                eval_hash_extended_values_result(name, evaluated_args, context, values)
+            }
             Self::HashOneShot => match name {
-                "hash" => eval_hash_result(evaluated_args, values),
-                "hash_file" => eval_hash_file_result(evaluated_args, values),
+                "hash" => eval_hash_result(evaluated_args, context, values),
+                "hash_file" => eval_hash_file_result(evaluated_args, context, values),
                 "hash_hmac" => eval_hash_hmac_result(evaluated_args, values),
                 "md5" => eval_md5_result(evaluated_args, values),
                 "sha1" => eval_sha1_result(evaluated_args, values),
@@ -572,6 +599,7 @@ impl EvalValuesHook {
             Self::Tidy => eval_tidy_values_result(name, evaluated_args, context, values),
             Self::Filter => eval_filter_values_result(name, evaluated_args, context, values),
             Self::Ftp => eval_ftp_values_result(name, evaluated_args, context, values),
+            Self::Readline => eval_readline_values_result(name, evaluated_args, context, values),
             Self::NumberFormat => {
                 eval_number_format_declared_values_result(evaluated_args, values)
             }
@@ -655,6 +683,12 @@ impl EvalValuesHook {
             Self::Settype => eval_settype_values_result(evaluated_args, context, values),
             Self::Sin => one_arg(evaluated_args, values, eval_sin_result),
             Self::Sinh => one_arg(evaluated_args, values, eval_sinh_result),
+            Self::Acosh => one_arg(evaluated_args, values, eval_acosh_result),
+            Self::Asinh => one_arg(evaluated_args, values, eval_asinh_result),
+            Self::Atanh => one_arg(evaluated_args, values, eval_atanh_result),
+            Self::Expm1 => one_arg(evaluated_args, values, eval_expm1_result),
+            Self::Log1p => one_arg(evaluated_args, values, eval_log1p_result),
+            Self::Fpow => two_args(evaluated_args, values, eval_fpow_result),
             Self::Addcslashes => two_args(evaluated_args, values, eval_addcslashes_result),
             Self::Slashes => one_arg(evaluated_args, values, |value, values| match name {
                 "addslashes" => eval_addslashes_result(value, values),
@@ -781,6 +815,7 @@ impl EvalValuesHook {
                 "strlen" => one_arg(evaluated_args, values, eval_strlen_result),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::StrGetcsv => eval_str_getcsv_values_result(evaluated_args, context, values),
             Self::StrRepeat => two_args(evaluated_args, values, eval_str_repeat_result),
             Self::Strval => one_arg(evaluated_args, values, |value, values| {
                 eval_strval_result(value, context, values)

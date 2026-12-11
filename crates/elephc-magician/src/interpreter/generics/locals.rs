@@ -6,6 +6,11 @@
 //!
 //! Key details:
 //! - Validation happens after operand evaluation and before storage mutation.
+//! - A local declared exactly `int`, `float`, `string` or `bool` first converts the stored
+//!   value with PHP's parameter rule, as compiled code does (`Checker::bind_declared_scalar_local`):
+//!   coercive mode takes `"42"` for `int` (a lossy float with its deprecation),
+//!   `declare(strict_types=1)` only widens an `int` to `float`. A value the rule refuses is
+//!   left to the validation, which throws `TypeError: Typed local $t expects T`.
 
 use super::*;
 use crate::eval_ir::parameter_type;
@@ -85,6 +90,110 @@ pub(in crate::interpreter) fn validate_generic_local_contracts(scope: &ElephcEva
         }
     }
     Ok(())
+}
+
+/// Converts `value`, stored into a local declared `declared`, with the scalar parameter rule.
+///
+/// Returns `None` when `declared` is not exactly one non-nullable scalar, when the value is
+/// already of that type, or when the rule refuses it; otherwise returns a new owned cell
+/// holding the converted value, which the caller stores in place of `value`.
+pub(in crate::interpreter) fn coerce_declared_scalar_local(
+    declared: &EvalParameterType,
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if context.semantic_profile().contains(elephc_semantics::StrictFeature::Coercions)
+        || context.semantic_profile().contains(elephc_semantics::StrictFeature::Locals)
+    {
+        return Ok(None);
+    }
+    let [variant] = declared.variants() else { return Ok(None); };
+    if declared.allows_null() || declared.is_intersection() {
+        return Ok(None);
+    }
+    let tag = values.type_tag(value)?;
+    let strict = context.strict_types();
+    match variant {
+        EvalParameterTypeVariant::Int if tag != EVAL_TAG_INT && !strict => {
+            let integer = match tag {
+                EVAL_TAG_BOOL => Some(eval_int_value(value, values)?),
+                EVAL_TAG_FLOAT => {
+                    let float = f64::from_bits(values.raw_value_word(value)?);
+                    // Zend's `ZEND_DOUBLE_FITS_LONG`: NaN, INF and out-of-range floats refuse.
+                    if float.is_finite() && float >= i64::MIN as f64 && float < -(i64::MIN as f64) {
+                        Some(eval_int_value(value, values)?)
+                    } else { None }
+                }
+                EVAL_TAG_STRING => match String::from_utf8(values.string_bytes(value)?) {
+                    Ok(source) => eval_weak_text_int(&source, values)?,
+                    Err(_) => None,
+                },
+                _ => None,
+            };
+            integer.map(|integer| values.int(integer)).transpose()
+        }
+        EvalParameterTypeVariant::Float if tag == EVAL_TAG_INT => values.cast_float(value).map(Some),
+        // A numeric string in any PHP spelling (`" 1e3"`, `".5"`), unlike the legacy scan.
+        EvalParameterTypeVariant::Float if tag == EVAL_TAG_STRING && !strict => {
+            match numeric_text_float(&values.string_bytes(value)?) {
+                Some(float) => values.float(float).map(Some),
+                None => Ok(None),
+            }
+        }
+        EvalParameterTypeVariant::Float | EvalParameterTypeVariant::String | EvalParameterTypeVariant::Bool
+            if !strict =>
+        {
+            if eval_method_parameter_type_accepts_exact(declared, value, context, values)? {
+                return Ok(None);
+            }
+            eval_method_parameter_scalar_coercion(variant, value, context, values)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Parses a PHP numeric string (surrounding whitespace allowed) as a float, or `None` for a
+/// leading-numeric or non-numeric one, which a `float` parameter refuses.
+pub(in crate::interpreter) fn numeric_text_float(bytes: &[u8]) -> Option<f64> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    // PHP numeric strings also accept vertical tab, unlike Rust's ASCII whitespace set.
+    let numeric = text.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}'));
+    // Rust also parses `inf` and `nan`, which PHP does not count as numeric.
+    let spelled = !numeric.is_empty()
+        && numeric.bytes().any(|byte| byte.is_ascii_digit())
+        && numeric.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'));
+    if !spelled {
+        return None;
+    }
+    numeric.parse::<f64>().ok()
+}
+
+/// Converts `value` for every scalar contract `$name` carries (`coerce_declared_scalar_local`),
+/// returning the owned cell to store instead, or `None` when no contract converted it.
+///
+/// An owned `value` the conversion replaces is released here; a borrowed one stays with its
+/// owner.
+pub(in crate::interpreter) fn coerce_declared_scalar_local_contracts(
+    scope: &ElephcEvalScope,
+    name: &str,
+    value: RuntimeCellHandle,
+    owned: bool,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let mut current: Option<RuntimeCellHandle> = None;
+    for declared in generic_local_contracts(scope, name, context) {
+        let source = current.unwrap_or(value);
+        let Some(converted) = coerce_declared_scalar_local(&declared, source, context, values)? else {
+            continue;
+        };
+        if current.is_some() || owned {
+            eval_release_value(context, values, source)?;
+        }
+        current = Some(converted);
+    }
+    Ok(current)
 }
 
 /// Checks an initialized or reassigned typed local without coercing its stored value.

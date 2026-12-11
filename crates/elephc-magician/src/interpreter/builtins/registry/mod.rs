@@ -101,6 +101,11 @@ fn validate_shared_eval_coverage(by_name: &HashMap<String, usize>) {
                 "native-prelude contract {} must not shadow its prelude declaration with an eval registry binding",
                 contract.name
             ),
+            BackendSupport::Implemented(BackendImplementation::RuntimeBridge) => assert!(
+                !registered,
+                "runtime-bridge contract {} must not shadow its compiled routine with an eval registry binding",
+                contract.name
+            ),
             BackendSupport::Implemented(route) => panic!(
                 "shared builtin contract {} declares unsupported eval route {route:?}",
                 contract.name

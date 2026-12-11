@@ -107,6 +107,7 @@ fn strict_profile_runtime_cache_identity_covers_all_features() {
             RuntimeFeatures { addcslashes: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { user_stream_wrapper: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { sodium: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { ffi: true, ..RuntimeFeatures::none() },
         ];
 
         let mut keys = std::collections::HashSet::from([baseline]);

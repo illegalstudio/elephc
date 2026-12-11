@@ -391,9 +391,10 @@ fn infer_unbound_expr_type_syntactic(expr: &Expr, profile: SemanticProfile) -> P
             // Listed explicitly rather than left to the `_ => PhpType::Int` fallback, so a
             // future change to that fallback cannot silently retype them.
             | "substr_count" | "strncmp" | "strncasecmp" => PhpType::Int,
-            "floatval" | "floor" | "ceil" | "round" | "sqrt" | "pow" | "fmod" | "sin" | "cos"
+            "floatval" | "doubleval" | "floor" | "ceil" | "round" | "sqrt" | "pow" | "fmod" | "sin" | "cos"
             | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "log"
-            | "log2" | "log10" | "exp" | "hypot" | "pi" | "deg2rad" | "rad2deg" => PhpType::Float,
+            | "log2" | "log10" | "exp" | "hypot" | "pi" | "deg2rad" | "rad2deg" | "acosh"
+            | "asinh" | "atanh" | "expm1" | "log1p" | "fpow" => PhpType::Float,
             "ptr" | "ptr_null" | "buffer_ptr" => PhpType::Pointer(None),
             "ptr_offset" => {
                 if let Some(first_arg) = args.first() {

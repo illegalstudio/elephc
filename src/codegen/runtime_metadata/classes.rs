@@ -356,7 +356,15 @@ pub(in crate::codegen) fn dynamic_instanceof_class_names(module: &Module) -> Has
     module
         .class_infos
         .keys()
-        .filter(|name| class_metadata_supported_for_dynamic_instanceof(name, module))
+        .filter(|name| {
+            // Optional PHAR classes carry method bodies that call the phar bridge. A program
+            // that only performs a dynamic `instanceof`/`is_a()` has not asked for that bridge,
+            // so keep those classes out of the broad metadata set instead of emitting methods
+            // whose bridge symbols will not be linked.
+            (module.required_runtime_features.phar_archive
+                || !crate::codegen_support::is_phar_bridge_backed_class_name(name))
+                && class_metadata_supported_for_dynamic_instanceof(name, module)
+        })
         .cloned()
         .collect()
 }

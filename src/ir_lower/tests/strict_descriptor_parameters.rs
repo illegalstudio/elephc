@@ -91,7 +91,7 @@ fn strict_descriptor_parameters_native_order_unions_variadics_and_owners() {
             program = crate::optimize::propagate_constants(program, result.mixed_storage_local_names(), result.buffer_read_sites.clone());
             program = crate::optimize::prune_constant_control_flow(program, result.local_binding_decision_spans());
             program = crate::optimize::normalize_control_flow(program, result.local_binding_decision_spans());
-            program = crate::optimize::eliminate_dead_code(program, result.local_binding_decision_spans());
+            program = crate::optimize::eliminate_dead_code(program, result.local_binding_decision_spans(), result.branch_boxed_store_sites.clone());
         }
         let mut module = crate::ir_lower::lower_program(&program, &result, target, false).unwrap();
         if optimize { crate::ir_passes::optimize_module(&mut module); }

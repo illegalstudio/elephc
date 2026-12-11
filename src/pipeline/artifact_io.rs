@@ -83,31 +83,169 @@ pub(super) fn reject_unsafe_destinations(
     paths: &OutputPaths,
     plan: &ArtifactPlan,
 ) -> Result<(), String> {
-    let mut destinations: Vec<&Path> = Vec::new();
+    for destination in planned_destinations(paths, plan) {
+        reject_unsafe_destination(&destination.path)?;
+    }
+    Ok(())
+}
+
+/// Rejects a planned destination that resolves to the source file or to another destination.
+///
+/// `-o` accepts any path, including the source file (`-o app.php app.php`) and one of the
+/// intermediates the build writes beside it (`-o app.o`, `-o app.s`). The assembler and the
+/// linker would happily truncate those, so the collision is refused before any work runs.
+pub(super) fn reject_colliding_destinations(
+    paths: &OutputPaths,
+    plan: &ArtifactPlan,
+    source: &Path,
+) -> Result<(), String> {
+    let destinations = planned_destinations(paths, plan);
+    for destination in &destinations {
+        if same_file(&destination.path, source) {
+            return Err(format!(
+                "refusing to write the {} '{}': it is the source file '{}'; choose a \
+                 different -o path",
+                destination.label,
+                destination.path.display(),
+                source.display()
+            ));
+        }
+    }
+    for (index, destination) in destinations.iter().enumerate() {
+        for other in &destinations[index + 1..] {
+            if same_file(&destination.path, &other.path) {
+                return Err(format!(
+                    "refusing to write '{}': it is both the {} and the {} destination; \
+                     choose a different -o path",
+                    destination.path.display(),
+                    destination.label,
+                    other.label
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Creates the parent directory of every linked artifact the selected command will write.
+///
+/// `-o build/app` and `-o build/libapp.so` are documented spellings; without this, the
+/// assembler and linker fail with a raw `cannot open output file` message when `build/`
+/// does not exist yet. Directories are only created for a plan that actually links, so
+/// `--emit asm` and `--check` keep their no-write behavior.
+pub(super) fn create_linked_destination_parents(
+    paths: &OutputPaths,
+    plan: &ArtifactPlan,
+) -> Result<(), String> {
+    if !plan.linked {
+        return Ok(());
+    }
+    let mut linked: Vec<&Path> = vec![paths.bin.as_path()];
+    if let Some(header) = paths.header.as_deref() {
+        linked.push(header);
+    }
+    for path in linked {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "cannot create the output directory '{}': {error}",
+                parent.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// One planned generated file and the label used in collision diagnostics.
+struct Destination {
+    path: PathBuf,
+    label: &'static str,
+}
+
+/// Returns the destinations the selected command will write, with a diagnostic label each.
+fn planned_destinations(paths: &OutputPaths, plan: &ArtifactPlan) -> Vec<Destination> {
+    let mut destinations = Vec::new();
     if plan.assembly {
-        destinations.push(paths.asm.as_path());
+        destinations.push(Destination {
+            path: paths.asm.clone(),
+            label: "assembly",
+        });
     }
     if plan.source_map {
-        destinations.push(paths.source_map.as_path());
+        destinations.push(Destination {
+            path: paths.source_map.clone(),
+            label: "source map",
+        });
     }
     if plan.linked {
-        destinations.push(paths.obj.as_path());
-        destinations.push(paths.bin.as_path());
+        destinations.push(Destination {
+            path: paths.obj.clone(),
+            label: "object",
+        });
+        destinations.push(Destination {
+            path: paths.bin.clone(),
+            label: "binary",
+        });
         if let Some(header) = paths.header.as_deref() {
-            destinations.push(header);
+            destinations.push(Destination {
+                path: header.to_path_buf(),
+                label: "header",
+            });
         }
     }
     // The probe-key sidecar is derived from the binary path at write time rather than stored
     // in `OutputPaths`; it is an output-path symlink target like any other.
-    let sidecar = paths.bin.with_extension("key");
     if plan.probe_key {
-        destinations.push(sidecar.as_path());
+        destinations.push(Destination {
+            path: paths.bin.with_extension("key"),
+            label: "probe key",
+        });
     }
+    destinations
+}
 
-    for destination in destinations {
-        reject_unsafe_destination(destination)?;
+/// Returns whether two paths name the same file, following symbolic links and hard links.
+fn same_file(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        if let (Ok(left_metadata), Ok(right_metadata)) =
+            (std::fs::metadata(left), std::fs::metadata(right))
+        {
+            return left_metadata.dev() == right_metadata.dev()
+                && left_metadata.ino() == right_metadata.ino();
+        }
     }
-    Ok(())
+    normalized(left) == normalized(right)
+}
+
+/// Resolves a path lexically for collisions when it does not exist yet.
+fn normalized(path: &Path) -> PathBuf {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if let Ok(parent) = std::fs::canonicalize(parent) {
+        if let Some(name) = path.file_name() {
+            return parent.join(name);
+        }
+    }
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 /// Rejects one destination that is a symlink or a non-regular existing file.
@@ -439,6 +577,71 @@ mod tests {
             b"generated"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `-o` pointing at the source file is refused before the linker can replace it.
+    #[test]
+    fn output_matching_the_source_file_is_refused() {
+        let dir = scratch("collide-source");
+        let source = dir.join("main.php");
+        std::fs::write(&source, b"<?php echo 1;\n").expect("source must be writable");
+        let paths = OutputPaths {
+            asm: dir.join("main.s"),
+            obj: dir.join("main.o"),
+            bin: source.clone(),
+            source_map: dir.join("main.map"),
+            header: None,
+        };
+        let plan = ArtifactPlan::for_run(false, false, false, false, false);
+        let error = reject_colliding_destinations(&paths, &plan, &source)
+            .expect_err("the binary must not replace its source");
+        assert!(error.contains("source file"), "diagnostic was {error:?}");
+        assert_eq!(
+            std::fs::read(&source).expect("source must survive"),
+            b"<?php echo 1;\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `-o` pointing at the object or assembly intermediate is refused too.
+    #[test]
+    fn output_matching_an_intermediate_is_refused() {
+        let dir = scratch("collide-object");
+        let source = dir.join("main.php");
+        std::fs::write(&source, b"<?php echo 1;\n").expect("source must be writable");
+        let paths = OutputPaths {
+            asm: dir.join("main.s"),
+            obj: dir.join("main.o"),
+            bin: dir.join("main.o"),
+            source_map: dir.join("main.map"),
+            header: None,
+        };
+        let plan = ArtifactPlan::for_run(false, false, false, false, false);
+        let error = reject_colliding_destinations(&paths, &plan, &source)
+            .expect_err("the binary must not share the object path");
+        assert!(
+            error.contains("both the object and the binary destination"),
+            "diagnostic was {error:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A nested `-o build/app` creates the parent directory before any tool runs.
+    #[test]
+    fn linked_output_parent_directories_are_created() {
+        let dir = scratch("create-parent");
+        let nested = dir.join("build");
+        let paths = OutputPaths {
+            asm: dir.join("main.s"),
+            obj: dir.join("main.o"),
+            bin: nested.join("app"),
+            source_map: dir.join("main.map"),
+            header: None,
+        };
+        let plan = ArtifactPlan::for_run(false, false, false, false, false);
+        create_linked_destination_parents(&paths, &plan).expect("parent must be creatable");
+        assert!(nested.is_dir(), "the output directory must exist");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

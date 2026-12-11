@@ -554,6 +554,9 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # by exactly one of them.
 
 PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "sysvmsg": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
     "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
@@ -561,9 +564,16 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "curl",
         "crates/elephc-builtin-contract/src/catalog_curl.rs",
     ),
-    # The four hash_* contracts (`Area::String`).
+    # The ext/hash contracts the hash prelude provides, keyed by module (`PhpModule::Hash`)
+    # ahead of their area: the file-reading ones are `Area::Io`, the rest `Area::String`.
+    # Its functions are built in `hash_prelude/build/functions.rs`.
+    "hash": (
+        "hash_prelude/build/functions.rs",
+        "hash",
+        "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+    ),
     "string": (
-        "hash_prelude.rs",
+        "hash_prelude/build/functions.rs",
         "hash",
         "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
@@ -627,6 +637,13 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "OPcache",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    # The Intl procedural surface is built from the `functions.rs` spec table and
+    # injected as synthetic PHP functions; its contracts live in their own module.
+    "intl": (
+        "intl/functions.rs",
+        "Intl",
+        "crates/elephc-builtin-contract/src/catalog_intl.rs",
+    ),
     # The xml surface keeps its own catalog module; the built prelude splits the parser
     # (`xml_*`) and writer (`xmlwriter_*`) declarations across two generated files.
     "xml": (
@@ -667,12 +684,23 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "ftp",
         "crates/elephc-builtin-contract/src/catalog_ftp.rs",
     ),
+    # The readline surface is built AST over the pure-Rust `elephc_readline` bridge.
+    "readline": (
+        "readline_prelude/build/functions.rs",
+        "readline",
+        "crates/elephc-builtin-contract/src/catalog_readline.rs",
+    ),
 }
 
 # PHP-visible functions whose injected prelude is not keyed by the contract ``Module`` or
 # ``Area``. Both locale functions are `Area::String` (like the hash prelude) but live in
 # their own synthetic-AST prelude, so a per-name override keeps the page link truthful.
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "ftok": PRELUDE_SOURCES["sysvmsg"],
+    # Version-prelude functions whose contract area belongs to another prelude:
+    # `get_debug_type` is `Area::Types`, `socket_set_timeout` is `Area::Io`.
+    "get_debug_type": PRELUDE_SOURCES["system"],
+    "socket_set_timeout": PRELUDE_SOURCES["system"],
     "pack": (
         "pack_prelude.rs",
         "pack",
@@ -692,6 +720,18 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "locale_prelude.rs",
         "locale",
         "crates/elephc-builtin-contract/src/catalog_locale.rs",
+    ),
+    # `md5_file` and `sha1_file` are `Area::Io` (ext/standard) but are declared by the
+    # hash prelude, next to the functions they share their file reading with.
+    "md5_file": (
+        "hash_prelude/build/functions.rs",
+        "hash",
+        "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+    ),
+    "sha1_file": (
+        "hash_prelude/build/functions.rs",
+        "hash",
+        "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
 }
 
@@ -719,7 +759,18 @@ def find_prelude_declaration(source: str, canonical: str):
     )
     if built is not None:
         return built
-    return re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
+    # Intl lists one `IntlFunction { name: "...", ... }` spec per procedural
+    # function; the injector turns each spec into a synthetic PHP declaration.
+    intl = re.search(
+        rf"(?<![A-Za-z0-9_])IntlFunction\s*\{{\s*name:\s*\"{re.escape(canonical)}\"",
+        source,
+    )
+    if intl is not None:
+        return intl
+    # A PHP-source prelude can also expose a libc function through an `extern` declaration.
+    return re.search(
+        rf"^(?:extern\s+)?function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE
+    )
 
 
 def find_pgsql_builder(source: str, candidate: str, name: str):
@@ -869,12 +920,14 @@ def build_registry(repo: Path) -> list[Builtin]:
 
         refine = PARAM_TYPES.get(canonical)
         # A `runtime-arity-validation` shim accepts PHP's full call shape and reports the
-        # argument count itself, so the PHP-visible contract, not the shim, is the signature
-        # to document. Other divergences (a narrower prelude subset) do change the documented
-        # compiled surface and keep using the AOT profile.
+        # argument count itself, and a `prelude-routed-parameters` builtin hands the calls
+        # that pass its trailing parameters to a prelude helper, so the PHP-visible
+        # contract is the signature to document for both. Any other divergence changes the
+        # documented compiled surface and keeps using the AOT profile.
         documented_signature = (
             entry
-            if aot_support.get("signature_override_reason") in ("runtime-arity-validation", "internal-overload")
+            if aot_support.get("signature_override_reason")
+            in ("runtime-arity-validation", "internal-overload", "prelude-routed-parameters")
             else aot_support
         )
         signature = documented_signature if aot_support.get("supported") else entry

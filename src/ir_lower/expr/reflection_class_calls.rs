@@ -10,6 +10,23 @@
 use super::*;
 use crate::parser::ast::ArrayEntry;
 
+/// Evaluates a rejected reflection construction's argument list for its PHP-visible effects.
+///
+/// PHP evaluates every constructor argument before the constructor is invoked, so the
+/// `ReflectionException` a non-public constructor raises comes after the argument expressions
+/// ran. The direct lowering would otherwise return from its visibility guard without reaching
+/// `lower_args_with_signature`; this walks the discarded list instead. A value that terminates
+/// the block (`throw`, `exit`) stops the remaining arguments, exactly like PHP.
+fn evaluate_discarded_reflection_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
+    for arg in args {
+        if ctx.builder.insertion_block_is_terminated() {
+            return;
+        }
+        let value = lower_expr(ctx, arg);
+        release_discarded_branch_value(ctx, value, arg.span);
+    }
+}
+
 /// Lowers `ReflectionClass::newInstance()` by constructing the reflected class name.
 pub(super) fn lower_reflection_class_new_instance(
     ctx: &mut LoweringContext<'_, '_>,
@@ -18,6 +35,75 @@ pub(super) fn lower_reflection_class_new_instance(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    if let Some(object_expr) = object_expr {
+        if let Some(class_name) = reflection_class_reflected_class(ctx, object_expr) {
+            let trimmed = class_name.trim_start_matches('\\');
+            if let Some((owner_name, owner)) =
+                crate::types::constructor_owner(&ctx.classes, trimmed)
+            {
+                let visibility = owner
+                    .method_visibilities
+                    .get(&crate::names::php_symbol_key("__construct"));
+                if let Some(visibility) = visibility {
+                    if *visibility != crate::parser::ast::Visibility::Public {
+                        // PHP binds the constructor arguments before it invokes the constructor,
+                        // so a non-public constructor's error comes after every argument
+                        // expression ran. The normal path below evaluates the same list after
+                        // this guard; a rejected call has to do it here instead.
+                        evaluate_discarded_reflection_arguments(ctx, args);
+                        // An inherited PRIVATE constructor is not inherited: PHP still
+                        // refuses the descendant with `Call to private Owner::__construct()
+                        // from scope Descendant`, while reflection's own non-public message
+                        // covers the class that declares the constructor and protected
+                        // inheritance.
+                        let owner_is_class = owner_name
+                            .trim_start_matches('\\')
+                            .eq_ignore_ascii_case(trimmed);
+                        if !owner_is_class
+                            && *visibility == crate::parser::ast::Visibility::Private
+                        {
+                            if ctx.value_is_owning_temporary(object) {
+                                crate::ir_lower::ownership::release_if_owned(
+                                    ctx,
+                                    object,
+                                    Some(expr.span),
+                                );
+                            }
+                            let message = format!(
+                                "Call to private {}::__construct() from scope {}",
+                                owner_name.trim_start_matches('\\'),
+                                trimmed
+                            );
+                            return crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+                                ctx,
+                                "Error",
+                                &message,
+                                expr.span,
+                                PhpType::Mixed,
+                            );
+                        }
+                        if ctx.value_is_owning_temporary(object) {
+                            crate::ir_lower::ownership::release_if_owned(
+                                ctx,
+                                object,
+                                Some(expr.span),
+                            );
+                        }
+                        return crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+                            ctx,
+                            "ReflectionException",
+                            &format!(
+                                "Access to non-public constructor of class {}",
+                                trimmed
+                            ),
+                            expr.span,
+                            PhpType::Mixed,
+                        );
+                    }
+                }
+            }
+        }
+    }
     let args = reflection_class_new_instance_args(args, ctx.semantic_profile);
     let constructor_sig =
         reflection_class_new_instance_constructor_signature(ctx, object_expr, &args).cloned();

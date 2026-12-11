@@ -7,9 +7,18 @@
 //!
 //! Key details:
 //! - The CLI regression checks that PHPDoc stays active with and without strict PHP.
-//! - Runtime class names distinguish concrete specializations from an ignored annotation.
+//! - Every instantiation of a PHPDoc template reports the written class name at run time, as
+//!   php-src does, so specialization is observed through `--report-generics` instead.
 
 use crate::support::*;
+
+/// Returns the `--report-generics` summary a compile of `source` prints, which names every
+/// instantiation the program produced.
+fn instantiation_report(source: &str, flags: &[&str]) -> String {
+    let mut flags = flags.to_vec();
+    flags.push("--report-generics");
+    compile_cli_file_with_flags_capturing_stderr(source, &flags)
+}
 
 /// Constructor and ordinary methods on the class line retain their class-scoped types.
 #[test]
@@ -21,7 +30,7 @@ $box = new Box(7);
 echo get_class($box), ":", $box->value, "|", $box->id(8);
 "#;
     for flags in [&[][..], &["--php-only"][..]] {
-        assert_eq!(compile_cli_file_and_run_with_flags(source, flags), "Box<int>:7|8");
+        assert_eq!(compile_cli_file_and_run_with_flags(source, flags), "Box:7|8");
     }
 }
 
@@ -35,10 +44,10 @@ fn test_docblock_same_line_class_declaration() {
 $box = new Box<int>(7);
 echo get_class($box), ":", $box->value;
 "#;
-    assert_eq!(compile_and_run(source), "Box<int>:7");
+    assert_eq!(compile_and_run(source), "Box:7");
     let portable = source.replace("Box<int>(7)", "Box(7)");
     for flags in [&[][..], &["--php-only"][..]] {
-        assert_eq!(compile_cli_file_and_run_with_flags(&portable, flags), "Box<int>:7");
+        assert_eq!(compile_cli_file_and_run_with_flags(&portable, flags), "Box:7");
     }
 }
 
@@ -71,17 +80,18 @@ echo get_class($number), ":", $number->get() + 1, "|",
     for flags in [&[][..], &["--php-only"][..]] {
         assert_eq!(
             compile_cli_file_and_run_with_flags(source, flags),
-            "Box<int>:8|Box<string>:SEVEN",
+            "Box:8|Box:SEVEN",
             "{flags:?}"
         );
     }
+    let report = instantiation_report(source, &[]);
+    assert!(report.contains("[Box<int>, Box<string>]"), "{report}");
 }
 
 /// A class's type parameter and a method's type parameter bind independently.
 #[test]
 fn test_docblock_method_templates_inside_generic_classes() {
-    let out = compile_and_run(
-        r#"<?php
+    let source = r#"<?php
 /** @template T */
 class Box {
     /** @param T $value */
@@ -101,9 +111,13 @@ $mapped = $left->map("eight");
 $back = $right->map(9);
 echo $left->get(), "|", $right->get(), "|", get_class($mapped), ":", $mapped->get(),
     "|", get_class($back), ":", $back->get();
-"#,
+"#;
+    assert_eq!(compile_and_run(source), "7|seven|Box:eight|Box:9");
+    let report = instantiation_report(source, &[]);
+    assert!(
+        report.contains("Box<int>::map<string>") && report.contains("Box<string>::map<int>"),
+        "{report}"
     );
-    assert_eq!(out, "7|seven|Box<string>:eight|Box<int>:9");
 }
 
 /// Static, named, variadic and defaulted calls use the existing method-template argument rules.
@@ -282,7 +296,7 @@ class Repo {
 #[test]
 fn test_docblock_method_templates_example_runs_in_both_modes() {
     let source = include_str!("../../examples/generics-docblock/main.php");
-    let expected = "42|hi|ok\n7|ab\n42|21\n10|x\n7|seven\n8|EIGHT\nBox<int>|Box<string>|Pair<int>\n";
+    let expected = "42|hi|ok\n7|ab\n42|21\n10|x\n7|seven\n8|EIGHT\ndefault|Box|Box|Pair|same\n";
     for flags in [&[][..], &["--php-only"][..]] {
         assert_eq!(compile_cli_file_and_run_with_flags(source, flags), expected, "{flags:?}");
     }
@@ -304,7 +318,7 @@ fn test_docblock_on_the_declaration_line_binds_to_it() {
     ];
     // Without `--php-only` only: the written `new Box<int>` is an elephc extension it refuses.
     for source in sources {
-        assert_eq!(compile_cli_file_and_run_with_flags(source, &[]), "Box<int>:7", "{source}");
+        assert_eq!(compile_cli_file_and_run_with_flags(source, &[]), "Box:7", "{source}");
     }
 }
 
@@ -358,10 +372,12 @@ echo get_class($number), ":", $number->value, "|", get_class($text), ":", $text-
     for flags in [&[][..], &["--php-only"][..]] {
         assert_eq!(
             compile_cli_file_and_run_with_flags(source, flags),
-            "Box<int>:5|Box<string>:x",
+            "Box:5|Box:x",
             "{flags:?}"
         );
     }
+    let report = instantiation_report(source, &["--php-only"]);
+    assert!(report.contains("[Box<int>, Box<string>]"), "{report}");
 }
 
 /// Only a declaration after `*/` takes the doc comment's line: a trailing comment does not, and a
@@ -380,7 +396,7 @@ fn test_docblock_closing_line_trailing_comment_or_attribute() {
          $b = new Box<int>(7);\necho get_class($b), \":\", $b->v;\n",
     ];
     for source in sources {
-        assert_eq!(compile_cli_file_and_run_with_flags(source, &[]), "Box<int>:7", "{source}");
+        assert_eq!(compile_cli_file_and_run_with_flags(source, &[]), "Box:7", "{source}");
     }
 }
 
@@ -401,7 +417,7 @@ fn test_block_comment_between_docblock_and_declaration_keeps_the_template() {
          $b = new Box<int>(7);\necho get_class($b), \":\", $b->v;\n",
     ];
     for source in class_sources {
-        assert_eq!(compile_cli_file_and_run_with_flags(source, &[]), "Box<int>:7", "{source}");
+        assert_eq!(compile_cli_file_and_run_with_flags(source, &[]), "Box:7", "{source}");
     }
     let bounded = r#"<?php
 /**
@@ -428,7 +444,7 @@ fn test_star_banner_comment_keeps_the_docblock_above_it() {
     let banner = "<?php\n/** @template T */\n/***\n * banner\n */\n\
                   class Box { public function __construct(public T $v) {} }\n\
                   $b = new Box<int>(7);\necho get_class($b), \":\", $b->v;\n";
-    assert_eq!(compile_cli_file_and_run_with_flags(banner, &[]), "Box<int>:7");
+    assert_eq!(compile_cli_file_and_run_with_flags(banner, &[]), "Box:7");
     let bound = "/**\n * @template T of int\n * @param T $v\n * @return T\n */\n/*** kept */\n";
     for source in [
         format!("<?php\n{bound}function id($v) {{ return $v; }}\necho id(\"seven\");\n"),
@@ -448,6 +464,8 @@ fn test_star_banner_comment_keeps_the_docblock_above_it() {
                   class Box { public function __construct(public $v) {} }\n\
                   $b = new Box(7);\necho get_class($b), \":\", $b->v;\n";
     assert_eq!(compile_cli_file_and_run_with_flags(second, &[]), "Box:7");
+    let report = instantiation_report(second, &[]);
+    assert!(!report.contains("Box<"), "{report}");
 }
 
 /// A comment is scanned and classified the way php's lexer does: the opener is consumed before
@@ -473,7 +491,7 @@ fn test_comment_scan_follows_the_php_lexer() {
         );
         assert_eq!(
             compile_cli_file_and_run_with_flags(&source, &[]),
-            "Box<int>:7",
+            "Box:7",
             "{comment:?}"
         );
     }

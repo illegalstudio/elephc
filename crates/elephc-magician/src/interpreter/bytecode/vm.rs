@@ -24,8 +24,9 @@ use crate::interpreter::{
     copy_scope_value, eval_binary_result, eval_cast_value, eval_call, eval_expr_language_construct_name,
     eval_inc_dec_value, eval_output_value, eval_boolean_condition, finish_eval_argument_values, release_function_args,
     eval_pcntl_maybe_dispatch, eval_release_value, eval_unary_value,
-    finish_activation_scope, set_owned_scope_cell, visible_scope_cell, EvalControl, RuntimeValueOps,
-    warn_eval_discarded_function_call, store_local_with_origin, retire_scope_replacements,
+    assign_owned_scope_cell, finish_activation_scope, visible_scope_cell, EvalControl,
+    RuntimeValueOps, retire_scope_replacements, store_local_with_origin,
+    warn_eval_discarded_function_call,
 };
 use crate::runtime_hooks::owner_frames::with_runtime_owners;
 use crate::scope::ElephcEvalScope;
@@ -391,7 +392,7 @@ fn store_local(
     store_into(scope, name, value, context, values)
 }
 
-/// Consumes `value` into `scope` and releases every previous owner.
+/// Assigns `value` into `scope` (`assign_owned_scope_cell`) and releases every previous owner.
 fn store_into(
     scope: &mut ElephcEvalScope,
     name: &str,
@@ -399,7 +400,7 @@ fn store_into(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let replaced = set_owned_scope_cell(context, scope, name.to_string(), value, values)?;
+    let replaced = assign_owned_scope_cell(context, scope, name.to_string(), value, values)?;
     for cell in replaced {
         eval_release_value(context, values, cell)?;
     }

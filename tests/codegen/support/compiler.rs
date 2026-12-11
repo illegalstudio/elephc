@@ -554,6 +554,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let force_sodium = FORCE_SODIUM_PRELUDE.with(|flag| flag.get());
     let resolved = elephc::sodium_prelude::inject_if_used(resolved, force_sodium, &mut prelude_inventory);
     let resolved = elephc::password_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::proc_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::testing_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::curl_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
@@ -580,14 +581,22 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     );
     let resolved = elephc::pgsql_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::zip_prelude::inject_if_used(resolved, false, false, &mut prelude_inventory);
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used_for_version(
         resolved, false, php_version, &mut prelude_inventory,
     );
     let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
     let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
     let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
     let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
+    // Mirrors `pipeline::compile`: Intl declarations call `pack`, so they must be visible
+    // before prelude usage scans, and the managed ICU archive is reachable only when the
+    // corpus actually uses the bridge.
+    let intl_used = elephc::intl::program_uses_intl(&resolved);
+    let resolved = elephc::intl::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::ffi_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::tokenizer_prelude::inject_if_used_with_web(resolved, false, heap_size, false, &mut prelude_inventory);
     let resolved = elephc::pcre_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::dom_html_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
@@ -643,6 +652,14 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     // for nullable/runtime-checked parameters, while reflection reports php-src's declared
     // `?Uri\...` types.
     elephc::uri_prelude::apply_reflection_signatures(&mut check_result);
+    // An eval/introspection-only FFI surface injects the prelude without a statically visible
+    // extern call in the main program; the bridge still has to be linked for the generated
+    // eval function's `elephc_ffi_*` references.
+    if prelude_inventory.groups.contains_key("ffi")
+        && !check_result.required_libraries.iter().any(|library| library == "elephc_ffi")
+    {
+        check_result.required_libraries.push("elephc_ffi".to_string());
+    }
     set_fixture_linked_extensions(&check_result.required_libraries);
     // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
     // every post-typecheck phase.
@@ -664,20 +681,26 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         check_result.branch_boxed_store_sites.clone(),
     );
     drop(scalar_guard_sites);
-    let empty_roots = HashSet::new();
+    let mut forced_groups = HashSet::new();
+    if intl_used {
+        forced_groups.insert("intl".to_string());
+    }
     // Mirrors `pipeline::compile`: a generic instantiation is reachable by construction but no
     // call site NAMES it in the AST — lowering resolves that from the checker's answer — so the
     // pruner would otherwise drop every instantiation as unreferenced.
-    let instantiation_roots: HashSet<String> =
+    let mut instantiation_roots: HashSet<String> =
         elephc::generics::instantiation_roots(&check_result.requested_instantiations)
             .into_iter()
             .collect();
+    if intl_used {
+        instantiation_roots.extend(elephc::intl::root_function_names());
+    }
     let optimized = elephc::optimize::prune_unreachable_declarations(
         optimized,
         &mut check_result,
         elephc::optimize::reachability::PruneOptions {
             inventory: &prelude_inventory,
-            forced_groups: &empty_roots,
+            forced_groups: &forced_groups,
             exported_functions: &instantiation_roots,
             eval_forced: false,
         },
@@ -711,6 +734,20 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
             .any(|library| library == "elephc_uri")
     {
         check_result.required_libraries.push("elephc_uri".to_string());
+    }
+    // Mirror `pipeline::backend`: an eval host emits the callable wrapper of every
+    // runtime-bridge builtin, so it links the bridges those wrappers call.
+    if ir_module.required_runtime_features.eval_bridge
+        || check_result
+            .required_libraries
+            .iter()
+            .any(|library| library == "elephc_magician")
+    {
+        for library in elephc::builtins::registry::eval_runtime_bridge_libraries() {
+            if !check_result.required_libraries.iter().any(|required| required == library) {
+                check_result.required_libraries.push(library.to_string());
+            }
+        }
     }
     // Mirror `pipeline::backend`: Core/mbstring INI overrides reach the shared request
     // configuration only when the program uses the shared runtime. This is what makes
@@ -1137,6 +1174,41 @@ pub(crate) fn compile_and_run_capture_merged_with_heap(
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options_and_regex(
             source, &dir, heap_size, false, false, false, false,
+        );
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let output = assemble_and_run_capture_merged(
+        &user_asm,
+        &runtime_obj,
+        &dir,
+        &required_libraries,
+        &default_link_paths(),
+        &[],
+    );
+    let _ = fs::remove_dir_all(&dir);
+    output
+}
+
+/// Compiles and runs a fixture with an explicit PHP compatibility version and merged output.
+pub(crate) fn compile_and_run_capture_merged_with_php_version(
+    source: &str,
+    php_version: elephc::php_version::PhpVersion,
+) -> ProgramOutput {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+
+    let (user_asm, runtime_asm, required_libraries) =
+        compile_source_to_asm_with_defines_repr_and_php_version(
+            source,
+            &dir,
+            &HashSet::new(),
+            8_388_608,
+            false,
+            false,
+            default_null_repr(),
+            php_version,
         );
     let runtime_obj = runtime_obj_for_asm(&runtime_asm);
     let output = assemble_and_run_capture_merged(

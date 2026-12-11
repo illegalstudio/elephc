@@ -87,8 +87,10 @@ Function-local references to named globals borrow the process symbol address thr
 The boxed symbol owns its payload. A per-emission inventory over all function tables
 selects the existing persistent Mixed publisher for ordinary writes to referenced
 globals, keeping captured wrapper identity and publishing before payload retirement.
-This corrects local alias values, global rebinding, snapshots and destructor ordering;
-it does not implement the general `$GLOBALS` symbol-table view or indexed unset.
+This corrects local alias values, global rebinding, snapshots and destructor ordering.
+The `$GLOBALS` view is a literal-name projection backed by per-global written markers:
+`unset($GLOBALS['name'])` clears the binding, dynamic keys are rejected, and nested
+element writes through a literal key still do not write back.
 
 Finite string-callable analysis keeps CFG local states sparse. An absent slot
 means unknown; joins retain a finite fact only when both predecessors have it,
@@ -356,7 +358,8 @@ add/subtract/multiply results from checked integer or proven numeric Mixed
 operations, plus numeric increments or decrements, whose complete pointer lifetime
 remains in the current activation. Numeric observations and one ordinary local
 are permitted, including a declared integer return check or a declared `int`
-property narrowing (`PropertyBoundaryCheckedToInt`), whose result copies the payload
+property narrowing (`PropertyBoundaryCheckedToInt`) or a typed `int` local's
+narrowing (`TypedLocalCheckedToInt`) that no pass fused, whose result copies the payload
 and preserves its TypeError guard. That narrowing is why `$this->count++` on a
 declared `int` property stores a raw word without a heap cell. A checked result may also feed another
 closed numeric add/subtract/multiply or increment; every input must be proven

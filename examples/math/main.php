@@ -19,6 +19,18 @@ echo "\n=== Distance ===\n";
 $dist = hypot(3.0, 4.0);
 echo "distance(0,0 → 3,4) = " . $dist . "\n";
 
+echo "\n=== Inverse hyperbolic and small-argument functions ===\n";
+echo "asinh(1) = " . asinh(1) . "\n";
+echo "acosh(2) = " . acosh(2) . "\n";
+echo "atanh(0.5) = " . atanh(0.5) . "\n";
+// expm1() and log1p() keep the digits that exp($x) - 1 and log(1 + $x) lose near zero
+echo "exp(1e-10) - 1 = " . (exp(1e-10) - 1) . "\n";
+echo "expm1(1e-10)   = " . expm1(1e-10) . "\n";
+echo "log1p(1e-10)   = " . log1p(1e-10) . "\n";
+// fpow() follows IEEE 754: no error for a zero base and a negative exponent
+echo "fpow(2, 10) = " . fpow(2, 10) . "\n";
+echo "fpow(0, -1) = " . fpow(0, -1) . "\n";
+
 echo "\n=== Base conversion ===\n";
 echo "base_convert('ff', 16, 10) = " . base_convert("ff", 16, 10) . "\n";
 echo "base_convert('255', 10, 2) = " . base_convert("255", 10, 2) . "\n";
@@ -39,3 +51,7 @@ echo "\n=== Constants ===\n";
 echo "π = " . M_PI . "\n";
 echo "e = " . M_E . "\n";
 echo "√2 = " . M_SQRT2 . "\n";
+echo "√3 = " . M_SQRT3 . "\n";
+echo "ln 2 = " . M_LN2 . "\n";
+echo "1/π = " . M_1_PI . "\n";
+echo "γ = " . M_EULER . "\n";

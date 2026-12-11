@@ -4509,7 +4509,7 @@ fn static_receiver_name(
     match receiver.written_class_receiver() {
         StaticReceiver::Named(name) => Some(name.as_str().to_owned()),
         StaticReceiver::Self_ | StaticReceiver::Static => current_class.map(str::to_owned),
-        StaticReceiver::Parent | StaticReceiver::Generic(_) => None,
+        StaticReceiver::Parent | StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
     }
 }
 

@@ -832,5 +832,11 @@ fn unary_string_symbol(runtime: UnaryStringRuntime) -> &'static str {
         UnaryStringRuntime::StrToUpper => "__rt_strtoupper",
         UnaryStringRuntime::UrlDecode => "__rt_urldecode",
         UnaryStringRuntime::UrlEncode => "__rt_urlencode",
+        UnaryStringRuntime::Utf8Encode => "__rt_utf8_encode",
+        UnaryStringRuntime::Utf8Decode => "__rt_utf8_decode",
+        UnaryStringRuntime::StripCSlashes => "__rt_stripcslashes",
+        UnaryStringRuntime::QuotedPrintableDecode => "__rt_quoted_printable_decode",
+        UnaryStringRuntime::ConvertUuencode => "__rt_convert_uuencode",
+        UnaryStringRuntime::Soundex => "__rt_soundex",
     }
 }

@@ -579,11 +579,7 @@ pub(crate) fn run_instrument(cmd: &MonitorCommand) -> i32 {
         let path = spawnable_path(&cmd.target);
         // Nothing to switch on if the hooks were never compiled in.
         if !carries_monitoring(&path) {
-            eprintln!(
-                "elephc monitor: {} carries no monitoring — rebuild it with \
-                 --with-monitoring, or point monitor at the .php source",
-                path.display()
-            );
+            eprintln!("{}", missing_monitoring_message(&path));
             return 1;
         }
         path
@@ -887,6 +883,15 @@ pub(crate) fn live_frame(
     }
     *previous = next_previous;
     out
+}
+
+/// Builds the diagnostic for a binary that was never built with monitoring hooks.
+fn missing_monitoring_message(path: &std::path::Path) -> String {
+    format!(
+        "elephc monitor: {} carries no monitoring — rebuild it with --instrument, or point \
+         monitor at the .php source",
+        path.display()
+    )
 }
 
 #[cfg(test)]

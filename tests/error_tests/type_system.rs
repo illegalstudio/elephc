@@ -330,6 +330,59 @@ fn test_error_union_typed_local_rejects_invalid_initializer() {
     expect_error("<?php int|string $value = 1.5;", "cannot initialize $value");
 }
 
+/// A declared scalar local binds its initializer like a parameter: a fractional float literal
+/// is refused for `int`, as PHP deprecates the lossy conversion.
+#[test]
+fn test_error_typed_int_local_refuses_a_fractional_float_literal() {
+    expect_error(
+        "<?php int $t = 1.5;",
+        "cannot initialize $t as int with float; a typed local binds like a parameter: PHP emits `Deprecated:",
+    );
+}
+
+/// A reassignment binds like the declaration: a non-numeric string is refused for `int`
+/// instead of turning the local into a string.
+#[test]
+fn test_error_typed_int_local_refuses_a_non_numeric_string_reassignment() {
+    expect_error(
+        "<?php int $t = 1; $t = \"abc\"; echo $t;",
+        "cannot reassign $t from int to string; a typed local binds like a parameter",
+    );
+}
+
+/// A string variable may not be numeric, so an `int` local needs the cast a parameter needs.
+#[test]
+fn test_error_typed_int_local_asks_for_a_cast_of_a_string_value() {
+    expect_error(
+        "<?php function f(string $s): int { int $t = $s; return $t; }",
+        "add an explicit `(int)` cast",
+    );
+}
+
+/// `null` is refused by a non-nullable scalar local, as by a non-nullable parameter.
+#[test]
+fn test_error_typed_float_local_refuses_null() {
+    expect_error("<?php float $f = null;", "cannot initialize $f as float with null");
+}
+
+/// Under `declare(strict_types=1)` a declared `int` takes no numeric string.
+#[test]
+fn test_error_typed_int_local_refuses_a_numeric_string_under_strict_types() {
+    expect_error(
+        "<?php declare(strict_types=1); int $t = \"42\";",
+        "`declare(strict_types=1)` is active in this file",
+    );
+}
+
+/// The total conversions and decidable literals a parameter takes compile for a local too.
+#[test]
+fn test_typed_scalar_locals_accept_parameter_conversions() {
+    expect_no_error(
+        "<?php float $f = 7; string $s = 5; bool $b = 1; int $n = \"42\"; int $k = 2.0; \
+         int $t = true; $f = $n; $s = 1.5; $b = \"0\"; echo $f, $s, $b, $n, $k, $t;",
+    );
+}
+
 /// Verifies a boxed `mixed` value cannot leave a function through an array return boundary.
 #[test]
 fn test_error_mixed_rejected_at_array_return_boundary() {
@@ -3871,7 +3924,6 @@ fn test_error_strict_types_later_zero_does_not_disable_one() {
 #[test]
 fn test_standalone_null_return_requirements() {
     for source in [
-        "<?php function invalid(): null {}",
         "<?php function invalid(): null { return; }",
         "<?php function invalid(): null { return 1; }",
         "<?php function invalid(): void { return null; }",
@@ -3984,5 +4036,47 @@ fn test_error_strict_types_rejects_union_scalar_binding() {
     expect_error(
         "<?php declare(strict_types=1); function want(int|string $value): void {} want(true);",
         "`declare(strict_types=1)` is active in this file",
+    );
+}
+
+/// A local initialized to `null` that a branch may assign keeps the fall-through in the join:
+/// `if ($flag) { $c = new Conn(); }` leaves `$c` `Conn|null`, so returning an int from `$c->n`
+/// is refused instead of reaching the EIR backend with a `Void` receiver (#2696). The same
+/// holds when the branch guard is a boolean chain.
+#[test]
+fn test_error_null_local_assigned_in_branch_joins_fall_through() {
+    for condition in ["$flag", "$c === null && $flag"] {
+        expect_error(
+            &format!(
+                "<?php
+class Conn {{ public int $n = 0; }}
+function f(bool $flag): int {{
+    $c = null;
+    if ({condition}) {{ $c = new Conn(); }}
+    return $c->n;
+}}
+echo f(false);
+"
+            ),
+            "Function 'f' return type expects int, got int|null",
+        );
+    }
+}
+
+/// A branch that returns leaves no fall-through to join: the other path still sees `$c` null,
+/// so the property read stays refused (#2696).
+#[test]
+fn test_error_null_local_assigned_in_returning_branch_keeps_refusal() {
+    expect_error(
+        "<?php
+class Conn { public int $n = 0; }
+function f(bool $flag): int {
+    $c = null;
+    if ($flag) { $c = new Conn(); return 1; }
+    return $c->n;
+}
+echo f(false);
+",
+        "Property access requires an object or typed pointer",
     );
 }

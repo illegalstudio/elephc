@@ -11,9 +11,12 @@ sidebar:
 |---|---|---|:-:|:-:|
 | [`abs()`](./math/abs.md) | `(int $num): mixed` | `mixed` | ✓ | ✓ |
 | [`acos()`](./math/acos.md) | `(float $num): float` | `float` | ✓ | ✓ |
+| [`acosh()`](./math/acosh.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`asin()`](./math/asin.md) | `(float $num): float` | `float` | ✓ | ✓ |
+| [`asinh()`](./math/asinh.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`atan()`](./math/atan.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`atan2()`](./math/atan2.md) | `(float $y, float $x): float` | `float` | ✓ | ✓ |
+| [`atanh()`](./math/atanh.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`base_convert()`](./math/base_convert.md) | `(string $num, int $from_base, int $to_base): string` | `string` | ✓ | ✓ |
 | [`bcadd()`](./math/bcadd.md) | `(string $num1, string $num2, ?int $scale = null): string` | `string` | ✓ | ✓ |
 | [`bcceil()`](./math/bcceil.md) | `(string $num): string` | `string` | ✓ | ✓ |
@@ -39,9 +42,11 @@ sidebar:
 | [`decoct()`](./math/decoct.md) | `(int $num): string` | `string` | ✓ | - |
 | [`deg2rad()`](./math/deg2rad.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`exp()`](./math/exp.md) | `(float $num): float` | `float` | ✓ | ✓ |
+| [`expm1()`](./math/expm1.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`fdiv()`](./math/fdiv.md) | `(float $num1, float $num2): float` | `float` | ✓ | ✓ |
 | [`floor()`](./math/floor.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`fmod()`](./math/fmod.md) | `(float $num1, float $num2): float` | `float` | ✓ | ✓ |
+| [`fpow()`](./math/fpow.md) | `(float $num, float $exponent): float` | `float` | ✓ | ✓ |
 | [`getrandmax()`](./math/getrandmax.md) | `(): int` | `int` | ✓ | - |
 | [`gmp_abs()`](./math/gmp_abs.md) | `(object|string|int $num): object` | `object` | ✓ | ✓ |
 | [`gmp_add()`](./math/gmp_add.md) | `(object|string|int $num1, object|string|int $num2): object` | `object` | ✓ | ✓ |
@@ -103,6 +108,7 @@ sidebar:
 | [`lcg_value()`](./math/lcg_value.md) | `(): float` | `float` | ✓ | - |
 | [`log()`](./math/log.md) | `(float $num, float $base = 2.718281828459045): float` | `float` | ✓ | ✓ |
 | [`log10()`](./math/log10.md) | `(float $num): float` | `float` | ✓ | ✓ |
+| [`log1p()`](./math/log1p.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`log2()`](./math/log2.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`max()`](./math/max.md) | `(mixed $value, ...$values): mixed` | `mixed` | ✓ | ✓ |
 | [`min()`](./math/min.md) | `(mixed $value, ...$values): mixed` | `mixed` | ✓ | ✓ |

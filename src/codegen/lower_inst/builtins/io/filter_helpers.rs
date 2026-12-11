@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Shared builtin filter names and byte-table ids for literal and dynamic dispatch.
 pub(super) const BUILTIN_STREAM_FILTERS: &[(&str, u8)] = &[
@@ -88,43 +89,52 @@ pub(super) fn finish_builtin_stream_filter_attach(
     materialize_stream_filter_mode(ctx, inst)?;
     let skip_read = ctx.next_label("sf_skip_read");
     let skip_write = ctx.next_label("sf_skip_write");
+    let refuse = ctx.next_label("sf_refuse_synthetic");
+    let done = ctx.next_label("sf_attach_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_pop_reg(ctx.emitter, "x1");
+            // -- wrapper/phar descriptors have no per-fd filter entry: report false, not success --
+            ctx.emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD)); // first synthetic (wrapper) descriptor number
+            ctx.emitter.instruction("cmp x1, x9");                              // negative or synthetic descriptor (unsigned compare)?
+            ctx.emitter.instruction(&format!("b.hs {}", refuse));               // refuse instead of silently dropping the filter
             ctx.emitter.instruction("tst x0, #1");                              // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("b.eq {}", skip_read));            // skip the read-filter table when the read bit is clear
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_read_filters");
+            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "x1", "x9");
             ctx.emitter.instruction(&format!("mov w10, #{}", id));              // materialize the built-in stream-filter id
-            ctx.emitter.instruction("strb w10, [x9, x1]");                      // record the read filter for this descriptor
+            ctx.emitter.instruction("strb w10, [x9]");                          // record the read filter for this descriptor
             ctx.emitter.label(&skip_read);
             ctx.emitter.instruction("tst x0, #2");                              // test whether STREAM_FILTER_WRITE is enabled
             ctx.emitter.instruction(&format!("b.eq {}", skip_write));           // skip the write-filter table when the write bit is clear
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_filters");
+            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::WriteFilters, "x1", "x9");
             ctx.emitter.instruction(&format!("mov w10, #{}", id));              // materialize the built-in stream-filter id
-            ctx.emitter.instruction("strb w10, [x9, x1]");                      // record the write filter for this descriptor
+            ctx.emitter.instruction("strb w10, [x9]");                          // record the write filter for this descriptor
             ctx.emitter.label(&skip_write);
             ctx.emitter.instruction("mov x0, x1");                              // move the descriptor into the resource payload register
         }
         Arch::X86_64 => {
             abi::emit_pop_reg(ctx.emitter, "rcx");
+            // -- wrapper/phar descriptors have no per-fd filter entry: report false, not success --
+            ctx.emitter.instruction(&format!("cmp rcx, {}", fd_tables::MAX_FD)); // negative or synthetic descriptor (unsigned compare)?
+            ctx.emitter.instruction(&format!("jae {}", refuse));                // refuse instead of silently dropping the filter
             ctx.emitter.instruction("test rax, 1");                             // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("jz {}", skip_read));              // skip the read-filter table when the read bit is clear
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_read_filters"); // read-filter table base
-            ctx.emitter.instruction(
-                &format!("mov BYTE PTR [r9 + rcx], {}", id)
-            );                                                                  // record the read filter for this descriptor
+            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "rcx", "r9");
+            ctx.emitter.instruction(&format!("mov BYTE PTR [r9], {}", id));     // record the read filter for this descriptor
             ctx.emitter.label(&skip_read);
             ctx.emitter.instruction("test rax, 2");                             // test whether STREAM_FILTER_WRITE is enabled
             ctx.emitter.instruction(&format!("jz {}", skip_write));             // skip the write-filter table when the write bit is clear
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_filters"); // write-filter table base
-            ctx.emitter.instruction(
-                &format!("mov BYTE PTR [r9 + rcx], {}", id)
-            );                                                                  // record the write filter for this descriptor
+            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::WriteFilters, "rcx", "r9");
+            ctx.emitter.instruction(&format!("mov BYTE PTR [r9], {}", id));     // record the write filter for this descriptor
             ctx.emitter.label(&skip_write);
             ctx.emitter.instruction("mov rax, rcx");                            // move the descriptor into the resource payload register
         }
     }
     emit_boxed_stream_resource(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&refuse);
+    emit_boxed_bool(ctx, false);
+    ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
 

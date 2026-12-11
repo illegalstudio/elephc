@@ -103,6 +103,14 @@ fn lower_on_compiler_stack(
 ) -> Result<Module, LoweringError> {
     crate::ir_lower::expr::clear_descendant_cache();
     super::diagnostics::begin_collection();
+    // Program globals live in compile-time-named symbols. A runtime `$GLOBALS` key cannot
+    // address one, so lowering refuses instead of reading or writing a detached projection.
+    if let Some(span) = crate::global_decls::find_dynamic_globals_key(program) {
+        return Err(LoweringError::Unsupported(crate::errors::CompileError::new(
+            span,
+            "Dynamic $GLOBALS keys are not supported; use a literal key",
+        )));
+    }
     let _closure_param_hints =
         crate::ir_lower::closure_hints::install(&check_result.closure_param_hints, &check_result.closure_result_types);
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
@@ -115,6 +123,7 @@ fn lower_on_compiler_stack(
     );
     let mut module = Module::new(target);
     module.semantic_profile = check_result.semantic_profile;
+    module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
     module.source_path = source_path.map(crate::source::canonical_source_path);
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
     // Paths are canonicalized exactly like `_script_source_file` and `__FILE__`: the CLI may
@@ -180,6 +189,7 @@ fn lower_on_compiler_stack(
     function::lower_optional_interface_adapters(&mut module);
     function::lower_narrowed_vtable_adapters(&mut module);
     function::lower_object_comparison_dispatch(&mut module);
+    function::lower_user_wrapper_context_dispatch(&mut module);
     include_lowered_runtime_features(&mut module);
     super::reflection::lower_referenced_builtin_methods(
         &mut module,
@@ -232,6 +242,7 @@ fn lower_on_compiler_stack(
         }
     }
     super::boxed_operators::lower_requested(&mut module);
+    super::string_bitwise::lower_requested(&mut module);
     include_lowered_runtime_features(&mut module);
     super::boxed_array_appends::normalize_module(&mut module);
     super::closure_scopes::specialize_module(&mut module);

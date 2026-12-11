@@ -11,9 +11,10 @@ use super::*;
 
 /// Removes only the program name's owner before an old value can invoke PHP during retirement.
 pub(super) fn lower_unset_global(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    let name = ctx.global_name_data(expect_global_name(inst)?)?;
-    let symbol = ir_global_symbol(name);
+    let name = ctx.global_name_data(expect_global_name(inst)?)?.to_string();
+    let symbol = ir_global_symbol(&name);
     ctx.data.add_comm(symbol.clone(), 16);
+    emit_global_written_marker(ctx, &name, 0);
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &PhpType::Int);
     abi::emit_push_reg(ctx.emitter, result);
@@ -61,9 +62,10 @@ pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instructio
 
 /// Acquires a managed cell sharing a program symbol's persistent PHP reference wrapper.
 pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    let name = ctx.global_name_data(expect_global_name(inst)?)?;
-    let symbol = ir_global_symbol(name);
+    let name = ctx.global_name_data(expect_global_name(inst)?)?.to_string();
+    let symbol = ir_global_symbol(&name);
     ctx.data.add_comm(symbol.clone(), 16);
+    emit_global_written_marker(ctx, &name, 1);
     abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_retain_mixed");
     store_if_result(ctx, inst)
@@ -97,6 +99,7 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
         && ctx.shared.global_has_reference(ctx.module, &name) { 16 } else { 8 };
     ctx.data
         .add_comm(symbol.clone(), store_ty.codegen_repr().stack_size().max(min_slot_size));
+    emit_global_written_marker(ctx, &name, 1);
     if store_ty == PhpType::Mixed {
         let prefix = ctx.next_label("global_value_publication");
         let result = abi::int_result_reg(ctx.emitter);
@@ -350,4 +353,54 @@ pub(super) fn lower_invoker_ref_arg(ctx: &mut FunctionContext<'_>, inst: &Instru
     ctx.emitter.comment("cufa_invoker_ref_cell");
     emit_box_runtime_payload_as_mixed(ctx.emitter, marker_tag_reg, ref_cell_reg, source_tag_reg);
     store_if_result(ctx, inst)
+}
+
+/// Returns the marker symbol for one program global.
+fn global_written_symbol(name: &str) -> String {
+    crate::names::ir_global_written_symbol(name)
+}
+
+/// Emits a write of `value` to a program global's written marker.
+fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
+    let marker = global_written_symbol(name);
+    ctx.data.add_comm(marker.clone(), 8);
+    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, value);
+}
+
+/// Lowers the `global_written` probe into the result register.
+pub(super) fn lower_global_written(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    let result = inst
+        .result
+        .ok_or_else(|| CodegenIrError::invalid_module("global_written missing result value"))?;
+    let marker = global_written_symbol(&name);
+    ctx.data.add_comm(marker.clone(), 8);
+    abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &marker, 0);
+    ctx.store_result_value(result)
+}
+
+/// Lowers the `mark_global_written` marker set used by a `global` declaration.
+pub(super) fn lower_mark_global_written(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    emit_global_written_marker(ctx, &name, 1);
+    Ok(())
+}
+
+/// Lowers the `clear_global_written` marker reset after an unset.
+pub(super) fn lower_clear_global_written(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    emit_global_written_marker(ctx, &name, 0);
+    Ok(())
 }

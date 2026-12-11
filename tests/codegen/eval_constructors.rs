@@ -723,3 +723,20 @@ try {
 "#);
     assert_eq!(out, "inner:inner|outer:outer|bubbled:bubble");
 }
+
+/// Surplus arguments to `new $c(...)` in a program with an eval context still run the constructor.
+///
+/// Outside eval, a surplus site used to miss the compiled ladder and allocate by name with no
+/// constructor; with an eval context the miss went to the eval bridge instead, which happened to
+/// construct correctly. The compiled ladder now matches the class itself, so this pins that the
+/// eval-context program keeps PHP's answer on both the compiled site and the eval-side site.
+#[test]
+fn test_eval_constructor_dynamic_new_ignores_surplus_arguments() {
+    let out = compile_and_run(r#"<?php
+class EvalSurplusCtor { public function __construct(string $s) { echo "ctor ", $s, "\n"; } }
+function evalSurplusNew(string $c) { $o = new $c("compiled", 2); echo get_class($o), "\n"; }
+evalSurplusNew("EvalSurplusCtor");
+eval('$c = "EvalSurplusCtor"; $o = new $c("in-eval", 3); echo get_class($o), "\n";');
+"#);
+    assert_eq!(out, "ctor compiled\nEvalSurplusCtor\nctor in-eval\nEvalSurplusCtor\n");
+}

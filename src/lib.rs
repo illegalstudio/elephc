@@ -26,6 +26,8 @@ pub mod codegen_support;
 /// The stack depth a compiler run needs, and the wrapper that supplies it.
 /// Conditional compilation directives.
 pub mod conditional;
+/// Shared trailing-timezone parsing for date builtins and the optimizer.
+mod date_time_zone;
 /// `ext/curl` easy-handle standard-library prelude injection (`CurlHandle` + `curl_*`).
 pub mod curl_prelude;
 /// Termwind-facing DOM HTML subset (`DOMDocument::loadHTML` and node walk).
@@ -45,7 +47,11 @@ pub mod generics;
 pub mod goto_lowering;
 /// The program-wide set of names some body declares `global`, shared by the checker and lowering.
 pub(crate) mod global_decls;
+mod doctor;
+mod init;
 mod progress;
+/// Semantic terminal palette, color capability detection, and glyph fallbacks.
+pub(crate) mod terminal_style;
 /// PHP `ext/filter` standard-library prelude injection.
 pub mod filter_prelude;
 /// Immutable BCMath Number standard-library prelude injection.
@@ -55,6 +61,7 @@ pub mod gmp_prelude;
 pub mod sodium_prelude;
 pub mod password_prelude;
 pub mod parse_str_prelude;
+pub mod proc_prelude;
 pub mod random_prelude;
 pub mod uri_prelude;
 /// Incremental hashing standard-library prelude injection.
@@ -140,14 +147,19 @@ pub mod types;
 /// Conditionally-injected timezone-introspection prelude (extern + marshalling).
 pub mod tz_prelude;
 pub mod xml_prelude;
+/// Managed ICU-backed `ext/intl` synthetic AST surface.
+pub mod intl;
 mod simplexml_prelude;
 pub mod tidy_prelude;
+pub mod sysv_prelude;
 pub mod fileinfo_prelude;
 pub mod ftp_prelude;
+pub mod readline_prelude;
 pub mod zip_prelude;
 pub mod pgsql_prelude;
 mod phpinfo_table;
 pub mod pack_prelude;
+pub mod ffi_prelude;
 pub mod tokenizer_prelude;
 /// TOKEN_PARSE validation through the compiler AST parser.
 pub use elephc_chopper::syntax::tokenizer_validation;

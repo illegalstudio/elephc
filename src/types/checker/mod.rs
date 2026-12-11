@@ -29,6 +29,8 @@ pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
 mod driver;
 mod element_values;
+mod integer_locals;
+mod typed_scalar_locals;
 mod extern_decl;
 mod functions;
 mod generic_bounds;
@@ -92,6 +94,19 @@ use schema::propagate_abstract_return_types;
 /// Checker carries program-wide type-checking state including function signatures,
 /// class/interface/enum definitions, variable environments, and warnings collected
 /// during type checking.
+/// Returns PHP 8.5's deprecation text for a global constant, when it is deprecated.
+///
+/// The synthetic Intl prelude declares these constants, so the message lives here rather than
+/// in the shared catalog (which only carries compiler-registered constants).
+pub(crate) fn deprecated_constant_message(name: &str) -> Option<&'static str> {
+    match name {
+        "U_MULTIPLE_DECIMAL_SEPERATORS" => Some(
+            "Constant U_MULTIPLE_DECIMAL_SEPERATORS is deprecated since 8.3, use U_MULTIPLE_DECIMAL_SEPARATORS instead",
+        ),
+        _ => None,
+    }
+}
+
 pub(crate) struct Checker {
     /// Target platform for codegen (affects ABI, sizes, and platform checks).
     /// Full compilation target. `platform` drives OS constants; `apple_variant`
@@ -415,6 +430,15 @@ pub(crate) struct Checker {
     /// the first store to the name, and a loop binding also at the end of its loop;
     /// `element_values` reads it to decide whether a boxed read may be projected.
     pub proven_local_views: HashMap<String, PhpType>,
+    /// Locals of the body being checked whose every store is integer arithmetic.
+    ///
+    /// Found by `integer_locals::find` when the body is entered. A read of one holds an `int`,
+    /// the float an overflowing add, subtract or multiply promoted it to, or `null` before its
+    /// first store, even where its checked type had to widen to `mixed`.
+    pub integer_valued_locals: HashSet<String>,
+    /// Locals of the body being checked declared with a type other than exactly `int`, found by
+    /// `integer_locals::converting_typed_locals` when the body is entered.
+    pub converting_typed_locals: HashSet<String>,
     /// Names whose proof ended inside each conditional body being checked, innermost last.
     ///
     /// A body that may not run is a proof scope (`Checker::begin_proof_scope`): a proof it
@@ -535,6 +559,10 @@ pub(crate) struct Checker {
     /// temporary back into that narrow slot. Recorded while checking and applied to `classes`
     /// before lowering by `apply_reference_property_promotions`.
     pub reference_property_storage_widenings: HashSet<(String, String)>,
+    /// Static properties that already have a reference alias, keyed to the statement that
+    /// created it. A later target-direction `Class::$property =& $local` cannot detach that
+    /// alias, so it is refused; re-checking the same statement is allowed.
+    pub static_reference_sources: HashMap<String, Span>,
     /// Classes a two-argument `clone()` in this program can hand an override array to.
     ///
     /// Recorded by the `clone` builtin's check hook, and applied to `classes` after checking by
@@ -622,6 +650,9 @@ pub(crate) struct Checker {
     /// already visits every expression with a typed environment, so no second AST walk is
     /// needed. See `crate::ir_lower::context::LoweringContext::boxed_incdec_storage_type`.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// Stores into declared scalar locals that bind like a parameter, keyed by local name and
+    /// value span (`CheckResult::typed_scalar_store_sites`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// Mirrors `CheckOptions::strict_locals` for the duration of the check. When set, the
     /// permissive local-retype path in `merge_local_assignment_type` and the branch-divergent
     /// `Mixed`-storage marking in `mixed_storage_scan::run_mixed_storage_scan` both step aside
@@ -706,6 +737,12 @@ pub(crate) struct Checker {
     /// A reference can escape through a callee, so the alias is permanent for the rest of the
     /// body.
     pub ref_aliased_locals: HashSet<String>,
+    /// Locals bound by `$local =& $object->property`.
+    ///
+    /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
+    /// cell; the call boundary rewrites it to the property place and writes a boxed temporary
+    /// back through the property.
+    pub property_ref_aliased_locals: HashSet<String>,
     /// Reference-aliased locals whose alias did not arise solely from a registry builtin call.
     ///
     /// Registry builtins can mutate by-reference arguments but do not retain their cells. Direct
@@ -1925,6 +1962,7 @@ fn check_types_on_compiler_stack(
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
+        typed_scalar_store_sites: checker.typed_scalar_store_sites,
         local_bind_kill_sites: checker.local_bind_kill_sites,
         local_ref_detach_sites: checker.local_ref_detach_sites,
         local_retype_sites: checker.local_retype_sites,

@@ -915,6 +915,27 @@ The checker's loop-storage fixed point joins element writes with the same
 nominal rule, so a loop does not widen the builder before its header either.
 Wider, sibling and unrelated classes still widen to boxed `mixed` slots.
 
+Integer arithmetic appended to a declared `array<int>` local is the other write
+that keeps the element storage. The checker types `int + int`, `int * int` and
+an accumulator as `mixed` (overflow promotes them to float), proves from the
+value's shape alone that it is an `int`, such an overflowed float, or `null` read
+before a local's first store (`src/types/checker/integer_locals.rs`), and
+records an `int|float` append contract in
+`CheckResult::array_append_element_types`. `coerce_declared_array_append`
+(`src/ir_lower/stmt/array_write_storage.rs`) narrows the value before
+`ArrayPush` with `TypedLocalCheckedToInt`, the narrowing a declared `int`
+local also uses, here always strict: an int forwards, and every overflowed float
+or `null` throws `TypeError: Array write violates typed local array<int>`, the
+message eval raises for the same write. A tagged `?int` or a `null` is boxed
+first, so the narrowing reads its runtime tag. Unlike a declared `int` property
+or a coercive `int` local, which accept the float `PHP_INT_MIN - 1` rounds to,
+the generic contract accepts no float. An owned boxed source is released after
+the narrowing. The loop-storage fixed point, which runs before a loop body is
+checked, receives the same appends through `ElementStorageFacts::integer_appends`,
+judged with the same test (`Checker::appended_value_is_integer_arithmetic`). The
+test reads no flow fact, so the loop contract keeps `array<int>` exactly when the
+body converts, wherever the locals the value reads are assigned.
+
 An indexed array literal joins the classes of its items instead. Items of
 related classes allocate object slots typed as their nearest common class: one
 item's class when the others extend or implement it, otherwise the nearest
@@ -1206,6 +1227,7 @@ slot. Passes treat the instruction as a writer of the named slot.
 | `PropSet(class_id, property, value)` | object, value | `Void` | `writes_heap`, `refcount_op`, maybe `may_deopt` |
 | `PackedFieldMixedToInt`, `PackedFieldMixedToFloat`, `PackedFieldMixedToBool` | boxed value bound for a packed or extern struct field, `TypeError` message prefix | raw `I64`, `F64` or bool payload: only the field's own runtime type passes (a float field also widens an int), anything else throws | `reads_heap`, `alloc_heap`, `may_throw` |
 | `PropertyBoundaryCheckedToInt` | checked add/sub/mul result bound for a declared `int` property, full `TypeError` message | raw `I64`: an int forwards, an overflowed float inside `[-2^63, 2^63)` truncates, any other float throws `Cannot assign float to property C::$p of type int`; it only reads the cell, so the producer can use a frame cell | `reads_heap`, `alloc_heap`, `may_throw` |
+| `TypedLocalCheckedToInt` | checked add/sub/mul or `++`/`--` result bound for a declared `int` local or `array<int>` element, with an `IntBoundary` immediate: the full `TypeError` message (an owned operand marks it with `ir::RETURN_INT_RELEASE_ON_REFUSAL`, and the refusal hands the box to the unwinder) and whether the binding is strict | raw `I64`: an int forwards; a coercive boundary (a local outside `strict_types`) binds a float inside the int range like an `int` parameter, and a strict one (`strict_types`, an `array<int>` element) throws for every float (`Typed local $t expects int`, `Array write violates typed local array<int>`); `CheckedIntSink` and `CheckedNumericChain` fuse it into the producer, which carries the same `IntBoundary` and leaves no box | `reads_heap`, `alloc_heap`, `may_throw` |
 | `ReferenceArgumentTypeError(message)` | complete call-site `TypeError` message | `Void`; always throws | `reads_global`, `alloc_heap`, `may_throw` |
 | `DynamicPropGet`, `DynamicPropSet` | object, property string/value | value or `Void` | `reads_heap`/`writes_heap`, `may_deopt`, maybe `may_warn` |
 | `NullsafePropGet`, `NullsafeMethodCall` | nullable object and metadata | nullable result | branch plus underlying op effects |
@@ -1285,7 +1307,14 @@ pieces must stay in agreement:
    `may_throw` and keeps a reachable `catch (TypeError)`, even when the callee is
    pure. A pass that opens a `try` reruns the checker once its callees'
    summaries gained new guarded sites, so a guard inside a callee reaches the
-   caller's `catch`.
+   caller's `catch`. The same set holds the value of every add/sub/mul stored
+   into a declared `int` local (`Checker::record_typed_int_local_store`), whose
+   overflow `TypedLocalCheckedToInt` may refuse, every boxed value stored into a
+   declared scalar local, and a declared `int` local's `++`/`--` (a declared
+   `string` local's too under `declare(strict_types=1)`)
+   (`Checker::bind_declared_scalar_local`, `Checker::record_declared_scalar_step`):
+   the store stays `may_throw`, so pruning never hoists it out of its `try` as a
+   prefix that cannot throw.
 4. **One instruction.** `ir_lower::expr::scalar_param_guards` emits one
    `ScalarParamGuard` per checked operand, with no new basic block. Only a
    boxed operand is checked, with one exception: an argument lowering types as
@@ -1294,13 +1323,15 @@ pieces must stay in agreement:
    sees the array on the path where a branch stored nothing
    (`$m = [1]; if ($c) { $m = $v; } f($m);`); without the box the array pointer
    was passed as the scalar. The data
-   immediate encodes `"<mode><r>\u{1f}<prefix>\u{1f}<suffix>"`: `s`/`i`/`f`/`b`
+   immediate encodes `"<mode><r><c>\u{1f}<prefix>\u{1f}<suffix>"`: `s`/`i`/`f`/`b`
    select the coercive rule and their upper-case letter the strict one; an `r`
    flag means the operands after the first are released when the check refuses
    (the refused owned value and the call's other unpublished owned operands), so
    the `TypeError` leaks nothing while the accepting path keeps its ordinary
-   ownership flow. For `int`/`float` the result is the converted scalar and an
-   owned temporary box is released after it.
+   ownership flow; a `c` flag means the prefix is the complete message, thrown
+   without the given type and suffix (a typed local's `Typed local $t expects T`).
+   For `int`/`float` the result is the converted scalar and an owned temporary
+   box is released after it.
 5. **Order.** PHP evaluates every argument before it checks parameters in
    order. Positional lowering keeps a guarded `mixed` boxed and
    `call_arg_coercion::coerce_operands_to_params_guarded` runs the checks during
@@ -1363,6 +1394,20 @@ pieces must stay in agreement:
    the operand as an unwind owner before throwing, so the unwinder releases it
    in the same order while the accepting path, checked integer arithmetic
    included, keeps no extra work.
+
+10. **Declared scalar locals** reuse the same instruction. A local declared
+   `int`, `float`, `string` or `bool` binds every store like a parameter of
+   that type while the binding still holds that type. The checker decides it
+   per store (`declared_scalar_binding`) and records the store in
+   `CheckResult::typed_scalar_store_sites`, which lowering reads
+   (`LoweringContext::declared_scalar_store`), so a declaration in a branch
+   that did not run constrains nothing after the branch. `ir_lower::expr::declared_scalar_locals`
+   rewrites a literal the rule decides (`int $t = "42"`), converts a concrete
+   scalar with the parameter's total cast, and checks a boxed value at a
+   recorded site with a `ScalarParamGuard` in complete-message mode
+   (`Typed local $t expects T`, released on refusal). Overflowed arithmetic and
+   a declared `int` local's `++`/`--` go through `TypedLocalCheckedToInt`
+   instead, coercive or strict like the file.
 
 ### Eval and Dynamic Symbols
 
@@ -2620,7 +2665,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `InstanceOf` | Lower value and target; fixed target uses metadata, expression target uses dynamic class-string/runtime lookup. |
 | `BoolLiteral` | `ConstBool`; `php_type = Bool`. |
 | `Null` | `ConstNull`; materialized as PHP null sentinel or void context. |
-| `Negate` | Lower inner; emit `INeg`, `FNeg`, or mixed numeric conversion/op. |
+| `Negate` | Lower inner; emit `FNeg`, `INeg` for an integer literal, the checked `0 - x` (`ICheckedSub`) for any other int, or mixed numeric conversion/op. |
 | `Not` | Lower inner; emit truthiness conversion and boolean negation. |
 | `BitNot` | Lower inner; emit integer/string/mixed bit-not semantics. |
 | `Throw` | Lower exception expression; emit `Throw` terminator or `ThrowException` path. |

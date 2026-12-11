@@ -39,14 +39,18 @@ pub fn contracts() -> &'static [BuiltinContract] {
                     + crate::catalog_filter::CONTRACTS.len()
                     + crate::catalog_ftp::CONTRACTS.len()
                     + crate::catalog_gmp::CONTRACTS.len()
+                    + crate::catalog_intl::CONTRACTS.len()
                     + crate::catalog_locale::CONTRACTS.len()
                     + crate::catalog_sodium::CONTRACTS.len()
                     + crate::catalog_password::CONTRACTS.len()
                     + crate::catalog_mbstring::CONTRACTS.len()
                     + crate::catalog_pcntl::CONTRACTS.len()
+                    + crate::catalog_proc::CONTRACTS.len()
+                    + crate::catalog_readline::CONTRACTS.len()
                     + crate::catalog_tidy::CONTRACTS.len()
                     + crate::catalog_xml::CONTRACTS.len()
                     + crate::catalog_pgsql::CONTRACTS.len()
+                    + crate::catalog_sysv::CONTRACTS.len()
                     + crate::catalog_zip::CONTRACTS.len()
                     + crate::catalog_surfaces::SURFACE_CONTRACTS.len()
                     + curl_capacity,
@@ -55,14 +59,18 @@ pub fn contracts() -> &'static [BuiltinContract] {
             contracts.extend_from_slice(crate::catalog_filter::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_ftp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_gmp::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_intl::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_locale::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_sodium::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_password::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_mbstring::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_pcntl::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_proc::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_readline::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_tidy::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_xml::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_pgsql::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_sysv::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_zip::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_surfaces::SURFACE_CONTRACTS);
             #[cfg(feature = "curl")]
@@ -215,11 +223,36 @@ mod tests {
         // +1: the internal `__elephc_str_zero` payload-wipe helper.
         // +4: the internal `__elephc_ptr*` aliases the pack prelude calls.
         // +36: the ext/ftp prelude contracts.
-        // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE.
+        // +12: the ext/readline prelude contracts (13, `readline` included, which used to
+        // be a compiler builtin).
+        // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE; proc adds ten.
         // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
-        assert_eq!(contracts().len(), 1519 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // +1: `str_getcsv()`, sharing the `fgetcsv()` record parser.
+        // The Intl packet adds its catalog on top of the CSV/pgsql/curl surface.
+        // +13: the rest of ext/hash (key derivation, file and stream digests,
+        // `hash_hmac_algos`, `md5_file`, `sha1_file`, the deprecated `mhash*` family).
+        // +13: the eleven ext/standard aliases (`doubleval`, `fputs`, `pos`, `key_exists`,
+        // `strchr`, `set_file_buffer`, `diskfreespace`, `socket_get_status`,
+        // `socket_set_blocking`, `socket_set_timeout`, `stream_register_wrapper`) and the
+        // `uniqid` / `get_debug_type` contracts of the version prelude.
+        // +6: `acosh`, `asinh`, `atanh`, `expm1`, `log1p` and PHP 8.4's `fpow`.
+        // +1: `array_find_key()`, the key-returning mode of the `array_find()` scan.
+        // +1: `array_change_key_case()`.
+        // +8: the keyed callback set operations (`array_diff_ukey`,
+        // `array_diff_uassoc`, `array_udiff_assoc`, `array_udiff_uassoc` and their
+        // `intersect` counterparts).
+        // +19: ext/standard string functions (`strrchr`, `strspn`, `strcspn`,
+        // `substr_compare`, `str_shuffle`, `soundex`, `levenshtein`, `utf8_encode`,
+        // `utf8_decode`, `strnatcmp`, `strnatcasecmp`, `version_compare`, `str_increment`,
+        // `str_decrement`, `stripcslashes`, `quoted_printable_decode`,
+        // `htmlspecialchars_decode`, `similar_text`, `strtok`).
+        // +4: `metaphone`, `hebrev`, `convert_uuencode`, `convert_uudecode`.
+        // +1: `strcoll`, which calls libc's function.
+        // +3: `http_build_query`, `unpack` and `get_html_translation_table`.
+        // +2: `escapeshellarg` and `escapeshellcmd`, which classify bytes with libc `mblen()`.
+        assert_eq!(contracts().len(), 1923 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

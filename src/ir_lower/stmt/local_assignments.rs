@@ -11,6 +11,12 @@ use super::*;
 
 /// Lowers a plain PHP local assignment.
 pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
+    // A declared scalar local binds a literal the parameter rule decides as that literal.
+    if let Some(bound) = ctx.declared_scalar_store(name, value.span)
+        .and_then(|declared| crate::ir_lower::expr::declared_scalar_literal(&declared, value))
+    {
+        return lower_assign(ctx, name, &bound, span);
+    }
     crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
     let carries_reference_markers = matches!(&value.kind,
         ExprKind::Variable(source) if ctx.local_may_contain_reference_markers(source));
@@ -207,14 +213,24 @@ pub(super) fn contextualize_local_assignment(
     lowered: LoweredValue,
     span: Span,
 ) -> (LoweredValue, PhpType) {
-    // A declaration constrains later writes as well as its initializer. Convert before
-    // assignment copying, so a fresh numeric result never needs a cloned Mixed owner.
+    // A declaration constrains later writes as well as its initializer: an overflow binds
+    // like an `int` parameter. Narrow before assignment copying, so a fresh numeric result
+    // never needs a cloned Mixed owner.
     if ctx.integer_local_declarations.contains(name) {
-        let converted = crate::ir_lower::expr::coerce_integer_arithmetic(
-            ctx, lowered, &PhpType::Int, span,
+        let converted = crate::ir_lower::expr::narrow_checked_integer_for_int_local(
+            ctx, name, lowered, span,
         );
         if converted.value != lowered.value {
             return (converted, PhpType::Int);
+        }
+    }
+    // Any other store into a declared scalar local converts or checks like a parameter.
+    if let Some(declared) = ctx.declared_scalar_store(name, value.span) {
+        let converted = crate::ir_lower::expr::bind_declared_scalar_local(
+            ctx, name, &declared, value.span, lowered, span,
+        );
+        if converted.value != lowered.value {
+            return (converted, declared);
         }
     }
     let source_ty = ctx.builder.value_php_type(lowered.value);
@@ -434,6 +450,15 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
         | ExprKind::ClosureCall { .. }
         | ExprKind::ExprCall { .. } => {
             crate::ir_lower::expr::lower_ref_assign_call(ctx, target, source, span);
+        }
+        ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") =>
+        {
+            if let ExprKind::StringLiteral(name) = &index.kind {
+                crate::ir_lower::expr::lower_ref_assign_program_global(ctx, target, name, span);
+            } else {
+                crate::ir_lower::expr::lower_ref_assign_array_elem(ctx, target, source, span);
+            }
         }
         ExprKind::ArrayAccess { .. } => {
             crate::ir_lower::expr::lower_ref_assign_array_elem(ctx, target, source, span);

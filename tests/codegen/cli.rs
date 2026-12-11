@@ -421,7 +421,17 @@ fn test_cli_version_flags_report_package_version() {
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains(&format!("Version: {}", env!("CARGO_PKG_VERSION"))));
     assert!(stdout.contains("-V, --version"));
-    assert!(stdout.contains("name `{main}` for the top-level root"));
+
+    let build_help = elephc_root_command(&dir)
+        .args(["build", "--help"])
+        .output()
+        .expect("failed to run elephc build --help");
+    assert!(build_help.status.success(), "elephc build --help should succeed");
+    assert!(
+        String::from_utf8_lossy(&build_help.stdout)
+            .contains("name `{main}` for the top-level root"),
+        "the build reference must document selective monitoring roots"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -453,6 +463,153 @@ fn test_cli_native_help_and_bare_usage() {
     let stderr = String::from_utf8_lossy(&bare.stderr);
     assert!(stderr.contains("missing native command"), "unexpected stderr: {stderr}");
     assert!(stderr.contains("elephc native install"), "missing synopsis: {stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `run` builds the executable and forwards every argument after `--` to it.
+#[test]
+fn test_cli_run_builds_and_forwards_program_arguments() {
+    let dir = make_cli_test_dir("elephc_cli_run");
+    fs::write(
+        dir.join("main.php"),
+        "<?php\necho $argc, '|', $argv[1], '|', $argv[2];\n",
+    )
+    .expect("write run fixture");
+
+    let output = elephc_root_command(&dir)
+        .args(["run", "main.php", "--", "first", "--flag", "--mascotte"])
+        .output()
+        .expect("run elephc run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "run should succeed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stdout, "4|first|--flag",
+        "stdout must contain the program output only: {stdout}"
+    );
+    assert!(
+        !stdout.contains("_ooOoo_"),
+        "a forwarded --mascotte must not print the compiler banner: {stdout}"
+    );
+    assert!(
+        stderr.contains("Compiled 'main.php'"),
+        "the compiler completion line must move to stderr under run: {stderr}"
+    );
+    assert!(dir.join("main").exists(), "run must leave the built executable behind");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The compiler mascot moves to stderr under `run`, keeping stdout program-only.
+#[test]
+fn test_cli_run_mascotte_keeps_stdout_program_only() {
+    let dir = make_cli_test_dir("elephc_cli_run_mascotte");
+    fs::write(dir.join("main.php"), "<?php echo 'program';\n").expect("write fixture");
+
+    let output = elephc_root_command(&dir)
+        .args(["run", "--mascotte", "main.php"])
+        .output()
+        .expect("run elephc run --mascotte");
+    assert!(
+        output.status.success(),
+        "run --mascotte failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "program",
+        "the mascot must not reach the program's stdout"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("_ooOoo_"),
+        "the mascot should be printed on stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `run -o` executes the artifact at the requested path, creating its parent.
+#[test]
+fn test_cli_run_honors_output_override() {
+    let dir = make_cli_test_dir("elephc_cli_run_output");
+    fs::write(dir.join("custom.php"), "<?php echo 'custom';\n").expect("write fixture");
+
+    let output = elephc_root_command(&dir)
+        .args(["run", "-o", "bin/custom", "custom.php"])
+        .output()
+        .expect("run elephc run -o");
+    assert!(
+        output.status.success(),
+        "run -o failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "custom");
+    assert!(dir.join("bin/custom").exists(), "run must leave the artifact at -o");
+    assert!(!dir.join("custom").exists(), "run -o must not also write beside the source");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `run` executes the program with elephc's own stdin, so piped input reaches it.
+#[test]
+fn test_cli_run_forwards_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = make_cli_test_dir("elephc_cli_run_stdin");
+    fs::write(
+        dir.join("stdin.php"),
+        "<?php echo stream_get_contents(STDIN);\n",
+    )
+    .expect("write fixture");
+
+    let mut child = elephc_root_command(&dir)
+        .args(["run", "stdin.php"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn elephc run");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin pipe")
+        .write_all(b"piped input")
+        .expect("write stdin");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for elephc run");
+    assert!(
+        output.status.success(),
+        "run with stdin failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "piped input");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `run` returns the launched program's non-zero exit status unchanged.
+#[test]
+fn test_cli_run_propagates_the_program_exit_status() {
+    let dir = make_cli_test_dir("elephc_cli_run_status");
+    fs::write(dir.join("exit.php"), "<?php exit(7);\n").expect("write exit fixture");
+
+    let output = elephc_root_command(&dir)
+        .args(["run", "exit.php"])
+        .output()
+        .expect("run elephc run");
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "run should propagate exit(7)\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -501,6 +658,33 @@ fn test_cli_build_produces_executable_and_requires_source() {
         "unexpected stderr: {}",
         String::from_utf8_lossy(&legacy.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `-o` writes the final executable at the requested path instead of beside the source.
+#[test]
+fn test_cli_output_override_places_the_executable() {
+    let dir = make_cli_test_dir("elephc_cli_output");
+    fs::write(dir.join("app.php"), "<?php echo 'moved';\n").unwrap();
+
+    // `bin/` does not exist yet: the documented `-o build/app` spelling creates it.
+    let built = elephc_root_command(&dir)
+        .args(["build", "--quiet", "-o", "bin/app", "app.php"])
+        .output()
+        .expect("failed to run elephc build -o");
+    assert!(
+        built.status.success(),
+        "elephc build -o failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = dir.join("bin/app");
+    assert!(executable.exists(), "-o must place the executable at the requested path");
+    assert!(!dir.join("app").exists(), "-o must not also write beside the source");
+
+    let run = Command::new(&executable).output().expect("failed to run moved executable");
+    assert!(run.status.success());
+    assert_eq!(run.stdout, b"moved");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1187,6 +1371,34 @@ fn test_with_pdo_keeps_unreferenced_pdo_function() {
     assert!(
         asm.contains(&format!(".globl {symbol}\n")),
         "--with-pdo must keep unreferenced PDO declarations"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies `--with-ffi` roots the injected FFI prelude without source-level FFI use.
+#[test]
+fn test_with_ffi_keeps_unreferenced_ffi_surface() {
+    let dir = make_cli_test_dir("elephc_cli_with_ffi_reachability");
+    let php_path = dir.join("main.php");
+    fs::write(&php_path, "<?php echo 'ok';").unwrap();
+
+    let output = elephc_cli_command(&dir)
+        .arg("--with-ffi")
+        .arg("--emit-asm")
+        .arg(&php_path)
+        .output()
+        .expect("failed to compile forced FFI assembly");
+    assert!(
+        output.status.success(),
+        "elephc --with-ffi --emit-asm failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let asm = fs::read_to_string(dir.join("main.s")).expect("failed to read FFI assembly");
+    assert!(
+        asm.contains("FFI::__elephc_wrap"),
+        "--with-ffi must keep unreferenced FFI declarations"
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -2665,4 +2877,29 @@ fn test_cli_capture_slots_are_published_before_the_probe_starts() {
     assert_eq!(slots.len(), 4, "the four capture slots are stored:\n{asm}");
     assert!(slots.iter().all(|slot| *slot < init), "every slot is stored before the probe starts");
     let _ = fs::remove_dir_all(&dir);
+}
+/// iOS is a supported compile target but the FFI bridge's dynamic loader is not part of the
+/// iOS artifact set: the compiler must fail with an explicit diagnostic instead of an
+/// unresolved `elephc_ffi_*` symbol at link time.
+#[test]
+fn test_cli_rejects_ffi_on_ios_targets() {
+    let dir = make_cli_test_dir("elephc_cli_ffi_ios");
+    let php_path = dir.join("main.php");
+    fs::write(&php_path, "<?php $ffi = FFI::new(\"int\");").unwrap();
+
+    let output = elephc_cli_command(&dir)
+        .arg("--target")
+        .arg("ios-arm64")
+        .arg("--emit")
+        .arg("staticlib")
+        .arg(&php_path)
+        .output()
+        .expect("failed to run the iOS FFI CLI probe");
+
+    assert!(!output.status.success(), "iOS FFI must be rejected");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("PHP FFI is not supported on iOS targets"),
+        "missing the iOS FFI diagnostic: {stderr}"
+    );
 }

@@ -21,6 +21,8 @@ pub(crate) const MIN_WRAPPER_SCHEME_LEN: usize = 2;
 mod basename;
 mod backtrace_arg;
 mod cstr;
+mod csv_controls;
+mod csv_parse;
 mod disk_space;
 mod dirname;
 mod dirname_levels;

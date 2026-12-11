@@ -240,6 +240,7 @@ jobs:
             libelephc_pdo.a \
             libelephc_crypto.a \
             libelephc_openssl.a \
+            libelephc_ffi.a \
             libelephc_bcmath.a \
             libelephc_gmp.a \
             libelephc_sodium.a \
@@ -252,16 +253,20 @@ jobs:
             libelephc_phar.a \
             libelephc_tz.a \
             libelephc_image.a \
+            libelephc_intl.a \
             libelephc_probe.a \
             libelephc_instr.a \
             libelephc_web.a \
             libelephc_pcntl.a \
+            libelephc_proc.a \
             libelephc_xml.a \
             libelephc_fileinfo.a \
             libelephc_ftp.a \
+            libelephc_readline.a \
             libelephc_tidy.a \
             libelephc_zip.a \
             libelephc_pgsql.a \
+            libelephc_sysv.a \
             libelephc_tokenizer.a \
             libelephc_magician.a \
             libelephc_reference.a \
@@ -415,7 +420,7 @@ jobs:
         # code authorised to rewrite this repository's releases, tags and
         # published artifacts without any diff to review here. Both publish
         # paths pin the same SHA; bump them together.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
         with:
           generate_release_notes: true
           files: dist/*
@@ -467,6 +472,7 @@ jobs:
               lib.install "libelephc_pdo.a"
               lib.install "libelephc_crypto.a"
               lib.install "libelephc_openssl.a"
+              lib.install "libelephc_ffi.a"
               lib.install "libelephc_bcmath.a"
               lib.install "libelephc_gmp.a"
               lib.install "libelephc_sodium.a"
@@ -479,16 +485,20 @@ jobs:
               lib.install "libelephc_phar.a"
               lib.install "libelephc_tz.a"
               lib.install "libelephc_image.a"
+              lib.install "libelephc_intl.a"
               lib.install "libelephc_probe.a"
               lib.install "libelephc_instr.a"
               lib.install "libelephc_web.a"
               lib.install "libelephc_pcntl.a"
+              lib.install "libelephc_proc.a"
               lib.install "libelephc_xml.a"
               lib.install "libelephc_fileinfo.a"
               lib.install "libelephc_ftp.a"
+              lib.install "libelephc_readline.a"
               lib.install "libelephc_tidy.a"
               lib.install "libelephc_zip.a"
               lib.install "libelephc_pgsql.a"
+              lib.install "libelephc_sysv.a"
               lib.install "libelephc_tokenizer.a"
               lib.install "libelephc_magician.a"
               lib.install "libelephc_reference.a"

@@ -78,11 +78,57 @@ const fn class(
 /// Deprecated global constants elephc predefines, keyed by exact (case-sensitive) name, with
 /// php-src 8.5's messages verbatim. Sorted by name.
 static GLOBAL_CONSTANT_DEPRECATIONS: &[(&str, ConstantDeprecation)] = &[
+    global("ASSERT_ACTIVE", "Constant ASSERT_ACTIVE is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_BAIL", "Constant ASSERT_BAIL is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_CALLBACK", "Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_EXCEPTION", "Constant ASSERT_EXCEPTION is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_WARNING", "Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
     global("CURLOPT_BINARYTRANSFER", "Constant CURLOPT_BINARYTRANSFER is deprecated since 8.4, as it had no effect since 5.1.2", PhpVersion::Php84),
     global("DATE_RFC7231", "Constant DATE_RFC7231 is deprecated since 8.5, as this format ignores the associated timezone and always uses GMT", PhpVersion::Php85),
     global("E_STRICT", "Constant E_STRICT is deprecated since 8.4, the error level was removed", PhpVersion::Php84),
+    global("FILE_BINARY", "Constant FILE_BINARY is deprecated since 8.1, as the constant has no effect", PhpVersion::Php81),
+    global("FILE_TEXT", "Constant FILE_TEXT is deprecated since 8.1, as the constant has no effect", PhpVersion::Php81),
     global("FILTER_SANITIZE_STRING", "Constant FILTER_SANITIZE_STRING is deprecated since 8.1, use htmlspecialchars() instead", PhpVersion::Php81),
     global("FILTER_SANITIZE_STRIPPED", "Constant FILTER_SANITIZE_STRIPPED is deprecated since 8.1, use htmlspecialchars() instead", PhpVersion::Php81),
+    global("MHASH_ADLER32", "Constant MHASH_ADLER32 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_CRC32", "Constant MHASH_CRC32 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_CRC32B", "Constant MHASH_CRC32B is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_CRC32C", "Constant MHASH_CRC32C is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_FNV132", "Constant MHASH_FNV132 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_FNV164", "Constant MHASH_FNV164 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_FNV1A32", "Constant MHASH_FNV1A32 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_FNV1A64", "Constant MHASH_FNV1A64 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_GOST", "Constant MHASH_GOST is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_HAVAL128", "Constant MHASH_HAVAL128 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_HAVAL160", "Constant MHASH_HAVAL160 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_HAVAL192", "Constant MHASH_HAVAL192 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_HAVAL224", "Constant MHASH_HAVAL224 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_HAVAL256", "Constant MHASH_HAVAL256 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_JOAAT", "Constant MHASH_JOAAT is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_MD2", "Constant MHASH_MD2 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_MD4", "Constant MHASH_MD4 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_MD5", "Constant MHASH_MD5 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_MURMUR3A", "Constant MHASH_MURMUR3A is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_MURMUR3C", "Constant MHASH_MURMUR3C is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_MURMUR3F", "Constant MHASH_MURMUR3F is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_RIPEMD128", "Constant MHASH_RIPEMD128 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_RIPEMD160", "Constant MHASH_RIPEMD160 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_RIPEMD256", "Constant MHASH_RIPEMD256 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_RIPEMD320", "Constant MHASH_RIPEMD320 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_SHA1", "Constant MHASH_SHA1 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_SHA224", "Constant MHASH_SHA224 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_SHA256", "Constant MHASH_SHA256 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_SHA384", "Constant MHASH_SHA384 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_SHA512", "Constant MHASH_SHA512 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_SNEFRU256", "Constant MHASH_SNEFRU256 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_TIGER", "Constant MHASH_TIGER is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_TIGER128", "Constant MHASH_TIGER128 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_TIGER160", "Constant MHASH_TIGER160 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_WHIRLPOOL", "Constant MHASH_WHIRLPOOL is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_XXH128", "Constant MHASH_XXH128 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_XXH3", "Constant MHASH_XXH3 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_XXH32", "Constant MHASH_XXH32 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
+    global("MHASH_XXH64", "Constant MHASH_XXH64 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
     global("MT_RAND_PHP", "Constant MT_RAND_PHP is deprecated since 8.3, as it uses a biased non-standard variant of Mt19937", PhpVersion::Php83),
     global("MYSQLI_DATA_TRUNCATED", "Constant MYSQLI_DATA_TRUNCATED is deprecated since 8.1, as it was unused", PhpVersion::Php81),
     global("MYSQLI_IS_MARIADB", "Constant MYSQLI_IS_MARIADB is deprecated since 8.2, as it is always false", PhpVersion::Php82),
@@ -203,6 +249,18 @@ mod tests {
             crate::lookup_constant("DATE_RFC7231").map(|constant| constant.value),
             Some(crate::ConstValue::Str(RFC7231_FORMAT))
         );
+    }
+
+    /// Every catalogued constant that carries a PHP deprecation reason has a row here, the only
+    /// table the name resolver and Magician read, and the row's message ends with that reason.
+    #[test]
+    fn catalog_constant_deprecations_have_runtime_rows() {
+        for constant in crate::constants() {
+            let Some(reason) = constant.deprecation else { continue };
+            let row = global_constant_deprecation(constant.name)
+                .unwrap_or_else(|| panic!("{} has no runtime deprecation row", constant.name));
+            assert!(row.message.ends_with(reason), "{}: {}", constant.name, row.message);
+        }
     }
 
     /// Class lookups ignore class-name case and report the declaring class in the message.

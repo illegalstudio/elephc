@@ -208,6 +208,8 @@ mod static_properties;
 mod nested_append_review;
 mod property_default_scope;
 mod asymmetric_properties;
+mod int_property_incdec;
+mod magic_set_unwind;
 mod static_receiver_writes;
 mod synthetic_arrays;
 mod throwable_constructors;
@@ -358,8 +360,18 @@ fn try_lower_source_at_for_target_with_reachability(
         &mut prelude_inventory,
     );
     let ast = crate::zip_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
+    let ast = crate::sysv_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = crate::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // Mirrors `pipeline::compile`: `setlocale()` and `nl_langinfo()` are declared by the locale
+    // prelude ahead of Intl, so an example that calls them type-checks here as in the CLI.
+    let locale_used = crate::locale_prelude::program_uses_locale(&ast);
+    let ast = crate::locale_prelude::inject_if_used(ast, locale_used, target.platform);
+    // Same position as `pipeline::compile`: Intl declarations call `pack`, so they must be
+    // visible before prelude usage scans. The plain CLI profile has no manifest to force the
+    // surface, so usage detection selects it exactly as it does for a standalone script.
+    let ast = crate::intl::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::version_prelude::inject_if_used(
@@ -688,11 +700,12 @@ fn unary_string_builtin_coerces_mixed_operand_before_runtime_call() {
 /// EIR says `mixed` because that is the representation.
 ///
 /// It can also be MORE precise, and that direction is where the bugs were.
-/// `getenv` and `readline` both used to override their `string|false` down to a
-/// plain `Str`, which is not a layout fact but a lost answer: an unset variable
-/// became `""`, and end-of-input became `""`, each indistinguishable from a real
-/// empty string. Both now carry the union, and it is asserted here so the
-/// override cannot come back unnoticed.
+/// `getenv` used to override its `string|false` down to a plain `Str`, which is
+/// not a layout fact but a lost answer: an unset variable became `""`,
+/// indistinguishable from a real empty string. It now carries the union, and it
+/// is asserted here so the override cannot come back unnoticed. (`readline` had
+/// the same bug; it is now the readline prelude's PHP function, typed by its
+/// declaration.)
 ///
 /// No builtin narrows a falsy union to a scalar any more — a sweep of every
 /// `BuiltinResultType::Shared` override found none — so this test has no third
@@ -700,7 +713,7 @@ fn unary_string_builtin_coerces_mixed_operand_before_runtime_call() {
 #[test]
 fn builtin_runtime_calls_use_descriptor_result_representations() {
     let module = lower_source(
-        "<?php $encoded = json_encode(INF); $typed = readline(); $environment = getenv('HOME'); echo $encoded === false; echo $typed === false; echo $environment === false;",
+        "<?php $encoded = json_encode(INF); $environment = getenv('HOME'); echo $encoded === false; echo $environment === false;",
     );
     let text = print_module(&module);
     assert!(
@@ -709,12 +722,10 @@ fn builtin_runtime_calls_use_descriptor_result_representations() {
         }),
         "json_encode must retain its boxed string-or-false EIR result: {text}"
     );
-    for name in ["runtime.readline", "runtime.getenv"] {
-        assert!(
-            text.lines().any(|line| line.contains("php=string|false") && line.contains(name)),
-            "{name} must carry string|false: narrowing it hides an unset or an EOF: {text}"
-        );
-    }
+    assert!(
+        text.lines().any(|line| line.contains("php=string|false") && line.contains("runtime.getenv")),
+        "getenv must carry string|false: narrowing it hides an unset variable: {text}"
+    );
 }
 
 /// Verifies `count` uses its typed runtime operation for concrete and dynamic values.

@@ -57,10 +57,16 @@ pub(super) mod builtin_numeric;
 pub(in crate::ir_lower) mod builtin_casts;
 pub(in crate::ir_lower) mod builtin_settype;
 mod prepared_binary;
+mod declared_scalar_locals;
+pub(crate) use declared_scalar_locals::{
+    bind_declared_scalar_local, declared_scalar_literal,
+};
 mod integer_destinations;
 pub(crate) use integer_destinations::{
-    coerce_integer_arithmetic, narrow_checked_integer_for_int_property,
+    narrow_checked_integer_for_int_local, narrow_checked_integer_for_int_property,
+    narrow_to_typed_local_int,
 };
+pub(crate) use merge_temps::fallback_expr_type;
 use integer_destinations::lower_expr_for_parameter;
 pub(crate) mod object_operators;
 mod string_concat;
@@ -100,6 +106,7 @@ mod static_array_callbacks;
 mod callable_tracking;
 mod callable_resolution;
 mod unset;
+pub(crate) use unset::lower_unset_property_access;
 mod unset_collection;
 mod array_builtin_args;
 mod builtin_input_contracts;
@@ -252,6 +259,7 @@ use descriptor_calls::*;
 use object_construction::*;
 use property_access::*;
 pub(crate) use property_access::lower_property_write_receiver;
+pub(crate) use property_access::lower_ref_assign_program_global;
 pub(crate) use property_access::defer_native_property_write_receiver;
 pub(crate) use property_access::lower_native_dimension_write_select;
 pub(crate) use property_access::lower_native_dimension_incdec_select_from_values;
@@ -398,6 +406,33 @@ fn lower_undefined_variable_read(
         return lower_null(ctx, expr);
     }
     let message = format!("Warning: Undefined variable ${name}\n");
+    let data = ctx.intern_string(&message);
+    let warning = ctx.emit_value(
+        Op::ConstStr,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        PhpType::Str,
+        Op::ConstStr.default_effects(),
+        Some(expr.span),
+    );
+    ctx.emit_void(
+        Op::RuntimeCall,
+        vec![warning.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::WriteDiagnostic)),
+        crate::ir::Effects::all(),
+        Some(expr.span),
+    );
+    lower_null(ctx, expr)
+}
+
+/// Reads an undefined program global as `null` and emits PHP 8's `Undefined global variable`
+/// warning at this call site.
+pub(super) fn lower_undefined_global_read(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    let message = format!("Warning: Undefined global variable ${name}\n");
     let data = ctx.intern_string(&message);
     let warning = ctx.emit_value(
         Op::ConstStr,
@@ -565,7 +600,7 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
             object,
             method,
             args,
-        } => lower_method_call(ctx, object, method, args, Op::MethodCall, expr),
+        } => lower_method_call(ctx, object, method, args, Op::MethodCall, expr, false),
         ExprKind::NullsafeMethodCall {
             object,
             method,
@@ -1125,6 +1160,25 @@ fn lower_array_internal_pointer(
         || args.iter().any(is_spread_arg)
     {
         return None;
+    }
+    // php-src accepts any object for these helpers, emits the deprecation, and returns
+    // false without moving a cursor. The checker admits the FFI classes; their lowering
+    // must not treat the receiver as an array container.
+    let object_receiver = match &args[0].kind {
+        ExprKind::Variable(variable) => matches!(ctx.local_type(variable), PhpType::Object(_)),
+        _ => false,
+    };
+    if object_receiver {
+        let value = lower_expr(ctx, &args[0]);
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(args[0].span));
+        return Some(ctx.emit_value(
+            Op::ConstBool,
+            Vec::new(),
+            Some(Immediate::Bool(false)),
+            PhpType::Bool,
+            Op::ConstBool.default_effects(),
+            Some(expr.span),
+        ));
     }
     // A non-variable receiver (a call result such as `current($xml->xpath(...))`) has no
     // caller-visible cursor, so materialize its value once into a hidden array local. The

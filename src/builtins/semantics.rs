@@ -198,8 +198,21 @@ pub enum BuiltinArgumentLowering {
     JsonSource,
     /// Preserve getenv's nullable name until runtime selects lookup or enumeration.
     Getenv,
+    /// Keep a nullable operand whose null changes the call's meaning boxed until the backend
+    /// tests it at run time (`strtok()`'s `$token`, `version_compare()`'s `$operator`).
+    ///
+    /// Shared planning would convert a `?string` argument to a string, turning a null that
+    /// is only known at run time into `""`. The operand's nullable type comes from the
+    /// runtime target's `refine_first_class_callable_sig`, so direct calls and generated
+    /// callable wrappers agree.
+    PreserveNullable,
     /// Keep source-sensitive omitted PCNTL defaults absent after named/spread planning.
     PcntlPreserveOmitted,
+    /// Keep omitted trailing defaults absent after named/spread planning, for a builtin whose
+    /// PHP behaviour depends on whether an optional argument was passed at all (the CSV
+    /// builtins raise the `$escape` deprecation only when `$escape` is omitted). A run-time
+    /// spread, whose omitted arguments are unknown, binds as `Standard` instead.
+    PreserveOmitted,
     /// Lower a statically known callback descriptor before its subject.
     PregReplaceCallback,
     /// Keep positional regex operands in raw source order.
@@ -483,6 +496,19 @@ pub trait BuiltinLoweringContext {
         &mut self,
         name: &str,
         operands: Vec<ValueId>,
+        php_type: PhpType,
+        span: Option<Span>,
+    ) -> LoweredBuiltinValue;
+
+    /// Emits [`Self::emit_user_call`] for a lowering that created and owns `owned` (a subset
+    /// of `operands`, such as `Mixed` boxes): they are parked in the unwind chain for the
+    /// call, so a caught helper exception releases each exactly once, and released after
+    /// the call returns. Operands not listed stay borrowed from the caller.
+    fn emit_user_call_owning(
+        &mut self,
+        name: &str,
+        operands: Vec<ValueId>,
+        owned: &[ValueId],
         php_type: PhpType,
         span: Option<Span>,
     ) -> LoweredBuiltinValue;

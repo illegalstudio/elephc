@@ -93,7 +93,7 @@ fn strict_builtin_casts_native_values_call_surfaces_and_exception_owners() {
                 program = crate::optimize::propagate_constants(program, checked.mixed_storage_local_names(), checked.buffer_read_sites.clone());
                 program = crate::optimize::prune_constant_control_flow(program, checked.local_binding_decision_spans());
                 program = crate::optimize::normalize_control_flow(program, checked.local_binding_decision_spans());
-                program = crate::optimize::eliminate_dead_code(program, checked.local_binding_decision_spans());
+                program = crate::optimize::eliminate_dead_code(program, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone());
             }
             let mut module = crate::ir_lower::lower_program(&program, &checked, target, false).unwrap();
             if optimize { crate::ir_passes::optimize_module(&mut module); }

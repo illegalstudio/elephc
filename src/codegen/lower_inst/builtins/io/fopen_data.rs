@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Records `php://filter` read/write filter ids on a successfully opened resource.
 pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_bits: u8, filter_id: u8) {
@@ -19,14 +20,14 @@ pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_b
             ctx.emitter.instruction(&format!("b.ne {}", done_label));           // leave false results unmodified
             ctx.emitter.instruction("ldr x1, [x0, #8]");                        // load the descriptor payload from the boxed resource
             if mode_bits & 1 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "x9", "_stream_read_filters");
+                fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "x1", "x9");
                 ctx.emitter.instruction(&format!("mov w10, #{}", filter_id));   // materialize the php://filter read filter id
-                ctx.emitter.instruction("strb w10, [x9, x1]");                  // attach the read filter to this descriptor
+                ctx.emitter.instruction("strb w10, [x9]");                      // attach the read filter to this descriptor
             }
             if mode_bits & 2 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_filters");
+                fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::WriteFilters, "x1", "x9");
                 ctx.emitter.instruction(&format!("mov w10, #{}", filter_id));   // materialize the php://filter write filter id
-                ctx.emitter.instruction("strb w10, [x9, x1]");                  // attach the write filter to this descriptor
+                ctx.emitter.instruction("strb w10, [x9]");                      // attach the write filter to this descriptor
             }
             ctx.emitter.label(&done_label);
         }
@@ -36,16 +37,12 @@ pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_b
             ctx.emitter.instruction(&format!("jne {}", done_label));            // leave false results unmodified
             ctx.emitter.instruction("mov rcx, QWORD PTR [rax + 8]");            // load the descriptor payload from the boxed resource
             if mode_bits & 1 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "r8", "_stream_read_filters"); // read-filter table base
-                ctx.emitter.instruction(
-                    &format!("mov BYTE PTR [r8 + rcx], {}", filter_id)
-                );                                                              // attach the read filter to this descriptor
+                fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "rcx", "r8");
+                ctx.emitter.instruction(&format!("mov BYTE PTR [r8], {}", filter_id)); // attach the read filter to this descriptor
             }
             if mode_bits & 2 != 0 {
-                abi::emit_symbol_address(ctx.emitter, "r8", "_stream_write_filters"); // write-filter table base
-                ctx.emitter.instruction(
-                    &format!("mov BYTE PTR [r8 + rcx], {}", filter_id)
-                );                                                              // attach the write filter to this descriptor
+                fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::WriteFilters, "rcx", "r8");
+                ctx.emitter.instruction(&format!("mov BYTE PTR [r8], {}", filter_id)); // attach the write filter to this descriptor
             }
             ctx.emitter.label(&done_label);
         }

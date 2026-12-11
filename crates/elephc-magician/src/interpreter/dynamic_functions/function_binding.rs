@@ -99,6 +99,12 @@ fn bind_evaluated_native_function_args_with_mode(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<BoundNativeFunctionArgs, EvalStatus> {
+    // A deprecated runtime-bridge builtin reports before any argument is bound, so a handler
+    // that throws leaves nothing here to reclaim. Its registered wrapper is the eval-bridge
+    // variant, which does not raise the deprecation a second time.
+    if native_function_is_runtime_builtin(function) {
+        eval_report_builtin_deprecation(function.name(), context, values)?;
+    }
     // Source operands belong to the caller; only defaults and coercions belong here.
     for arg in &mut evaluated_args { arg.value = arg.value.borrowed(); }
     if native_function_variadic_index(function).is_some() {
@@ -155,7 +161,19 @@ fn bind_evaluated_native_function_args_with_mode(
         }
     }
 
-    if let Some(message) = native_missing_argument_message(function, &bound_args, named_call, passed) {
+    let surplus_refusal = (native_function_is_runtime_builtin(function) && !surplus_args.is_empty())
+        .then(|| {
+            eval_internal_arity_refusal(
+                function.name(),
+                function.required_param_count(),
+                Some(function.visible_regular_param_count()),
+                passed,
+            )
+        })
+        .flatten();
+    if let Some(message) = native_missing_argument_message(function, &bound_args, named_call, passed)
+        .or(surplus_refusal)
+    {
         release_partial_native_bindings(&mut bound_args, context, values);
         release_native_bound_arg_owners(surplus_args, context, values);
         return eval_throw_argument_count_error(&message, context, values);
@@ -423,6 +441,15 @@ fn bind_evaluated_native_variadic_function_args(
     )
 }
 
+/// Returns whether a registered native function is a builtin's compiled runtime routine.
+///
+/// Such a function follows PHP's internal-function rules for arity wording, `null` scalar
+/// arguments and contract deprecations. Prelude-declared internal functions keep the rules
+/// of the PHP declaration that implements them.
+fn native_function_is_runtime_builtin(function: &NativeFunction) -> bool {
+    function.is_internal() && eval_runtime_bridge_builtin_name(function.name())
+}
+
 /// Words PHP's `ArgumentCountError` when a required native parameter is still unbound.
 ///
 /// Returns `None` when every required slot is bound. The name is the lowercase one the
@@ -437,6 +464,16 @@ fn native_missing_argument_message(
     let required = function.required_param_count();
     let hole = bound_args.iter().take(required).position(Option::is_none)?;
     let param = function.param_names().get(hole).map_or("", String::as_str);
+    // A builtin counts arguments the way PHP's parameter parser words it.
+    if native_function_is_runtime_builtin(function) && !named_call {
+        let max = function
+            .source_variadic_index()
+            .is_none()
+            .then(|| function.visible_regular_param_count());
+        if let Some(message) = eval_internal_arity_refusal(function.name(), required, max, passed) {
+            return Some(message);
+        }
+    }
     Some(missing_argument_message(
         function.name(),
         named_call.then_some((hole, param)),
@@ -530,6 +567,15 @@ fn apply_native_function_arg_types(
         } else {
             function.param_names().get(param_index).map(String::as_str)
         };
+        if native_function_is_runtime_builtin(function) {
+            if let Some(coerced) = eval_internal_null_argument(
+                function.name(), position + 1, parameter, param_type, original, context, values,
+            )? {
+                bound_arg.value = coerced;
+                if bound_arg.value != original { release_expr_result(original, context, values)?; }
+                continue;
+            }
+        }
         bound_arg.value = eval_method_parameter_value_or_throw(
             function.name(),
             position + 1,

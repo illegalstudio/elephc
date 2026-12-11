@@ -62,6 +62,26 @@ echo $value === false ? "false" : "string";
     assert_eq!(out.stderr, "");
 }
 
+/// Verifies `file_get_contents` on a directory fails instead of crashing.
+/// Fixture: creates a directory and reads it; a directory opens and its `read()` fails.
+/// Asserts: the result is strict `false` and execution continues past the call.
+/// Regression check: the failed read's result was once used as the string length.
+#[test]
+fn test_file_get_contents_directory_is_false_and_does_not_crash() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+mkdir("a_directory");
+$value = @file_get_contents("a_directory");
+echo $value === false ? "false" : "string";
+echo "|", @hash_file("md5", "a_directory") === false ? "false" : "digest";
+rmdir("a_directory");
+echo "|after";
+"#,
+    );
+    assert_eq!(out, "false|false|after");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Verifies `file_get_contents` on an existing file returns a truthy value, not `false`.
 /// Fixture: creates `test.txt` with empty string via `file_put_contents`, then reads it back.
 /// Asserts: identity comparison `$value === false` is false, confirming a string (not false) is returned.

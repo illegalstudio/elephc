@@ -10,7 +10,7 @@ max-threads = 1
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
 
-# Each PHP 8.5.8 SimpleXML PHPT fixture compiles the complete XML/SimpleXML prelude and links
+# Each PHP 8.5.8 SimpleXML php-src fixture compiles the complete XML/SimpleXML prelude and links
 # the managed libxml2 bridge. Keep the corpus at five slow-timeout periods; this copy is first
 # so nextest's first-match override policy sees it before the broad macOS codegen override.
 [[profile.default.overrides]]
@@ -130,15 +130,15 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'binary(/^codegen_tests_/) and test(bcmath) and test(eval)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
-# The ignored GMP PHPT entry runs all 98 upstream cases sequentially. It took
+# The ignored GMP php-src entry runs all inline upstream cases sequentially. It took
 # 214s under cargo test before archive migration, so the ordinary 180s single-case
 # budget cannot cover it. Keep its corpus intact with a bounded ten-minute budget.
 [[profile.default.overrides]]
-filter = 'binary(/^codegen_tests_/) and test(=codegen::gmp_phpt::test_gmp_php_src_phpt_corpus)'
+filter = 'binary(/^codegen_tests_/) and test(=codegen::gmp_php_src::test_gmp_php_src_corpus)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 [[profile.ci.overrides]]
-filter = 'binary(/^codegen_tests_/) and test(=codegen::gmp_phpt::test_gmp_php_src_phpt_corpus)'
+filter = 'binary(/^codegen_tests_/) and test(=codegen::gmp_php_src::test_gmp_php_src_corpus)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 # The GMP eval parity fixture compiles one opaque-eval host (the whole builtin catalog)
@@ -312,16 +312,28 @@ relative-to = "target"
 path = "debug/libelephc_image.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
+path = "debug/libelephc_intl.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
 path = "debug/libelephc_pcntl.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
 path = "debug/libelephc_filter.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
+path = "debug/libelephc_proc.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
 path = "debug/libelephc_fileinfo.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
+path = "debug/libelephc_sysv.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
 path = "debug/libelephc_ftp.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_readline.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
 path = "debug/libelephc_pgsql.a"
@@ -360,8 +372,56 @@ relative-to = "target"
 path = "debug/libelephc_curl.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
+path = "debug/libelephc_ffi.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
 path = "debug/libelephc_magician_curl.a"
 relative-to = "target"
+
+# These two existing heavy fixtures crossed 180s/360s on a loaded macOS shard after
+# the Intl corpus widened the binary. Reserve the nextest pool and give them the
+# all-targets budget so a slow runner does not turn a real test into a timeout.
+[[profile.default.overrides]]
+filter = 'test(=codegen::oop::nested_default_grok_scope::test_nested_default_grok_fourth_review_free_without_ir_opt)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "300s", terminate-after = 1 }
+
+[[profile.ci.overrides]]
+filter = 'test(=codegen::oop::nested_default_grok_scope::test_nested_default_grok_fourth_review_free_without_ir_opt)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "300s", terminate-after = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(=codegen::simplexml::native_operators::test_simplexml_gmp_mixed_operator_dispatch_bundle)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "600s", terminate-after = 1 }
+
+[[profile.ci.overrides]]
+filter = 'test(=codegen::simplexml::native_operators::test_simplexml_gmp_mixed_operator_dispatch_bundle)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "600s", terminate-after = 1 }
+
+# The Intl `badargs` fixture enumerates every extension function through
+# `get_extension_funcs("intl")`; the literal-foreach unroller lowers the whole 187-function
+# surface into one program. It passed at ~150s on a loaded Linux shard and crossed the
+# 180s budget in a later run, so reserve the all-targets budget for it.
+[[profile.default.overrides]]
+filter = 'test(=codegen::intl_php_src::cases::test_php_src_intl_badargs)'
+slow-timeout = { period = "300s", terminate-after = 1 }
+
+[[profile.ci.overrides]]
+filter = 'test(=codegen::intl_php_src::cases::test_php_src_intl_badargs)'
+slow-timeout = { period = "300s", terminate-after = 1 }
+
+# This unit test lowers and eval-checks a computed-property update for every supported
+# target; it measured 52s locally and crossed the 180s guard twice on loaded shards.
+[[profile.default.overrides]]
+filter = 'test(=ir_lower::tests::computed_property_update_owners::computed_property_update_storage_on_every_target)'
+slow-timeout = { period = "300s", terminate-after = 1 }
+
+[[profile.ci.overrides]]
+filter = 'test(=ir_lower::tests::computed_property_update_owners::computed_property_update_storage_on_every_target)'
+slow-timeout = { period = "300s", terminate-after = 1 }
 
 # Native fingerprints include the worker environment. Preserve the verified source
 # as well as built outputs so a relocated shard can materialize its exact key offline.
@@ -605,7 +665,7 @@ slow-timeout = { period = "180s", terminate-after = 1 }
 filter = 'binary(elephc) and test(=ir_lower::tests::eval_default_helpers::deep_native_defaults_get_compiled_helpers_on_every_target)'
 slow-timeout = { period = "180s", terminate-after = 1 }
 
-# Each PHP 8.5.8 SimpleXML PHPT fixture compiles the complete XML/SimpleXML prelude and links
+# Each PHP 8.5.8 SimpleXML php-src fixture compiles the complete XML/SimpleXML prelude and links
 # the managed libxml2 bridge. Under a loaded host a single compile can exceed the default
 # three-minute termination window, so give the migrated corpus the same bounded budget as
 # the other catalog-sized integration probes.

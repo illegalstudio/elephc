@@ -40,6 +40,10 @@ pub(in crate::ir_lower) fn include_lowered_runtime_features(module: &mut Module)
     // "something that makes a fiber" would be an approximation of it.
     module.required_runtime_features.fiber |= module.class_infos.contains_key("Fiber");
     module.required_runtime_features.generator |= module.class_infos.contains_key("Generator");
+    module.required_runtime_features.ffi |= module
+        .class_infos
+        .get("FFI")
+        .is_some_and(|info| info.static_methods.contains_key("__elephc_wrap"));
 }
 
 /// Returns whether this call is `__elephc_opcache_rt_compile`.
@@ -566,20 +570,22 @@ fn function_references_callable_runtime(module: &Module, function: &Function, ac
             return module.data.strings.get(data.as_raw() as usize)
                 .is_some_and(|name| accepts(name));
         }
-        let index = match inst.op {
-            Op::NormalizeCallable | Op::CallablePtr | Op::ExprCall | Op::CallableDescriptorInvoke => 0,
-            Op::RuntimeCall => match typed_builtin_target(inst)
-                .and_then(|target| target.string_callback_operand_index()) {
-                    Some(index) => index,
-                    None => return false,
-                },
+        // Every callback operand counts: a set operation can take two comparators.
+        let indices: Vec<usize> = match inst.op {
+            Op::NormalizeCallable | Op::CallablePtr | Op::ExprCall | Op::CallableDescriptorInvoke => vec![0],
+            Op::RuntimeCall => match typed_builtin_target(inst) {
+                Some(target) => target.string_callback_operand_indices().collect(),
+                None => return false,
+            },
             _ => return false,
         };
-        let Some(value) = inst.operands.get(index) else { return false; };
-        let names = names.get_or_init(||
-            crate::codegen::callable_reachability::CallableReachabilityAnalysis::new(module, function));
-        names.candidates(*value).is_some_and(|names|
-            names.iter().any(|name| accepts(name)))
+        indices.into_iter().any(|index| {
+            let Some(value) = inst.operands.get(index) else { return false; };
+            let names = names.get_or_init(||
+                crate::codegen::callable_reachability::CallableReachabilityAnalysis::new(module, function));
+            names.candidates(*value).is_some_and(|names|
+                names.iter().any(|name| accepts(name)))
+        })
     })
 }
 

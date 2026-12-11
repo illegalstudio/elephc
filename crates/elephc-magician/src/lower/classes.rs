@@ -124,6 +124,7 @@ pub(super) fn lower_receiver(scope: &Scope<'_>, receiver: StaticReceiver) -> Opt
         StaticReceiver::Parent => Some("parent".to_owned()),
         StaticReceiver::Static => Some("static".to_owned()),
         StaticReceiver::Generic(ty) => Some(super::templates::lower_structural_type(scope, ty)?.to_string()),
+        StaticReceiver::Dynamic(_) => None,
     }
 }
 

@@ -14,6 +14,13 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
+/// Fail-closed diagnostic for a runtime HTML5/XML/XHTML doctype flag.
+///
+/// The checker rejects these bits when the flags are constant; the helper repeats the check
+/// at run time so a dynamic flag value cannot silently decode through the HTML 4.01 table.
+pub(crate) const DOCTYPE_UNSUPPORTED_MSG: &str =
+    "html_entity_decode() currently supports only the HTML 4.01 doctype flags (ENT_HTML401); HTML5/XML/XHTML entity tables are not implemented";
+
 /// Emits the `runtime helper for ARM64`.
 ///
 /// Scans the input string byte-by-byte. When an & is found, attempts to match
@@ -36,12 +43,15 @@ pub fn emit_html_entity_decode(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: html_entity_decode ---");
     emitter.label_global("__rt_html_entity_decode");
+    emitter.instruction("tst x3, #48");                                         // any HTML5/XML/XHTML doctype bit?
+    emitter.instruction("b.ne __rt_hed_doctype_unsupported");                  // fail closed instead of using the HTML 4.01 table
 
     // -- reserve the worst-case (unchanged-length) decoded result before writing anything --
-    emitter.instruction("sub sp, sp, #32");                                     // allocate spill space for the borrowed source string
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address across the reservation call
-    emitter.instruction("add x29, sp, #16");                                    // establish the html_entity_decode helper frame pointer
+    emitter.instruction("sub sp, sp, #48");                                     // allocate spill space for the source string and quote flags
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across the reservation call
+    emitter.instruction("add x29, sp, #32");                                    // establish the html_entity_decode helper frame pointer
     emitter.instruction("stp x1, x2, [sp]");                                    // save the source pointer and length across the reservation call
+    emitter.instruction("str x3, [sp, #16]");                                   // keep the caller's quote/doctype flags for the decode loop
     emitter.instruction("mov x0, x2");                                          // entity decoding never grows the payload, so the source length bounds the result
     emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the decoded result
     emitter.instruction("mov x9, x0");                                          // destination pointer
@@ -131,6 +141,9 @@ pub fn emit_html_entity_decode(emitter: &mut Emitter) {
     emitter.instruction("ldrb w13, [x1, #5]");                                  // 6th
     emitter.instruction("cmp w13, #59");                                        // ';'?
     emitter.instruction("b.ne __rt_hed_copy");                                  // no
+    emitter.instruction("ldr x13, [sp, #16]");                                  // reload the caller's quote/doctype flags
+    emitter.instruction("tst w13, #2");                                         // does the policy decode double quotes?
+    emitter.instruction("b.eq __rt_hed_copy");                                  // no: leave the entity spelling untouched
     emitter.instruction("mov w12, #34");                                        // matched &quot; → '"'
     emitter.instruction("strb w12, [x9], #1");                                  // write '"'
     emitter.instruction("add x1, x1, #6");                                      // skip 6
@@ -153,6 +166,9 @@ pub fn emit_html_entity_decode(emitter: &mut Emitter) {
     emitter.instruction("ldrb w13, [x1, #5]");                                  // 6th
     emitter.instruction("cmp w13, #59");                                        // ';'?
     emitter.instruction("b.ne __rt_hed_copy");                                  // no
+    emitter.instruction("ldr x13, [sp, #16]");                                  // reload the caller's quote/doctype flags
+    emitter.instruction("tst w13, #1");                                         // does the policy decode single quotes?
+    emitter.instruction("b.eq __rt_hed_copy");                                  // no: leave the entity spelling untouched
     emitter.instruction("mov w12, #39");                                        // matched &#039; → '\''
     emitter.instruction("strb w12, [x9], #1");                                  // write '\''
     emitter.instruction("add x1, x1, #6");                                      // skip 6
@@ -171,9 +187,16 @@ pub fn emit_html_entity_decode(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
     emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the html_entity_decode helper frame
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the html_entity_decode helper frame
     emitter.instruction("ret");                                                 // return
+    emitter.label("__rt_hed_doctype_unsupported");
+    crate::codegen_support::runtime::arrays::value_error::emit_throw_static_message_aarch64(
+        emitter,
+        "_spl_error_class_id",
+        "_html_entity_decode_doctype_msg",
+        DOCTYPE_UNSUPPORTED_MSG.len(),
+    );
 }
 
 /// Emits the `__rt_html_entity_decode` runtime helper for x86_64 Linux.
@@ -192,6 +215,8 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: html_entity_decode ---");
     emitter.label_global("__rt_html_entity_decode");
+    emitter.instruction("test rdi, 48");                                         // any HTML5/XML/XHTML doctype bit?
+    emitter.instruction("jnz __rt_hed_doctype_unsupported_x");                 // fail closed instead of using the HTML 4.01 table
 
     // -- reserve the worst-case (unchanged-length) decoded result before writing anything --
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer across the reservation and publish calls
@@ -199,6 +224,7 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 32");                                         // reserve aligned spill slots for the source pointer and length
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the borrowed source pointer across the reservation call
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the borrowed source length across the reservation call
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // keep the caller's quote/doctype flags for the decode loop
     emitter.instruction("mov rax, rdx");                                        // entity decoding never grows the payload, so the source length bounds the result
     emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the decoded result
     emitter.instruction("mov r11, rax");                                        // compute the destination pointer where the decoded string begins
@@ -287,6 +313,8 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movzx r10d, BYTE PTR [rsi + 5]");                      // load the sixth byte to validate the terminating semicolon of `&quot;`
     emitter.instruction("cmp r10b, 59");                                        // does the entity candidate terminate with ';' exactly like `&quot;`?
     emitter.instruction("jne __rt_hed_copy_linux_x86_64");                      // copy the leading '&' literally when the `&quot;` candidate is malformed
+    emitter.instruction("test BYTE PTR [rbp - 24], 2");                         // does the policy decode double quotes?
+    emitter.instruction("jz __rt_hed_copy_linux_x86_64");                      // no: leave the entity spelling untouched
     emitter.instruction("mov BYTE PTR [r11], 34");                              // write '\"' when the current source span exactly matches the supported `&quot;` entity
     emitter.instruction("add r11, 1");                                          // advance the concat-buffer destination cursor after decoding one supported `&quot;` entity
     emitter.instruction("add rsi, 6");                                          // skip the six source bytes consumed by the decoded `&quot;` entity
@@ -308,6 +336,8 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movzx r10d, BYTE PTR [rsi + 5]");                      // load the sixth byte to validate the terminating semicolon of `&#039;`
     emitter.instruction("cmp r10b, 59");                                        // does the entity candidate terminate with ';' exactly like `&#039;`?
     emitter.instruction("jne __rt_hed_copy_linux_x86_64");                      // copy the leading '&' literally when the numeric entity is malformed
+    emitter.instruction("test BYTE PTR [rbp - 24], 1");                         // does the policy decode single quotes?
+    emitter.instruction("jz __rt_hed_copy_linux_x86_64");                      // no: leave the entity spelling untouched
     emitter.instruction("mov BYTE PTR [r11], 39");                              // write '\\'' when the current source span exactly matches the supported `&#039;` entity
     emitter.instruction("add r11, 1");                                          // advance the concat-buffer destination cursor after decoding one supported `&#039;` entity
     emitter.instruction("add rsi, 6");                                          // skip the six source bytes consumed by the decoded `&#039;` entity
@@ -332,4 +362,11 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 32");                                         // release the html_entity_decode spill slots before returning the decoded string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the decoded string
     emitter.instruction("ret");                                                 // return the decoded string in the standard x86_64 string result registers
+    emitter.label("__rt_hed_doctype_unsupported_x");
+    crate::codegen_support::runtime::arrays::value_error::emit_throw_static_message_x86_64(
+        emitter,
+        "_spl_error_class_id",
+        "_html_entity_decode_doctype_msg",
+        DOCTYPE_UNSUPPORTED_MSG.len(),
+    );
 }

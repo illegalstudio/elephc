@@ -3726,7 +3726,8 @@ echo "|", ((gettimeofday(true) > 1700000000.0) ? "float_ok" : "float_bad");
 }
 
 /// Verifies `uniqid()` composes `gettimeofday()` and `sprintf` into PHP's 13-hex-digit body,
-/// keeps the prefix, and appends an entropy suffix under `$more_entropy`. Injected by the
+/// keeps the prefix, and appends php-src's `%.8F` entropy suffix (one digit, a dot, eight
+/// decimals: 23 characters without a prefix) under `$more_entropy`. Injected by the
 /// version prelude as a pure-PHP declaration (like `zend_version`), so no fixture asserts the
 /// clock-dependent value itself.
 #[test]
@@ -3736,10 +3737,14 @@ fn test_uniqid_shape_prefix_and_entropy() {
 $u = uniqid();
 echo strlen($u) === 13 ? "len" : "badlen";
 echo "|", str_starts_with(uniqid("pre_"), "pre_") ? "prefix" : "badprefix";
-echo "|", str_contains(uniqid("", true), ".") ? "entropy" : "noentropy";
+$e = uniqid("", true);
+$shaped = strlen($e) === 23 && ctype_xdigit(substr($e, 0, 13)) && ctype_digit($e[13])
+    && $e[14] === "." && ctype_digit(substr($e, 15));
+echo "|", $shaped ? "entropy" : "noentropy:" . $e;
+echo "|", strlen(uniqid("p_", true));
 "#,
     );
-    assert_eq!(out, "len|prefix|entropy");
+    assert_eq!(out, "len|prefix|entropy|25");
 }
 
 /// Verifies `random_bytes()` composes `random_int()`/`chr()` into a `$length`-byte string,

@@ -47,6 +47,8 @@ mod boxed_aggregate;
 mod boxed_reduce;
 mod boxed_predicates;
 mod boxed_set_comparator;
+mod http_query;
+mod key_case;
 mod boxed_walk;
 mod boxed_reverse;
 mod boxed_mutation;
@@ -119,8 +121,14 @@ pub(crate) use reduce_sets::{
     lower_array_splice,
 };
 pub(crate) use boxed_reduce::lower_array_reduce;
-pub(crate) use boxed_predicates::{lower_array_find, lower_array_any, lower_array_all};
-pub(crate) use boxed_set_comparator::{lower_array_udiff, lower_array_uintersect};
+pub(crate) use boxed_predicates::{
+    lower_array_all, lower_array_any, lower_array_find, lower_array_find_key,
+};
+pub(crate) use http_query::lower_http_build_query;
+pub(crate) use key_case::lower_array_change_key_case;
+pub(crate) use boxed_set_comparator::{
+    lower_array_keyed_comparator_set, lower_array_udiff, lower_array_uintersect,
+};
 pub(crate) use misc_dispatch::{
     lower_array_values, lower_array_keys, lower_range,
     lower_array_pop, lower_array_shift, lower_array_unshift, lower_sort,

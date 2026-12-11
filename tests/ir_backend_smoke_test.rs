@@ -965,15 +965,15 @@ fn ir_backend_handles_fatal_never_implicit_return() {
         !run.status.success(),
         "IR backend fatal fixture unexpectedly succeeded"
     );
-    assert_eq!(
-        display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("fatal stdout should be utf8")),
-        ""
+    assert!(
+        display_diagnostics::normalize_stdout(
+            String::from_utf8(run.stdout).expect("fatal stdout should be utf8")
+        )
+        .contains("never-returning function must not implicitly return"),
+        "unexpected fatal stdout"
     );
     let stderr = String::from_utf8(run.stderr).expect("fatal stderr should be utf8");
-    assert!(
-        stderr.contains("Fatal error: A never-returning function must not implicitly return"),
-        "unexpected fatal stderr: {stderr}"
-    );
+    assert!(stderr.is_empty(), "unexpected fatal stderr: {stderr}");
 }
 
 /// Verifies scalar builtin calls lowered by the EIR backend.
@@ -3824,6 +3824,9 @@ unlink("a.txt");
 }
 
 /// Verifies `SplFileObject` can expose simple CSV rows through `current()`.
+///
+/// The row goes through the CSV parser, which drops the line's trailing `\n` from the last
+/// field as PHP 8.5 does (`o:e`); the former `explode()` split kept it.
 #[test]
 fn ir_backend_handles_spl_file_object_csv_current() {
     let source = r#"<?php
@@ -3841,7 +3844,7 @@ unlink("a.txt");
 "#;
     assert_eq!(
         compile_and_run_ir_backend("spl_file_object_csv_current", source),
-        "o:e\n"
+        "o:e"
     );
 }
 
@@ -4894,12 +4897,12 @@ fn ir_backend_handles_indexed_array_set_operations() {
     for (name, source, expected) in [
         (
             "array_diff_indexed_ints",
-            "<?php $a = [1, 2, 3, 4]; $b = [2, 4]; $c = array_diff($a, $b); echo count($c); echo ':'; echo $c[0]; echo ':'; echo $c[1];",
+            "<?php $a = [1, 2, 3, 4]; $b = [2, 4]; $c = array_diff($a, $b); echo count($c); echo ':'; echo $c[0]; echo ':'; echo $c[2];",
             "2:1:3",
         ),
         (
             "array_intersect_indexed_ints",
-            "<?php $a = [1, 2, 3, 4]; $b = [2, 4, 6]; $c = array_intersect($a, $b); echo count($c); echo ':'; echo $c[0]; echo ':'; echo $c[1];",
+            "<?php $a = [1, 2, 3, 4]; $b = [2, 4, 6]; $c = array_intersect($a, $b); echo count($c); echo ':'; echo $c[1]; echo ':'; echo $c[3];",
             "2:2:4",
         ),
     ] {
@@ -6066,11 +6069,11 @@ fclose($tmp);
 fn ir_backend_handles_stream_csv_round_trip() {
     let source = r#"<?php
 $out = fopen("csv.txt", "w");
-echo fputcsv($out, ["hello", "world"]);
+echo fputcsv($out, ["hello", "world"], escape: "\\");
 fclose($out);
 echo ":";
 $in = fopen("csv.txt", "r");
-$row = fgetcsv($in);
+$row = fgetcsv($in, escape: "\\");
 fclose($in);
 echo $row[0] . ":" . $row[1] . ":" . gettype($row);
 "#;

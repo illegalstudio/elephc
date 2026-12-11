@@ -903,6 +903,13 @@ pub fn function_variant_active_symbol(name: &str) -> String {
 pub fn ir_global_symbol(name: &str) -> String {
     format!("_eir_global_{}", mangle_fqn(name.trim_start_matches('\\')))
 }
+/// Returns the written-marker symbol that records whether a program global was assigned.
+///
+/// A separate symbol keeps the value slot's ABI unchanged while `$GLOBALS` projection and
+/// undefined-global diagnostics can distinguish "assigned null" from "never defined".
+pub fn ir_global_written_symbol(name: &str) -> String {
+    format!("_eir_global_written_{}", mangle_fqn(name.trim_start_matches('\\')))
+}
 
 /// Returns the runtime guard symbol for a `define()` constant name.
 ///

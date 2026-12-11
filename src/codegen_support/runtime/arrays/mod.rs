@@ -56,6 +56,7 @@ mod array_grow;
 mod array_hash_union;
 mod array_internal_pointer;
 mod array_intersect;
+mod array_intersect_hash;
 mod array_intersect_refcounted;
 mod array_intersect_key;
 mod array_is_list;
@@ -125,6 +126,7 @@ mod array_to_hash_unique;
 mod hash_to_hash_unique;
 mod array_to_mixed;
 mod array_to_pointer_words;
+mod array_change_key_case;
 mod array_udiff_uintersect;
 mod array_union;
 mod array_unshift;
@@ -337,7 +339,7 @@ pub use heap_grow_tail::emit_heap_grow_tail;
 pub use array_hash_union::emit_array_hash_union;
 /// Emit array hash union helper.
 pub use array_intersect::emit_array_intersect;
-/// Emit array intersection helper.
+pub use array_intersect_hash::emit_array_intersect_hash;
 pub use array_intersect_refcounted::emit_array_intersect_refcounted;
 /// Emit array intersection by key helper.
 pub use array_intersect_key::emit_array_intersect_key;
@@ -461,7 +463,14 @@ pub use hash_to_hash_unique::emit_hash_to_hash_unique;
 pub use array_to_mixed::emit_array_to_mixed;
 pub use array_to_pointer_words::emit_array_to_pointer_words;
 /// Emit array-to-Mixed conversion helper.
+/// Emit the `array_change_key_case()` key folding helper.
+pub use array_change_key_case::emit_array_change_key_case;
 pub use array_udiff_uintersect::emit_array_udiff_uintersect;
+/// Mode bits of the comparator set helper, combined by the lowering of each set operation.
+pub use array_udiff_uintersect::{
+    SET_CHECKED_COMPARISON, SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_VALUES_IGNORED,
+};
 /// Emit array udiff/uintersect comparator helper.
 pub use array_union::emit_array_union;
 /// Emit array union helper.

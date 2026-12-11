@@ -11,7 +11,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from run_test_shard import SetupStall, artifact_dirs, check_native_reuse, execute, native_cache_root, run
+from run_test_shard import (
+    SetupStall, artifact_dirs, check_native_reuse, execute, fingerprint_environment_lines,
+    native_cache_root, run)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,13 +64,13 @@ class ShardExecution(unittest.TestCase):
             self.assertIn("--no-run", self.calls[0][0])
             native = [args for args, _ in self.calls if "--manifest-path" in args]
             self.assertEqual([args[-1] for args in native], [f"examples/{name}/elephc.toml"
-                             for name in ("xml", "gmp", "openssl-cipher", "fileinfo", "tidy", "zip", "sodium")])
+                             for name in ("xml", "gmp", "openssl-cipher", "fileinfo", "tidy", "zip", "sodium", "intl")])
             self.assertTrue(all(args[args.index("--target") + 1] == target for args in native))
             args, env = self.calls[-1]
             query = args[args.index("-E") + 1]
             for family in ("eval", "pdo", "curl"):
                 self.assertIn(f"not test(~codegen::{family})", query)
-            for package in ("XML", "GMP", "FILEINFO", "OPENSSL", "TIDY", "ZIP", "SODIUM"):
+            for package in ("XML", "GMP", "FILEINFO", "OPENSSL", "TIDY", "ZIP", "SODIUM", "INTL"):
                 self.assertEqual(env[f"ELEPHC_TEST_REQUIRE_{package}_NATIVE"], "1")
             self.assertEqual(env["ELEPHC_TEST_PREBUILT_BRIDGES"], "1")
             self.assertEqual(args[-1], "3" if target.startswith("macos") else "4")
@@ -133,7 +135,13 @@ class NativeArtifactReuse(unittest.TestCase):
         with patch("run_test_shard.execute"), patch("run_test_shard.shutil.which", return_value="/t"), \
              patch("builtins.print") as printed, tempfile.TemporaryDirectory(dir=ROOT) as root:
             run("codegen", "linux-x86_64", "1", "4", root, env)
-        self.assertIn("PATH=/guard:/bin\nTMPDIR=/t\nTMP=\nTEMP=", [call[0][0] for call in printed.call_args_list])
+        self.assertIn("PATH=/guard:/bin\nSYSTEMROOT=", [call[0][0] for call in printed.call_args_list])
+
+    def test_fingerprint_lines_omit_temp_directories(self):
+        """Image-specific temporary directories must not appear in the compared environment."""
+        env = {"PATH": "/bin", "TMPDIR": "/var/folders/h1", "TMP": "/t", "TEMP": "/t"}
+        self.assertEqual(fingerprint_environment_lines(env), "PATH=/bin\nSYSTEMROOT=")
+        self.assertNotIn("TMPDIR", fingerprint_environment_lines(env))
 
     def test_restored_and_rebuilt_artifact_fails_naming_the_package(self):
         self.artifact("gmp", "b")

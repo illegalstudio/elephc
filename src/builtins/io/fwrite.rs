@@ -21,7 +21,7 @@ builtin! {
 }
 
 /// Validates the stream argument and returns PHP's `int|false` result union.
-fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     crate::types::checker::builtins::io::common::ensure_stream_resource(
         cx.checker,
         cx.name,

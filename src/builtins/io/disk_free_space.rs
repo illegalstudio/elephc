@@ -25,6 +25,6 @@ builtin! {
 /// Returns `Union(Float, False)` reflecting that `disk_free_space` can return bytes or `false`.
 ///
 /// The registry pre-infers arguments before calling this hook.
-fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     Ok(cx.checker.normalize_union_type(vec![PhpType::Float, PhpType::False]))
 }

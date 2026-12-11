@@ -30,9 +30,10 @@ use crate::codegen::abi;
 use crate::codegen::data_section::{DataSection, StaticLocalRecord};
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
+use crate::codegen_support::fd_tables::FdTable;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
-use crate::names::ir_global_symbol;
+use crate::names::{ir_global_symbol, ir_global_written_symbol};
 use super::runtime_metadata::static_properties_hosting_last;
 use crate::superglobals;
 use crate::types::PhpType;
@@ -117,7 +118,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         if !data.has_comm(&symbol) {
             continue;
         }
-        emit_ordinary_global_reset(emitter, &symbol, &mut labels);
+        emit_ordinary_global_reset(emitter, data, name, &symbol, &mut labels);
     }
     // Request superglobals ($_SERVER/$_GET/$_POST) live in `_eir_global_*` symbol
     // storage and are reassigned by the web prelude every request. Reset them here
@@ -162,6 +163,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emit_core_handler_reset(emitter);
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
     abi::emit_call_label(emitter, "__rt_stream_registry_cleanup");
+    // The string `strtok()` holds lives in the arena reset below: forget it first.
+    abi::emit_call_label(emitter, "__rt_strtok_release");
     abi::emit_call_label(emitter, "__rt_diag_reset");
     emit_gc_state_reset(emitter);
 
@@ -304,21 +307,20 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         ("_user_wrappers", 2_048),
         ("_user_wrapper_handles", 2_048),
         ("_user_filter_registry", 4_096),
-        ("_user_filter_instances", 4_096),
-        ("_dir_handles", 2_048),
-        ("_glob_handles", 2_048),
-        ("_popen_files", 2_048),
-        ("_iconv_handles", 2_048),
-        ("_bzstream_handles", 2_048),
-        ("_zstream_handles", 2_048),
-        ("_stream_read_filters", 256),
-        ("_stream_write_filters", 256),
-        ("_eof_flags", 256),
-        ("_stream_chunk_size", 2_048),
-        ("_stream_connect_host", 4_096),
     ] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
+    // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
+    for table in FdTable::ALL {
+        if !table.exists_on(emitter.target) {
+            continue;
+        }
+        let arg = abi::int_arg_reg_name(emitter.target, 0);
+        abi::emit_symbol_address(emitter, arg, table.symbol());
+        abi::emit_call_label(emitter, "__rt_fd_table_clear");
+    }
+    // The clear above also dropped the standard streams' php:// marks; restore them.
+    crate::codegen_support::fd_tables::emit_mark_standard_streams(emitter);
 }
 
 /// Zero-fills one request-state symbol through libc `memset`.
@@ -608,8 +610,22 @@ mod handler_reset_tests {
                 );
             }
             assert!(
-                asm.matches("memset").count() >= 15,
-                "{target:?}: request-scoped tables must be cleared with memset"
+                asm.matches("memset").count() >= 3,
+                "{target:?}: fixed request-scoped tables must be cleared with memset"
+            );
+            let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
+                .iter()
+                .filter(|table| table.exists_on(target))
+                .count();
+            assert_eq!(
+                asm.matches("__rt_fd_table_clear").count(),
+                fd_tables,
+                "{target:?}: the request reset must clear every growable per-fd table on this target"
+            );
+            let first_fd_clear = asm.find("__rt_fd_table_clear").unwrap();
+            assert!(
+                inventory < first_fd_clear && first_fd_clear < heap,
+                "{target:?}: per-fd tables must clear after inventory cleanup and before the heap reset"
             );
             assert!(inventory < heap, "{target:?}: handlers need the live request heap");
         }
@@ -721,9 +737,21 @@ fn emit_superglobal_reset(emitter: &mut Emitter, symbol: &str, labels: &mut Labe
 }
 
 /// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell.
-fn emit_ordinary_global_reset(emitter: &mut Emitter, symbol: &str, labels: &mut LabelGen) {
+fn emit_ordinary_global_reset(
+    emitter: &mut Emitter,
+    data: &DataSection,
+    name: &str,
+    symbol: &str,
+    labels: &mut LabelGen,
+) {
     let ty = PhpType::Mixed;
     let skip_label = labels.next("skip_global");
+    // The written marker is request state too: a name defined by one request must not appear
+    // in the next request's `$GLOBALS` projection after its payload was released.
+    let marker = ir_global_written_symbol(name);
+    if data.has_comm(&marker) {
+        abi::emit_store_zero_to_symbol(emitter, &marker, 0);
+    }
     emitter.comment(&format!("reset ordinary global {}", symbol));
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);

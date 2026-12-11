@@ -27,11 +27,14 @@ pub(crate) fn canonical_entry_path(source: &str) -> Option<String> {
 
 /// Runs the requested session or builds its host in an isolated compiler subprocess.
 pub(crate) fn run(command: ReplCommand) -> i32 {
-    if command.help { print!("{HELP}"); return 0; }
+    if command.help {
+        crate::terminal_style::print_help(HELP);
+        return 0;
+    }
     if !command.quiet && command.build_output.is_none()
         && io::stdin().is_terminal() && io::stdout().is_terminal() {
         println!();
-        crate::cli::print_mascotte();
+        crate::cli::print_mascotte(false);
     }
     match run_inner(command) {
         Ok(code) => code,

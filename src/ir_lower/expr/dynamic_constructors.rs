@@ -65,12 +65,29 @@ pub(super) fn lower_new_dynamic_planned_value(
         let next_block = ctx
             .builder
             .create_named_block("new.dynamic.planned.next", Vec::new());
-        let condition = dynamic_new_class_name_match_expr(
+        let mut condition = dynamic_new_class_name_match_expr(
             &name_var,
             class_name,
             name_type == PhpType::Str,
             expr.span,
         );
+        // The instantiation of a PHPDoc template that owns the written name answers it too.
+        if let Some(php_name) = owned_php_name(ctx, class_name) {
+            let alias = dynamic_new_class_name_match_expr(
+                &name_var,
+                &php_name,
+                name_type == PhpType::Str,
+                expr.span,
+            );
+            condition = Expr::new(
+                ExprKind::BinaryOp {
+                    left: Box::new(condition),
+                    op: BinOp::Or,
+                    right: Box::new(alias),
+                },
+                expr.span,
+            );
+        }
         let condition = lower_expr(ctx, &condition);
         let condition = coerce_to_int_at_span(ctx, condition, Some(expr.span));
         ctx.builder.terminate(Terminator::CondBr {
@@ -109,6 +126,15 @@ pub(super) fn lower_new_dynamic_planned_value(
     ctx.restore_initialized_slots(joined_initialized);
     retire_owned_call_operand(ctx, ctx.local_slots[&name_temp], expr.span);
     take_owned_temp(ctx, &result_temp, expr.span)
+}
+
+/// Returns the PHP-visible name `class_name` answers by-name lookups for, when it owns one
+/// (`ClassInfo::owns_php_name`, an instantiation of a PHPDoc template).
+pub(super) fn owned_php_name(ctx: &LoweringContext<'_, '_>, class_name: &str) -> Option<String> {
+    ctx.classes
+        .get(class_name)
+        .filter(|info| info.owns_php_name)
+        .and_then(|info| info.php_name.clone())
 }
 
 /// Builds the case-insensitive class-name test for one dispatch-chain branch.

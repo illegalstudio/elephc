@@ -25,7 +25,7 @@ builtin! {
 /// The registry's `check_arity` handles arity enforcement (exactly 2 arguments).
 /// Boxed `Mixed` and union values are accepted because guarded arrays retain their dynamic packed
 /// versus associative representation; lowering dispatches their runtime tags to the correct probe.
-fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     cx.checker.infer_type(&cx.args[0], cx.env)?;
     let arr_ty = cx.checker.infer_type(&cx.args[1], cx.env)?;
     if !matches!(
@@ -34,7 +34,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     ) {
         return Err(CompileError::new(
             cx.span,
-            "array_key_exists() second argument must be array",
+            &format!("{}() second argument must be array", cx.name),
         ));
     }
     Ok(PhpType::Bool)

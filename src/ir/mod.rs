@@ -45,7 +45,7 @@ pub use function::{
 };
 pub use instr::{
     BuiltinId, CheckedNumericChainImmediate, EvalBindingRole, EvalScopeStoreImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,
-    InstId, Instruction, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
+    InstId, Instruction, IntBoundary, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
     PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL,
 };
 pub use module::{
@@ -59,6 +59,13 @@ pub use runtime_call::{
 };
 pub use types::{IrHeapKind, IrType};
 pub use validator::{validate_function, validate_module, ValidationError};
+
+/// `Op::ConstClassName` data naming the called class's COMPILED name at run time.
+///
+/// `static` reads the PHP-visible name, which every instantiation of a PHPDoc template shares
+/// (`ClassInfo::php_name`). `new static` resolves the name back to a class, so it reads this
+/// identity spelling instead. The `\u{1}` byte keeps it apart from any declarable class name.
+pub const LATE_STATIC_IDENTITY_CLASS: &str = "static\u{1}identity";
 pub use function_variants::{
     collect_dispatch_groups, parse_variant_label, resolve_variant_callee,
     resolve_variant_callee_name, FunctionVariantLabel,

@@ -26,11 +26,24 @@ sidebar:
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
+| `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
 | `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, see below |
 | `exec()` | `exec($command): string` | Execute command, return output |
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
 | `system()` | `system($command): string` | Execute, output to stdout |
 | `passthru()` | `passthru($command): void` | Execute, pass raw output |
+| `escapeshellarg()` | `escapeshellarg(string $arg): string` | Wrap a string in single quotes so the shell reads it as one argument, writing each `'` as `'\''` |
+| `escapeshellcmd()` | `escapeshellcmd(string $command): string` | Backslash the shell metacharacters of a command line; a quote keeps its backslash unless a matching quote follows it |
+
+`escapeshellarg()` and `escapeshellcmd()` classify each byte with libc `mblen()` under the
+active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte
+that starts no valid character is dropped. A compiled program starts with PHP's
+`LC_CTYPE=C.UTF-8` (or `C` where the C library has no such locale), so UTF-8 text survives
+and stray bytes such as `"\xFF"` disappear until `setlocale()` selects another locale. On
+macOS, as for PHP there, `mblen()` keeps a sequence that a string ends in the middle of and
+joins it with the first bytes the next call classifies; glibc starts every call afresh. Both
+throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
+`ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
 
 ## The environment and the CLI superglobals
 
@@ -100,18 +113,43 @@ same contents when the fragment starts; see
 
 A `$GLOBALS` read projects the global symbol table as a `string => mixed`
 associative array. At the top level it contains every initialized top-level
-variable; inside a function it contains the `global $name` aliases and the
-superglobals spelled in that body. This is what lets an ordinary program hand
-the global table to a function such as `array_merge_recursive()`:
+variable; inside a function it contains the `global $name` aliases, the
+superglobals spelled in that body, and every literal name the program creates
+through `$GLOBALS['name']` or `global`. A name is listed only after the
+statement that defines it has run, so a global created by a function appears
+once that function executes. This is what lets an ordinary program hand the
+global table to a function such as `array_merge_recursive()`:
 
 ```php
 $root = simplexml_load_string('<root><child/></root>');
 var_dump(array_merge_recursive($GLOBALS, $GLOBALS)["root"]);
 ```
 
-The projection is a snapshot: writing an element of it does not update the
-corresponding top-level variable. Use an ordinary assignment or `global` for
-writes. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
+A literal `$GLOBALS['name']` write updates the shared program storage from any
+scope, including a name created only by a function. A same-named ordinary local
+keeps its own value unless it is declared `global` or bound with a reference:
+
+```php
+$x = 1;
+function update() {
+    $GLOBALS["x"] = 5;          // updates the top-level $x
+    $GLOBALS["new"] = 7;       // creates a program global
+}
+update();
+echo $x, "|", $GLOBALS["new"];  // 5|7
+
+$local =& $GLOBALS["x"];       // aliases the same storage
+$local = 8;
+```
+
+A direct read of a name that was never defined emits PHP's `Warning: Undefined
+global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'])`
+removes the binding, and `global $name` creates it with a `null` payload.
+
+A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
+program-global symbols are selected by compile-time name. Nested element writes
+such as `$GLOBALS['a'][0] = ...` still use the projected snapshot and do not
+write back. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
 engine role rather than a normal variable.
 
 #### Known limitation
@@ -490,6 +528,7 @@ wrappers are documented in [Streams](streams.md).
 | `filesize()` | `filesize($filename): int\|false` | File size in bytes; `false` when the path cannot be stat'ed. An empty file is `0`, not `false` |
 | `filemtime()` | `filemtime($filename): int\|false` | Modification time as a Unix timestamp; `false` when the path cannot be stat'ed |
 | `disk_free_space()` | `disk_free_space($directory): float\|false` | Free bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed. A full filesystem reports `0.0`, which is a success |
+| `diskfreespace()` | `diskfreespace($directory): float\|false` | Alias of `disk_free_space()` |
 | `disk_total_space()` | `disk_total_space($directory): float\|false` | Total bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed |
 | `copy()` | `copy($source, $dest): bool` | Copy file |
 | `rename()` | `rename($old, $new): bool` | Rename/move |
@@ -504,7 +543,7 @@ wrappers are documented in [Streams](streams.md).
 | `glob()` | `glob($pattern): array` | Find matching files |
 | `getcwd()` | `getcwd(): string` | Current working directory |
 | `chdir()` | `chdir($directory): bool` | Change directory |
-| `tempnam()` | `tempnam($dir, $prefix): string` | Create temp filename |
+| `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
 
 ## Symbolic links
@@ -587,9 +626,9 @@ wrappers are documented in [Streams](streams.md).
 
 | Function | Signature | Description |
 |---|---|---|
-| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
+| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys; `DateTime` and `DateTimeImmutable` render PHP's virtual `date`, `timezone_type` and `timezone` fields instead of compiler backing slots. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
 | `print_r()` | `print_r(mixed $value, bool $return = false): string\|true` | Human-readable output. Indexed arrays, associative arrays, and arbitrarily nested arrays print PHP's recursive `Array\n(\n    [key] => value\n)\n` layout (unquoted keys, 4 spaces of indentation per level, `1`/empty for bool `true`/`false`, empty for `null`). Objects print `ClassName Object\n(\n    [prop] => value\n)\n` with PHP's `[prop:protected]` / `[prop:Class:private]` key annotations, arbitrary array/object nesting, and PHP's ` *RECURSION*` marker for a revisited instance; an enum case prints `Enum Enum`, `Enum Enum:int` or `Enum Enum:string` with its `name` (and `value`). With `$return = true`, the rendering is returned instead of printed. Rendering uses growable heap storage and completes before output is emitted. With `$return = false`, the function prints the rendering and returns `true`. |
-| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
+| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. `DateTime` and `DateTimeImmutable` export their virtual `date`, `timezone_type` and `timezone` fields, and a subclass keeps its public properties first. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
 
 ```php
 <?php

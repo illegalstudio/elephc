@@ -46,6 +46,32 @@ pub(crate) fn lower_html_escape(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `html_entity_decode(string $string, int $flags = ..., ?string $encoding = ...)`.
+///
+/// The flags operand reaches `__rt_html_entity_decode` in the third argument register, where
+/// the helper applies PHP's quote policy (`ENT_NOQUOTES`, `ENT_COMPAT`, `ENT_QUOTES`). Omitted,
+/// it is PHP's default (`ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`). The encoding operand is
+/// accepted but not read; the checker restricts it to UTF-8/null.
+pub(crate) fn lower_html_entity_decode(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    if let Some(flags) = inst.operands.get(1).copied() {
+        super::scalar::load_as_int(ctx, flags, "html_entity_decode")?;
+    } else {
+        abi::emit_load_int_immediate(ctx.emitter, result_reg, HTML_ESCAPE_DEFAULT_FLAGS);
+    }
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    let ptr_reg = string_ptr_reg(ctx);
+    let len_reg = string_len_reg(ctx);
+    load_string_arg_to_regs(ctx, inst, 0, "html_entity_decode", ptr_reg, len_reg)?;
+    let flags_reg = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x3",
+        Arch::X86_64 => "rdi",
+    };
+    abi::emit_pop_reg(ctx.emitter, flags_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_html_entity_decode");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `grapheme_strrev()` and boxes its `string|false` result as `Mixed`.
 pub(crate) fn lower_grapheme_strrev(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     load_single_string_arg(ctx, inst, "grapheme_strrev")?;

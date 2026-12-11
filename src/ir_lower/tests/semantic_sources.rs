@@ -60,7 +60,7 @@ fn try_lower_with_capture(source: &str, target: Target, profile: SemanticProfile
         program = optimizer.propagate(program, checked.mixed_storage_local_names(), checked.buffer_read_sites.clone());
         program = optimizer.prune(program, checked.local_binding_decision_spans());
         program = optimizer.normalize(program, checked.local_binding_decision_spans());
-        program = optimizer.eliminate_dead_code(program, checked.local_binding_decision_spans());
+        program = optimizer.eliminate_dead_code(program, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone());
     }
     let mut module = crate::ir_lower::lower_program(&program, &checked, target, false)?;
     if optimize { crate::ir_passes::optimize_module(&mut module); }

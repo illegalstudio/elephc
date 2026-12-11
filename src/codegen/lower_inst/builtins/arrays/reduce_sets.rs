@@ -15,6 +15,23 @@ pub(crate) fn lower_array_walk(ctx: &mut FunctionContext<'_>, inst: &Instruction
     super::super::ensure_arg_count(inst, "array_walk", 2)?;
     let array = expect_operand(inst, 0)?;
     let callback = expect_operand(inst, 1)?;
+    let source_ty = ctx.value_php_type(array)?.codegen_repr();
+    if !matches!(
+        source_ty,
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Iterable
+    ) {
+        // FFI objects expose no PHP-visible properties, so php silently walks nothing.
+        // Other objects keep the ordinary unsupported-type diagnostic.
+        let ffi_object = matches!(
+            &source_ty,
+            PhpType::Object(name)
+                if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+                    || name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+        );
+        if ffi_object {
+            return super::type_validation::store_true_builtin_result(ctx, inst);
+        }
+    }
     if super::boxed_walk::lower_boxed_array_walk(
         ctx,
         inst,
@@ -200,26 +217,34 @@ pub(crate) fn lower_array_merge(ctx: &mut FunctionContext<'_>, inst: &Instructio
 
 /// Lowers `array_diff()` for two compatible indexed arrays with pointer-sized payload slots.
 pub(crate) fn lower_array_diff(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_indexed_array_set_op(
+    // PHP preserves the first operand's keys; use the key-preserving hash set operation with
+    // the helper's diff mode.
+    super::misc_dispatch::lower_two_hash_arg_builtin(
         ctx,
         inst,
         "array_diff",
-        "__rt_array_diff",
-        "__rt_array_diff_refcounted",
+        "__rt_array_intersect_hash",
+        Some(1),
     )
 }
 
-/// Lowers `array_intersect()` for two compatible indexed arrays with pointer-sized payload slots.
+/// Lowers `array_intersect()`.
+///
+/// Associative first operands preserve their string and sparse integer keys, so they use the
+/// hash helper rather than the indexed slot walker. Indexed operands keep the pointer-slot
+/// helpers (including the boxed-Mixed dispatch).
 pub(crate) fn lower_array_intersect(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_indexed_array_set_op(
+    // PHP preserves the first operand's keys, including sparse integer keys from a packed
+    // source. Convert both operands to hashes and use the key-preserving helper.
+    super::misc_dispatch::lower_two_hash_arg_builtin(
         ctx,
         inst,
         "array_intersect",
-        "__rt_array_intersect",
-        "__rt_array_intersect_refcounted",
+        "__rt_array_intersect_hash",
+        Some(0),
     )
 }
 

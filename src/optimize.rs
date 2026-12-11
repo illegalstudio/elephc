@@ -1060,6 +1060,7 @@ struct InstanceDispatchMetadata {
 struct FunctionEffectBody<'a> {
     body: &'a [Stmt],
     declared_never: bool,
+    implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
     reference_parameters: HashSet<String>,
     return_boundary: Rc<ReturnBoundaryFacts>,
@@ -1071,6 +1072,7 @@ struct StaticMethodBody<'a> {
     context: ClassEffectContext,
     body: &'a [Stmt],
     declared_never: bool,
+    implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
     reference_parameters: HashSet<String>,
     return_boundary: Rc<ReturnBoundaryFacts>,

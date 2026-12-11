@@ -202,6 +202,11 @@ impl Checker {
                 Ok(PhpType::Str)
             }
             BinOp::And | BinOp::Or | BinOp::Xor => Ok(PhpType::Bool),
+            // PHP applies `&`, `|` and `^` to two strings byte by byte; the lowering calls a
+            // synthetic helper for them (`crate::ir_lower::string_bitwise`).
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if lt == PhpType::Str && rt == PhpType::Str => {
+                Ok(PhpType::Str)
+            }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
                 let lt_ok = is_integer_operand_type(self, &lt);
                 let rt_ok = is_integer_operand_type(self, &rt);
@@ -1315,6 +1320,10 @@ impl Checker {
             StaticReceiver::Generic(_) => unreachable!(
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                span,
+                "Dynamic class access is not supported for a callable array",
+            )),
             StaticReceiver::Named(name) => self
                 .resolve_callable_array_class_name(name.as_str())
                 .map(str::to_string)

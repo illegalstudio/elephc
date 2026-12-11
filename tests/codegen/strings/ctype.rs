@@ -188,9 +188,14 @@ foreach ($functions as $function) {
 }
 
 /// Verifies `ctype_*` returns a real PHP boolean for string arguments.
+///
+/// The bytes above 127 are classified by libc under the process `LC_CTYPE`. A program starts
+/// in PHP's `C.UTF-8`, whose single-byte table maps Latin-1 on Darwin (so `\xff` is a letter
+/// there, for PHP too), so the fixture selects `C`, where every libc rejects them.
 #[test]
 fn test_ctype_returns_bool_and_rejects_empty_and_non_ascii_strings() {
     let out = compile_and_run(r#"<?php
+setlocale(LC_CTYPE, "C");
 var_dump(ctype_alpha("abc"));
 var_dump(ctype_alpha("abc1"));
 var_dump(ctype_alpha(""));

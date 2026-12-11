@@ -37,6 +37,7 @@ mod scalar;
 mod search;
 mod simple;
 mod split;
+mod standard;
 mod strip_tags;
 mod strip_tags_owners;
 
@@ -83,11 +84,18 @@ pub(crate) use scalar::{
 };
 pub(crate) use search::{
     lower_str_contains, lower_str_repeat, lower_string_position, lower_string_position_int,
-    lower_strstr, lower_strstr_len, lower_substr,
+    lower_strrchr, lower_strspn, lower_strstr, lower_strstr_len, lower_substr,
+    lower_substr_compare,
     lower_substr_replace,
 };
+pub(crate) use standard::{
+    lower_convert_uudecode, lower_escapeshell, lower_htmlspecialchars_decode, lower_levenshtein, lower_str_shuffle,
+    lower_similar_text, lower_str_step, lower_string_with_limit, lower_strcoll, lower_strnatcmp, lower_get_html_translation_table, lower_strtok, lower_unpack,
+    lower_version_compare,
+};
 pub(crate) use simple::{
-    lower_binary_string_runtime, lower_bin2hex_len, lower_grapheme_strrev, lower_html_escape, lower_lcfirst,
+    lower_binary_string_runtime, lower_bin2hex_len, lower_grapheme_strrev, lower_html_entity_decode,
+    lower_html_escape, lower_lcfirst,
     lower_trim_like, lower_ucfirst,
 };
 pub(crate) use strip_tags::{lower_strip_tags, lower_strip_tags_len};

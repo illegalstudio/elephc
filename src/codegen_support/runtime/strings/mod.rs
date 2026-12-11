@@ -19,6 +19,7 @@ mod php_num_scan;
 mod str_eq;
 mod str_loose_eq;
 mod str_smart_cmp;
+mod locale_strtod;
 mod str_to_number;
 mod numeric_value;
 mod str_to_int;
@@ -38,7 +39,30 @@ mod trim;
 mod ltrim;
 mod rtrim;
 mod strpos;
+mod strrchr;
 mod strrpos;
+mod strspn;
+mod html_translation_data;
+mod html_translation_table;
+mod http_build_query;
+mod unpack;
+mod strcoll;
+mod escapeshell;
+mod metaphone;
+mod hebrev;
+mod strtok;
+mod similar_text;
+mod version_compare;
+mod htmlspecialchars_decode;
+mod levenshtein;
+mod soundex;
+mod uudecode;
+mod uuencode;
+mod str_shuffle;
+mod str_increment;
+mod escape_decode;
+mod utf8_latin1;
+mod substr_compare;
 mod strstr_len;
 mod stripos;
 mod strripos;
@@ -143,6 +167,7 @@ pub use str_loose_eq::emit_str_loose_eq;
 /// Emit PHP's `zendi_smart_strcmp` and the numeric-string classification it needs.
 pub use str_smart_cmp::{emit_num_run_class, emit_str_numeric_ex, emit_str_smart_cmp};
 /// Emit case-insensitive string equality check.
+pub use locale_strtod::{emit_locale_strtod, emit_normalize_decimal_point};
 pub use str_to_number::emit_str_to_number;
 pub use numeric_value::emit_str_numeric_value;
 /// Emit string-to-int parameter coercion validation helper.
@@ -180,7 +205,54 @@ pub use rtrim::emit_rtrim;
 /// Emit right trim helper.
 pub use strpos::emit_strpos;
 /// Emit string position lookup (first occurrence).
+/// Emit the last-byte position lookup behind `strrchr()`.
+pub use strrchr::emit_strrchr_pos;
 pub use strrpos::emit_strrpos;
+/// Emit the shared `strspn()`/`strcspn()` segment scan.
+pub use strspn::emit_strspn;
+/// Emit the `get_html_translation_table()` builder and name the tables it reads.
+pub use html_translation_table::{emit_get_html_translation_table, html_translation_tables};
+/// Emit the `http_build_query()` walker and name the texts it writes.
+pub use http_build_query::{
+    emit_http_build_query, http_build_query_texts,
+    DEFAULT_SEPARATOR as HTTP_QUERY_DEFAULT_SEPARATOR,
+};
+/// Emit the `unpack()` format walker, with its diagnostics and status words.
+pub use unpack::{emit_unpack, unpack_messages, UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
+/// Emit the `strcoll()` libc collation helper.
+pub use strcoll::emit_strcoll;
+/// Emit the `escapeshellarg()` / `escapeshellcmd()` helpers and their `ARG_MAX` cache.
+pub use escapeshell::{emit_escapeshell, EscapeStatus, CMD_MAX_LEN_SYMBOL};
+/// Emit the `metaphone()` phonetic key builder.
+pub use metaphone::emit_metaphone;
+/// Emit the `hebrev()` logical-to-visual converter.
+pub use hebrev::{emit_hebrev, hebrev_class_table, hebrev_mirror_table};
+/// Emit the stateful `strtok()` tokenizer.
+pub use strtok::emit_strtok;
+/// Emit the `similar_text()` matching byte counter.
+pub use similar_text::emit_similar_text;
+/// Emit the `version_compare()` comparison and operator helpers.
+pub use version_compare::emit_version_compare;
+/// Emit the `htmlspecialchars_decode()` entity decoder.
+pub use htmlspecialchars_decode::emit_htmlspecialchars_decode;
+/// Emit the `levenshtein()` distance helper.
+pub use levenshtein::emit_levenshtein;
+/// Emit the `soundex()` key builder.
+pub use soundex::{emit_soundex, SOUNDEX_CODES};
+/// Emit the `convert_uudecode()` decoder.
+pub use uudecode::emit_convert_uudecode;
+/// Emit the `convert_uuencode()` encoder.
+pub use uuencode::emit_convert_uuencode;
+/// Emit the seeded `str_shuffle()` Fisher-Yates walk.
+pub use str_shuffle::emit_str_shuffle;
+/// Emit the `str_increment()` and `str_decrement()` steppers.
+pub use str_increment::emit_str_increment;
+/// Emit the `stripcslashes()` and `quoted_printable_decode()` decoders.
+pub use escape_decode::emit_escape_decode;
+/// Emit the `utf8_encode()` and `utf8_decode()` converters.
+pub use utf8_latin1::emit_utf8_latin1;
+/// Emit the `substr_compare()` window validation and compare.
+pub use substr_compare::emit_substr_compare;
 pub use strstr_len::emit_strstr_len;
 /// Emit string position lookup (last occurrence).
 pub use stripos::emit_stripos;
@@ -342,8 +414,10 @@ pub use trim_mask::emit_trim_mask;
 /// Emit trim with custom mask helper.
 pub use resource_to_string::emit_resource_to_string;
 /// Emit resource-to-string conversion.
-pub use resource_type_name::emit_resource_type_name;
+pub use resource_type_name::{emit_resource_type_name, PROCESS_RESOURCE_KIND};
 /// Emit the resource type-name resolver (`stream` when open, `Unknown` once closed).
 pub use resource_write_stdout::emit_resource_write_stdout;
 /// Emit the PHP-compatible URL component scanner.
 pub use parse_url::emit_parse_url;
+
+pub(crate) use html_entity_decode::DOCTYPE_UNSUPPORTED_MSG;

@@ -9,6 +9,9 @@
 //!   returns the digest string or `false` when the file cannot be read.
 //! - The `check` hook links `elephc_crypto`: `hash_file` reads the file then hashes
 //!   through the crypto bridge (full algorithm set, raw `$binary` output).
+//! - The contract declares PHP's four parameters and caps `max_args` at 3, exactly as
+//!   `hash` does: `$options` reaches the hash prelude's `__elephc_hash_file_opts` from a
+//!   direct call only, and a callable wrapper keeps the three operands the backend lowers.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;

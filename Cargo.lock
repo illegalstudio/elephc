@@ -412,9 +412,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.2.63"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "556e016178bb5662a08681bbe0f00f8e17631781a4dfc8c45e466e4b185ec27f"
+checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
 dependencies = [
  "find-msvc-tools",
  "shlex 2.0.1",
@@ -792,11 +792,13 @@ dependencies = [
  "elephc-chopper",
  "elephc-crypto",
  "elephc-curl",
+ "elephc-ffi",
  "elephc-filter",
  "elephc-ftp",
  "elephc-generics",
  "elephc-gmp",
  "elephc-image",
+ "elephc-intl",
  "elephc-magician",
  "elephc-mbstring",
  "elephc-monitoring-contract",
@@ -806,6 +808,7 @@ dependencies = [
  "elephc-phar",
  "elephc-probe",
  "elephc-random",
+ "elephc-readline",
  "elephc-reference",
  "elephc-semantics",
  "elephc-sodium",
@@ -894,6 +897,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "elephc-ffi"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libffi",
+]
+
+[[package]]
 name = "elephc-fileinfo"
 version = "0.1.0"
 dependencies = [
@@ -950,6 +961,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "elephc-intl"
+version = "0.1.0"
 
 [[package]]
 name = "elephc-magician"
@@ -1068,6 +1083,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "elephc-proc"
+version = "0.1.0"
+dependencies = [
+ "elephc-process-context",
+ "libc",
+]
+
+[[package]]
 name = "elephc-process-context"
 version = "0.1.0"
 dependencies = [
@@ -1077,6 +1100,14 @@ dependencies = [
 [[package]]
 name = "elephc-random"
 version = "0.1.0"
+
+[[package]]
+name = "elephc-readline"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "unicode-width",
+]
 
 [[package]]
 name = "elephc-reference"
@@ -1089,6 +1120,14 @@ version = "0.1.0"
 [[package]]
 name = "elephc-sodium"
 version = "0.1.0"
+
+[[package]]
+name = "elephc-sysv"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+]
 
 [[package]]
 name = "elephc-tidy"
@@ -1291,9 +1330,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.9"
+version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
+checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "flagset"
@@ -1322,6 +1361,12 @@ name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+
+[[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font8x8"
@@ -1504,7 +1549,7 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "foldhash",
+ "foldhash 0.1.5",
 ]
 
 [[package]]
@@ -1936,6 +1981,25 @@ name = "libc"
 version = "0.2.186"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
+
+[[package]]
+name = "libffi"
+version = "5.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35c640a983039b35eb10c3123f10c3747f644118421102bb7eedf7366e941034"
+dependencies = [
+ "libc",
+ "libffi-sys",
+]
+
+[[package]]
+name = "libffi-sys"
+version = "4.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36bb12a232b639906b83e413d25048822ca94e1524b1f05bb61fe34e9ed155c4"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "libloading"
@@ -3158,10 +3222,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",

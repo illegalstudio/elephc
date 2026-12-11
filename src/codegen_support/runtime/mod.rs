@@ -14,6 +14,11 @@ pub(crate) use arrays::numeric_aggregate_source_message;
 pub(crate) use arrays::emit_native_frame_owners;
 pub(crate) use arrays::numeric_unary::symbol as numeric_unary_symbol;
 pub(crate) mod checked_numeric_cast;
+/// Mode bits of `__rt_array_udiff_uintersect`, combined by the comparator set lowerings.
+pub(crate) use arrays::{
+    SET_CHECKED_COMPARISON, SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_VALUES_IGNORED,
+};
 mod buffers;
 pub(crate) mod semantic_guards;
 pub(crate) mod strict_comparators;
@@ -46,10 +51,13 @@ mod objects;
 /// PDO Tier-D callback adapters (`__rt_pdo_*`) re-entering compiled-PHP callables.
 mod pdo;
 mod pointers;
+/// The two-architecture macro assembler the ported ext/standard helpers are written on.
+mod portable;
 mod resource_ids;
 mod resource_inventory;
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
+pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
 mod round_mode;
@@ -61,6 +69,10 @@ pub(crate) mod spl;
 mod sysv_call_alignment;
 mod strings;
 pub(crate) use strings::concat_scratch::scratch_capacity as concat_scratch_capacity;
+/// The separator `http_build_query()` uses when the call passes none.
+pub(crate) use strings::HTTP_QUERY_DEFAULT_SEPARATOR;
+/// Status words `__rt_unpack` reports to the `unpack()` lowering.
+pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 mod system;
 #[cfg(test)]
 mod hosted_fatals;
@@ -112,6 +124,11 @@ pub(crate) use arrays::heap_live_bases::emit_reset as emit_heap_live_bases_reset
 /// The call-stack overflow guard's shared symbol name. Codegen's prologue check and the
 /// runtime emitter must name the same `.comm` word or the guard silently never fires.
 pub(crate) use system::STACK_LIMIT_SYMBOL;
+/// PHP's startup `LC_CTYPE` (`__rt_startup_locale`), selected once by each process entry.
+pub(crate) use system::emit_startup_locale_call;
+/// What `__rt_escapeshellarg` / `__rt_escapeshellcmd` report, and the cached
+/// `sysconf(_SC_ARG_MAX)` their `ValueError` messages quote.
+pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
 /// Emit full runtime helpers (orchestrates all runtime sections).
 pub(crate) use fibers::{
     FIBER_CALLABLE_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,

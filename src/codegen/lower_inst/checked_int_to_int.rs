@@ -18,6 +18,9 @@
 //!   promotion and costs 4.7x on a 20M-iteration loop, because the boxed slot also turns the
 //!   loop's `icmp` into `php_rel_cmp` and its `ichecked_add` into `mixed_numeric_binop`.
 //! - The in-range path is untouched: the overflow branch already existed to compute the double.
+//! - A declared `int` boundary (`Immediate::IntBoundary`) binds the promoted double like an
+//!   `int` parameter: a coercive one keeps a double that fits the int range (only
+//!   `-2^63` can), anything else throws the boundary's `TypeError`.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
@@ -142,23 +145,36 @@ pub(super) fn lower_checked_int_to_int(
     let constant_index = immediate.as_ref().map(|usage| usage.constant_index);
     ctx.emit_cold_path(|ctx| {
         ctx.emitter.label(&overflow_label);
-        // `Immediate::Data` is a declared-`int` return boundary: the promoted float must throw
-        // PHP's catchable TypeError with the boundary's message prefix. `Bool(true)` means an
-        // explicit `(int)` cast observed this value, and php's own answer there is the promoted
-        // double converted back to an int. Anything else means the narrowing came from a raw int
-        // SLOT, where php would have kept the float — so the program stops rather than print a
-        // number php never produces.
-        if let Some(Immediate::Data(data_id)) = &inst.immediate {
-            let prefix = ctx
+        // `Immediate::IntBoundary` is a declared-`int` return or typed-local boundary: a
+        // coercive one binds the promoted float when it fits the int range, as an `int`
+        // parameter does, and otherwise (or always, when strict) throws the catchable
+        // TypeError whose complete text `checked_int_sink` stored there. `Bool(true)` means an
+        // explicit `(int)` cast observed this value, and php's own answer there is the
+        // promoted double converted back to an int. Anything else means the narrowing came
+        // from a raw int SLOT, where php would have kept the float, so the program stops
+        // rather than print a number php never produces.
+        if let Some(Immediate::IntBoundary(boundary)) = &inst.immediate {
+            let message = ctx
                 .module
                 .data
                 .strings
-                .get(data_id.as_raw() as usize)
+                .get(boundary.message.as_raw() as usize)
                 .cloned()
                 .unwrap_or_default();
-            // The sunk boundary's release marker has nothing left to release: no box exists.
-            let prefix = prefix.strip_prefix(crate::ir::RETURN_INT_RELEASE_ON_REFUSAL).unwrap_or(&prefix);
-            let message = format!("{prefix}float returned");
+            if !boundary.strict {
+                if let Some(index) = constant_index {
+                    load_integer_operand(ctx, inst.operands[index], cold_rhs, inst)?;
+                }
+                let refuse = ctx.next_label("checked_int_to_int_refuse");
+                emit_overflow_conversion(ctx, op, cold_lhs, cold_rhs);
+                // An overflowed add/sub/mul double is integral: only the range can refuse it.
+                super::mixed_narrowing::emit_float_result_fits_i64_or_jump(ctx, &refuse);
+                if let Some(home) = direct_home {
+                    abi::emit_reg_move(ctx.emitter, home, result_reg);
+                }
+                abi::emit_jump(ctx.emitter, &done_label);
+                ctx.emitter.label(&refuse);
+            }
             super::exceptions::emit_type_error(ctx, &message);
         } else if matches!(inst.immediate, Some(Immediate::Bool(true))) {
             if let Some(index) = constant_index {

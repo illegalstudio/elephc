@@ -50,19 +50,31 @@ pub(super) fn register_eval_native_function(
     context_source: EvalContextSource,
     registration: &EvalNativeFunctionRegistration,
 ) -> Result<()> {
-    let invoker_label = emit_eval_native_function_invoker_inline(ctx, &registration.signature, &registration.name);
+    let (entry_label, invoker_label, kind, shape) = if registration.runtime_builtin {
+        let (entry_label, invoker_label) = emit_eval_runtime_bridge_entry(ctx, registration)?;
+        (
+            entry_label,
+            invoker_label,
+            callable_descriptor::CALLABLE_DESC_KIND_BUILTIN,
+            callable_descriptor::CallableDescriptorShape::Builtin,
+        )
+    } else {
+        (
+            function_symbol(&registration.name),
+            emit_eval_native_function_invoker_inline(ctx, &registration.signature, &registration.name),
+            callable_descriptor::CALLABLE_DESC_KIND_FUNCTION,
+            callable_descriptor::CallableDescriptorShape::Function,
+        )
+    };
     let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
         ctx.data,
-        &function_symbol(&registration.name),
+        &entry_label,
         Some(&registration.name),
-        callable_descriptor::CALLABLE_DESC_KIND_FUNCTION,
+        kind,
         Some(&registration.signature),
         &[],
         &[],
-        callable_descriptor::CallableDescriptorInvocation::named(
-            callable_descriptor::CallableDescriptorShape::Function,
-            registration.name.clone(),
-        ),
+        callable_descriptor::CallableDescriptorInvocation::named(shape, registration.name.clone()),
         Some(&invoker_label),
     );
     load_eval_context_source_to_arg(ctx, context_source, 0);

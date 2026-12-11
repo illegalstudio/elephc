@@ -221,6 +221,31 @@ emits the warning without calling the RHS object's `__toString()`. Raw RHS owner
 and generated assignment captures are retired after the write; converted bytes
 and expression results stay protected if that cleanup invokes a throwing destructor.
 
+## Writing a routine once for both architectures
+
+**Source:** `src/codegen_support/runtime/portable.rs`
+
+Most routines have one emitter per architecture. A byte-oriented routine whose
+logic does not depend on the instruction set can instead be written once on
+`Asm`, a small macro assembler: each operation (`mov`, `load`, `store`, `add`,
+`ldrb`, `branch`, `call`, ...) emits the equivalent AArch64 or x86_64
+instructions for the target of the emitter it wraps.
+
+- `t[0..6]` are six caller-saved temporaries (`x9`-`x14` on AArch64; `r8`,
+  `r9`, `r10`, `r11`, `rsi`, `rdi` on x86_64). On x86_64 the last ones overlap
+  the C argument registers, so move arguments out of `arg(i)` before using them.
+- `local(offset)` slots live below the frame pointer; a frame of `FRAME` bytes
+  has `FRAME - 16` usable bytes. A call clobbers every temporary, so values that
+  must survive one are stored in a slot.
+- Named register groups (`text`, `boxed`, `entry`, `unboxed`, `projection`,
+  `message`) carry the register conventions of the helpers a routine calls, such
+  as the string pair or the outputs of `__rt_hash_iter_next`.
+- Labels are local to the routine (`label`, `fresh`) and prefixed with its name.
+
+`unpack`, `http_build_query` and `get_html_translation_table` are written this
+way. The x86_64 output goes through the same stack-alignment audit as every
+other routine (`sysv_call_alignment.rs`).
+
 ## String routines
 
 **Source:** `src/codegen_support/runtime/strings/`
@@ -1146,9 +1171,9 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 | `__rt_hash_ksort` / `__rt_hash_krsort` | Sort an associative array by key, ascending or descending. Both take PHP's `$flags` word in the second argument register |
 | `__rt_hash_key_sort_enter` | Shared key-sort prologue: resolves PHP's `$flags` into a small comparator selector once per call, the way `php_get_key_compare_func` does, and parks it clear of the direction and key/value mode bits |
 | `__rt_hash_asort` / `__rt_hash_arsort` | Sort an associative array by value while preserving keys, ascending or descending |
-| `__rt_hash_uasort` / `__rt_hash_uksort` | Sort an associative array with a user value or key comparator. The entry keeps the comparator and its capture environment in callee-saved registers, allocates the order buffer the engine stages each merge pass in, and runs the engine under an exception boundary: a throwing comparator frees the buffer, chains any exception that was already active, and rethrows, leaving the links of the last completed pass |
+| `__rt_hash_uasort` / `__rt_hash_uksort` / `__rt_hash_uksort_boxed` | Sort an associative array with a user value or key comparator. The entry keeps the comparator and its capture environment in callee-saved registers, allocates the order buffer the engine stages each merge pass in, and runs the engine under an exception boundary: a throwing comparator frees the buffer, chains any exception that was already active, and rethrows, leaving the links of the last completed pass. `__rt_hash_uksort_boxed` serves hashes whose keys are statically `mixed`: each comparison boxes both keys with `__rt_mixed_from_value` (an integer key as tag 0, a string key as a copied tag-1 string), records the two boxes in two slots of the entry's own frame, passes them borrowed, and releases them after the call. The exception boundary releases both in-flight boxes before rethrowing. On AArch64 the comparison reaches the slots through the callee-saved `x21`. On x86_64 compiled frames restore `rbx` and `r12`, but compiled code and runtime helpers can clobber `r13`-`r15`, so the entry passes the slots' address to `__rt_hash_sort_links` as a fourth argument, and the engine and the comparison keep it in their own frames across the comparator call. Keeping the capture environment in `r13` across comparator calls is a known pre-existing x86_64 issue shared with `uasort()` and `usort()`, to be fixed separately. Frame-local slots follow their own sort: a nested mixed-key `uksort()` in the comparator has its own slots, and a comparator that suspends its fiber cannot see another fiber's boxes |
 | `__rt_hash_natsort` | Natural-order value sort of an int-keyed hash of integers, preserving keys |
-| `__rt_hash_sort_links` | Shared engine behind the hash sorts: a stable bottom-up merge sort with `O(n log n)` comparisons that relinks the table's `prev`/`next`/`head`/`tail` chain, so buckets never move, key/value association is preserved, and no refcount changes. Native comparators relink in place with no allocation; a user comparator records each pass's order in the buffer its entry passes in the third argument and publishes the links only once the pass is complete |
+| `__rt_hash_sort_links` | Shared engine behind the hash sorts: a stable bottom-up merge sort with `O(n log n)` comparisons that relinks the table's `prev`/`next`/`head`/`tail` chain, so buckets never move, key/value association is preserved, and no refcount changes. Native comparators relink in place with no allocation; a user comparator records each pass's order in the buffer its entry passes in the third argument and publishes the links only once the pass is complete. On x86_64 a mixed-key `uksort()` entry passes the address of its two in-flight box slots as a fourth argument, which the engine hands to every comparison (AArch64 carries it in `x21` instead) |
 | `__rt_hash_sort_compare_entries` | Reads and compares the heads of two merge runs with exact `SORT_REGULAR` key semantics, a flag-selected key comparison, or PHP's general value comparison table |
 | `__rt_key_compare_regular` / `__rt_key_compare_exact_decimal_integers` / `__rt_key_parse_i64_decimal` | Key-comparison family behind the hash sorts: `SORT_REGULAR` key ordering with PHP's exact numeric-string rules, including overflow-safe decimal-integer comparison |
 | `__rt_key_compare_flagged` / `__rt_key_sort_int_bytes` / `__rt_key_sort_clip_nul` | The key comparisons `ksort()`/`krsort()` select with `$flags` other than `SORT_REGULAR`. Every byte-comparing mode spells an integer key out as decimal digits into the comparator's own frame first, then reuses `__rt_strcmp`, `__rt_strcasecmp` or `__rt_strnatcmp`; `SORT_NUMERIC` reads each key through `__rt_str_to_number` but compares two integer keys exactly rather than through a double; `SORT_LOCALE_STRING` clips both operands at the first NUL and stages them as NUL-terminated copies in one `__rt_heap_alloc` block before calling libc `strcoll`, then frees it, so it honours the active `LC_COLLATE` |
@@ -1257,6 +1282,9 @@ At program start, the OS passes `argc` (argument count) in `x0` and `argv` (poin
 | `__rt_php_uname` | Read target runtime system information via libc `uname()`; supports PHP modes `a`, `s`, `n`, `r`, `v`, and `m` | `x1`/`x2` = mode string | `x1`/`x2` = selected uname string |
 | `__rt_php_binary` | Resolve the running executable path for `PHP_BINARY`, using procfs on Linux or dyld and realpath on Apple targets | None | owned PHP string |
 | `__rt_shell_exec` | Execute shell command and capture output via libc `popen()`/`pclose()` | `x1`/`x2` = command string | `x1`/`x2` = output string |
+| `__rt_startup_locale` | Select PHP's startup `LC_CTYPE` like php-src's `zend_reset_lc_ctype_locale()`: `setlocale(LC_CTYPE, "C.UTF-8")`, then `"C"` when the libc rejects it. The CLI entry and the `--web` master call it once; library entries leave the host's locale alone | — | — |
+| `__rt_cmd_max_len` | `sysconf(_SC_ARG_MAX)`, or `_POSIX_ARG_MAX` (4096) when it answers `-1`, cached in `_rt_cmd_max_len` on first use | — | `x0` = limit |
+| `__rt_escapeshellarg` / `__rt_escapeshellcmd` | Port php-src's `php_escape_shell_arg()` / `php_escape_shell_cmd()`: bytes below `0x80` go straight to the escaping rules, other bytes are classified with libc `mblen()` under the active `LC_CTYPE` (invalid bytes dropped, multibyte characters copied). The output is reserved from the concat buffer at the worst-case size and published only on success | `x1`/`x2` = string | `x1`/`x2` = escaped string; `x0` = status: 0 ok, 1 NUL byte, 2 input past `ARG_MAX - 3`, 3 result past `ARG_MAX + 1` |
 
 ### Call-stack overflow guard
 
@@ -1511,19 +1539,21 @@ Every parsed hash entry is inserted through `__rt_unser_store_entry` instead of 
 ### Regex routines
 
 **Files:** `system/preg_strip.rs`, `system/pcre_to_posix.rs`,
-`system/mb_ereg_match.rs`, `system/preg_match.rs`,
+`system/mb_ereg_match.rs`, `system/preg_match.rs`, `system/preg_mark.rs`,
 `system/preg_match_all.rs`, `system/preg_match_all_capture.rs`,
 `system/preg_replace.rs`, `system/preg_replace_callback.rs`,
 `system/preg_split.rs`; the embedded shim
 source is `src/native_deps/recipes/pcre2_shim.c`.
 
 Generated runtime assembly calls only the versioned
-`elephc_pcre2_v1_compile`, `elephc_pcre2_v1_exec`, and
+`elephc_pcre2_v1_compile`, `elephc_pcre2_v1_exec`, `elephc_pcre2_v1_last_mark`, and
 `elephc_pcre2_v1_free` ABI. The Elephc-owned C shim uses PCRE2's POSIX wrapper
 internally, but no `regex_t`, `regmatch_t`, `regoff_t`, or other PCRE2-owned
 layout crosses the boundary. `compile` returns an opaque handle and slot count;
 `exec` writes fixed 16-byte `[start, end]` signed-64-bit pairs, initializing
-unmatched and surplus slots to `[-1, -1]`.
+unmatched and surplus slots to `[-1, -1]`. `last_mark` returns the name of the
+last `(*MARK:name)` verb on the matching path of the latest successful `exec`, as
+a pointer into the compiled pattern that stays valid until `free`.
 
 `__rt_preg_strip` parses PHP delimiters the way php-src does (leading whitespace,
 bracket pairs with nesting, the first unescaped closer) and maps the modifiers
@@ -1558,6 +1588,7 @@ maps the stored `_preg_last_error` code to PHP's message table.
 |---|---|---|---|
 | `__rt_preg_match` | Test if a regex matches the subject string. Compiles the pattern, executes once, frees. The removed `/e` modifier and a failed compile return the failure sentinel before a match result is produced | pattern + subject strings | `x0`/`rax` = 1 (match), 0 (no match), or -1 (PHP `false`) |
 | `__rt_preg_match_capture` | Test once and materialize PHP's optional `$matches` array from the shim-reported slot count and fixed offset pairs, omitting trailing unmatched captures while keeping interior unmatched captures as empty strings. `/e` is rejected before compilation. The -1 path still returns a fresh empty array so the caller can release it without storing it | pattern + subject strings | `x0`/`rax` = 1, 0, or -1; `x1`/`rdx` = matches array pointer |
+| `__rt_preg_capture_mark` | Add PHP's `MARK` entry to the finished row of a boxed `preg_match()` capture. Asks the shim for the last mark of the match; when there is one, rebuilds the packed `array<mixed>` row as hash storage with `__rt_array_to_hash` (numbered groups keep their integer keys), releases the row, and inserts `MARK` last as a boxed Mixed string. Without a mark the row is returned unchanged. Called by the single-match mode of `__rt_preg_match_all_capture` before it frees the regex, which owns the name. The typed `array<string>` helper never calls it: the checker selects the boxed form for every pattern that may report a mark | `x0`/`rdi` = live regex handle, `x1`/`rsi` = owned matches row | `x0`/`rax` = owned matches array or hash |
 | `__rt_preg_match_all` | Count all non-overlapping matches by repeatedly executing the regex with advancing offsets | pattern + subject strings | `x0` = match count |
 | `__rt_preg_match_all_capture` | Fill `preg_match_all()`'s by-reference `$matches` for numbered groups. `PREG_PATTERN_ORDER` uses `$matches[group][match]`, `PREG_SET_ORDER` uses `$matches[match][group]`, `PREG_OFFSET_CAPTURE` boxes `[value, offset]`, and `PREG_UNMATCHED_AS_NULL` uses null (offset `-1` with offset capture). Unsupported extra flag bits, or both order bits at once, return count 0 and `[]` | pattern + subject strings + flags | `x0`/`rax` = match count, `x1`/`rdx` = matches array |
 | `__rt_preg_replace` | Replace all regex matches with a replacement string. Builds the result incrementally in the concat buffer and expands `$0`..`$99` / `\0`..`\99` from the PCRE2 capture vector. Every exec searches the whole subject with `REG_STARTEND`, and later ones use the shim's global continuation, so empty matches and the subject end behave like php-src | pattern + replacement + subject | `x1`/`x2` = result string |
@@ -2174,7 +2205,7 @@ _cstr_base: .quad _cstr_buf  ; current primary C-string block
 _cstr_cap: .quad 4096        ; current primary C-string capacity
 _cstr2_base: .quad _cstr_buf2; current secondary C-string block
 _cstr2_cap: .quad 4096       ; current secondary C-string capacity
-.comm _eof_flags, 256        ; EOF flag per file descriptor
+_eof_flags: .quad 0, 0, 0, 0, 1 ; growable per-fd EOF table: block ptr, capacity, zero entry, stride
 .comm _principal_lookup_buf, 4096 ; passwd/group lookup line buffer
 .comm _elephc_openssl_cipher_iv_length_fn, 8 ; published libcrypto bridge IV-length callback
 .comm _elephc_openssl_cipher_methods_fn, 8 ; published libcrypto bridge cipher-list callback
@@ -2229,7 +2260,7 @@ Additionally, the runtime emits static data tables:
 - `_class_vtable_ptrs`, `_class_vtable_<id>` — per-class virtual-method tables used by inheritance dispatch through `class_id`
 - `_class_static_vtable_ptrs`, `_class_static_vtable_<id>` — per-class static-method tables used by late static binding
 - `_class_destruct_ptrs` — class_id-indexed `__destruct` method pointers (or `0`) consulted by `__rt_call_object_destructor` during object deep-free
-- `_classes_by_name`, `_classes_by_name_count` — case-insensitive `name -> (class_id, object size)` lookup table used by `__rt_new_by_name` for `new $variable()`
+- `_classes_by_name`, `_classes_by_name_count` — case-insensitive `name -> (class_id, object size)` lookup table used by `__rt_new_by_name` for `new $variable()`; after every compiled name it holds one extra row per PHPDoc template name, pointing at the instantiation that owns it (`ClassInfo::owns_php_name`)
 - `static_property_symbol(...)`-derived `.comm` slots: 24-byte storage slots for effective declaring static properties, shared by inherited static properties until a subclass redeclares the property
 - `enum_case_symbol(...)`-derived `.comm` slots — singleton backing storage for enum cases emitted from user program metadata
 

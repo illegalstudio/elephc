@@ -935,11 +935,12 @@ fn test_catch_discriminates_between_instantiations() {
 }
 
 /// `@template` on a CLASS reaches the same monomorphic instantiations native `class Box<T>`
-/// does — the file it is written in is still valid PHP, and `get_class` shows the two classes
-/// the one annotated declaration produced.
+/// does, and the file it is written in is still valid PHP. `--report-generics` shows the two
+/// classes the one annotated declaration produced, while `get_class` reports the written name
+/// for both, as php-src does.
 #[test]
 fn test_docblock_template_on_a_class() {
-    let out = compile_and_run(concat!(
+    let source = concat!(
         "<?php\n",
         "/** @template T */\n",
         "class Box {\n",
@@ -956,8 +957,10 @@ fn test_docblock_template_on_a_class() {
         "$a->set($a->get() + 1);\n",
         "$b = new Box(\"hi\");\n",
         "echo $a->get(), $b->get(), \"|\", get_class($a), \"|\", get_class($b);\n",
-    ));
-    assert_eq!(out, "42hi|Box<int>|Box<string>");
+    );
+    assert_eq!(compile_and_run(source), "42hi|Box|Box");
+    let report = compile_cli_file_with_flags_capturing_stderr(source, &["--report-generics"]);
+    assert!(report.contains("[Box<int>, Box<string>]"), "{report}");
 }
 
 /// A member annotation that mentions no type parameter is an ordinary PHPStan annotation and
@@ -1003,7 +1006,7 @@ fn test_docblock_promoted_constructor_property() {
         "$q = new Pair(\"a\", \"b\");\n",
         "echo $p->first() + $p->second(), $q->first() . $q->second(), \"|\", get_class($p);\n",
     ));
-    assert_eq!(out, "7ab|Pair<int>");
+    assert_eq!(out, "7ab|Pair");
 }
 
 /// `@extends` and `@implements` are how an annotated file names the instantiation it inherits,
@@ -1112,7 +1115,8 @@ fn test_covariant_parameter_may_be_returned_inside_an_array() {
 }
 
 /// PHPStan spells variance in the tag; native syntax spells it on the parameter. Both reach the
-/// same declaration, so an annotated file widens exactly like a written one.
+/// same declaration, so an annotated file widens exactly like a written one. The instantiation
+/// reports the written name `Box`, as php-src does.
 #[test]
 fn test_docblock_template_covariant() {
     let out = compile_and_run(concat!(
@@ -1125,12 +1129,12 @@ fn test_docblock_template_covariant() {
         "    public function __construct(private $v) {}\n",
         "    /** @return T */\n",
         "    public function get() { return $this->v; }\n",
-        "    public function whoAmI(): string { return get_class($this); }\n",
+        "    public function whoAmI(): string { return get_class($this) . ':' . get_class($this->get()); }\n",
         "}\n",
         "function inspect(Box<Animal> $b): string { return $b->whoAmI(); }\n",
         "echo inspect(new Box<Dog>(new Dog()));\n",
     ));
-    assert_eq!(out, "Box<Dog>");
+    assert_eq!(out, "Box:Dog");
 }
 
 /// A widened call site takes its vtable slot from the EXPECTED instantiation and indexes the
@@ -2010,7 +2014,7 @@ $box = new Box<int>(7);
 echo $box->get() + 1, "|", get_class($box);
 "#,
         );
-        assert_eq!(compile_and_run(&source), "8|Box<int>", "{argument}");
+        assert_eq!(compile_and_run(&source), "8|Box", "{argument}");
     }
 }
 
@@ -2026,7 +2030,7 @@ fn test_docblock_generics_survive_same_line_attribute_groups() {
 echo get_class(new Box<int>(7));
 "#,
     );
-    assert_eq!(out, "Box<int>");
+    assert_eq!(out, "Box");
 }
 
 // --- Generic traits ---
