@@ -187,3 +187,33 @@ A::s(): Argument #1 ($t) must be of type T, string given
 A::s(): Argument #1 ($t) must be of type T, float given
 "#);
 }
+
+/// An `int` local in widened storage (`$x++` may overflow to float, so the slot is a boxed
+/// cell) reaches the `$code` of a builtin throwable as its integer value, where the compact
+/// payload used to store the cell's address.
+#[test]
+fn test_new_exception_narrows_a_boxed_code() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public function __construct(public int $c = 0) {} }
+function f(int $c): void { echo "f:", $c, "\n"; }
+function g(int $x): void {
+    try {
+        f($x);
+        $p = new P($x);
+        echo "P:", $p->c, "\n";
+        $e = new Exception("m", $x);
+        echo "E:", $e->getCode(), "\n";
+        $r = new RuntimeException("m", $x);
+        echo "R:", $r->getCode(), "\n";
+    } finally { $x++; }
+}
+g(5);
+"#,
+    );
+    assert_eq!(out, r#"f:5
+P:5
+E:5
+R:5
+"#);
+}

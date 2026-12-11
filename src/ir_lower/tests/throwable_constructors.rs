@@ -135,6 +135,35 @@ function rawPrevious(LogicException $previous): Exception { return new Exception
     }
 }
 
+/// A boxed `$code` operand (an `int` local widened by `$x++`) is narrowed to its PHP int before
+/// the compact payload stores it on every target; a raw `int` operand is stored as it is.
+#[test]
+fn compact_throwable_new_narrows_a_boxed_code_on_all_targets() {
+    let source = r#"<?php
+function boxedCode(int $x): Exception { try { return new Exception('m', $x); } finally { $x++; } }
+function rawCode(int $x): Exception { return new Exception('m', $x); }
+"#;
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let module = lower_source_at_for_target(source, Path::new("main.php"), Path::new("."), target);
+        let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        let body = |function: &str| {
+            let start = format!("@fn name={function} symbol=");
+            let end = format!("@endfn name={function}");
+            assembly.split_once(&start).unwrap().1.split_once(&end).unwrap().0.to_string()
+        };
+        let store = match target.arch {
+            crate::codegen::platform::Arch::AArch64 => "str x1, [x9, #24]",
+            crate::codegen::platform::Arch::X86_64 => "mov QWORD PTR [r11 + 24], rax",
+        };
+        let boxed = body("boxedCode");
+        let cast = boxed.find("__rt_mixed_cast_int").unwrap_or_else(|| panic!("{name}: no cast\n{boxed}"));
+        let stored = boxed[cast..].find(store).unwrap_or_else(|| panic!("{name}: no code store\n{boxed}"));
+        assert!(stored > 0, "{name}: the cast must precede the code store\n{boxed}");
+        assert!(!body("rawCode").contains("__rt_mixed_cast_int"), "{name}: a raw int code needs no cast");
+    }
+}
+
 /// Parent calls release their ABI-created nullable argument after return on every supported target.
 #[test]
 fn lexical_parent_call_retires_default_argument_box_on_all_targets() {

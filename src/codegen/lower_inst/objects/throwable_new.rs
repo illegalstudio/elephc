@@ -7,7 +7,8 @@
 //! Key details:
 //! - Ordinary objects record creation lines after property defaults initialize the shared prefix.
 //! - Message storage and previous-object retention follow the receiver's native layout.
-//! - A boxed `$previous` operand (`?Throwable`, `mixed`) is unboxed before it is stored.
+//! - A boxed `$previous` operand (`?Throwable`, `mixed`) is unboxed before it is stored, and a
+//!   boxed `$code` operand (an `int` local in widened storage) is narrowed to its PHP int.
 
 use super::*;
 
@@ -331,12 +332,22 @@ pub(super) fn emit_throwable_code_field(ctx: &mut FunctionContext<'_>, code: Opt
 }
 
 /// Writes the AArch64 Throwable code field from an integer operand or zero default.
+///
+/// An `int` local whose storage widened to a boxed cell (checked arithmetic that may overflow
+/// to float, such as `$x++`) reaches this instruction boxed: the cell is narrowed to its PHP
+/// int first, where storing it made `getCode()` return the cell's address.
 pub(super) fn emit_throwable_code_field_aarch64(
     ctx: &mut FunctionContext<'_>,
     code: Option<ValueId>,
 ) -> Result<()> {
     if let Some(code) = code {
-        ctx.load_value_to_reg(code, "x1")?;
+        if throwable_operand_is_boxed(ctx, code)? {
+            ctx.load_value_to_reg(code, "x0")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int"); // x0 = the boxed code as a PHP int
+            ctx.emitter.instruction("mov x1, x0");                              // move the narrowed code where the store reads it
+        } else {
+            ctx.load_value_to_reg(code, "x1")?;
+        }
     } else {
         abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
     }
@@ -345,13 +356,20 @@ pub(super) fn emit_throwable_code_field_aarch64(
     Ok(())
 }
 
-/// Writes the x86_64 Throwable code field from an integer operand or zero default.
+/// Writes the x86_64 Throwable code field from an integer operand or zero default, narrowing
+/// a boxed operand as `emit_throwable_code_field_aarch64` does.
 pub(super) fn emit_throwable_code_field_x86_64(
     ctx: &mut FunctionContext<'_>,
     code: Option<ValueId>,
 ) -> Result<()> {
     if let Some(code) = code {
-        ctx.load_value_to_reg(code, "rax")?;
+        if throwable_operand_is_boxed(ctx, code)? {
+            // The helper reads its cell from `rax`, the input register of `__rt_mixed_unbox`.
+            ctx.load_value_to_reg(code, "rax")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int"); // rax = the boxed code as a PHP int
+        } else {
+            ctx.load_value_to_reg(code, "rax")?;
+        }
     } else {
         abi::emit_load_int_immediate(ctx.emitter, "rax", 0);
     }
@@ -360,14 +378,15 @@ pub(super) fn emit_throwable_code_field_x86_64(
     Ok(())
 }
 
-/// Returns whether the `$previous` operand is a boxed `mixed`/union cell rather than a raw
-/// object pointer.
+/// Returns whether a constructor operand is a boxed `mixed`/union cell rather than the raw
+/// value the compact payload stores (an object pointer for `$previous`, an integer for
+/// `$code`).
 ///
 /// A `?Throwable` or `mixed` source keeps its boxed storage up to this instruction, because the
 /// constructor's `?Throwable` parameter is boxed too. The compact payload stores the object
 /// itself, so the emitters unbox such an operand first: storing the cell pointer made
 /// `getPrevious()` return the box as if it were the exception.
-fn throwable_previous_is_boxed(ctx: &FunctionContext<'_>, previous: ValueId) -> Result<bool> {
+fn throwable_operand_is_boxed(ctx: &FunctionContext<'_>, previous: ValueId) -> Result<bool> {
     Ok(matches!(
         ctx.value_ir_type(previous)?,
         crate::ir::IrType::Heap(crate::ir::IrHeapKind::Mixed | crate::ir::IrHeapKind::Union)
@@ -394,7 +413,7 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         // -- normalize and retain the previous Throwable --
         let store_label = ctx.next_label("throwable_previous_store");
         let null_label = ctx.next_label("throwable_previous_null");
-        let boxed = throwable_previous_is_boxed(ctx, previous)?;
+        let boxed = throwable_operand_is_boxed(ctx, previous)?;
         ctx.load_value_to_reg(previous, "x0")?;
         if boxed {
             // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
@@ -431,7 +450,7 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         // -- normalize and retain the previous Throwable --
         let store_label = ctx.next_label("throwable_previous_store");
         let null_label = ctx.next_label("throwable_previous_null");
-        let boxed = throwable_previous_is_boxed(ctx, previous)?;
+        let boxed = throwable_operand_is_boxed(ctx, previous)?;
         ctx.load_value_to_reg(previous, "rax")?;
         if boxed {
             // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
