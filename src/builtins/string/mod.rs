@@ -179,6 +179,7 @@ pub mod str_ireplace;
 pub mod str_pad;
 pub mod str_repeat;
 pub mod str_replace;
+pub mod str_rot13;
 pub mod str_shuffle;
 pub mod str_split;
 pub mod str_starts_with;

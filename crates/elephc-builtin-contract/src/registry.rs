@@ -230,6 +230,7 @@ mod tests {
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
         // +1: `str_getcsv()`, sharing the `fgetcsv()` record parser.
+        // +1: `str_rot13()`, with native and eval bindings.
         // The Intl packet adds its catalog on top of the CSV/pgsql/curl surface.
         // +1: `stristr()`, with AOT and eval bindings.
         // +13: the rest of ext/hash (key derivation, file and stream digests,
@@ -253,7 +254,7 @@ mod tests {
         // +1: `strcoll`, which calls libc's function.
         // +3: `http_build_query`, `unpack` and `get_html_translation_table`.
         // +2: `escapeshellarg` and `escapeshellcmd`, which classify bytes with libc `mblen()`.
-        assert_eq!(contracts().len(), 1924 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(contracts().len(), 1925 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }
