@@ -14,6 +14,7 @@
 //!   (which is consumed and stripped). EOF/read failure sets `_eof_flags`.
 
 use elephc_memoir::buffers::io_scratch;
+use elephc_memoir::strings::concat_scratch;
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -46,7 +47,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x1");                                          // the line can never exceed the caller's byte budget
     emitter.instruction("cmp x0, #0");                                          // is the requested budget non-positive?
     emitter.instruction("csel x0, xzr, x0, lt");                                // a negative budget reserves nothing at all
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the whole budget
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the whole budget
     emitter.instruction("str x0, [sp, #48]");                                   // save the result start pointer
     emitter.instruction("str xzr, [sp, #56]");                                  // running total starts at zero
 
@@ -172,7 +173,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.label("__rt_stream_get_line_done");
     emitter.instruction("ldr x1, [sp, #48]");                                   // return the result start pointer
     emitter.instruction("ldr x2, [sp, #56]");                                   // return the bytes read
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the frame
     emitter.instruction("ret");                                                 // return the line slice
@@ -198,7 +199,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r8d, r8d");                                        // a negative budget reserves nothing at all
     emitter.instruction("cmp rax, 0");                                          // is the requested budget non-positive?
     emitter.instruction("cmovl rax, r8");                                       // clamp a negative budget to a zero-byte reservation
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the whole budget
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the whole budget
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the result start pointer
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // running total starts at zero
 
@@ -320,7 +321,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_stream_get_line_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the result start pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // return the bytes read
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the line slice

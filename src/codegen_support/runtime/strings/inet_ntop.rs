@@ -19,7 +19,8 @@
 //!   at the scratch cursor would run off the end of the 64 KiB buffer once an earlier result
 //!   has pushed the cursor near it.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// inet_ntop: render a 4-byte IPv4 or 16-byte IPv6 binary address as text.
 /// Input:  x0 = binary pointer, x1 = binary length
@@ -76,7 +77,7 @@ pub fn emit_inet_ntop(emitter: &mut Emitter) {
     emitter.label("__rt_inet_ntop_v6_len_done");
     emitter.instruction("str x10, [sp, #64]");                                  // save the rendered length across the reservation
     emitter.instruction("mov x0, x10");                                         // ask for exactly that many bytes
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                       // clobbers the caller-saved registers
+    concat_scratch::emit_reserve(emitter);              // clobbers the caller-saved registers
     emitter.instruction("str x0, [sp, #72]");                                   // save the reserved destination
 
     // -- copy the rendering out of the stack buffer into it --
@@ -92,7 +93,7 @@ pub fn emit_inet_ntop(emitter: &mut Emitter) {
     emitter.label("__rt_inet_ntop_v6_copied");
     emitter.instruction("ldr x1, [sp, #72]");                                   // the rendered pointer
     emitter.instruction("ldr x2, [sp, #64]");                                   // the rendered length
-    abi::emit_call_label(emitter, "__rt_concat_publish");                       // charge the scratch and preserve x1/x2
+    concat_scratch::emit_publish_reservation(emitter);  // charge the scratch and preserve x1/x2
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the frame
     emitter.instruction("ret");                                                 // return the presentation string
@@ -162,7 +163,7 @@ fn emit_inet_ntop_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_inet_ntop_v6_len_done_x86");
     emitter.instruction("mov QWORD PTR [rbp - 72], r9");                        // save the rendered length across the reservation
     emitter.instruction("mov rax, r9");                                         // ask for exactly that many bytes
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                       // clobbers the caller-saved registers
+    concat_scratch::emit_reserve(emitter);              // clobbers the caller-saved registers
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save the reserved destination
 
     // -- copy the rendering out of the stack buffer into it --
@@ -181,7 +182,7 @@ fn emit_inet_ntop_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_inet_ntop_v6_copied_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // the rendered pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 72]");                       // the rendered length
-    abi::emit_call_label(emitter, "__rt_concat_publish");                       // charge the scratch and preserve rax/rdx
+    concat_scratch::emit_publish_reservation(emitter);  // charge the scratch and preserve rax/rdx
     emitter.instruction("mov rsp, rbp");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the presentation string

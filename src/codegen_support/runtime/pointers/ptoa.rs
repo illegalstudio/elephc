@@ -16,6 +16,7 @@
 //!   in place instead of duplicating it.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// Longest pointer spelling: `0x` plus sixteen hexadecimal digits.
 const PTOA_MAX_LEN: usize = 18;
@@ -54,7 +55,7 @@ pub(crate) fn emit_ptoa(emitter: &mut Emitter) {
 
     // -- reserve bounded storage instead of appending blindly at _concat_off --
     emitter.instruction(&format!("mov x0, #{}", PTOA_MAX_LEN));                 // request room for the longest pointer spelling
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or heap storage for the digits
+    concat_scratch::emit_reserve(emitter);                                      // reserve concat scratch or heap storage for the digits
     elephc_memoir::strings::concat_scratch::emit_mark_reserved_result_temporary(
         emitter, "__rt_ptoa_dest_ready", ["r10", "r11", "r9"],
     );
@@ -104,7 +105,7 @@ pub(crate) fn emit_ptoa(emitter: &mut Emitter) {
     // -- compute length and return --
     emitter.label("__rt_ptoa_done");
     emitter.instruction("sub x2, x3, x1");                                      // x2 = length (cursor - start)
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch results
+    concat_scratch::emit_publish_reservation(emitter);                          // advance the concat scratch offset only for scratch results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the ptoa frame
     emitter.instruction("ret");                                                 // return to caller
@@ -137,7 +138,7 @@ fn emit_ptoa_linux_x86_64(emitter: &mut Emitter) {
 
     // -- reserve bounded storage instead of appending blindly at _concat_off --
     emitter.instruction(&format!("mov eax, {}", PTOA_MAX_LEN));                 // request room for the longest pointer spelling
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or heap storage for the digits
+    concat_scratch::emit_reserve(emitter);                                      // reserve concat scratch or heap storage for the digits
     elephc_memoir::strings::concat_scratch::emit_mark_reserved_result_temporary(
         emitter, "__rt_ptoa_dest_ready_linux_x86_64", ["r10", "r11", "r9"],
     );
@@ -189,7 +190,7 @@ fn emit_ptoa_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_ptoa_done_linux_x86_64");
     emitter.instruction("mov rdx, rsi");                                        // copy the final write cursor before converting it into the emitted string length
     emitter.instruction("sub rdx, rax");                                        // compute the emitted string length as write cursor minus output start
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch results
+    concat_scratch::emit_publish_reservation(emitter);                          // advance the concat scratch offset only for scratch results
     emitter.instruction("mov rsp, rbp");                                        // release the pointer value slot
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the string pointer and length in rax and rdx

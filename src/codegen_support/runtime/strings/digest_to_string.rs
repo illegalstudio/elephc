@@ -17,6 +17,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the shared `__rt_digest_to_string` runtime helper.
 ///
@@ -53,7 +54,7 @@ fn emit_digest_to_string_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x0, x1, [sp]");                                    // keep the digest pointer and length across the reservation
     emitter.instruction("str x2, [sp, #16]");                                   // keep the binary flag across the reservation
     emitter.instruction("lsl x0, x1, #1");                                      // a hex digest needs two characters per byte
-    emitter.instruction("bl __rt_concat_reserve");                              // scratch when it fits, an owned heap block otherwise
+    concat_scratch::emit_reserve(emitter);              // scratch when it fits, an owned heap block otherwise
     emitter.instruction("mov x9, x0");                                          // destination cursor = the reservation
     emitter.instruction("mov x10, x0");                                         // preserve the result start pointer across the write loop
     emitter.instruction("ldp x11, x12, [sp]");                                  // source = raw digest bytes, remaining = its length
@@ -101,7 +102,7 @@ fn emit_digest_to_string_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_digest_done");
     emitter.instruction("mov x1, x10");                                         // result pointer = formatted-digest start
     emitter.instruction("sub x2, x9, x10");                                     // result length = bytes written
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off only for a scratch-backed result
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off only for a scratch-backed result
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the PHP string ptr/len in x1/x2
@@ -121,7 +122,7 @@ fn emit_digest_to_string_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // keep the digest length across the reservation
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // keep the binary flag across the reservation
     emitter.instruction("lea rax, [rsi + rsi]");                                // a hex digest needs two characters per byte
-    emitter.instruction("call __rt_concat_reserve");                            // scratch when it fits, an owned heap block otherwise
+    concat_scratch::emit_reserve(emitter);              // scratch when it fits, an owned heap block otherwise
     emitter.instruction("mov r11, rax");                                        // destination cursor = the reservation
     emitter.instruction("mov r8, rax");                                         // preserve the result start pointer across the write loop
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // source = raw digest bytes
@@ -179,7 +180,7 @@ fn emit_digest_to_string_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r8");                                         // result pointer = formatted-digest start
     emitter.instruction("mov rdx, r11");                                        // copy the final destination cursor before computing the length
     emitter.instruction("sub rdx, r8");                                         // result length = bytes written
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off only for a scratch-backed result
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off only for a scratch-backed result
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the PHP string ptr/len in rax/rdx

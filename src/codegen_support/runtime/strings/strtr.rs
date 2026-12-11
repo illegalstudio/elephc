@@ -32,6 +32,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits every `strtr()` runtime helper for the active target.
 pub fn emit_strtr(emitter: &mut Emitter) {
@@ -317,7 +318,7 @@ fn emit_strtr_hash_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_strtr_hash_measure_done");
 
     emitter.instruction("ldr x0, [sp, #48]");                                   // request exactly the measured result size
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the replaced result
+    concat_scratch::emit_reserve(emitter);                                      // reserve scratch or heap storage for the replaced result
     emitter.instruction("str x0, [sp, #56]");                                   // save the reservation start
     emitter.instruction("str x0, [sp, #48]");                                   // the destination cursor starts at the reservation
     emitter.instruction("str xzr, [sp, #64]");                                  // restart the scan for the writing pass
@@ -669,7 +670,7 @@ fn emit_strtr_hash_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_strtr_hash_measure_done_x86");
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // request exactly the measured result size
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the replaced result
+    concat_scratch::emit_reserve(emitter);                                      // reserve scratch or heap storage for the replaced result
     emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // save the reservation start
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // the destination cursor starts at the reservation
     emitter.instruction("mov QWORD PTR [rbp - 96], 0");                         // restart the scan for the writing pass

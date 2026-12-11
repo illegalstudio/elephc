@@ -14,6 +14,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use elephc_memoir::values::packed_slots;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits runtime helper for PHP `implode()` with integer array elements.
 /// Dispatches to x86_64 variant; ARM64 uses the main implementation below.
@@ -109,7 +110,7 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.label("__rt_implode_int_done");
     emitter.instruction("ldr x1, [sp, #24]");                                   // reload the result start pointer
     emitter.instruction("sub x2, x19, x1");                                     // result length = destination end - start
-    emitter.instruction("bl __rt_concat_publish");                              // commit the actual bounded join result
+    concat_scratch::emit_publish_reservation(emitter);  // commit the actual bounded join result
     emitter.instruction("ldp x23, x24, [sp, #96]");                             // restore the glue pointer and length
     emitter.instruction("ldp x21, x22, [sp, #80]");                             // restore the element count and index
     emitter.instruction("ldp x19, x20, [sp, #64]");                             // restore the destination and array owner
@@ -241,7 +242,7 @@ fn emit_implode_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the implode result start pointer before computing the joined string length
     emitter.instruction("mov rdx, r10");                                        // copy the final concat-buffer destination cursor before subtracting the result start pointer
     emitter.instruction("sub rdx, rax");                                        // compute the joined string length as dest_end - dest_start
-    emitter.instruction("call __rt_concat_publish");                            // commit the actual bounded join result
+    concat_scratch::emit_publish_reservation(emitter);  // commit the actual bounded join result
     emitter.instruction("add rsp, 112");                                        // release the integer-implode frame before returning the joined string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the joined string
     emitter.instruction("ret");                                                 // return the joined string in the standard x86_64 string result registers

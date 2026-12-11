@@ -49,7 +49,7 @@ pub(super) fn emit_strip_tags_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.cs __rt_strip_tags_overflow");                       // reject a wrapped reservation size before allocating
     emitter.instruction("mov x0, x9");                                          // pass the checked total workspace size to the reservation helper
     emitter.label("__rt_strip_tags_reserve");
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve bounded output and allow-list workspace
+    concat_scratch::emit_reserve(emitter);                                      // reserve bounded output and allow-list workspace
     super::emit_mark_reserved_result_temporary(emitter);
     emitter.instruction("str x0, [x29, #-40]");                                 // preserve the output reservation start
     emitter.instruction("mov x23, x0");                                         // keep the output write cursor in a callee-saved register

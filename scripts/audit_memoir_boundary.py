@@ -5252,9 +5252,18 @@ PRIVATE_HASH_LIFETIME_SYMBOLS = frozenset({
     "__rt_hash_write_guard_pop",
     "__rt_hash_grow_owned",
 })
-RAW_HEAP_CALL_SYMBOLS = frozenset({"__rt_heap_alloc", "__rt_heap_free", "__rt_mixed_from_value"})
+RAW_HEAP_CALL_SYMBOLS = frozenset({
+    "__rt_heap_alloc",
+    "__rt_heap_free",
+    "__rt_mixed_from_value",
+    "__rt_concat_reserve",
+    "__rt_concat_publish",
+})
 RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(")
-RAW_MIXED_TEMPLATE_CALL = re.compile(r"[ \t]*(?:bl|call|b|jmp)[ \t]+__rt_mixed_from_value\b")
+RAW_MEMORY_TEMPLATE_CALL = re.compile(
+    r"[ \t]*(?:bl|call|b|jmp)[ \t]+"
+    r"(?P<symbol>__rt_(?:mixed_from_value|concat_reserve|concat_publish))\b"
+)
 
 
 def audit_centralized_memory_access(
@@ -5341,13 +5350,13 @@ def audit_mutable_storage_declarations(location: str, source: str) -> list[Findi
     return findings
 
 
-def audit_mixed_assembly_template(location: str, source: str) -> list[Finding]:
-    """Keep the Mixed constructor ABI out of handwritten native assembly templates."""
+def audit_memory_assembly_template(location: str, source: str) -> list[Finding]:
+    """Keep private Memoir calls out of handwritten native assembly templates."""
     return [
         Finding("raw-heap-call", f"{location}:{number}",
-                "the Mixed constructor in an assembly template must use a Memoir fragment")
+                f"{match.group('symbol')} in an assembly template must use a Memoir fragment")
         for number, line in enumerate(source.splitlines(), start=1)
-        if RAW_MIXED_TEMPLATE_CALL.match(line)
+        if (match := RAW_MEMORY_TEMPLATE_CALL.match(line))
     ]
 
 
@@ -5769,7 +5778,7 @@ def audit_checkout(root: Path) -> list[Finding]:
         for path in sorted(source_root.rglob("*")):
             if path.suffix in (".s", ".S", ".asm"):
                 location = path.relative_to(root).as_posix()
-                findings.extend(audit_mixed_assembly_template(location, path.read_text()))
+                findings.extend(audit_memory_assembly_template(location, path.read_text()))
         for path in sorted(source_root.rglob("*.rs")):
             location = path.relative_to(root).as_posix()
             source = path.read_text()

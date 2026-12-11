@@ -183,6 +183,11 @@ pub fn emit_publish_reservation(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_concat_publish");
 }
 
+/// Publishes the native result pair and returns directly to the producer's caller.
+pub fn emit_tail_publish_reservation(emitter: &mut impl Emitter) {
+    emitter.emit_jump("__rt_concat_publish");
+}
+
 /// Publishes a reservation's written byte count and transfers the string into independent storage.
 pub fn emit_publish_owned_reservation(emitter: &mut impl Emitter) {
     emit_publish_reservation(emitter);

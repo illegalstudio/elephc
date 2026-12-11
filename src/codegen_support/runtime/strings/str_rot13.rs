@@ -9,6 +9,7 @@
 //! - The destination is reserved through the concat allocator and published afterward.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits a length-preserving ROT13 transform for the active target.
 pub fn emit_str_rot13(emitter: &mut Emitter) {
@@ -28,7 +29,7 @@ pub fn emit_str_rot13(emitter: &mut Emitter) {
 
     // -- reserve exactly the source length before writing anything --
     emitter.instruction("mov x0, x2");                                          // reserve exactly the source length
-    emitter.instruction("bl __rt_concat_reserve");                              // allocate scratch or owned storage
+    concat_scratch::emit_reserve(emitter);
     emitter.instruction("str x0, [sp, #16]");                                   // save the destination start
     emitter.instruction("mov x9, x0");                                          // initialize the destination cursor
 
@@ -74,7 +75,7 @@ pub fn emit_str_rot13(emitter: &mut Emitter) {
     emitter.label("__rt_str_rot13_done");
     emitter.instruction("ldr x1, [sp, #16]");                                   // return the destination start
     emitter.instruction("ldr x2, [sp, #8]");                                    // return the unchanged byte length
-    emitter.instruction("bl __rt_concat_publish");                              // publish scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the caller linkage
     emitter.instruction("add sp, sp, #48");                                     // release the runtime frame
     emitter.instruction("ret");                                                 // return the rotated string
@@ -94,7 +95,7 @@ fn emit_str_rot13_x86_64(emitter: &mut Emitter) {
 
     // -- reserve exactly the source length before writing anything --
     emitter.instruction("mov rax, rdx");                                        // reserve exactly the source length
-    emitter.instruction("call __rt_concat_reserve");                            // allocate scratch or owned storage
+    concat_scratch::emit_reserve(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the destination start
 
     // -- rotate one byte per iteration --
@@ -143,7 +144,7 @@ fn emit_str_rot13_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_str_rot13_done_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the destination start
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // return the unchanged byte length
-    emitter.instruction("call __rt_concat_publish");                            // publish scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);
     emitter.instruction("leave");                                               // restore the caller frame
     emitter.instruction("ret");                                                 // return the rotated string
 }

@@ -19,7 +19,7 @@ from scripts.audit_memoir_boundary import (
     audit_exception_abi_symbols,
     audit_mutable_storage_declarations,
     audit_metadata,
-    audit_mixed_assembly_template,
+    audit_memory_assembly_template,
     audit_migrated_owner_fields,
     audit_migrated_source_contract,
     audit_memoir_storage_geometry,
@@ -115,11 +115,23 @@ class RawHeapCallTests(unittest.TestCase):
                          [("raw-heap-call", "src/runtime.rs:3")])
 
     def test_raw_assembly_template_uses_memoir_constructor_fragment(self):
-        source = '\n    call __rt_mixed_from_value\n    jmp __rt_mixed_from_value_done\n'
-        findings = audit_mixed_assembly_template("src/scan.s", source)
+        source = ('\n    call __rt_mixed_from_value\n    jmp __rt_mixed_from_value_done\n'
+                  '    bl __rt_concat_reserve\n    jmp __rt_concat_publish\n')
+        findings = audit_memory_assembly_template("src/scan.s", source)
         self.assertEqual([(finding.code, finding.location) for finding in findings],
-                         [("raw-heap-call", "src/scan.s:2")])
-        self.assertEqual(audit_mixed_assembly_template("src/scan.s", "{{NULL_BOX}}\n"), [])
+                         [("raw-heap-call", f"src/scan.s:{line}") for line in (2, 4, 5)])
+        self.assertEqual(audit_memory_assembly_template("src/scan.s", "{{NULL_BOX}}\n"), [])
+
+    def test_string_reservation_and_publication_use_memoir(self):
+        source = '\n'.join([
+            'e.instruction("bl __rt_concat_reserve");',
+            'abi::emit_jump(e, "__rt_concat_publish");',
+            'concat_scratch::emit_reserve(e);',
+            'concat_scratch::emit_tail_publish_reservation(e);',
+        ])
+        findings = audit_centralized_memory_access("src/scan.rs", source)
+        self.assertEqual([(finding.code, finding.location) for finding in findings],
+                         [("raw-heap-call", f"src/scan.rs:{line}") for line in (1, 2)])
 
 
 def package(name, directory, dependencies=()):
@@ -735,7 +747,7 @@ class MigratedSourceContractTests(unittest.TestCase):
         """Ignore storage names in line and block comments beside real emitter calls."""
         source = '''
 // the result sits in _concat_buf and advances _concat_off
-emitter.instruction("call __rt_concat_publish");
+concat_scratch::emit_publish_reservation(emitter);
 /* _ftp_resp_buf is reached through its typed facade. */
 io_scratch::FTP_RESPONSE.emit_address(emitter, "rsi");
 '''
@@ -745,7 +757,7 @@ io_scratch::FTP_RESPONSE.emit_address(emitter, "rsi");
         """Ignore typed storage names in generated assembly comments."""
         source = '''
 emitter.comment("-- output is staged in _concat_buf --");
-emitter.instruction("call __rt_concat_publish");
+concat_scratch::emit_publish_reservation(emitter);
 '''
         self.assertEqual(audit_centralized_memory_access("consumer.rs", source), [])
 

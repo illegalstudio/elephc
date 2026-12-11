@@ -14,6 +14,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// str_pad: pad a string to a target length.
 /// Input: x1/x2=input, x3/x4=pad_str, x5=target_len, x7=pad_type (0=left, 1=right, 2=both).
@@ -43,7 +44,7 @@ pub fn emit_str_pad(emitter: &mut Emitter) {
 
     // -- reserve exactly the requested padded width before writing anything --
     emitter.instruction("mov x0, x5");                                          // the padded result is exactly the requested target width
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the padded result
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the padded result
     emitter.instruction("mov x12, x0");                                         // destination pointer
     emitter.instruction("mov x13, x12");                                        // save result start
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the input string pointer and length after the reservation call
@@ -117,7 +118,7 @@ pub fn emit_str_pad(emitter: &mut Emitter) {
     emitter.label("__rt_str_pad_done");
     emitter.instruction("mov x1, x13");                                         // result pointer
     emitter.instruction("sub x2, x12, x13");                                    // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame
     emitter.instruction("add sp, sp, #64");                                     // deallocate
     emitter.instruction("ret");                                                 // return
@@ -151,7 +152,7 @@ fn emit_str_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rdx, rcx");                                        // does the input string already meet or exceed the requested target width?
     emitter.instruction("jge __rt_str_pad_noop_linux_x86_64");                  // return a copied input string immediately when no padding is required
     emitter.instruction("mov rax, rcx");                                        // the padded result is exactly the requested target width
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the padded result
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the padded result
     emitter.instruction("mov r11, rax");                                        // compute the destination pointer where the padded result begins
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // preserve the padded-result start pointer for the final string return pair
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the requested target length before computing the total number of pad bytes
@@ -234,7 +235,7 @@ fn emit_str_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // return the reserved start pointer of the padded string in the primary x86_64 string result register
     emitter.instruction("mov rdx, r11");                                        // copy the destination end pointer so the final padded-string length can be derived
     emitter.instruction("sub rdx, rax");                                        // derive the padded-string length from the destination start/end pointers
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 96");                                         // release the str_pad() spill slots before returning the padded string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to the caller
     emitter.instruction("ret");                                                 // return the padded string in the standard x86_64 string result registers

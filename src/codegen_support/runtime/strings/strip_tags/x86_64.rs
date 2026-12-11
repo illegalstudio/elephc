@@ -52,7 +52,7 @@ pub(super) fn emit_strip_tags_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jo __rt_strip_tags_overflow_x86");                     // reject a wrapped reservation size before allocating
     emitter.instruction("mov rax, rdx");                                        // pass the checked total workspace size to the reservation helper
     emitter.label("__rt_strip_tags_reserve_x86");
-    emitter.instruction("call __rt_concat_reserve");                            // reserve bounded output and allow-list workspace
+    concat_scratch::emit_reserve(emitter);                                      // reserve bounded output and allow-list workspace
     super::emit_mark_reserved_result_temporary(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the output reservation start across subsequent scan operations
     emitter.instruction("mov rbx, rax");                                        // keep the output write cursor in a callee-saved register
