@@ -81,6 +81,13 @@ fn emit_initialize_payload(emitter: &mut impl Emitter, cell: &str, payload: Opti
         return;
     };
     mixed_transfer::emit_restore_result(emitter, payload);
+    if !emit_payload_words(emitter, cell, payload) {
+        super::emit_clear_high(emitter, cell);
+    }
+}
+
+/// Publishes the ABI payload words and reports whether the high word was supplied.
+fn emit_payload_words(emitter: &mut impl Emitter, cell: &str, payload: ResultShape<'_>) -> bool {
     let (low, high) = match payload {
         ResultShape::Word | ResultShape::OwnedWord => (emitter.int_result_reg(), None),
         ResultShape::Float => (emitter.float_result_reg(), None),
@@ -93,9 +100,150 @@ fn emit_initialize_payload(emitter: &mut impl Emitter, cell: &str, payload: Opti
     super::emit_store_low(emitter, low, cell);
     if let Some(high) = high {
         super::emit_store_high(emitter, high, cell);
+        true
     } else {
-        super::emit_clear_high(emitter, cell);
+        false
     }
+}
+
+/// Native origin of the lease needed by a closure or another hidden owner slot.
+pub enum IncomingCell {
+    /// An existing managed frame owner.
+    Owned,
+    /// An incoming reference checked before a generator captures its own lease.
+    UncapturedParameter,
+    /// An incoming reference associated with this native activation.
+    Parameter,
+}
+
+/// Acquires or transfers the correct lease and publishes it in the hidden owner slot.
+pub fn emit_retain_local(
+    emitter: &mut impl Emitter, source: usize, target: usize, origin: IncomingCell,
+) {
+    let result = emitter.int_result_reg();
+    emitter.load_at_offset(result, source);
+    match origin {
+        IncomingCell::Owned => emitter.emit_call_label("__rt_incref"),
+        IncomingCell::UncapturedParameter => {
+            emitter.emit_call_label("__rt_reference_cell_owner");
+            emitter.emit_call_label("__rt_incref");
+        }
+        IncomingCell::Parameter => {
+            emitter.emit_reg_move(emitter.int_arg_reg_name(0), result);
+            match emitter.arch() {
+                crate::Arch::AArch64 => emitter.instruction("add x1, x29, #16"),// locate this activation's incoming native stack pointer
+                crate::Arch::X86_64 => emitter.instruction("lea rsi, [rbp + 16]"),// locate this activation's incoming native stack pointer
+            }
+            emitter.emit_call_label("__rt_reference_parameter_acquire");
+        }
+    }
+    emitter.store_at_offset(result, target);
+}
+
+/// Clears the hidden frame slot before retiring the reference cell and its payload.
+pub fn emit_release_local(
+    emitter: &mut impl Emitter, owner_slot: usize, release: Option<NativeOwnerRelease>, done: &str,
+) {
+    let cell = match emitter.arch() {
+        crate::Arch::AArch64 => {
+            emitter.load_at_offset_scratch("x9", owner_slot, "x11");
+            emitter.instruction(&format!("cbz x9, {done}"));                    // leave already detached frame owners alone
+            emitter.emit_reg_move("x0", "x9");
+            "x0"
+        }
+        crate::Arch::X86_64 => {
+            emitter.load_at_offset_scratch("r11", owner_slot, "r10");
+            emitter.instruction("test r11, r11");                               // check whether the frame still has a cell lease
+            emitter.instruction(&format!("je {done}"));                         // leave already detached frame owners alone
+            "r11"
+        }
+    };
+    emitter.emit_store_zero_to_local_slot(owner_slot);
+    super::local_release::emit_call(emitter, cell, release.map(NativeOwnerRelease::entry), false);
+    emitter.label(done);
+}
+
+/// A native payload publication through a managed cell or a borrowed frame address.
+pub struct LocalReplacement<'a> {
+    /// Register representation of the prepared value.
+    pub shape: ResultShape<'a>,
+    /// End of the optional traversal through a persistent Mixed reference wrapper.
+    pub follow_wrapper: Option<&'a str>,
+    /// Displaced ownership discipline, when the caller must retire the previous value.
+    pub release: Option<NativeOwnerRelease>,
+    /// Skip retirement when publication reused the same owner.
+    pub same_pointer: Option<&'a str>,
+}
+
+impl LocalReplacement<'_> {
+    /// Publishes an acquired value before cleanup can run reentrant code.
+    pub fn emit(self, emitter: &mut impl Emitter, slot: usize) {
+        if self.release.is_some() {
+            mixed_transfer::emit_push_result(emitter, self.shape);
+        }
+        let address = emitter.symbol_scratch_reg();
+        let previous = emitter.tertiary_scratch_reg();
+        emitter.load_at_offset(address, slot);
+        if let Some(done) = self.follow_wrapper {
+            super::mixed_payload::follow_mixed_reference_slot(
+                emitter, address, emitter.secondary_scratch_reg(), previous, done,
+            );
+        }
+        let publish = |emitter: &mut _| {
+            // A borrowed argument can be a single caller slot. Only write the second word
+            // when the ABI payload actually uses it.
+            emit_payload_words(emitter, address, self.shape);
+        };
+        let Some(release) = self.release else {
+            publish(emitter);
+            return;
+        };
+        mixed_transfer::emit_restore_result(emitter, self.shape);
+        symbol_owners::emit_publish_address_owner(emitter, address, 0, publish);
+        let result = emitter.int_result_reg();
+        if let Some(same) = self.same_pointer {
+            emitter.emit_load_from_address(previous, address, 0);
+            emitter.instruction(&format!("cmp {result}, {previous}"));          // test whether the original owner still occupies the cell
+            let equal = match emitter.arch() {
+                crate::Arch::AArch64 => "b.eq",
+                crate::Arch::X86_64 => "je",
+            };
+            emitter.instruction(&format!("{equal} {same}"));                    // keep the existing owner for a same-pointer store
+        }
+        match release {
+            NativeOwnerRelease::String => emitter.emit_call_label(release.entry()),
+            _ => {
+                crate::cleanup_preserve::emit_unary_cleanup_preserving_exception(emitter, release.entry(), result);
+                emitter.emit_branch_if_int_result_nonzero("__rt_throw_current");
+            }
+        }
+        if let Some(same) = self.same_pointer {
+            emitter.label(same);
+        }
+    }
+}
+
+/// Publishes a raw local output and retires its displaced owner through the exception boundary.
+pub fn emit_publish_raw_output<E: Emitter, S, Err>(
+    state: &mut S,
+    emitter: fn(&mut S) -> &mut E,
+    slot: usize,
+    shape: ResultShape<'_>,
+    release: NativeOwnerRelease,
+    publish: impl FnOnce(&mut S) -> Result<(), Err>,
+) -> Result<(), Err> {
+    let target = emitter(state);
+    mixed_transfer::emit_push_result(target, shape);
+    let previous = target.tertiary_scratch_reg();
+    target.load_at_offset(previous, slot);
+    mixed_transfer::emit_restore_result(target, shape);
+    target.emit_push_reg(previous);
+    publish(state)?;
+    let target = emitter(state);
+    let result = target.int_result_reg();
+    target.emit_pop_reg(result);
+    crate::cleanup_preserve::emit_unary_cleanup_preserving_exception(target, release.entry(), result);
+    Ok(())
 }
 
 /// Publishes a cell address and takes or adopts the optional hidden local owner.

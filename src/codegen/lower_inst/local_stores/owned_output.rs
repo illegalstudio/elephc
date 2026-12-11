@@ -9,6 +9,7 @@
 //! - Reference stores preserve an existing persistent PHPRef's child identity.
 
 use super::*;
+use elephc_memoir::{cleanup::NativeOwnerRelease, reference_cells::frame_cells};
 
 /// Consumes the current owned result and atomically replaces one builtin output destination.
 pub(in crate::codegen) fn publish_current_owned_output(
@@ -42,21 +43,17 @@ pub(in crate::codegen) fn publish_current_owned_output(
     if let Some(raw) = &raw { ctx.emitter.label(raw); }
     if !ctx.local_ref_cell_representation_is_definite(slot) {
         if matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted() {
-            abi::emit_push_result_value(ctx.emitter, &ty);
-            let previous = abi::tertiary_scratch_reg(ctx.emitter);
             let offset = ctx.local_offset(slot)?;
-            abi::load_at_offset(ctx.emitter, previous, offset);
-            pop_ref_cell_store_value(ctx, &ty);
-            abi::emit_push_reg(ctx.emitter, previous);
-            ctx.store_current_result_to_local(slot)?;
-            abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+            let shape = native_reference_payload_shape(ctx.emitter, &ty);
             let release = match ty {
-                PhpType::Str => "__rt_heap_free_safe",
-                PhpType::Callable => "__rt_callable_descriptor_release",
-                _ => "__rt_decref_any",
+                PhpType::Str => NativeOwnerRelease::String,
+                PhpType::Callable => NativeOwnerRelease::Callable,
+                _ => NativeOwnerRelease::Dynamic,
             };
-            abi::emit_unary_cleanup_preserving_exception(ctx.emitter, release,
-                abi::int_result_reg(ctx.emitter));
+            frame_cells::emit_publish_raw_output(
+                ctx, |ctx| ctx.emitter, offset, shape, release,
+                |ctx| ctx.store_current_result_to_local(slot),
+            )?;
         } else {
             ctx.store_current_result_to_local(slot)?;
         }
