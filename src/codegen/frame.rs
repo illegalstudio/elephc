@@ -858,6 +858,8 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_stream_registry_cleanup");
     // php-src frees the string `strtok()` holds at request shutdown.
     abi::emit_call_label(ctx.emitter, "__rt_strtok_release");
+    // php-src frees the last error at request shutdown (`php_free_request_globals`).
+    abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
     // The exact root brackets every PHP callback that shutdown can invoke:
     // output handlers above and object destructors from the cleanup paths. If
     // it exits earlier, those functions become disconnected graph roots and

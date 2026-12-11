@@ -983,6 +983,9 @@ pub enum RuntimeFnId {
     DateDefaultTimezoneSet,
     Define,
     Defined,
+    Dl,
+    ErrorClearLast,
+    ErrorGetLast,
     Exec,
     ExtensionLoaded,
     Getdate,
@@ -1519,6 +1522,8 @@ impl RuntimeFnId {
             // parameter is not: a dynamic call counts the matching bytes of its two strings.
             RuntimeFnId::SimilarText => truncate_callable_params(sig, 2),
             RuntimeFnId::ArraySlice => sig.return_type = PhpType::php_array(),
+            // The contract's `?array` converts to a bare array; the helper boxes null or an array.
+            RuntimeFnId::ErrorGetLast => sig.return_type = PhpType::Mixed,
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -1883,6 +1888,18 @@ impl RuntimeFnId {
             | RuntimeFnId::ObGetLevel
             // `setlocale()` changes what `strcoll()` answers, so it is not a pure function.
             | RuntimeFnId::Strcoll => crate::ir::Effects::READS_GLOBAL,
+            // `error_get_last()` reads the error the diagnostic paths recorded and boxes a
+            // fresh array of copies; `error_clear_last()` frees those copies.
+            RuntimeFnId::ErrorGetLast => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::REFCOUNT_OP.bits(),
+            ),
+            RuntimeFnId::ErrorClearLast => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
             RuntimeFnId::SplAutoloadExtensions => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits()
                     | crate::ir::Effects::WRITES_GLOBAL.bits(),
@@ -2832,6 +2849,9 @@ impl RuntimeFnId {
                 | RuntimeFnId::CtypeSpace
                 | RuntimeFnId::CtypeUpper
                 | RuntimeFnId::CtypeXdigit
+                | RuntimeFnId::Dl
+                | RuntimeFnId::ErrorClearLast
+                | RuntimeFnId::ErrorGetLast
                 | RuntimeFnId::Getmypid
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
@@ -2888,6 +2908,7 @@ impl RuntimeFnId {
                 )
             }),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Getmypid
+            | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::Gettype | RuntimeFnId::InArray
             | RuntimeFnId::MemoryGetAllocations
             | RuntimeFnId::MemoryGetFrees
@@ -2898,7 +2919,8 @@ impl RuntimeFnId {
             RuntimeFnId::Trim
             | RuntimeFnId::Addcslashes
             | RuntimeFnId::EscapeShellArg
-            | RuntimeFnId::EscapeShellCmd => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
+            | RuntimeFnId::EscapeShellCmd
+            | RuntimeFnId::Dl => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // ctype accepts PHP's whole `mixed` surface and implements the non-string
             // fallback itself, so a dynamically selected source value always fits.
             RuntimeFnId::CtypeAlnum
@@ -3176,6 +3198,9 @@ impl RuntimeFnId {
                 | RuntimeFnId::BcScale
                 // `iconv_set_encoding()` answers with a bare boolean.
                 | RuntimeFnId::IconvSetEncoding
+                // `error_clear_last()` answers nothing and `dl()` a bare `false`.
+                | RuntimeFnId::ErrorClearLast
+                | RuntimeFnId::Dl
                 // `buffer_ptr()` answers the raw payload address of a scalar buffer handle.
                 | RuntimeFnId::BufferPtr
                 // The clone override reference guard answers nothing at all: it returns or
@@ -3468,6 +3493,8 @@ impl RuntimeFnId {
                 // boxes both its string and false paths. None can alias an argument.
                 | RuntimeFnId::Getdate
                 | RuntimeFnId::Hrtime
+                // `error_get_last()` boxes null or a newly built hash of copied strings.
+                | RuntimeFnId::ErrorGetLast
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -4399,6 +4426,9 @@ impl RuntimeFnId {
             RuntimeFnId::DateDefaultTimezoneSet => "date_default_timezone_set",
             RuntimeFnId::Define => "define",
             RuntimeFnId::Defined => "defined",
+            RuntimeFnId::Dl => "dl",
+            RuntimeFnId::ErrorClearLast => "error_clear_last",
+            RuntimeFnId::ErrorGetLast => "error_get_last",
             RuntimeFnId::Exec => "exec",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",

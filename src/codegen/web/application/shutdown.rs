@@ -68,6 +68,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     }
     scope.call(emitter, "__rt_stream_registry_cleanup", false);
     scope.call(emitter, "__rt_strtok_release", false);
+    scope.call(emitter, "__rt_error_clear_last", false);
     if crate::codegen::frame::module_binds_extern_callbacks(module) {
         // Native registrations remain callable until every PHP/resource destructor has finished.
         scope.call(emitter, crate::codegen::frame::EXTERN_CALLBACK_RELEASE_LABEL, false);

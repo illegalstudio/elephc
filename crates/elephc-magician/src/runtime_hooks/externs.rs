@@ -45,6 +45,15 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_resource_state(resource: *mut RuntimeCell, subtype: i64);
     /// Writes an already-dispatched diagnostic without invoking the user handler again.
     pub(super) fn __elephc_eval_warning_raw(message: *const u8, length: u64);
+    /// Records the error `error_get_last()` reports; the host copies both strings.
+    pub(super) fn __elephc_eval_record_last_error(
+        level: i64,
+        message: *const u8,
+        message_length: u64,
+        file: *const u8,
+        file_length: u64,
+        line: i64,
+    );
     /// Returns one owned boxed native backtrace frame or null after the final visible frame.
     pub(super) fn __elephc_eval_backtrace_entry(index: u64, options: i64) -> *mut RuntimeCell;
     /// Returns an owned boxed snapshot of the shared native resource inventory.

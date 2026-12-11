@@ -238,6 +238,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_date_default_timezone(emitter);
     system::emit_checkdate(emitter);
     system::emit_getdate(emitter);
+    system::emit_last_error(emitter);
     system::emit_localtime(emitter);
     system::emit_hrtime(emitter);
     system::emit_mktime(emitter);

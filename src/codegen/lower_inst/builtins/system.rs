@@ -687,6 +687,47 @@ pub(crate) fn lower_time(
     store_if_result(ctx, inst)
 }
 
+/// The warning php-src raises from `dl()` when `enable_dl` is off.
+const DL_DISABLED_WARNING: &str = "Warning: dl(): Dynamically loaded extensions aren't enabled\n";
+
+/// Lowers `dl($extension_filename)`: a compiled program has no extension to load, so it
+/// answers as php-src does with `enable_dl` off, a warning and `false`. The argument is
+/// already evaluated; its value is not consulted.
+pub(crate) fn lower_dl(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::ensure_arg_count(inst, "dl", 1)?;
+    let (label, len) = ctx.data.add_string(DL_DISABLED_WARNING.as_bytes());
+    let (pointer, length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_symbol_address(ctx.emitter, pointer, &label);
+    abi::emit_load_int_immediate(ctx.emitter, length, len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `error_get_last()` onto `__rt_error_get_last`, which returns a fresh `Mixed` cell.
+pub(crate) fn lower_error_get_last(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "error_get_last", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_error_get_last");
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `error_clear_last()` onto `__rt_error_clear_last`, which frees the recorded error.
+pub(crate) fn lower_error_clear_last(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "error_clear_last", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `getmypid()` through the target's C library `getpid()`.
 ///
 /// `getpid()` returns a 32-bit `pid_t`, and neither ABI defines the upper half of the 64-bit
