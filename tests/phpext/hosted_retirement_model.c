@@ -1,10 +1,12 @@
 /* Exercises the generated retirement fragment without relying on a host PHP SDK. */
 #include <assert.h>
 #include <setjmp.h>
+#include <stdbool.h>
 #include <stdlib.h>
 
 typedef int zval;
 #define Z_ISUNDEF(value) (!(value))
+#define ZVAL_UNDEF(value) (*(value) = 0)
 #define EP_HOST_PREDECESSOR_LIMIT 64
 
 typedef struct ep_retired_host_exception {
@@ -44,6 +46,8 @@ static void *records[4];
 static unsigned destructor_calls[6];
 static ep_parked_host_exception *replacement_head;
 static zval predecessor_exception;
+static bool track_reservation;
+static size_t allocation_attempts, allocation_failure, live_allocations;
 
 static void zval_ptr_dtor(zval *value)
 {
@@ -56,7 +60,16 @@ static void release_record(void *record)
     for (size_t i = 0; i < sizeof(records) / sizeof(*records); i++) {
         if (record == records[i]) { records[i] = NULL; break; }
     }
+    if (track_reservation) { assert(live_allocations); live_allocations--; }
     free(record);
+}
+
+static void *allocate_record(size_t count, size_t size)
+{
+    if (track_reservation && ++allocation_attempts == allocation_failure) { return NULL; }
+    void *record = calloc(count, size);
+    if (record && track_reservation) { live_allocations++; }
+    return record;
 }
 
 static void ep_transport_drop(void **slot) { assert(!*slot); }
@@ -64,13 +77,42 @@ static void ep_state_drop_image(unsigned char **slot) { assert(!*slot); }
 static void ep_host_output_release(int *output) { assert(!*output); }
 
 #define free release_record
+#define calloc allocate_record
 #include "hosted_retirement.c"
+#undef calloc
 #undef free
+
+/* Reserving an incomplete batch frees every node and keeps all owners untouched. */
+static void verify_retirement_reservation(void)
+{
+    track_reservation = true;
+    for (allocation_failure = 1; allocation_failure <= 3; allocation_failure++) {
+        ep_retired_host_exception *reserved = NULL;
+        allocation_attempts = 0;
+        assert(!ep_reserve_host_retirement(&reserved, 3));
+        assert(!reserved && !live_allocations && allocation_attempts == allocation_failure);
+    }
+    ep_retired_host_exception *reserved;
+    ep_retired_host_exception *retired = NULL;
+    allocation_attempts = 0;
+    assert(ep_reserve_host_retirement(&reserved, 3));
+    assert(live_allocations == 3 && allocation_attempts == 3);
+    for (zval number = 1; number <= 3; number++) {
+        zval slot = number;
+        ep_retire_host_exception(&reserved, &retired, &slot);
+        assert(Z_ISUNDEF(slot) && retired->exception == number);
+    }
+    assert(!reserved && live_allocations == 3);
+    assert(retired->exception == 3 && retired->next->exception == 2 && retired->next->next->exception == 1);
+    ep_retired_host_exceptions_abandon(retired);
+    assert(!live_allocations);
+    track_reservation = false;
+}
 
 /* One pending exception precedes two retired and two parked records. */
 static void verify_retirement(int injected_failure)
 {
-    ep_call *call = calloc(1, sizeof(*call));
+    ep_call *call = ep_call_new();
     ep_retired_host_exception *retired = calloc(1, sizeof(*retired));
     ep_retired_host_exception *retired_tail = calloc(1, sizeof(*retired_tail));
     ep_parked_host_exception *parked = calloc(1, sizeof(*parked));
@@ -146,6 +188,7 @@ static void verify_parked_predecessor_replacement(void)
 int main(void)
 {
     ep_call_abandon_chain(NULL);
+    verify_retirement_reservation();
     verify_parked_retirement();
     verify_parked_predecessor_replacement();
     for (int failure = 0; failure <= 3; failure++) {

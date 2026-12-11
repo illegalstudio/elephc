@@ -408,29 +408,21 @@ const uintptr_t *elephc_php_stale_finally_replacement(
         }
         if (elephc_phpext_native_owner_count(root) != pins) { continue; }
 
-        ep_retired_host_exception *retired[EP_HOST_PREDECESSOR_LIMIT];
         size_t retired_count = 0;
         for (size_t j = 0; j < call->host_predecessor_count; j++) {
             ep_host_predecessor *predecessor = &call->host_predecessors[j];
-            if (predecessor->root != root || Z_ISUNDEF(predecessor->exception)) { continue; }
-            ep_retired_host_exception *node = calloc(1, sizeof(*node));
-            if (!node) {
-                for (size_t k = 0; k < retired_count; k++) { free(retired[k]); }
-                call->error = "PHP extension replacement retirement allocation failed";
-                return NULL;
-            }
-            retired[retired_count++] = node;
+            if (predecessor->root == root && !Z_ISUNDEF(predecessor->exception)) { retired_count++; }
         }
-        size_t retired_index = 0;
+        ep_retired_host_exception *reserved;
+        if (!ep_reserve_host_retirement(&reserved, retired_count)) {
+            call->error = "PHP extension replacement retirement allocation failed";
+            return NULL;
+        }
         for (size_t j = 0; j < call->host_predecessor_count; j++) {
             ep_host_predecessor *predecessor = &call->host_predecessors[j];
             if (predecessor->root != root) { continue; }
             if (!Z_ISUNDEF(predecessor->exception)) {
-                ep_retired_host_exception *node = retired[retired_index++];
-                node->exception = predecessor->exception;
-                node->next = call->retired_host_exceptions;
-                call->retired_host_exceptions = node;
-                ZVAL_UNDEF(&predecessor->exception);
+                ep_retire_host_exception(&reserved, &call->retired_host_exceptions, &predecessor->exception);
             }
             bool active = call->active_host_predecessor == predecessor;
             if (active && (predecessor->detach_pending || predecessor->discard_pending)) {
@@ -1142,7 +1134,7 @@ static void ep_invoke_ex(INTERNAL_FUNCTION_PARAMETERS, ep_native_function functi
             return;
         }
     }
-    ep_call *call = calloc(1, sizeof(ep_call));
+    ep_call *call = ep_call_new();
     if (!call) {
         if (raw_error) { *raw_error = "PHP extension activation allocation failed"; }
         else { zend_throw_error(NULL, "PHP extension activation allocation failed"); }
