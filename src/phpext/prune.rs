@@ -51,7 +51,8 @@ pub(super) fn runtime(user: &str, runtime: &str, target: Target) -> Result<Strin
     let mut referenced = HashSet::new();
     let mut queue = VecDeque::new();
     let activation_image = elephc_memoir::interop::HOSTED_ACTIVATION_IMAGE_SUPPORT;
-    for root in [user, prefix.as_str(), fixed.as_str(), adapter, activation_image] {
+    let retirement = elephc_memoir::interop::HOSTED_RETIREMENT_SUPPORT;
+    for root in [user, prefix.as_str(), fixed.as_str(), adapter, activation_image, retirement] {
         for symbol in symbols(root) {
             referenced.insert(symbol);
             // C identifiers use the native platform spelling when no asm alias is present.
