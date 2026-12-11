@@ -10,7 +10,6 @@
 //! - A payload snapshot protects iteration against callback writes through COW.
 //! - A native exception boundary owns every intermediate, including a pending callback result.
 
-use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -53,11 +52,9 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     install_boundary(emitter);
 
     // -- retain the source payload separately from the caller's mutable Mixed cell --
-    abi::load_at_offset(emitter, result, BORROWED_SOURCE);
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    abi::store_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, PAYLOAD);
-    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
-    abi::store_at_offset(emitter, result, SOURCE);
+    elephc_memoir::values::mixed_from_value::emit_snapshot_with_payload(
+        emitter, FrameOffset::new(BORROWED_SOURCE), FrameOffset::new(PAYLOAD), FrameOffset::new(SOURCE),
+    );
     abi::load_at_offset(emitter, result, BORROWED_INITIAL);
     elephc_memoir::values::mixed_from_value::emit_snapshot_borrowed_cell(emitter);
     abi::store_at_offset(emitter, result, CARRY);
@@ -78,16 +75,11 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     abi::emit_frame_slot_address(emitter, result, ENTRY);
     elephc_memoir::values::mixed_from_value::emit_snapshot_borrowed_cell(emitter);
     abi::store_at_offset(emitter, result, INPUT);
-    prepare_callback_arguments(emitter);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), CALLBACK);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
-    abi::load_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 2),
-        INVOCATION_SCOPE,
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_box_pair(emitter, FrameOffset::new(CARRY), FrameOffset::new(INPUT));
+    arguments.emit_invoke_consuming(
+        emitter, FrameOffset::new(CALLBACK), FrameOffset::new(INVOCATION_SCOPE),
     );
-    clear_slot(emitter, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
     abi::store_at_offset(emitter, result, NEXT);
     elephc_memoir::frame_owners::emit_promote_after_release(
         emitter, FrameOffset::new(CARRY), FrameOffset::new(NEXT), "__rt_decref_mixed",
@@ -124,15 +116,6 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     emitter.label("__rt_array_reduce_boxed_caught");
     exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, "__rt_array_reduce_boxed_cleanup");
-}
-
-/// Builds an owned two-cell argument array, borrowing the carry and transferring the input owner.
-fn prepare_callback_arguments(emitter: &mut Emitter) {
-    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
-    arguments.emit_allocate(emitter, 2);
-    arguments.emit_append_borrowed(emitter, FrameOffset::new(CARRY));
-    arguments.emit_append_owned(emitter, FrameOffset::new(INPUT));
-    arguments.emit_box(emitter);
 }
 
 /// Publishes a local handler before snapshot or carry ownership can require unwinding.
