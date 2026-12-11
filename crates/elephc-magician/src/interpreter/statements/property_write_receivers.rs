@@ -173,9 +173,7 @@ fn unset_dimension(
         }
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => {
             let exists = values.array_key_exists(index, parent)?;
-            let present = values.truthy(exists);
-            let released = values.release(exists);
-            if !present.and_then(|present| released.map(|()| present))? { return values.null(); }
+            if !consume_eval_truthiness(exists, values)? { return values.null(); }
             eval_array_get_result(parent, index, context, values)
         }
         EVAL_TAG_NULL => values.null(),
