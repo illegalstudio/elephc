@@ -243,6 +243,11 @@ versioning. The other public modules of the crate are compiler
 internals, public for the compiler's own integration tests, and change in any release; they are
 hidden from the crate's generated documentation.
 
+To fit the crates.io size limit, the published crate leaves out the comments of those internal
+modules and the compiler's unit tests. Every line keeps its number, so a file and line reported
+by the published compiler point at the same place in the repository sources of its release tag,
+which keep them.
+
 ## Examples
 
 Two standalone Cargo projects in the repository use the library:

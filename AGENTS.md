@@ -259,6 +259,17 @@ the compiler embeds from elephc-zend are committed snapshots in `shared/zend/`; 
 change, refresh them with `ELEPHC_UPDATE_SNAPSHOTS=1 cargo test --test integration
 shared_snapshot_tests::`.
 
+crates.io caps a package at 10 MiB compressed and does not raise the limit, so the release runs
+`scripts/ci/strip_package_sources.py` on its checkout before publishing. The script removes every
+comment from `build.rs` and `src/`, doc comments included except those of `src/lib.rs` and
+`src/api/`, and every `#[cfg(test)]` module, inline or in its own files, keeping each remaining
+line at its number. Code must therefore never depend on a comment or on a file that only a test
+module declares, and a test module must be gated by exactly `#[cfg(test)]` to be left out.
+`tests/package_strip_tests.rs` checks that nothing but comments and test modules disappears; the
+`crate-package` CI job builds the stripped crates and fails when the compiler package exceeds
+9.5 MiB. The stripped sources hash differently, so `build.rs` takes the published crate's
+`ELEPHC_RUNTIME_BUILD_ID` from the release bundle index instead.
+
 ### Codegen layout
 
 - `src/ir_lower/` is the active high-level lowering layer. Add PHP-visible semantics there.

@@ -102,6 +102,8 @@ mod opcache_runtime_cache_tests;
 mod opcache_strict_invalidate_tests;
 #[path = "package_contents_tests.rs"]
 mod package_contents_tests;
+#[path = "package_strip_tests.rs"]
+mod package_strip_tests;
 #[path = "parser_tests.rs"]
 mod parser_tests;
 #[path = "php_ext_tests.rs"]

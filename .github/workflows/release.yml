@@ -727,8 +727,7 @@ jobs:
   # build checks bundles against checksums it carries.
   #
   # Off until the repository variable ELEPHC_PUBLISH_CRATES is `true`: crates.io must first
-  # hold the ten crates with this workflow as their trusted publisher, and accept the
-  # compiler crate's size (above the default 10 MB limit).
+  # hold the ten crates with this workflow as their trusted publisher.
   publish-crates:
     name: Publish crates
     permissions:
@@ -761,6 +760,11 @@ jobs:
           mkdir -p release
           cp "$RUNNER_TEMP/bundle-index/elephc-bridges-${GITHUB_REF_NAME}.json" release/bridge-bundles.json
 
+      # Keeps the compiler package under the crates.io size limit; `build.rs` then takes the
+      # compiler build id from the embedded index, since the stripped sources hash differently.
+      - name: Strip comments and test modules from the compiler sources
+        run: python3 -B scripts/ci/strip_package_sources.py
+
       # Pinned to a full commit SHA (v1.0.6): this step exchanges the job's OIDC token for a
       # short-lived crates.io token, which its post step revokes.
       - name: Authenticate with crates.io
@@ -775,4 +779,4 @@ jobs:
           for crate in $(python3 -B scripts/ci/set_workspace_version.py --crates); do
             args+=(-p "$crate")
           done
-          cargo publish --locked "${args[@]}"
+          cargo publish --locked --allow-dirty "${args[@]}"

@@ -241,7 +241,7 @@ jobs:
           VERIFIED_REUSE_RUN: ${{ steps.reuse.outputs.run-id }}
           WORKFLOW_FILE: ci.yml
           EXTENDED_LABEL: ci:package
-          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/set_workspace_version\.py$|\.github/workflows/(ci|release)\.yml$)
+          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/(set_workspace_version|strip_package_sources)\.py$|\.github/workflows/(ci|release)\.yml$)
         run: bash scripts/ci/plan_tiers.sh
 
       - name: Choose optional PDO coverage
@@ -2341,6 +2341,12 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
+      # The release strips comments and test modules from the compiler sources before publishing,
+      # so the dry run packages and builds the same stripped sources.
+      - name: Strip the compiler sources as the release does
+        if: needs.plan.outputs.package == 'true'
+        run: python3 -B scripts/ci/strip_package_sources.py
+
       - name: Package and build the published crates
         if: needs.plan.outputs.package == 'true'
         run: |
@@ -2348,7 +2354,29 @@ jobs:
           for crate in $(python3 -B scripts/ci/set_workspace_version.py --crates); do
             args+=(-p "$crate")
           done
-          cargo publish --dry-run --locked "${args[@]}"
+          cargo publish --dry-run --locked --allow-dirty "${args[@]}"
+
+      # crates.io refuses a package over 10 MiB compressed and does not raise the limit. Failing at
+      # 9.5 MiB stops the change that crosses it before a release does; the warning from 8 MiB is
+      # the signal to split the compiler crate.
+      - name: Check the compiler package size
+        if: needs.plan.outputs.package == 'true'
+        run: |
+          # A multi-crate dry run leaves the archives under target/package/tmp-crate/.
+          crate=$(find target/package -name 'elephc-[0-9]*.crate' | head -n 1)
+          if [[ -z $crate ]]; then
+            echo "::error::cargo publish --dry-run left no elephc .crate under target/package"
+            exit 1
+          fi
+          size=$(stat -c %s "$crate")
+          mib=$(python3 -c "print(f'{$size / 1048576:.2f}')")
+          echo "$crate: $mib MiB compressed (crates.io limit: 10 MiB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( size > 9961472 )); then
+            echo "::error::The compiler package is $mib MiB, over the 9.5 MiB margin below the crates.io limit"
+            exit 1
+          elif (( size > 8388608 )); then
+            echo "::warning::The compiler package is $mib MiB; split the crate before it reaches 9.5 MiB"
+          fi
 
   security-audit:
     name: RustSec advisory audit

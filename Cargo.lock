@@ -794,6 +794,7 @@ dependencies = [
  "lzma-rs",
  "memchr",
  "object",
+ "proc-macro2",
  "regex",
  "rustc-hash",
  "rustls",

@@ -13,6 +13,9 @@
 //!   `tests/shared_snapshot_tests.rs`.
 //! - Embeds the bridge bundle index the release leaves in `release/bridge-bundles.json`, or an
 //!   empty one in a checkout.
+//! - The published crate takes its identity from that index instead: the release strips comments
+//!   and test modules from its sources (`scripts/ci/strip_package_sources.py`), so they hash
+//!   differently from the sources the release compiler and its bundles were built from.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +56,25 @@ fn hash_bytes(state: &mut u64, bytes: &[u8]) {
     }
 }
 
+/// The compiler build id the release bundle index records, or None for a checkout's empty index.
+///
+/// Panics on an index without a well-formed id: the published crate must not fall back to
+/// hashing its stripped sources, an identity no released bundle carries.
+pub(crate) fn released_build_id(index: &str) -> Option<&str> {
+    if index.trim().is_empty() {
+        return None;
+    }
+    let key = "\"compiler_build_id\"";
+    let id = index.find(key).and_then(|at| {
+        let value = index[at + key.len()..].trim_start().strip_prefix(':')?;
+        value.trim_start().strip_prefix('"')?.split('"').next()
+    });
+    match id {
+        Some(id) if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => Some(id),
+        _ => panic!("release/bridge-bundles.json records no 16-digit hex compiler_build_id"),
+    }
+}
+
 /// Publishes a source-derived runtime-emitter identity to `runtime_cache`.
 fn main() {
     let mut state = 0xcbf2_9ce4_8422_2325;
@@ -63,7 +85,6 @@ fn main() {
     // invalidates the cache when a runtime source is added or removed.
     println!("cargo:rerun-if-changed=src");
     hash_rust_sources(Path::new("src"), &mut state);
-    println!("cargo:rustc-env=ELEPHC_RUNTIME_BUILD_ID={state:016x}");
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
 
@@ -72,5 +93,7 @@ fn main() {
     // A checkout has no such file and embeds an empty index.
     println!("cargo:rerun-if-changed=release/bridge-bundles.json");
     let index = fs::read_to_string("release/bridge-bundles.json").unwrap_or_default();
+    let build_id = released_build_id(&index).map_or_else(|| format!("{state:016x}"), str::to_owned);
+    println!("cargo:rustc-env=ELEPHC_RUNTIME_BUILD_ID={build_id}");
     fs::write(out.join("bridge_bundle_index.json"), index).expect("write bridge_bundle_index.json");
 }
