@@ -24,6 +24,7 @@
 //!   compiler-internal fatal and exited 70; that helper now only serves the SPL and
 //!   `IteratorIterator` sites, where the shape really is unsupported.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::{hash_layout::{self, EntryField}, values::packed_slots};
 
 use crate::codegen::platform::Arch;
@@ -2274,13 +2275,10 @@ fn load_current_hash_key_as_mixed_aarch64(ctx: &mut FunctionContext<'_>, offset:
     abi::load_at_offset(ctx.emitter, "x2", IteratorField::KeyHigh.frame_offset(offset));
     ctx.emitter.instruction("cmn x2, #1");                                      // check whether this normalized hash key is integer-backed
     ctx.emitter.instruction(&format!("b.ne {}", key_string));                   // branch to string-key boxing when key_hi is not the integer sentinel
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer mixed key
-    ctx.emitter.instruction("mov x2, xzr");                                     // integer mixed payloads do not use a high word
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_low_payload(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Register);
     ctx.emitter.instruction(&format!("b {}", key_done));                        // skip string-key boxing after producing the integer key box
     ctx.emitter.label(&key_string);
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string mixed key
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_string(ctx.emitter);
     ctx.emitter.label(&key_done);
 }
 
@@ -2293,13 +2291,11 @@ fn load_current_hash_key_as_mixed_x86_64(ctx: &mut FunctionContext<'_>, offset: 
     ctx.emitter.instruction("cmp rdx, -1");                                     // check whether this normalized hash key is integer-backed
     ctx.emitter.instruction(&format!("jne {}", key_string));                    // branch to string-key boxing when key_hi is not the integer sentinel
     ctx.emitter.instruction("xor esi, esi");                                    // integer mixed payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer mixed key
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     ctx.emitter.instruction(&format!("jmp {}", key_done));                      // skip string-key boxing after producing the integer key box
     ctx.emitter.label(&key_string);
     ctx.emitter.instruction("mov rsi, rdx");                                    // move the string key length into the mixed helper high-word register
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string mixed key
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     ctx.emitter.label(&key_done);
 }
 

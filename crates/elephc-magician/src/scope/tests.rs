@@ -10,6 +10,24 @@
 
 use super::*;
 
+/// A separate lease for the same cell remains owned when another scope name is removed.
+#[test]
+fn unsetting_reference_retires_its_independent_lease_when_alias_already_owns() {
+    let mut scope = ElephcEvalScope::new();
+    let cell = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
+    for name in ["source", "other"] {
+        assert!(scope.set_reference(name, name, cell, ScopeCellOwnership::Owned).is_empty());
+    }
+    let retired = scope.unset_respecting_references("source").unwrap();
+    assert_eq!(retired, cell);
+    assert!(!retired.is_borrowed());
+    assert_eq!(scope.visible_cell("source"), None);
+    assert_eq!(scope.visible_cell("other"), Some(cell));
+    let mut remaining = scope.drain_owned_cells().into_iter();
+    assert_eq!(remaining.next(), Some(cell));
+    assert_eq!(remaining.next(), None);
+}
+
 /// Rebinding an unset native name preserves its detachment until the next native snapshot.
 #[test]
 fn native_name_detachment_survives_rebinding() {

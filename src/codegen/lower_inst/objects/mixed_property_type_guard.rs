@@ -37,6 +37,7 @@
 //!   consumes, so the selected member is boxed from the value the classifier already parsed and
 //!   the string is never scanned twice.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 use elephc_memoir::{ValueTag, strings::owned_handoff};
 use crate::codegen::lower_inst::runtime_class_messages;
@@ -514,17 +515,9 @@ fn emit_classify_numeric_string_and_box(emitter: &mut Emitter, refuse_label: &st
 
     // The classifier already left the runtime tag in the boxing helper's tag register and the
     // parsed value in its low-word register; an int and a float payload both use the low word.
-    let (_, high_arg_reg) = mixed_from_value_payload_regs(emitter);
+    let high_arg_reg = elephc_memoir::values::mixed_boxing::payload_registers(emitter).high;
     abi::emit_load_int_immediate(emitter, high_arg_reg, 0); // neither an int nor a float member uses the high payload word
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
-}
-
-/// Returns the low and high payload argument registers `__rt_mixed_from_value` reads.
-fn mixed_from_value_payload_regs(emitter: &Emitter) -> (&'static str, &'static str) {
-    match emitter.target.arch {
-        Arch::AArch64 => ("x1", "x2"),
-        Arch::X86_64 => ("rdi", "rsi"),
-    }
+    mixed_boxing::emit_prepared(emitter);
 }
 
 /// Branches to `accepted_label` when the unboxed object belongs to an accepted class.
@@ -1299,7 +1292,7 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_classify_numeric_string_and_box(&mut emitter, ".L_refuse");
             let (_, status_reg) = abi::string_result_regs(&emitter);
-            let (_, high_arg_reg) = mixed_from_value_payload_regs(&emitter);
+            let high_arg_reg = elephc_memoir::values::mixed_boxing::payload_registers(&emitter).high;
             let asm = emitter.output();
 
             let classify = asm.find("__rt_str_numeric_value").unwrap_or_else(|| {

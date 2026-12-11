@@ -17,6 +17,7 @@
 //!   `[count]` then `[key_len][key][value_count]` and `[len][bytes]` per value. A value
 //!   count of one is a string entry; anything else becomes a PHP list.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::{FrameOffset, ValueTag, values::owned_payload};
 
 use crate::codegen_support::emit::Emitter;
@@ -60,16 +61,14 @@ fn emit_materialize_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_iconv_materialize_true");
     emitter.instruction("mov x1, #1");                                          // PHP true payload is a one boolean
     emitter.label("__rt_iconv_materialize_bool");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
-    emitter.instruction("mov x2, #0");                                          // boolean Mixed payloads do not use a high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the boolean outcome
+    // Box the boolean outcome
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("b __rt_iconv_materialize_done");                       // return the boxed boolean
 
     emitter.label("__rt_iconv_materialize_int");
     emitter.instruction(&format!("ldr x1, [x0, #{}]", RESULT_INT));             // load the integer the bridge computed
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("mov x2, #0");                                          // integer Mixed payloads do not use a high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the integer outcome
+    // Box the integer outcome
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("b __rt_iconv_materialize_done");                       // return the boxed integer
 
     emitter.label("__rt_iconv_materialize_string");
@@ -217,15 +216,15 @@ fn emit_materialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edi, 1");                                          // PHP true payload is a one boolean
     emitter.label("__rt_iconv_materialize_bool_linux_x86_64");
     emitter.instruction("xor esi, esi");                                        // boolean Mixed payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
-    emitter.instruction("call __rt_mixed_from_value");                          // box the boolean outcome
+    // Box the boolean outcome
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
     emitter.instruction("jmp __rt_iconv_materialize_done_linux_x86_64");        // return the boxed boolean
 
     emitter.label("__rt_iconv_materialize_int_linux_x86_64");
     emitter.instruction(&format!("mov rdi, QWORD PTR [rdi + {}]", RESULT_INT)); // load the integer the bridge computed
     emitter.instruction("xor esi, esi");                                        // integer Mixed payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("call __rt_mixed_from_value");                          // box the integer outcome
+    // Box the integer outcome
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("jmp __rt_iconv_materialize_done_linux_x86_64");        // return the boxed integer
 
     emitter.label("__rt_iconv_materialize_string_linux_x86_64");

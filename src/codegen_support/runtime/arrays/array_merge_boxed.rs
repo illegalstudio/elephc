@@ -9,6 +9,7 @@
 //! - Integer keys are renumbered across both sources; later string keys overwrite in place.
 //! - Sources remain rooted by the caller, including while an overwritten result cell is released.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{emit::Emitter, platform::Arch, sentinels::emit_branch_if_null_container};
 use elephc_memoir::{
     hash_layout::{self, EntryField},
@@ -102,7 +103,8 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_incref");                                      // acquire exactly one reference for the result
     emitter.instruction("b __rt_array_merge_boxed_key");                        // avoid nesting a second Mixed wrapper
     emitter.label("__rt_array_merge_boxed_box");
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist strings and retain other heap-backed payloads
+    // Persist strings and retain other heap-backed payloads
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_array_merge_boxed_key");
     emitter.instruction("mov x3, x0");                                          // transfer this owned cell to the result entry
     emitter.instruction("ldp x1, x2, [sp, #64]");                               // reload the source key
@@ -245,7 +247,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_incref");                                    // acquire exactly one result reference
     emitter.instruction("jmp __rt_array_merge_boxed_key");                      // avoid creating a redundant nested wrapper
     emitter.label("__rt_array_merge_boxed_box");
-    emitter.instruction("call __rt_mixed_from_value");                          // persist strings and retain heap-backed raw payloads
+    // Persist strings and retain heap-backed raw payloads
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_array_merge_boxed_key");
     emitter.instruction("mov rcx, rax");                                        // transfer this owned cell into the result
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // reload the source key's low word

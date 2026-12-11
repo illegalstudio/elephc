@@ -14,6 +14,7 @@
 //!   argument collector therefore stays in the slot metadata, and the bridge enters the
 //!   raw method symbol. Source adapters remain reserved for source/vtable boundaries.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::{FrameOffset, RecordOffset, activation_records::TryRecord};
 use std::collections::BTreeMap;
 
@@ -1301,8 +1302,8 @@ fn emit_aarch64_builtin_throwable_method_bodies(
         "x2",
         "x9",
     );
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the Throwable message as a Mixed string
+    // Box the Throwable message as a Mixed string
+    mixed_boxing::emit_string(emitter);
     emitter.instruction(&format!("b {}", done_label));                          // return the boxed Throwable method result
 
     emitter.label(BUILTIN_THROWABLE_GET_CODE_LABEL);
@@ -1310,8 +1311,8 @@ fn emit_aarch64_builtin_throwable_method_bodies(
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for getCode()
     elephc_memoir::values::throwable_storage::emit_load_code(emitter, "x1", "x9");
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the Throwable code as a Mixed integer
+    // Box the Throwable code as a Mixed integer
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction(&format!("b {}", done_label));                          // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
     emit_builtin_throwable_location_bodies(module, emitter, done_label, fail_label);
@@ -1333,8 +1334,8 @@ fn emit_x86_64_builtin_throwable_method_bodies(
         "rsi",
         "r10",
     );
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // box the Throwable message as a Mixed string
+    // Box the Throwable message as a Mixed string
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.instruction(&format!("jmp {}", done_label));                        // return the boxed Throwable method result
 
     emitter.label(BUILTIN_THROWABLE_GET_CODE_LABEL);
@@ -1342,8 +1343,8 @@ fn emit_x86_64_builtin_throwable_method_bodies(
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for getCode()
     elephc_memoir::values::throwable_storage::emit_load_code(emitter, "rdi", "r10");
     emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("call __rt_mixed_from_value");                          // box the Throwable code as a Mixed integer
+    // Box the Throwable code as a Mixed integer
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction(&format!("jmp {}", done_label));                        // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
     emit_builtin_throwable_location_bodies(module, emitter, done_label, fail_label);

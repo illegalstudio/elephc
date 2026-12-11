@@ -9,6 +9,7 @@
 //! - Keys retain insertion order and mapped values belong to a fresh Mixed-value hash.
 //! - A native exception boundary releases the current input and partial result on throw.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
@@ -139,7 +140,7 @@ fn validate_source_and_acquire_snapshot(emitter: &mut Emitter) {
             emitter.instruction("xor esi, esi");                                // array payloads have no high word
         }
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
 }
 
 /// Starts at packed index zero or at the hash's insertion-order head without changing its cursor.
@@ -263,7 +264,7 @@ fn acquire_input_cell(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_incref");
     abi::emit_jump(emitter, "__rt_array_map_boxed_input_ready");
     emitter.label("__rt_array_map_boxed_box_input");
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_array_map_boxed_input_ready");
 }
 
@@ -301,7 +302,7 @@ fn box_callback_result(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
         abi::store_at_offset(emitter, string_pointer, RAW_RETURN);
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, OUTPUT);
     abi::load_at_offset(emitter, result, RESULT_KIND);
     match emitter.target.arch {

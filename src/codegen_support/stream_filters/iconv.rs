@@ -27,6 +27,7 @@
 //!   after, so it always converts under its own options and needs none of the
 //!   write filter's `iconvctl()` restore (#811).
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -168,8 +169,8 @@ pub(crate) fn emit_read_arm64<F>(
     emitter.instruction("add sp, sp, #160");                                    // release the scratch frame
     emitter.instruction("mov x1, x0");                                          // resource payload = the descriptor
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word64);
 }
 
 /// x86_64: same 160-byte sp-relative scratch layout as the AArch64 path.
@@ -297,6 +298,6 @@ pub(crate) fn emit_read_x86_64<F>(
     emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");                        // reload the stream descriptor
     emitter.instruction("add rsp, 160");                                        // release the scratch frame
     emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word32);
 }

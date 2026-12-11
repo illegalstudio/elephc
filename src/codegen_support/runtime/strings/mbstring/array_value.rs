@@ -9,6 +9,7 @@
 //! - The protected callback publishes ownership before returning to Rust and performs no string cast.
 //! - Cursor advancement and end/error kinds use the same insertion-order reader as snapshots.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 use super::*;
 
@@ -99,7 +100,8 @@ fn aarch64(emitter: &mut Emitter, eval_bridge: bool, graph: bool) {
     emitter.instruction("bl __rt_mbstring_clone");                              // dereference markers and retain shared resource cells correctly
     emitter.instruction(&format!("b {name}_body_done"));                        // the shared clone callback already transferred the result owner
     emitter.label(&format!("{name}_copy_concrete"));
-    emitter.instruction("bl __rt_mixed_from_value");                            // copy the element by value with native retain and string persistence rules
+    // Copy the element by value with native retain and string persistence rules
+    mixed_boxing::emit_prepared(emitter);
     ProtectedCallbackFrame::emit_load_argument_below(emitter, 3, "x9", LOCAL_BYTES);
     emitter.instruction("str x0, [x9, #8]");                                    // transfer the copied entry owner to the explicit Rust cleanup arena
     emitter.label(&format!("{name}_body_done"));
@@ -157,7 +159,8 @@ fn x86_64(emitter: &mut Emitter, eval_bridge: bool, graph: bool) {
     emitter.instruction("call __rt_mbstring_clone");                            // preserve resource identity and dereference argument markers before copying
     emitter.instruction(&format!("jmp {name}_body_done"));                      // owner publication is complete after the shared copy callback
     emitter.label(&format!("{name}_copy_concrete"));
-    emitter.instruction("call __rt_mixed_from_value");                          // create an independent entry owner before PHP string conversion
+    // Create an independent entry owner before PHP string conversion
+    mixed_boxing::emit_prepared(emitter);
     ProtectedCallbackFrame::emit_load_argument_below(emitter, 3, "r10", LOCAL_BYTES);
     emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // transfer the copied entry to the coordinator cleanup arena
     emitter.label(&format!("{name}_body_done"));

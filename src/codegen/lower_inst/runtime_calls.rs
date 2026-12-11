@@ -9,6 +9,7 @@
 //! - PHP builtin names never participate in dispatch.
 //! - Every typed call validates its EIR signature before emitting a helper call.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen::abi;
 use crate::codegen::context::FunctionContext;
 use crate::codegen::{CodegenIrError, Result};
@@ -448,14 +449,14 @@ fn lower_mixed_cell_clone(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             ctx.emitter.instruction(&format!("cbz x0, {}", done));              // absent cells stay absent so the following promotion raises the normal TypeError
             elephc_memoir::layout::emit_load_mixed_pair(ctx.emitter, "x1", "x2", "x0");
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x0", "x0");
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_prepared(ctx.emitter);
         }
         crate::codegen::platform::Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // absent cells stay absent so the following promotion raises the normal TypeError
             ctx.emitter.instruction(&format!("jz {}", done));                   // bypass payload loads when no boxed cell was stored
             elephc_memoir::layout::emit_load_mixed_pair(ctx.emitter, "rdi", "rsi", "rax");
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "rax", "rax");
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_prepared(ctx.emitter);
         }
     }
     ctx.emitter.label(&done);
@@ -554,7 +555,7 @@ fn separate_shared_attached_cell(ctx: &mut FunctionContext<'_>, cell: crate::ir:
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "rax", "rax");
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     ctx.store_result_value(cell)?;
     receiver.store_back_value(ctx, cell)?;
     if !retires_replaced_cell {

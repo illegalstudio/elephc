@@ -20,6 +20,7 @@
 //!   a builtin call (`x9`–`x13`, `d0`/`d1`; `rax`/`rcx`/`rdx`/`r10`/`r11`, `xmm0`/`xmm1`),
 //!   so no register-allocated value can be destroyed by the loop.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen::abi;
@@ -300,7 +301,7 @@ fn materialize_container_result(
 ) -> Result<()> {
     match result_ty {
         PhpType::Mixed | PhpType::Union(_) => {
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_prepared(ctx.emitter);
             Ok(())
         }
         PhpType::Str => {

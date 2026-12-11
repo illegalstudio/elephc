@@ -8,6 +8,7 @@
 //! Key details:
 //! - System helpers must preserve PHP-visible behavior while crossing libc, syscall, JSON, regex, and date formatter boundaries.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -344,9 +345,8 @@ pub(crate) fn emit_microtime_mixed(emitter: &mut Emitter) {
     // -- float form: reuse the float helper and box the double as tag 2 --
     emitter.instruction("bl __rt_microtime");                                   // d0 = seconds.microseconds as a double
     emitter.instruction("fmov x1, d0");                                         // pass the float bits as the Mixed payload low word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
-    emitter.instruction("mov x2, #0");                                          // float payloads do not use the high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed cell pointer
+    // X0 = boxed Mixed cell pointer
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("b __rt_microtime_mixed_done");                         // skip the string-form path
 
     // -- string form: build the text on the stack and box tag 1 --
@@ -355,8 +355,8 @@ pub(crate) fn emit_microtime_mixed(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_microtime_build_into");                        // write the microtime string into the scratch, x0 = length
     emitter.instruction("mov x2, x0");                                          // x2 = string length (Mixed payload high word)
     emitter.instruction("add x1, sp, #0");                                      // x1 = scratch pointer (Mixed payload low word)
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed cell pointer (persists the string)
+    // X0 = boxed Mixed cell pointer (persists the string)
+    mixed_boxing::emit_string(emitter);
 
     // -- tear down stack frame --
     emitter.label("__rt_microtime_mixed_done");
@@ -388,7 +388,8 @@ fn emit_microtime_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movq rdi, xmm0");                                      // pass the float bits as the Mixed payload low word
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("xor esi, esi");                                        // float payloads do not use the high word
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed cell pointer
+    // Rax = boxed Mixed cell pointer
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_microtime_mixed_done");                       // skip the string-form path
 
     // -- string form: build the text on the stack and box tag 1 --
@@ -397,8 +398,8 @@ fn emit_microtime_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_microtime_build_into");                      // write the microtime string into the scratch, rax = length
     emitter.instruction("mov rsi, rax");                                        // rsi = string length (Mixed payload high word)
     emitter.instruction("lea rdi, [rsp]");                                      // rdi = scratch pointer (Mixed payload low word)
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed cell pointer (persists the string)
+    // Rax = boxed Mixed cell pointer (persists the string)
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
 
     // -- tear down stack frame --
     emitter.label("__rt_microtime_mixed_done");

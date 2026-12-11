@@ -18,6 +18,7 @@
 //! - The two entries are self-contained so Mach-O dead stripping can remove either
 //!   one without leaving a branch into removed code.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen_support::{abi, emit::Emitter};
@@ -150,7 +151,8 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                      // int Mixed tag for the vector sum
         emitter.instruction("mov x1, x11");                                     // int payload for the vector sum
         emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
-        emitter.instruction("b __rt_mixed_from_value");                         // box the integer sum and return
+        // Box the integer sum and return
+        mixed_boxing::emit_tail_prepared(emitter);
     }
 
     emitter.label(&vector_restart);
@@ -173,7 +175,8 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                      // int Mixed tag for the result
         emitter.instruction("mov x1, x11");                                     // int payload for the result
         emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
-        emitter.instruction("b __rt_mixed_from_value");                         // box the integer sum and return
+        // Box the integer sum and return
+        mixed_boxing::emit_tail_prepared(emitter);
     }
     // -- overflow promotion matches PHP's int-to-float conversion for this step --
     emitter.label(&promote_label);
@@ -193,9 +196,8 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         emitter.instruction("b __rt_float_key_to_int");                         // apply PHP's warned float-to-int conversion for the cast
     } else {
         emitter.instruction("fmov x1, d0");                                     // float payload for the result
-        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                      // float Mixed tag for the result
-        emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
-        emitter.instruction("b __rt_mixed_from_value");                         // box the float sum and return
+        // Box the float sum and return
+        mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64, ZeroEncoding::Register);
     }
     // -- float seed: start the double accumulation from its payload bits --
     emitter.label(&float_init);
@@ -210,7 +212,8 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                      // int Mixed tag for the empty sum
         emitter.instruction("mov x1, x3");                                      // the raw seed becomes the integer payload
         emitter.instruction("mov x2, xzr");                                     // the high payload word is unused for scalars
-        emitter.instruction("b __rt_mixed_from_value");                         // box the raw seed and return
+        // Box the raw seed and return
+        mixed_boxing::emit_tail_prepared(emitter);
     } else {
         emitter.instruction("mov x0, x3");                                      // return the seed cell itself
         emitter.instruction("b __rt_incref");                                   // add the reference consumed by the replacing store
@@ -340,7 +343,8 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         emitter.instruction("xor eax, eax");                                    // int Mixed tag for the vector sum
         emitter.instruction("mov rdi, r8");                                     // int payload for the vector sum
         emitter.instruction("xor esi, esi");                                    // the high payload word is unused for scalars
-        emitter.instruction("jmp __rt_mixed_from_value");                       // box the integer sum and return
+        // Box the integer sum and return
+        mixed_boxing::emit_tail_prepared(emitter);
     }
 
     emitter.label(&vector_restart);
@@ -365,7 +369,8 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         emitter.instruction("xor eax, eax");                                    // int Mixed tag for the result
         emitter.instruction("mov rdi, r8");                                     // int payload for the result
         emitter.instruction("xor esi, esi");                                    // the high payload word is unused for scalars
-        emitter.instruction("jmp __rt_mixed_from_value");                       // box the integer sum and return
+        // Box the integer sum and return
+        mixed_boxing::emit_tail_prepared(emitter);
     }
     // -- overflow promotion matches PHP's int-to-float conversion for this step --
     emitter.label(&promote_label);
@@ -386,9 +391,8 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         emitter.instruction("jmp __rt_float_key_to_int");                       // apply PHP's warned float-to-int conversion for the cast
     } else {
         emitter.instruction("movq rdi, xmm0");                                  // float payload for the result
-        elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                      // float Mixed tag for the result
-        emitter.instruction("xor esi, esi");                                    // the high payload word is unused for scalars
-        emitter.instruction("jmp __rt_mixed_from_value");                       // box the float sum and return
+        // Box the float sum and return
+        mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word32, ZeroEncoding::Register);
     }
     // -- float seed: start the double accumulation from its payload bits --
     emitter.label(&float_init);
@@ -403,7 +407,8 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         emitter.instruction("xor eax, eax");                                    // int Mixed tag for the empty sum
         emitter.instruction("mov rdi, rcx");                                    // the raw seed becomes the integer payload
         emitter.instruction("xor esi, esi");                                    // the high payload word is unused for scalars
-        emitter.instruction("jmp __rt_mixed_from_value");                       // box the raw seed and return
+        // Box the raw seed and return
+        mixed_boxing::emit_tail_prepared(emitter);
     } else {
         emitter.instruction("mov rax, rcx");                                    // return the seed cell itself
         emitter.instruction("jmp __rt_incref");                                 // add the reference consumed by the replacing store

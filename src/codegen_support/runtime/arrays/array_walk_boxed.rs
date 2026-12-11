@@ -13,6 +13,7 @@
 //! - A hidden ABI argument is framed and forwarded unchanged through recursive callback visits.
 //! - Opaque descriptor kinds fail closed because their reference escapes cannot be audited.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::{callables::argument_storage::{self, CallbackOwners}, exception_state};
 use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -318,17 +319,17 @@ fn prepare_arguments(emitter: &mut Emitter) {
     store_argument_owner(emitter, result);
 
     elephc_memoir::emit_load_value_tag(emitter, result, INVOKER_ARG_REF_CELL_TAG);
-    abi::load_at_offset(emitter, value_low_reg(emitter), VISIT_ENTRY);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, VISIT_ENTRY);
     elephc_memoir::emit_load_value_tag(
         emitter,
-        value_high_reg(emitter),
+        mixed_boxing::payload_registers(emitter).high,
         elephc_memoir::ValueTag::MIXED,
     );
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     store_argument_element(emitter, result, 0);
 
-    abi::load_at_offset(emitter, value_low_reg(emitter), VISIT_KEY_LO);
-    abi::load_at_offset(emitter, value_high_reg(emitter), VISIT_KEY_HI);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, VISIT_KEY_LO);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).high, VISIT_KEY_HI);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
     elephc_memoir::emit_select_value_tag(
         emitter,
@@ -345,9 +346,9 @@ fn prepare_arguments(emitter: &mut Emitter) {
         "b.eq __rt_array_walk_boxed_string_key",
         "je __rt_array_walk_boxed_string_key",
     );
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
+    abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
     emitter.label("__rt_array_walk_boxed_string_key");
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     store_argument_element(emitter, result, 1);
     load_argument_owner(emitter, result);
     argument_storage::emit_box_owned_container(emitter, result, result, elephc_memoir::ValueTag::INDEXED_ARRAY, |emitter| {
@@ -399,24 +400,6 @@ fn clear_slot(emitter: &mut Emitter, offset: usize) {
 /// Clears and releases one runtime owner so cleanup can safely resume after a destructor throw.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
     elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
-
-/// Returns the low payload register used by the retaining Mixed constructor.
-fn value_low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 {
-        "x1"
-    } else {
-        "rdi"
-    }
-}
-
-/// Returns the high payload register used by the retaining Mixed constructor.
-fn value_high_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 {
-        "x2"
-    } else {
-        "rsi"
-    }
 }
 
 /// Returns a scratch register suitable for one-word indirect loads and stores.

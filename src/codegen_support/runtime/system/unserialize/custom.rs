@@ -8,6 +8,7 @@
 //! - Raw string arguments borrow the owned input; boxed arguments transfer to context cleanup.
 //! - Blocked and unknown classes remain incomplete objects without running user hooks.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use elephc_memoir::{FrameOffset, interop::serializable, values::incomplete_object};
 
@@ -57,7 +58,7 @@ pub(super) fn emit_body(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, lo, pointer);
     abi::load_at_offset(emitter, hi, length);
     elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, data);
     abi::store_at_offset(emitter, result, pointer);
     abi::emit_call_label(emitter, "__rt_unserialize_defer_data");

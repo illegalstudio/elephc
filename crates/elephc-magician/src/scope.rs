@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::context::EvalReferenceTarget;
 use crate::value::RuntimeCellHandle;
+use elephc_memoir::EvalScopeFlags;
 use elephc_memoir::runtime_owners::{RuntimeOwnerBatch, RuntimeOwnerSlot, RuntimeOwners};
 pub use elephc_memoir::runtime_owners::RuntimeCellOwnership as ScopeCellOwnership;
 
@@ -136,7 +137,7 @@ impl ScopeEntry {
 /// Keeps one scope cell in Memoir-owned storage beside Magician's PHP metadata.
 struct StoredScopeEntry {
     cell: RuntimeOwnerSlot,
-    flags: ScopeEntryFlags,
+    visibility: EvalScopeFlags,
     generation: u64,
 }
 
@@ -145,20 +146,15 @@ impl StoredScopeEntry {
     fn vacant() -> Self {
         Self {
             cell: RuntimeOwnerSlot::empty(),
-            flags: ScopeEntryFlags {
-                present: false,
-                unset: false,
-                dirty: false,
-                by_ref: false,
-                ownership: ScopeCellOwnership::Borrowed,
-            },
+            visibility: EvalScopeFlags::EMPTY,
             generation: 0,
         }
     }
 
     /// Reports whether the entry represents a PHP value or an explicit unset.
     fn is_materialized(&self) -> bool {
-        self.flags.present || self.flags.unset
+        self.visibility.contains(EvalScopeFlags::PRESENT)
+            || self.visibility.contains(EvalScopeFlags::UNSET)
     }
 
     /// Creates storage for one visible scope cell.
@@ -167,7 +163,11 @@ impl StoredScopeEntry {
         ownership: ScopeCellOwnership,
         generation: u64,
     ) -> Self {
-        Self::with_flags(cell, ScopeEntryFlags::present(ownership), generation)
+        Self {
+            cell: RuntimeOwnerSlot::for_ownership(cell, ownership),
+            visibility: EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY,
+            generation,
+        }
     }
 
     /// Creates storage for one visible member of a PHP reference group.
@@ -176,27 +176,16 @@ impl StoredScopeEntry {
         ownership: ScopeCellOwnership,
         generation: u64,
     ) -> Self {
-        Self::with_flags(cell, ScopeEntryFlags::reference(ownership), generation)
+        let mut entry = Self::present(cell, ownership, generation);
+        entry.visibility = entry.visibility | EvalScopeFlags::BY_REF;
+        entry
     }
 
     /// Creates an unset marker without publishing any cleanup obligation.
     fn unset(generation: u64) -> Self {
-        Self::with_flags(
-            RuntimeCellHandle::from_raw(std::ptr::null_mut()),
-            ScopeEntryFlags::unset(),
-            generation,
-        )
-    }
-
-    /// Stores an owned lease or an explicitly borrowed observation in Memoir.
-    fn with_flags(
-        cell: RuntimeCellHandle,
-        flags: ScopeEntryFlags,
-        generation: u64,
-    ) -> Self {
         Self {
-            cell: RuntimeOwnerSlot::for_ownership(cell, flags.ownership),
-            flags,
+            cell: RuntimeOwnerSlot::empty(),
+            visibility: EvalScopeFlags::UNSET | EvalScopeFlags::DIRTY,
             generation,
         }
     }
@@ -207,36 +196,40 @@ impl StoredScopeEntry {
     }
 
     /// Returns the PHP metadata associated with the stored cell.
-    const fn flags(&self) -> ScopeEntryFlags {
-        self.flags
+    fn flags(&self) -> ScopeEntryFlags {
+        ScopeEntryFlags {
+            present: self.visibility.contains(EvalScopeFlags::PRESENT),
+            unset: self.visibility.contains(EvalScopeFlags::UNSET),
+            dirty: self.visibility.contains(EvalScopeFlags::DIRTY),
+            by_ref: self.visibility.contains(EvalScopeFlags::BY_REF),
+            ownership: self.cell.ownership(),
+        }
     }
 
     /// Returns a public read-only snapshot without copying its cleanup obligation.
     fn snapshot(&self) -> ScopeEntry {
         ScopeEntry {
             cell: self.cell(),
-            flags: self.flags,
+            flags: self.flags(),
             generation: self.generation,
         }
     }
 
     /// Clears the dirty bit after native synchronization.
     fn mark_clean(&mut self) {
-        self.flags.dirty = false;
+        self.visibility = self.visibility.without(EvalScopeFlags::DIRTY);
     }
 
     /// Refreshes reference metadata without recreating the stored cleanup obligation.
     fn mark_changed(&mut self, by_ref: bool, generation: u64) {
-        self.flags.present = true;
-        self.flags.dirty = true;
-        self.flags.unset = false;
-        self.flags.by_ref = by_ref;
+        self.visibility = EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY;
+        if by_ref { self.visibility = self.visibility | EvalScopeFlags::BY_REF; }
         self.generation = generation;
     }
 
     /// Detaches the cleanup obligation when this entry owns its visible cell.
     fn into_owned_cell(self) -> Option<RuntimeCellHandle> {
-        (self.flags.is_visible() && self.flags.ownership == ScopeCellOwnership::Owned)
+        (self.flags().is_visible() && self.cell.ownership() == ScopeCellOwnership::Owned)
             .then(|| self.cell.take())
     }
 }
@@ -497,38 +490,12 @@ impl ElephcEvalScope {
         if !entry.flags().is_visible() || !entry.flags().by_ref {
             return self.unset(name);
         }
-        let old_cell = entry.cell();
-        let should_transfer_ownership = entry.flags().ownership == ScopeCellOwnership::Owned;
         self.bump_generation();
-        let mut transferred = false;
-        if should_transfer_ownership {
-            for (entry_name, entry) in &mut self.entries {
-                let flags = entry.flags();
-                if entry_name == &name
-                    || !flags.is_visible()
-                    || !flags.by_ref
-                    || entry.cell() != old_cell
-                {
-                    continue;
-                }
-                *entry = StoredScopeEntry::reference(
-                    old_cell,
-                    ScopeCellOwnership::Owned,
-                    self.generation,
-                );
-                transferred = true;
-                break;
-            }
-        }
         self.reference_targets.remove(&name);
-        let previous = self
+        let entry = self
             .entries
-            .insert(name, StoredScopeEntry::unset(self.generation));
-        if transferred {
-            None
-        } else {
-            owned_cell(previous)
-        }
+            .insert(name, StoredScopeEntry::unset(self.generation))?;
+        Self::retire_reference_entry(&mut self.entries, entry, Some(self.generation))
     }
 
     /// Marks a mutated reference and its local aliases dirty without transferring their ownership.
@@ -691,15 +658,23 @@ impl ElephcEvalScope {
         } else {
             entries.remove(name)?
         };
-        if entry.flags().by_ref && entry.flags().ownership == ScopeCellOwnership::Owned {
-            let cell = entry.cell();
-            if let Some(alias) = entries.values_mut().find(|alias| {
-                alias.flags().by_ref && alias.flags().is_visible()
-                    && alias.flags().ownership == ScopeCellOwnership::Borrowed
-                    && alias.cell() == cell
-            }) {
-                *alias = StoredScopeEntry::reference(cell, ScopeCellOwnership::Owned, alias.generation);
-                return None;
+        Self::retire_reference_entry(entries, entry, None)
+    }
+
+    /// Preserves a detached reference lease when another visible PHP name observes the same cell.
+    fn retire_reference_entry(
+        entries: &mut HashMap<String, StoredScopeEntry>,
+        entry: StoredScopeEntry,
+        new_generation: Option<u64>,
+    ) -> Option<RuntimeCellHandle> {
+        let flags = entry.flags();
+        if flags.by_ref && flags.ownership == ScopeCellOwnership::Owned {
+            for alias in entries.values_mut() {
+                let flags = alias.flags();
+                if flags.is_visible() && flags.by_ref && entry.cell.transfer_to_observer(&alias.cell) {
+                    alias.mark_changed(true, new_generation.unwrap_or(alias.generation));
+                    return None;
+                }
             }
         }
         entry.into_owned_cell()

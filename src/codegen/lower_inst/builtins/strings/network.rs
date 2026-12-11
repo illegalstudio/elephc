@@ -7,6 +7,7 @@
 //! Key details:
 //! - Invalid address sentinels are boxed as PHP false on both supported architectures.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 
 /// Lowers `long2ip(value)` through the IPv4 formatting runtime helper.
@@ -125,29 +126,19 @@ pub(super) fn box_ip2long_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("b.lt {}", false_label));          // box PHP false for invalid addresses
             ctx.emitter.instruction("mov x1, x0");                              // pass the parsed IPv4 integer as the Mixed payload
             ctx.emitter.instruction("mov x2, #0");                              // integer Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after a valid parse
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("mov x1, #0");                              // false payload = 0 for invalid addresses
-            ctx.emitter.instruction("mov x2, #0");                              // bool Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // test whether ip2long() returned the invalid-address sentinel
             ctx.emitter.instruction(&format!("js {}", false_label));            // box PHP false for invalid addresses
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the parsed IPv4 integer as the Mixed payload
-            ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after a valid parse
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("xor edi, edi");                            // false payload = 0 for invalid addresses
-            ctx.emitter.instruction("xor esi, esi");                            // bool Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word32);
             ctx.emitter.label(&done_label);
         }
     }
@@ -180,10 +171,7 @@ fn box_string_or_false_with_ownership(ctx: &mut FunctionContext<'_>, label_prefi
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after a valid string result
             // -- materialize PHP false for the failure sentinel --
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("mov x1, #0");                              // false payload = 0 for failed conversion
-            ctx.emitter.instruction("mov x2, #0");                              // bool Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
@@ -199,10 +187,7 @@ fn box_string_or_false_with_ownership(ctx: &mut FunctionContext<'_>, label_prefi
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after a valid string result
             // -- materialize PHP false for the failure sentinel --
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("xor edi, edi");                            // false payload = 0 for failed conversion
-            ctx.emitter.instruction("xor esi, esi");                            // bool Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word32);
             ctx.emitter.label(&done_label);
         }
     }

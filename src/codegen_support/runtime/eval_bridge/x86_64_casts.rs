@@ -7,6 +7,7 @@
 //! Key details:
 //! - Mixed tag dispatch and raw heap ownership are preserved.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use super::*;
 
 /// Emits x86_64 value predicates, raw handles, and cast wrappers.
@@ -55,11 +56,13 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_value_invoker_ref_cell");
     emitter.instruction(&format!("mov rax, {}", INVOKER_ARG_REF_CELL_TAG));     // runtime tag 11 marks descriptor-invoker by-reference args
     emitter.instruction(&format!("mov rsi, {}", EVAL_RUNTIME_TAG_MIXED));       // source tag 7 tells invoker fallback paths the slot stores Mixed
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the marker cell and return it to Rust
+    // Box the marker cell and return it to Rust
+    mixed_boxing::emit_tail_prepared(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_invoker_raw_ref_cell");
     emitter.instruction(&format!("mov rax, {}", INVOKER_ARG_REF_CELL_TAG));     // runtime tag 11 marks descriptor-invoker by-reference args
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the marker cell and return it to Rust
+    // Box the marker cell and return it to Rust
+    mixed_boxing::emit_tail_prepared(emitter);
 
     elephc_memoir::values::eval_raw_values::emit(emitter);
 
@@ -101,10 +104,8 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
     emitter.instruction("mov rax, rdi");                                        // move the boxed eval value into mixed_cast_int input
     emitter.instruction("call __rt_mixed_cast_int");                            // cast the boxed eval value to a PHP integer payload
-    emitter.instruction("mov rdi, rax");                                        // move the integer cast result into mixed value_lo
-    emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("call __rt_mixed_from_value");                          // box the cast integer result for Rust
+    // Box the cast integer result for Rust
+    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed integer cast result to Rust
 
@@ -113,10 +114,8 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
     emitter.instruction("mov rax, rdi");                                        // move the boxed eval value into mixed_cast_float input
     emitter.instruction("call __rt_mixed_cast_float");                          // cast the boxed eval value to a PHP double payload
-    emitter.instruction("movq rdi, xmm0");                                      // move the double cast bits into mixed value_lo
-    emitter.instruction("xor esi, esi");                                        // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("call __rt_mixed_from_value");                          // box the cast double result for Rust
+    // Box the cast double result for Rust
+    mixed_boxing::emit_float_with_width(emitter, TagWidth::Word32);
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed double cast result to Rust
 
@@ -139,47 +138,40 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("xor edi, edi");                                        // unsupported and falsey payloads use an empty string pointer
     emitter.instruction("xor esi, esi");                                        // unsupported and falsey payloads use an empty string length
-    emitter.instruction("call __rt_mixed_from_value");                          // box the empty string result for Rust
+    // Box the empty string result for Rust
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __elephc_eval_value_cast_string_done_x86");        // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_cast_string_int_x86");
     emitter.instruction("mov rax, rdi");                                        // pass the integer payload to decimal formatting
     emitter.instruction("call __rt_itoa");                                      // format the integer cast result as a string pair
-    emitter.instruction("mov rdi, rax");                                        // move the formatted string pointer into mixed value_lo
-    emitter.instruction("mov rsi, rdx");                                        // move the formatted string length into mixed value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the formatted integer string
+    // Persist and box the formatted integer string
+    mixed_boxing::emit_string_with_width(emitter, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_value_cast_string_done_x86");        // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_cast_string_box_x86");
     emitter.instruction("mov rsi, rdx");                                        // move the existing string length into mixed value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the existing string payload once
+    // Persist and box the existing string payload once
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_value_cast_string_done_x86");        // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_cast_string_resource_x86");
     emitter.instruction("mov rax, rdi");                                        // pass the native resource payload to the display formatter
     emitter.instruction("call __rt_resource_to_string");                        // format \"Resource id #N\" into the shared concat scratch
-    emitter.instruction("mov rdi, rax");                                        // move the formatted string pointer into mixed value_lo
-    emitter.instruction("mov rsi, rdx");                                        // move the formatted string length into mixed value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the borrowed resource display string
+    // Persist and box the borrowed resource display string
+    mixed_boxing::emit_string_with_width(emitter, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_value_cast_string_done_x86");        // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_cast_string_float_x86");
     emitter.instruction("movq xmm0, rdi");                                      // move the double payload bits into the FP argument register
     crate::codegen_support::runtime::emit_nan_string_coercion_probe(emitter, "__elephc_eval_value_cast_string_float_no_nan_x86");
     emitter.instruction("call __rt_ftoa");                                      // format the double cast result as a string pair
-    emitter.instruction("mov rdi, rax");                                        // move the formatted string pointer into mixed value_lo
-    emitter.instruction("mov rsi, rdx");                                        // move the formatted string length into mixed value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the formatted double string
+    // Persist and box the formatted double string
+    mixed_boxing::emit_string_with_width(emitter, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_value_cast_string_done_x86");        // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_cast_string_bool_x86");
     emitter.instruction("test rdi, rdi");                                       // false casts to the empty string
     emitter.instruction("je __elephc_eval_value_cast_string_empty_x86");        // route false to the empty string boxer
     emitter.instruction("mov rax, rdi");                                        // pass the true payload to decimal formatting
     emitter.instruction("call __rt_itoa");                                      // format true as the string \"1\"
-    emitter.instruction("mov rdi, rax");                                        // move the formatted string pointer into mixed value_lo
-    emitter.instruction("mov rsi, rdx");                                        // move the formatted string length into mixed value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the true string result
+    // Persist and box the true string result
+    mixed_boxing::emit_string_with_width(emitter, TagWidth::Word32);
     emitter.label("__elephc_eval_value_cast_string_done_x86");
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed string cast result to Rust
@@ -189,37 +181,33 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
     emitter.instruction("mov rax, rdi");                                        // move the boxed eval value into mixed_cast_bool input
     emitter.instruction("call __rt_mixed_cast_bool");                           // cast the boxed eval value to PHP truthiness
-    emitter.instruction("mov rdi, rax");                                        // move the boolean cast result into mixed value_lo
-    emitter.instruction("xor esi, esi");                                        // boolean payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
-    emitter.instruction("call __rt_mixed_from_value");                          // box the cast boolean result for Rust
+    // Box the cast boolean result for Rust
+    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed boolean cast result to Rust
 
     label_c_global(emitter, "__elephc_eval_value_int");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the C integer payload in rdi and return
+    // Box the C integer payload in rdi and return
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32, ZeroEncoding::Register);
 
     label_c_global(emitter, "__elephc_eval_value_resource");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource, with C id already in rdi
-    emitter.instruction("xor esi, esi");                                        // resource payloads do not use a high word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the resource payload and return to Rust
+    // Box the resource payload and return to Rust
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word32, ZeroEncoding::Register);
 
     label_c_global(emitter, "__elephc_eval_value_hash_context");
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource, with the eval table key already in rdi
     elephc_memoir::emit_load_resource_kind(emitter, "esi", elephc_memoir::ResourceKind::EVAL_INERT); // eval-owned inert handle has no PHP id or destructor
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the inert hash-context payload and return to Rust
+    // Box the inert hash-context payload and return to Rust
+    mixed_boxing::emit_tail_prepared(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_float");
     emitter.instruction("movq rdi, xmm0");                                      // move the C double bits into mixed value_lo
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("xor esi, esi");                                        // double payloads do not use a high word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the double payload and return to Rust
+    // Box the double payload and return to Rust
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word32, ZeroEncoding::Register);
 
     label_c_global(emitter, "__elephc_eval_value_string");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string, with C ptr/len already in rdi/rsi
-    emitter.instruction("jmp __rt_mixed_from_value");                           // persist and box the string payload for eval
+    // Persist and box the string payload for eval
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
 
     label_c_global(emitter, "__elephc_eval_value_serialize");
     emitter.instruction("push rbp");                                            // align the stack and preserve the Rust caller frame pointer
@@ -230,10 +218,8 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rdi");                                        // move the low payload word into serialize value_lo
     emitter.instruction("mov rdi, rax");                                        // move the runtime tag into serialize value_tag
     emitter.instruction("call __rt_serialize_call_value");                      // serialize the tagged value through the shared runtime
-    emitter.instruction("mov rdi, rax");                                        // move the serialized pointer into mixed value_lo
-    emitter.instruction("mov rsi, rdx");                                        // move the serialized length into mixed value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the serialized string
+    // Persist and box the serialized string
+    mixed_boxing::emit_string_with_width(emitter, TagWidth::Word32);
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed serialized string to Rust
 
@@ -259,7 +245,8 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
     emitter.instruction("xor edi, edi");                                        // false has no low payload word
     emitter.instruction("xor esi, esi");                                        // false has no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box PHP's false parse failure
+    // Box PHP's false parse failure
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__elephc_eval_value_unserialize_done");
     emitter.instruction("add rsp, 16");                                         // release the wrapper stack slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

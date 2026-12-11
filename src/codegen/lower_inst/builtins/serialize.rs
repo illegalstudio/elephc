@@ -13,6 +13,7 @@
 //!   reference owners across nested hooks. Serializable callbacks share references;
 //!   modern hooks isolate them. A parser failure is boxed as PHP `false`.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -299,7 +300,8 @@ fn box_false_on_unserialize_failure(ctx: &mut FunctionContext<'_>) {
             elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // tag = bool
             ctx.emitter.instruction("mov x1, #0");                              // value_lo = false
             ctx.emitter.instruction("mov x2, #0");                              // value_hi unused
-            ctx.emitter.instruction("bl __rt_mixed_from_value");                // box the PHP false result
+            // Box the PHP false result
+            mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.label(&done);
         }
         Arch::X86_64 => {
@@ -308,7 +310,8 @@ fn box_false_on_unserialize_failure(ctx: &mut FunctionContext<'_>) {
             elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // tag = bool
             ctx.emitter.instruction("mov rdi, 0");                              // value_lo = false
             ctx.emitter.instruction("mov rsi, 0");                              // value_hi unused
-            ctx.emitter.instruction("call __rt_mixed_from_value");              // box the PHP false result
+            // Box the PHP false result
+            mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.label(&done);
         }
     }

@@ -9,6 +9,7 @@
 //! - Class and attribute lookup follows PHP's case-insensitive symbol rules.
 //! - Captured literal attribute arguments are boxed as owned Mixed cells.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::layout::object_declared_slot_offset;
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
@@ -635,7 +636,7 @@ fn emit_box_scalar_arg_aarch64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue
             ctx.emitter.instruction("mov x2, xzr");                             // null mixed payloads carry no high word
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
 }
 
 /// Boxes one scalar attribute argument into the x86_64 Mixed-cell ABI.
@@ -683,7 +684,7 @@ fn emit_box_scalar_arg_x86_64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue)
             ctx.emitter.instruction("xor rsi, rsi");                            // null mixed payloads carry no high word
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
 }
 
 /// Returns a string literal value defined by a `ConstStr` instruction operand.

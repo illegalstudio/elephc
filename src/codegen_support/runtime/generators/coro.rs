@@ -25,6 +25,7 @@
 //! - Generator fields live in the reserved Fiber region that Memoir initializes
 //!   and exposes through semantic field and owner helpers.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::{
     ValueTag,
     coroutine_storage::{self, GeneratorField, GeneratorOwner, GeneratorYieldKey},
@@ -121,9 +122,8 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
 
     emitter.label("__rt_gen_suspend_auto_key");
     coroutine_storage::emit_load_generator_field(emitter, "x1", "x19", GeneratorField::AutoKey);
-    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::INT);           // box the auto key with the canonical integer tag
-    emitter.instruction("mov x2, #0");                                          // integer payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed integer key cell (owned)
+    // X0 = boxed integer key cell (owned)
+    mixed_boxing::emit_low_payload(emitter, ValueTag::INT, TagWidth::Word64, ZeroEncoding::Immediate);
     GeneratorOwner::Key.emit_replace(emitter, "x19", "x0", "x9");
     coroutine_storage::emit_load_generator_field(emitter, "x9", "x19", GeneratorField::AutoKey);
     emitter.instruction("add x9, x9, #1");                                      // advance the auto-increment counter
@@ -204,7 +204,8 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     coroutine_storage::emit_load_generator_field(emitter, "rdi", "r12", GeneratorField::AutoKey);
     elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::INT);          // box the auto key with the canonical integer tag
     emitter.instruction("xor esi, esi");                                        // integer payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed integer key cell (owned)
+    // Rax = boxed integer key cell (owned)
+    mixed_boxing::emit_prepared(emitter);
     GeneratorOwner::Key.emit_replace(emitter, "r12", "rax", "rcx");
     coroutine_storage::emit_load_generator_field(emitter, "rax", "r12", GeneratorField::AutoKey);
     emitter.instruction("add rax, 1");                                          // advance the auto-increment counter

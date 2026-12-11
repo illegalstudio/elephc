@@ -8,6 +8,7 @@
 //! - Existing arrays retain their COW payload; objects project to hashes; null
 //!   becomes empty; every other concrete tag becomes a one-element Mixed array.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -60,10 +61,8 @@ fn emit_mixed_cast_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_array_new");                                   // materialize PHP's empty result for a null cast
     emitter.label("__rt_mixed_cast_array_box_indexed");
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the owned raw indexed array across boxing
-    emitter.instruction("mov x1, x0");                                          // pass the indexed-array pointer as the boxed low payload
-    emitter.instruction("mov x2, xzr");                                         // indexed arrays have no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 identifies indexed-array payloads
-    emitter.instruction("bl __rt_mixed_from_value");                            // create an owned dynamic result box and retain the array
+    // Create an owned dynamic result box and retain the array
+    mixed_boxing::emit_scalar(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("str x0, [sp, #40]");                                   // preserve the result box while dropping the raw owner
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the temporary raw indexed-array owner
     emitter.instruction("bl __rt_decref_any");                                  // balance boxing's retain so only the result box owns it
@@ -76,10 +75,8 @@ fn emit_mixed_cast_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // array casts have no lexical class visibility scope
     emitter.instruction("bl __rt_object_to_hash");                              // allocate the associative object-property projection
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the owned raw hash across boxing
-    emitter.instruction("mov x1, x0");                                          // pass the hash pointer as the boxed low payload
-    emitter.instruction("mov x2, xzr");                                         // hashes have no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 identifies associative arrays
-    emitter.instruction("bl __rt_mixed_from_value");                            // create an owned dynamic result box and retain the hash
+    // Create an owned dynamic result box and retain the hash
+    mixed_boxing::emit_scalar(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("str x0, [sp, #40]");                                   // preserve the result box while dropping the raw owner
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the temporary raw hash owner
     emitter.instruction("bl __rt_decref_any");                                  // balance boxing's retain on the projected hash
@@ -90,7 +87,8 @@ fn emit_mixed_cast_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // restore the existing array or hash runtime tag
     emitter.instruction("ldr x1, [sp, #16]");                                   // restore its shared COW payload pointer
     emitter.instruction("ldr x2, [sp, #24]");                                   // restore its high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // retain the shared container for the fresh result box
+    // Retain the shared container for the fresh result box
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_mixed_cast_array_done");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore the caller frame after all nested helpers
     emitter.instruction("add sp, sp, #80");                                     // release mixed-array-cast spill storage
@@ -135,10 +133,8 @@ fn emit_mixed_cast_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_new");                                 // materialize PHP's empty result for a null cast
     emitter.label("__rt_mixed_cast_array_box_indexed_x");
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the owned raw indexed array across boxing
-    emitter.instruction("mov rdi, rax");                                        // pass the indexed-array pointer as the boxed low payload
-    emitter.instruction("xor esi, esi");                                        // indexed arrays have no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 identifies indexed-array payloads
-    emitter.instruction("call __rt_mixed_from_value");                          // create an owned dynamic result box and retain the array
+    // Create an owned dynamic result box and retain the array
+    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the result box while dropping the raw owner
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the temporary raw indexed-array owner
     emitter.instruction("call __rt_decref_any");                                // balance boxing's retain so only the result box owns it
@@ -150,10 +146,8 @@ fn emit_mixed_cast_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, -1");                                         // array casts have no lexical class visibility scope
     emitter.instruction("call __rt_object_to_hash");                            // allocate the associative object-property projection
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the owned raw hash across boxing
-    emitter.instruction("mov rdi, rax");                                        // pass the hash pointer as the boxed low payload
-    emitter.instruction("xor esi, esi");                                        // hashes have no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 identifies associative arrays
-    emitter.instruction("call __rt_mixed_from_value");                          // create an owned dynamic result box and retain the hash
+    // Create an owned dynamic result box and retain the hash
+    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the result box while dropping the raw owner
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the temporary raw hash owner
     emitter.instruction("call __rt_decref_any");                                // balance boxing's retain on the projected hash
@@ -163,7 +157,8 @@ fn emit_mixed_cast_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restore the existing array or hash runtime tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // restore its shared COW payload pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // restore its high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // retain the shared container for the fresh result box
+    // Retain the shared container for the fresh result box
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_mixed_cast_array_done_x");
     emitter.instruction("mov rsp, rbp");                                        // discard mixed-array-cast spill storage
     emitter.instruction("pop rbp");                                             // restore the caller frame
