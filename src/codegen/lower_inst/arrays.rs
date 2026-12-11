@@ -17,7 +17,7 @@ use crate::codegen::{
     emit_box_runtime_payload_as_mixed, emit_release_pushed_refcounted_temp_after_array_push,
     runtime_value_tag,
 };
-use crate::codegen::callable_invoker_args::{INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE};
+use crate::codegen::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen::platform::Arch;
 use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
 use crate::types::PhpType;
@@ -3665,7 +3665,7 @@ fn lower_mixed_array_set_aarch64(
     ctx.load_value_to_reg(array, "x0")?;
     ctx.load_value_to_reg(index, "x1")?;
     abi::emit_pop_reg(ctx.emitter, "x2");
-    emit_mixed_array_set_ref_marker_writeback_aarch64(ctx, !fresh_boxed_value);
+    emit_mixed_array_set_ref_marker_writeback(ctx, !fresh_boxed_value);
     Ok(())
 }
 
@@ -3689,243 +3689,53 @@ fn lower_mixed_array_set_x86_64(
     ctx.load_value_to_reg(array, "rdi")?;
     ctx.load_value_to_reg(index, "rsi")?;
     abi::emit_pop_reg(ctx.emitter, "rdx");
-    emit_mixed_array_set_ref_marker_writeback_x86_64(ctx, !fresh_boxed_value);
+    emit_mixed_array_set_ref_marker_writeback(ctx, !fresh_boxed_value);
     Ok(())
 }
 
-/// Stores a boxed-Mixed value through an invoker ref-cell marker on AArch64.
-///
-/// `retained_value` says the value is a Mixed operand retained for this write rather than a
-/// box made here. A by-reference variadic slot holds a marker, and the marker paths below
-/// consume a fresh, unshared box: they free its wrapper or hand it to the caller's cell. A
-/// retained operand used to bypass this check entirely and overwrite the marker, so
-/// `$rest[0] = f()` with a `mixed` result never reached the caller's variable. It is detached
-/// into a fresh box first, only once a marker is found, so ordinary writes keep sharing it.
-fn emit_mixed_array_set_ref_marker_writeback_aarch64(
+/// Writes through a packed invoker marker when the selected slot borrows caller storage.
+fn emit_mixed_array_set_ref_marker_writeback(
     ctx: &mut FunctionContext<'_>,
     retained_value: bool,
 ) {
-    use elephc_memoir::reference_cells::invoker_marker::{self, HighWord};
+    use elephc_memoir::reference_cells::packed_marker_writeback::{self, Labels};
 
     let runtime_label = ctx.next_label("mixed_array_set_runtime");
     let mixed_cell_label = ctx.next_label("mixed_array_set_ref_mixed_cell");
     let done_label = ctx.next_label("mixed_array_set_done");
     let tagged_label = ctx.next_label("mixed_array_set_ref_tagged_scalar");
     let published_label = ctx.next_label("mixed_array_set_ref_raw_published");
-
-    ctx.emitter.instruction("cmp x1, #0");                                      // reject negative indexes before checking for by-reference markers
-    ctx.emitter.instruction(&format!("b.lt {}", runtime_label));                // let the runtime setter drop ignored negative-index writes
-    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
-    ctx.emitter.instruction("cmp x1, x9");                                      // only existing slots can hold by-reference marker cells
-    ctx.emitter.instruction(&format!("b.hs {}", runtime_label));                // delegate appends and gap writes to the runtime setter
-    elephc_memoir::values::packed_slots::emit_load_indexed_word(ctx.emitter, "x0", "x1", "x11", "x10");
-    ctx.emitter.instruction(&format!("cbz x11, {}", runtime_label));            // null gap slots are ordinary array writes
-    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x12", "x11");
-    ctx.emitter.instruction(&format!("cmp x12, #{}", INVOKER_ARG_REF_CELL_TAG)); // check whether the slot aliases caller storage
-    ctx.emitter.instruction(&format!("b.ne {}", runtime_label));                // ordinary boxed Mixed slots are replaced by the runtime setter
-    if retained_value {
-        ctx.emitter.instruction("stp x0, x11, [sp, #-16]!");                    // preserve the array result and the marker across the detach
-        ctx.emitter.instruction("str x2, [sp, #-16]!");                         // preserve the retained Mixed operand
-        ctx.emitter.instruction("mov x0, x2");                                  // detach the retained operand into a fresh unshared box
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");
-        ctx.emitter.instruction("ldr x12, [sp]");                               // reload the retained operand
-        ctx.emitter.instruction("str x0, [sp]");                                // keep the fresh box for the marker write
-        ctx.emitter.instruction("mov x0, x12");                                 // drop the reference this write retained
-        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-        ctx.emitter.instruction("ldr x2, [sp], #16");                           // the fresh box is the value the marker paths consume
-        ctx.emitter.instruction("ldp x0, x11, [sp], #16");                      // restore the array result and the marker
-    }
-    invoker_marker::emit_project(ctx.emitter, "x11", "x12", "x10");
-    elephc_memoir::emit_compare_value_tag(
-        ctx.emitter,
-        "x12",
-        runtime_value_tag(&PhpType::Mixed),
-    );                                                                          // check whether the caller ref-cell stores a boxed Mixed handle
-    ctx.emitter.instruction(&format!("b.eq {}", mixed_cell_label));             // transfer boxed Mixed replacements as handles rather than payload words
-    ctx.emitter.instruction(&format!("cmp x12, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // source shape12 stores an inline nullable integer
-    ctx.emitter.instruction(&format!("b.eq {tagged_label}"));                   // write the replacement PHP tag into its second word
-    // Release the concrete occupant this write replaces. The caller ref-cell holds a raw
-    // pointer for an array, hash, object or string, and overwriting it orphans that occupant.
-    // `__rt_decref_any` validates the pointer against the managed heap window, so a `.rodata`
-    // string the ownership analysis must not free is skipped; a scalar source tag carries no
-    // pointer and is left alone. A callable source tag (10) is heap-backed but is not released
-    // here: the eval bridge cannot stage a concrete callable ref-cell today.
     let release_occupant = ctx.next_label("ref_marker_release_occupant");
     let keep_occupant = ctx.next_label("ref_marker_keep_occupant");
-    for tag in [
-        elephc_memoir::ValueTag::STRING,
-        elephc_memoir::ValueTag::INDEXED_ARRAY,
-        elephc_memoir::ValueTag::ASSOC_ARRAY,
-        elephc_memoir::ValueTag::OBJECT,
-    ] {
-        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x12", tag);        // heap-backed concrete occupant?
-        ctx.emitter.instruction(&format!("b.eq {}", release_occupant));         // release it before the overwrite
-    }
-    ctx.emitter.instruction(&format!("b {}", keep_occupant));                   // a scalar word has no occupant to release
-    ctx.emitter.label(&release_occupant);
-    ctx.emitter.instruction("stp x0, x10, [sp, #-16]!");                        // preserve the array result and ref-cell address
-    ctx.emitter.instruction("str x2, [sp, #-16]!");                             // preserve the fresh wrapper across the release
-    ctx.emitter.instruction("ldr x0, [x10]");                                   // the old occupant pointer
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-    ctx.emitter.instruction("ldr x2, [sp], #16");                               // restore the fresh wrapper
-    ctx.emitter.instruction("ldp x0, x10, [sp], #16");                          // restore the array result and ref-cell address
-    ctx.emitter.label(&keep_occupant);
-    invoker_marker::emit_publish_box_payload(ctx.emitter, "x10", "x2", "x12", HighWord::Payload);
-    ctx.emitter.instruction(&format!("b {published_label}"));                   // ordinary raw pairs already published their high word
-    ctx.emitter.label(&tagged_label);
     let scalar_valid = ctx.next_label("mixed_array_set_ref_tagged_valid");
     let scalar_invalid = ctx.next_label("mixed_array_set_ref_tagged_invalid");
-    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x12", "x2");
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        ctx.emitter, "x12", &scalar_valid, &scalar_invalid,
-    );
-    ctx.emitter.label(&scalar_invalid);
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_pending_error(ctx.emitter, "x2");
-    abi::emit_call_label(ctx.emitter, "__rt_throw_current");
-    ctx.emitter.label(&scalar_valid);
-    invoker_marker::emit_publish_box_payload(ctx.emitter, "x10", "x2", "x12", HighWord::Tag);
-    ctx.emitter.label(&published_label);
-    ctx.emitter.instruction("str x0, [sp, #-16]!");                             // preserve the array result while freeing only the Mixed wrapper
-    invoker_marker::emit_retire_moved_box(ctx.emitter, "x2");
-    ctx.emitter.instruction("ldr x0, [sp], #16");                               // restore the array pointer as the ArraySet result
-    ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the runtime setter after marker write-through
-
-    ctx.emitter.label(&mixed_cell_label);
     let payload = ctx.next_label("mixed_array_set_ref_phpref_payload");
-    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
-        ctx.emitter, "x10", "x12", "x13", &payload,
-    );
-    // The cell is the caller variable's storage and OWNS the box it holds, so overwriting it
-    // has to release the old one exactly as `__rt_array_set_mixed` does for an ordinary slot.
-    // Without this the caller's previous box — and the payload it pins — is orphaned at
-    // refcount 1 on every write-back, which is the leak reported in issue #1062.
-    //
-    // Safe to release AFTER the store and not before: this whole emitter runs only when the
-    // incoming value was freshly boxed here (`fresh_boxed_value`), so the handle in `x2` is a
-    // refcount-1 cell allocated at this store and can never be the occupant being released,
-    // not even for `$items[0] = $items[0]`.
-    invoker_marker::emit_swap_box(ctx.emitter, "x10", "x2", "x11");
-    ctx.emitter.instruction("str x0, [sp, #-16]!");                             // preserve the array result across the replaced-box release
-    ctx.emitter.instruction("mov x0, x11");                                     // pass the replaced boxed Mixed to the release helper
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    ctx.emitter.instruction("ldr x0, [sp], #16");                               // restore the array pointer as the ArraySet result
-    ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the runtime setter after handle transfer
-
-    ctx.emitter.label(&runtime_label);
-    abi::emit_call_label(ctx.emitter, "__rt_array_set_mixed");
-    ctx.emitter.label(&done_label);
-}
-
-/// Stores a fresh boxed-Mixed value through an invoker ref-cell marker on x86_64.
-fn emit_mixed_array_set_ref_marker_writeback_x86_64(
-    ctx: &mut FunctionContext<'_>,
-    retained_value: bool,
-) {
-    use elephc_memoir::reference_cells::invoker_marker::{self, HighWord};
-
-    let runtime_label = ctx.next_label("mixed_array_set_runtime");
-    let mixed_cell_label = ctx.next_label("mixed_array_set_ref_mixed_cell");
-    let done_label = ctx.next_label("mixed_array_set_done");
-    let tagged_label = ctx.next_label("mixed_array_set_ref_tagged_scalar");
-    let published_label = ctx.next_label("mixed_array_set_ref_raw_published");
-
-    ctx.emitter.instruction("cmp rsi, 0");                                      // reject negative indexes before checking for by-reference markers
-    ctx.emitter.instruction(&format!("jl {}", runtime_label));                  // let the runtime setter drop ignored negative-index writes
-    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r9", "rdi");
-    ctx.emitter.instruction("cmp rsi, r9");                                     // only existing slots can hold by-reference marker cells
-    ctx.emitter.instruction(&format!("jae {}", runtime_label));                 // delegate appends and gap writes to the runtime setter
-    elephc_memoir::values::packed_slots::emit_load_indexed_word(ctx.emitter, "rdi", "rsi", "r10", "r9");
-    ctx.emitter.instruction("test r10, r10");                                   // check whether the existing slot is a null gap
-    ctx.emitter.instruction(&format!("jz {}", runtime_label));                  // null gap slots are ordinary array writes
-    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "r10");
-    ctx.emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG)); // check whether the slot aliases caller storage
-    ctx.emitter.instruction(&format!("jne {}", runtime_label));                 // ordinary boxed Mixed slots are replaced by the runtime setter
-    if retained_value {
-        abi::emit_push_reg(ctx.emitter, "rdi");
-        abi::emit_push_reg(ctx.emitter, "r10");
-        abi::emit_push_reg(ctx.emitter, "rdx");
-        ctx.emitter.instruction("mov rax, rdx");                                // detach the retained operand into a fresh unshared box
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");
-        ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                    // reload the retained operand
-        ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                    // keep the fresh box for the marker write
-        ctx.emitter.instruction("mov rax, r11");                                // drop the reference this write retained
-        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-        abi::emit_pop_reg(ctx.emitter, "rdx");
-        abi::emit_pop_reg(ctx.emitter, "r10");
-        abi::emit_pop_reg(ctx.emitter, "rdi");
-    }
-    invoker_marker::emit_project(ctx.emitter, "r10", "r11", "r10");
-    elephc_memoir::emit_compare_value_tag(
+    packed_marker_writeback::emit_write(
         ctx.emitter,
-        "r11",
-        runtime_value_tag(&PhpType::Mixed),
-    );                                                                          // check whether the caller ref-cell stores a boxed Mixed handle
-    ctx.emitter.instruction(&format!("je {}", mixed_cell_label));               // transfer boxed Mixed replacements as handles rather than payload words
-    ctx.emitter.instruction(&format!("cmp r11, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // source shape12 stores an inline nullable integer
-    ctx.emitter.instruction(&format!("je {tagged_label}"));                     // write the replacement PHP tag into its second word
-    // See the AArch64 arm: release the replaced concrete occupant, range-checked so a
-    // `.rodata` string the ownership analysis must not free is skipped.
-    let release_occupant = ctx.next_label("ref_marker_release_occupant");
-    let keep_occupant = ctx.next_label("ref_marker_keep_occupant");
-    for tag in [
-        elephc_memoir::ValueTag::STRING,
-        elephc_memoir::ValueTag::INDEXED_ARRAY,
-        elephc_memoir::ValueTag::ASSOC_ARRAY,
-        elephc_memoir::ValueTag::OBJECT,
-    ] {
-        elephc_memoir::emit_compare_value_tag(ctx.emitter, "r11", tag);        // heap-backed concrete occupant?
-        ctx.emitter.instruction(&format!("je {}", release_occupant));           // release it before the overwrite
-    }
-    ctx.emitter.instruction(&format!("jmp {}", keep_occupant));                 // a scalar word has no occupant to release
-    ctx.emitter.label(&release_occupant);
-    ctx.emitter.instruction("sub rsp, 32");                                     // reserve an aligned spill for the result, ref-cell and wrapper
-    ctx.emitter.instruction("mov QWORD PTR [rsp], rdi");                        // preserve the array result
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 8], r10");                    // preserve the ref-cell address
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rdx");                   // preserve the fresh wrapper
-    ctx.emitter.instruction("mov rax, QWORD PTR [r10]");                        // the old occupant pointer
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-    ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // restore the array result
-    ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 8]");                    // restore the ref-cell address
-    ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 16]");                   // restore the fresh wrapper
-    ctx.emitter.instruction("add rsp, 32");                                     // release the aligned spill
-    ctx.emitter.label(&keep_occupant);
-    invoker_marker::emit_publish_box_payload(ctx.emitter, "r10", "rdx", "r11", HighWord::Payload);
-    ctx.emitter.instruction(&format!("jmp {published_label}"));                 // ordinary raw pairs already published their high word
-    ctx.emitter.label(&tagged_label);
-    let scalar_valid = ctx.next_label("mixed_array_set_ref_tagged_valid");
-    let scalar_invalid = ctx.next_label("mixed_array_set_ref_tagged_invalid");
-    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "rdx");
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        ctx.emitter, "r11", &scalar_valid, &scalar_invalid,
+        retained_value,
+        Labels {
+            runtime_label: &runtime_label,
+            mixed_cell_label: &mixed_cell_label,
+            done_label: &done_label,
+            tagged_label: &tagged_label,
+            published_label: &published_label,
+            release_occupant: &release_occupant,
+            keep_occupant: &keep_occupant,
+            scalar_valid: &scalar_valid,
+            scalar_invalid: &scalar_invalid,
+            payload: &payload,
+        },
+        |emitter, tag, replacement, valid, invalid| {
+            use crate::codegen_support::callable_invoker_args::{
+                emit_tagged_scalar_ref_assignment_guard,
+                emit_tagged_scalar_ref_assignment_pending_error,
+            };
+            emit_tagged_scalar_ref_assignment_guard(emitter, tag, valid, invalid);
+            emitter.label(invalid);
+            emit_tagged_scalar_ref_assignment_pending_error(emitter, replacement);
+            abi::emit_call_label(emitter, "__rt_throw_current");
+        },
     );
-    ctx.emitter.label(&scalar_invalid);
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_pending_error(ctx.emitter, "rdx");
-    abi::emit_call_label(ctx.emitter, "__rt_throw_current");
-    ctx.emitter.label(&scalar_valid);
-    invoker_marker::emit_publish_box_payload(ctx.emitter, "r10", "rdx", "r11", HighWord::Tag);
-    ctx.emitter.label(&published_label);
-    abi::emit_push_reg(ctx.emitter, "rdi");
-    invoker_marker::emit_retire_moved_box(ctx.emitter, "rdx");
-    abi::emit_pop_reg(ctx.emitter, "rax");
-    ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the runtime setter after marker write-through
-
-    ctx.emitter.label(&mixed_cell_label);
-    let payload = ctx.next_label("mixed_array_set_ref_phpref_payload");
-    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
-        ctx.emitter, "r10", "r11", "r8", &payload,
-    );
-    // See the AArch64 arm: the cell owns the box it holds, so the replaced one is released
-    // here rather than orphaned (issue #1062), after the store rather than before it.
-    invoker_marker::emit_swap_box(ctx.emitter, "r10", "rdx", "r11");
-    abi::emit_push_reg(ctx.emitter, "rdi");
-    ctx.emitter.instruction("mov rax, r11");                                    // pass the replaced boxed Mixed to the release helper
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, "rax");
-    ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the runtime setter after handle transfer
-
-    ctx.emitter.label(&runtime_label);
-    abi::emit_call_label(ctx.emitter, "__rt_array_set_mixed");
-    ctx.emitter.label(&done_label);
 }
 
 /// Boxes a value for a Mixed array, consuming owned producers when possible.

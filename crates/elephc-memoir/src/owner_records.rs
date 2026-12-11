@@ -55,13 +55,36 @@ impl StackOperandOwner {
         self.emit_link_at(emitter, address);
     }
 
+    /// Publishes an empty guard before the value it will protect has been computed.
+    pub fn emit_publish_empty(self, emitter: &mut impl crate::Emitter) {
+        let address = emitter.tertiary_scratch_reg();
+        emitter.emit_load_int_immediate(address, 0);
+        emitter.emit_store_to_sp(address, self.0);
+        self.emit_link(emitter);
+    }
+
+    /// Updates an active guard with its returned owner and selects descriptor cleanup when needed.
+    pub fn emit_guard_result(self, emitter: &mut impl crate::Emitter, descriptor: bool) {
+        emitter.emit_store_to_sp(emitter.int_result_reg(), self.0);
+        if descriptor {
+            let scratch = emitter.tertiary_scratch_reg();
+            emitter.emit_symbol_address(scratch, "__rt_cleanup_call_operand_descriptor");
+            emitter.emit_store_to_sp(scratch, self.0 + Self::VALUE_BYTES + CLEANUP);
+        }
+    }
+
     /// Detaches this exact record and returns its owned value in the integer result register.
     pub fn emit_take(self, emitter: &mut impl crate::Emitter) {
+        self.emit_unlink(emitter);
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.0);
+    }
+
+    /// Detaches a guard whose owner the caller can reach through another slot.
+    pub fn emit_unlink(self, emitter: &mut impl crate::Emitter) {
         let record = emitter.secondary_scratch_reg();
         emitter.comment("detach temporary call operand owner");
         emitter.emit_temporary_stack_address(record, self.0 + Self::VALUE_BYTES);
         unlink_record(emitter, crate::exception_state::CALL_FRAME_CHAIN.symbol());
-        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.0);
     }
 
     /// Publishes an initialized owner slot in the ordinary call-operand chain.

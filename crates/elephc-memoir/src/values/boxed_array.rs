@@ -120,6 +120,30 @@ pub fn emit_promote_unique_indexed_payload(emitter: &mut impl Emitter, failed: &
     emitter.instruction("ret");                                                 // return the borrowed destination without an extra owner
 }
 
+/// Selects the register that holds a boxed array whose payload will be replaced.
+pub fn replacement_cell_register(emitter: &impl Emitter) -> &'static str {
+    match emitter.arch() {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r10",
+    }
+}
+
+/// Publishes the owned array on top of the stack and retires the displaced payload.
+pub fn emit_install_stacked_payload(emitter: &mut impl Emitter, tag: crate::ValueTag) {
+    debug_assert!(matches!(tag, crate::ValueTag::INDEXED_ARRAY | crate::ValueTag::ASSOC_ARRAY));
+    let cell = replacement_cell_register(emitter);
+    let next = match emitter.arch() {
+        Arch::AArch64 => "x10",
+        Arch::X86_64 => "r11",
+    };
+    crate::layout::emit_load_mixed_low(emitter, emitter.int_result_reg(), cell);
+    emitter.emit_load_temporary_stack_slot(next, 0);
+    crate::layout::emit_store_mixed_low(emitter, next, cell);
+    crate::layout::emit_store_mixed_tag_immediate(emitter, tag, cell);
+    crate::layout::emit_clear_mixed_high(emitter, cell);
+    emitter.emit_call_label("__rt_decref_any");
+}
+
 /// Emits empty-cell construction and hash payload preparation in runtime order.
 pub fn emit_storage_helpers(emitter: &mut impl Emitter) {
     match emitter.arch() {

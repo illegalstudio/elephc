@@ -12,6 +12,7 @@ use crate::{Arch, Emitter, abi};
 pub mod argument_pins;
 pub mod frame_cells;
 pub mod invoker_marker;
+pub mod packed_marker_writeback;
 pub mod property;
 pub mod native_validation_publish;
 pub mod validation_pins;
