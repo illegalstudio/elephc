@@ -22,6 +22,7 @@ use elephc_memoir::values::mixed_boxing;
 use crate::codegen::{abi, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
+use crate::codegen_support::emit::Emitter;
 use crate::ir::{Immediate, Instruction, ValueId};
 use crate::types::PhpType;
 
@@ -1184,6 +1185,18 @@ pub(super) fn materialize_hash_key_aarch64_with(
     key: ValueId,
     normalization: HashKeyNormalization,
 ) -> Result<()> {
+    materialize_hash_key_aarch64_with_diagnostic(ctx, key, normalization, |emitter| {
+        abi::emit_call_label(emitter, "__rt_float_key_to_int");
+    })
+}
+
+/// Materializes the key using the selected float diagnostic ownership contract.
+fn materialize_hash_key_aarch64_with_diagnostic(
+    ctx: &mut FunctionContext<'_>,
+    key: ValueId,
+    normalization: HashKeyNormalization,
+    diagnose_float: fn(&mut Emitter),
+) -> Result<()> {
     // Gate on the IR type before the PHP type: `Op::IChecked*` (what `$i++` and `$j + 1`
     // lower to) reports PHP `Mixed` while its runtime value is a RAW INTEGER, and unboxing that
     // word as a cell pointer crashed every hash write or read keyed by a loop counter.
@@ -1227,7 +1240,7 @@ pub(super) fn materialize_hash_key_aarch64_with(
                 abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
                 ctx.emitter.instruction("mov x0, x9");                          // recover the previously diagnosed PHP integer key
             } else {
-                abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
+                diagnose_float(ctx.emitter);
             }
             ctx.emitter.instruction("mov x1, x0");                              // use the diagnosed PHP integer as the hash key
             abi::emit_load_int_immediate(ctx.emitter, "x2", -1);
@@ -1240,7 +1253,7 @@ pub(super) fn materialize_hash_key_aarch64_with(
             Ok(())
         }
         PhpType::Mixed | PhpType::Union(_) => {
-            materialize_mixed_hash_key_aarch64(ctx, key, normalization)
+            materialize_mixed_hash_key_aarch64(ctx, key, normalization, diagnose_float)
         }
         other => Err(CodegenIrError::unsupported(format!(
             "hash key PHP type {:?}",
@@ -1264,6 +1277,18 @@ pub(super) fn materialize_hash_key_x86_64_with(
     ctx: &mut FunctionContext<'_>,
     key: ValueId,
     normalization: HashKeyNormalization,
+) -> Result<()> {
+    materialize_hash_key_x86_64_with_diagnostic(ctx, key, normalization, |emitter| {
+        abi::emit_call_label(emitter, "__rt_float_key_to_int");
+    })
+}
+
+/// Materializes the key using the selected float diagnostic ownership contract.
+fn materialize_hash_key_x86_64_with_diagnostic(
+    ctx: &mut FunctionContext<'_>,
+    key: ValueId,
+    normalization: HashKeyNormalization,
+    diagnose_float: fn(&mut Emitter),
 ) -> Result<()> {
     // Gate on the IR type before the PHP type: `Op::IChecked*` (what `$i++` and `$j + 1`
     // lower to) reports PHP `Mixed` while its runtime value is a RAW INTEGER, and unboxing that
@@ -1309,7 +1334,7 @@ pub(super) fn materialize_hash_key_x86_64_with(
                 abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
                 ctx.emitter.instruction("mov rax, r11");                        // recover the previously diagnosed PHP integer key
             } else {
-                abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
+                diagnose_float(ctx.emitter);
             }
             ctx.emitter.instruction("mov rsi, rax");                            // use the diagnosed PHP integer as the hash key
             abi::emit_load_int_immediate(ctx.emitter, "rdx", -1);
@@ -1322,12 +1347,29 @@ pub(super) fn materialize_hash_key_x86_64_with(
             Ok(())
         }
         PhpType::Mixed | PhpType::Union(_) => {
-            materialize_mixed_hash_key_x86_64(ctx, key, normalization)
+            materialize_mixed_hash_key_x86_64(ctx, key, normalization, diagnose_float)
         }
         other => Err(CodegenIrError::unsupported(format!(
             "hash key PHP type {:?}",
             other
         ))),
+    }
+}
+
+/// Protects the boxed RHS only on the dynamic float branch that can call a diagnostic handler.
+pub(super) fn materialize_hash_key_for_stacked_array_value(
+    ctx: &mut FunctionContext<'_>,
+    key: ValueId,
+    normalization: HashKeyNormalization,
+) -> Result<()> {
+    use elephc_memoir::values::array_write_owners::emit_diagnose_stacked_write_key;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => materialize_hash_key_aarch64_with_diagnostic(
+            ctx, key, normalization, emit_diagnose_stacked_write_key,
+        ),
+        Arch::X86_64 => materialize_hash_key_x86_64_with_diagnostic(
+            ctx, key, normalization, emit_diagnose_stacked_write_key,
+        ),
     }
 }
 
@@ -1379,6 +1421,7 @@ fn materialize_numeric_cell_key_aarch64(
     ctx: &mut FunctionContext<'_>,
     key: ValueId,
     normalization: HashKeyNormalization,
+    diagnose_float: fn(&mut Emitter),
 ) -> Result<()> {
     let integer = ctx.next_label("numeric_key_int");
     ctx.load_value_to_reg(key, "x0")?;
@@ -1391,7 +1434,7 @@ fn materialize_numeric_cell_key_aarch64(
         abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
         ctx.emitter.instruction("mov x0, x9");                                  // recover the normalized PHP integer key without another warning
     } else {
-        abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
+        diagnose_float(ctx.emitter);
     }
     ctx.emitter.instruction("mov x1, x0");                                      // use the diagnosed PHP integer key
     ctx.emitter.label(&integer);
@@ -1406,6 +1449,7 @@ fn materialize_numeric_cell_key_x86_64(
     ctx: &mut FunctionContext<'_>,
     key: ValueId,
     normalization: HashKeyNormalization,
+    diagnose_float: fn(&mut Emitter),
 ) -> Result<()> {
     let integer = ctx.next_label("numeric_key_int");
     ctx.load_value_to_reg(key, "rax")?;
@@ -1418,7 +1462,7 @@ fn materialize_numeric_cell_key_x86_64(
         abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
         ctx.emitter.instruction("mov rax, r11");                                // recover the normalized PHP integer key without another warning
     } else {
-        abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
+        diagnose_float(ctx.emitter);
     }
     ctx.emitter.instruction("mov rsi, rax");                                    // use the diagnosed PHP integer key
     ctx.emitter.label(&integer);
@@ -1431,9 +1475,10 @@ fn materialize_mixed_hash_key_aarch64(
     ctx: &mut FunctionContext<'_>,
     key: ValueId,
     normalization: HashKeyNormalization,
+    diagnose_float: fn(&mut Emitter),
 ) -> Result<()> {
     if crate::codegen::stack_numeric::numeric_value(ctx.function, &ctx.numeric_values, key) {
-        return materialize_numeric_cell_key_aarch64(ctx, key, normalization);
+        return materialize_numeric_cell_key_aarch64(ctx, key, normalization, diagnose_float);
     }
     let string_key = ctx.next_label("mixed_hash_key_string");
     let null_key = ctx.next_label("mixed_hash_key_null");
@@ -1460,7 +1505,7 @@ fn materialize_mixed_hash_key_aarch64(
         abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
         ctx.emitter.instruction("mov x0, x9");                                  // recover the normalized PHP integer key without another warning
     } else {
-        abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
+        diagnose_float(ctx.emitter);
     }
     ctx.emitter.instruction("mov x1, x0");                                      // use the diagnosed PHP integer key
     ctx.emitter.label(&scalar_key);
@@ -1482,9 +1527,10 @@ fn materialize_mixed_hash_key_x86_64(
     ctx: &mut FunctionContext<'_>,
     key: ValueId,
     normalization: HashKeyNormalization,
+    diagnose_float: fn(&mut Emitter),
 ) -> Result<()> {
     if crate::codegen::stack_numeric::numeric_value(ctx.function, &ctx.numeric_values, key) {
-        return materialize_numeric_cell_key_x86_64(ctx, key, normalization);
+        return materialize_numeric_cell_key_x86_64(ctx, key, normalization, diagnose_float);
     }
     let string_key = ctx.next_label("mixed_hash_key_string");
     let null_key = ctx.next_label("mixed_hash_key_null");
@@ -1512,7 +1558,7 @@ fn materialize_mixed_hash_key_x86_64(
         abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
         ctx.emitter.instruction("mov rax, r11");                                // recover the normalized PHP integer key without another warning
     } else {
-        abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
+        diagnose_float(ctx.emitter);
     }
     ctx.emitter.instruction("mov rsi, rax");                                    // use the diagnosed PHP integer key
     ctx.emitter.instruction("mov rdx, -1");                                     // key_hi sentinel marks the truncated float as an integer key
