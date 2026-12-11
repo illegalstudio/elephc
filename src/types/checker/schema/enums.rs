@@ -9,7 +9,8 @@
 //! - Declaration metadata must align with name resolution, inheritance flattening, and runtime/codegen expectations.
 //! - A backed case value of the wrong type or repeating an earlier case's value is an
 //!   `EnumBuildError::CaseValue`: PHP only evaluates the cases when the enum is first used, so
-//!   the driver reports it after every declaration error.
+//!   it is returned only when the rest of the declaration, `implements` list included, is valid,
+//!   and the driver reports it after every declaration error.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,6 +26,7 @@ use super::classes::{
 };
 use super::const_expr_forms::validate_constant_expression;
 use super::enum_backing::{fold_backing_value, FoldedBacking};
+use super::repeated_interfaces::reject_repeated_interface;
 use super::validation::build_method_sig;
 
 /// Propagates concrete return types from overrides to their abstract parent declarations.
@@ -120,8 +122,9 @@ impl From<CompileError> for EnumBuildError {
 ///
 /// Checks for duplicate class/enum/interface names, validates backing type (int or string only),
 /// ensures pure enums have no case values and backed enums require values, rejects duplicate
-/// case names and duplicate backing values, and constructs the `EnumInfo` plus a parallel `ClassInfo`
-/// with synthesized `cases()`, `from()`, and `tryFrom()` static methods.
+/// case names, duplicate backing values, forbidden magic methods, and invalid `UnitEnum`/`BackedEnum` implementations, and
+/// constructs the `EnumInfo` plus a parallel `ClassInfo` with synthesized `cases()`, `from()`, and
+/// `tryFrom()` static methods.
 ///
 /// Inputs:
 /// - `name`: enum identifier
@@ -215,22 +218,14 @@ pub(crate) fn build_enum_info(
     };
 
     let mut seen_case_names = HashSet::new();
-    for interface in implements {
-        let key = php_symbol_key(interface.as_str());
-        if matches!(key.as_str(), "unitenum" | "backedenum") {
-            return Err(CompileError::new(span, "Enum cannot explicitly implement UnitEnum or BackedEnum").into());
-        }
-        if resolved_backing.is_none()
-            && checker.interface_extends_interface(interface.as_str(), "BackedEnum")
-        {
-            return Err(CompileError::new(span, "Pure enum cannot implement BackedEnum").into());
-        }
-    }
     // Each backing value maps to the first case that declared it, for PHP's
     // "Duplicate value in enum E for cases A and B".
     let mut seen_int_values: HashMap<i64, String> = HashMap::new();
     let mut seen_string_values: HashMap<String, String> = HashMap::new();
     let mut enum_cases = Vec::new();
+    // The first case value error waits until the declaration is otherwise valid: PHP reports
+    // every body and interface error at compile time, and a case value only at first use.
+    let mut case_value_error: Option<CompileError> = None;
     for case in cases {
         if !seen_case_names.insert(case.name.clone()) {
             return Err(CompileError::new(
@@ -264,7 +259,8 @@ pub(crate) fn build_enum_info(
                 // php-src accepts the deprecated constant as an int backing value and
                 // raises `E_DEPRECATED` when the case is first fetched.
                 if let Some(first) = seen_int_values.insert(1, case.name.clone()) {
-                    return Err(EnumBuildError::CaseValue(duplicate_backing_value(name, &first, case)));
+                    case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
+                    continue;
                 }
                 deprecated_mt_rand_php = true;
                 Some(EnumCaseValue::Int(1))
@@ -274,22 +270,30 @@ pub(crate) fn build_enum_info(
             )? {
                 Some(FoldedBacking::Int(value)) => {
                     if let Some(first) = seen_int_values.insert(value, case.name.clone()) {
-                        return Err(EnumBuildError::CaseValue(duplicate_backing_value(name, &first, case)));
+                        case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
+                        continue;
                     }
                     Some(EnumCaseValue::Int(value))
                 }
-                folded => return Err(EnumBuildError::CaseValue(mismatched_backing_value(name, case, folded, "int"))),
+                folded => {
+                    case_value_error.get_or_insert_with(|| mismatched_backing_value(name, case, folded, "int"));
+                    continue;
+                }
             },
             (Some(PhpType::Str), Some(expr)) => match fold_backing_value(
                 checker, global_constants, name, expr,
             )? {
                 Some(FoldedBacking::Str(value)) => {
                     if let Some(first) = seen_string_values.insert(value.clone(), case.name.clone()) {
-                        return Err(EnumBuildError::CaseValue(duplicate_backing_value(name, &first, case)));
+                        case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
+                        continue;
                     }
                     Some(EnumCaseValue::Str(value))
                 }
-                folded => return Err(EnumBuildError::CaseValue(mismatched_backing_value(name, case, folded, "string"))),
+                folded => {
+                    case_value_error.get_or_insert_with(|| mismatched_backing_value(name, case, folded, "string"));
+                    continue;
+                }
             },
             _ => unreachable!("enum backing type already validated"),
         };
@@ -311,6 +315,14 @@ pub(crate) fn build_enum_info(
                 &format!("Enum constant {}::{} conflicts with enum case", name, constant.name),
             ).into());
         }
+    }
+
+    // PHP compiles the enum body before linking its interfaces.
+    validate_enum_interface_names(name, implements, resolved_backing.is_some(), span, checker)?;
+    if let Some(error) = case_value_error {
+        // This enum never reaches the driver's own call, and PHP reports the method first.
+        reject_forbidden_magic_methods(name, user_methods)?;
+        return Err(EnumBuildError::CaseValue(error));
     }
 
     insert_enum_metadata(
@@ -348,6 +360,99 @@ pub(crate) fn build_enum_info(
         // `ReflectionClass` report like a class's.
         class_info.attribute_names = collect_attribute_names(attributes);
         class_info.attribute_args = collect_attribute_args(attributes);
+    }
+    Ok(())
+}
+
+/// Rejects repeated `implements` names and names that conflict with the enum's implicit interfaces.
+///
+/// PHP appends `UnitEnum`, then `BackedEnum` for a backed enum, to the `implements` list and
+/// rejects duplicates across the whole list before any interface handler runs. `BackedEnum`'s
+/// handler then rejects a pure enum, whether it names the interface or inherits it.
+fn validate_enum_interface_names(
+    name: &str,
+    implements: &[crate::names::Name],
+    is_backed: bool,
+    span: crate::span::Span,
+    checker: &Checker,
+) -> Result<(), CompileError> {
+    // The implicit interfaces come last in PHP's list, so a repeated user name is found first.
+    reject_repeated_interface(
+        "Enum",
+        name,
+        &implements.iter().map(|interface| interface.as_str()).collect::<Vec<_>>(),
+        &[],
+        |interface| checker.interfaces.contains_key(interface),
+        span,
+    )?;
+    let names_interface = |interface_key: &str| {
+        implements
+            .iter()
+            .any(|interface| php_symbol_key(interface.as_str()) == interface_key)
+    };
+    let redeclared_interface = if names_interface("unitenum") {
+        Some("UnitEnum")
+    } else if is_backed && names_interface("backedenum") {
+        Some("BackedEnum")
+    } else {
+        None
+    };
+    if let Some(interface) = redeclared_interface {
+        return Err(CompileError::new(
+            span,
+            &format!(
+                "Enum {} cannot implement previously implemented interface {}",
+                name, interface,
+            ),
+        ));
+    }
+    let requires_backing = names_interface("backedenum")
+        || implements
+            .iter()
+            .any(|interface| checker.interface_extends_interface(interface.as_str(), "BackedEnum"));
+    if !is_backed && requires_backing {
+        return Err(CompileError::new(
+            span,
+            &format!("Non-backed enum {} cannot implement interface BackedEnum", name),
+        ));
+    }
+    Ok(())
+}
+
+/// Magic methods PHP forbids in an enum, in the order it looks for them. `__call`, `__callStatic`
+/// and `__invoke` are allowed. Magician keeps the same set for enums declared in `eval()`.
+const FORBIDDEN_ENUM_MAGIC_METHODS: [&str; 14] = [
+    "__construct",
+    "__destruct",
+    "__clone",
+    "__get",
+    "__set",
+    "__unset",
+    "__isset",
+    "__toString",
+    "__debugInfo",
+    "__serialize",
+    "__unserialize",
+    "__sleep",
+    "__wakeup",
+    "__set_state",
+];
+
+/// Rejects the magic methods PHP forbids in an enum, whether declared there or imported from a
+/// trait. With several, the one PHP looks for first is named, not the first one declared.
+///
+/// PHP runs this once the enum's interfaces are linked, so the driver calls it after the
+/// interface contracts hold: a missing interface method is reported first.
+pub(crate) fn reject_forbidden_magic_methods(name: &str, methods: &[ClassMethod]) -> Result<(), CompileError> {
+    for forbidden in FORBIDDEN_ENUM_MAGIC_METHODS {
+        if let Some(method) =
+            methods.iter().find(|method| method.name.eq_ignore_ascii_case(forbidden))
+        {
+            return Err(CompileError::new(
+                method.span,
+                &format!("Enum {} cannot include magic method {}", name, forbidden),
+            ));
+        }
     }
     Ok(())
 }
@@ -664,6 +769,8 @@ pub(crate) fn insert_enum_metadata(
             class_id: *next_class_id,
             declaration_span,
             is_internal,
+            php_name: None,
+            owns_php_name: false,
             parent: None,
             is_abstract: false,
             is_final: true,

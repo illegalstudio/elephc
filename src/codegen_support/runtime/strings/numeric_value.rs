@@ -80,7 +80,7 @@ pub fn emit_str_numeric_value(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, abi::secondary_scratch_reg(emitter), RANGE_ERROR);
     abi::load_at_offset(emitter, arg0, RUN);
     abi::emit_frame_slot_address(emitter, arg1, END_FLOAT);
-    emitter.bl_c("strtod");                                                     // parse the already clipped decimal or exponent spelling
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     abi::load_at_offset(emitter, result, RANGE_ERROR);
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_str_numeric_value_float");
     abi::load_at_offset(emitter, result, END_INT);

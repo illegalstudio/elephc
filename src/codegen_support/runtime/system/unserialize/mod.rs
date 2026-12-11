@@ -55,12 +55,31 @@ mod validator_x86_64;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
+/// Exposes the existing wire validator to preludes that report their own decoding warnings.
+fn emit_wire_validator_entry(emitter: &mut Emitter) {
+    emitter.label_global_c_entry(&emitter.target.extern_symbol("__elephc_unserialize_wire_is_valid"), 0);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x2, x1");                                  // pass the source length as the exclusive end offset
+            emitter.instruction("mov x1, #0");                                  // start at byte zero
+            emitter.instruction("mov x3, #0");                                  // start outside any nested container
+            emitter.instruction("b __rt_unser_validate_at");                    // return the validator's success flag directly
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rdx, rsi");                                // pass the source length as the exclusive end offset
+            emitter.instruction("xor esi, esi");                                // start at byte zero
+            emitter.instruction("xor ecx, ecx");                                // start outside any nested container
+            emitter.instruction("jmp __rt_unser_validate_at");                  // return through the C entry's register-preserving shim
+        }
+    }
+}
+
 /// Emits `__rt_unserialize_mixed` and every helper required by the selected target.
 ///
 /// The public helper accepts a serialized string and returns a boxed Mixed pointer,
 /// or zero for malformed or unsupported wire data so the caller can produce PHP
 /// `false`. Its target ABI is documented by the decoder entry module.
-pub(crate) fn emit_unserialize(emitter: &mut Emitter) {
+pub(crate) fn emit_unserialize(emitter: &mut Emitter, eval_bridge: bool) {
     temporaries::emit_unserialize_temporaries(emitter);
     legacy_context::emit(emitter);
     reference_registry::emit_register_array(emitter);
@@ -69,10 +88,11 @@ pub(crate) fn emit_unserialize(emitter: &mut Emitter) {
         Arch::X86_64 => allowed_classes_x86_64::emit(emitter),
     }
 
+    emit_wire_validator_entry(emitter);
     error_warning::emit(emitter);
     diagnostics::emit_unserialize_type_error_helper(emitter);
     diagnostics::emit_unserialize_object_string_error_helper(emitter);
-    diagnostics::emit_unserialize_object_to_string_helper(emitter);
+    diagnostics::emit_unserialize_object_to_string_helper(emitter, eval_bridge);
     refused_classes::emit_refuse_class(emitter);
     duplicate_keys::emit(emitter);
     property_cleanup::emit(emitter);

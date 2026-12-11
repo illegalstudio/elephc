@@ -25,7 +25,7 @@ foreach ($keys as $key) {
 "#;
 
 /// Compiles the echo app for one isolation model and returns its fixture dir and binary.
-fn compile_app(mode: Option<&str>) -> (PathBuf, PathBuf) {
+fn compile_app(mode: Option<&str>) -> (crate::test_dir::TestDir, PathBuf) {
     let fixture = make_test_dir("web_trusted_proxy");
     let flags: &[&str] = match mode {
         Some("pool") => &["--web-isolation=pool"],
@@ -93,67 +93,62 @@ fn forwarded_request(addr: &str) -> String {
 /// The default in-process worker derives the client facts from a trusted peer.
 #[test]
 fn trusted_proxy_worker_applies_forwarded_headers() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let response = forwarded_request(&addr);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_forwarded(raw_response_body(&response), &addr);
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// Without the flag, the same headers do not change `$_SERVER`.
 #[test]
 fn trusted_proxy_worker_ignores_headers_without_flag() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, port) = serve(&binary, None);
     let response = forwarded_request(&addr);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_untrusted(raw_response_body(&response), &addr, port);
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// A peer outside the allowlist cannot supply forwarded headers.
 #[test]
 fn trusted_proxy_worker_ignores_untrusted_peer() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, port) = serve(&binary, Some("10.0.0.0/8"));
     let response = forwarded_request(&addr);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_untrusted(raw_response_body(&response), &addr, port);
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// The persistent handler pool sees the same trusted-proxy facts.
 #[test]
 fn trusted_proxy_pool_applies_forwarded_headers() {
-    let (fixture, binary) = compile_app(Some("pool"));
+    let (_fixture, binary) = compile_app(Some("pool"));
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let response = forwarded_request(&addr);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_forwarded(raw_response_body(&response), &addr);
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// A disposable handler child sees the same trusted-proxy facts.
 #[test]
 fn trusted_proxy_request_applies_forwarded_headers() {
-    let (fixture, binary) = compile_app(Some("request"));
+    let (_fixture, binary) = compile_app(Some("request"));
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let response = forwarded_request(&addr);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_forwarded(raw_response_body(&response), &addr);
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// Repeated X-Forwarded-For lines are merged; the appended proxy line wins.
 #[test]
 fn trusted_proxy_duplicate_forwarded_lines_use_the_rightmost_client() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let response = http_request(
         &addr,
@@ -172,13 +167,12 @@ fn trusted_proxy_duplicate_forwarded_lines_use_the_rightmost_client() {
     assert_eq!(field(body, "REQUEST_SCHEME"), "https");
     assert_eq!(field(body, "HTTPS"), "on");
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// A same-line X-Forwarded-Proto list uses the rightmost token.
 #[test]
 fn trusted_proxy_same_line_proto_uses_the_rightmost_token() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let response = http_request(
         &addr,
@@ -196,13 +190,12 @@ fn trusted_proxy_same_line_proto_uses_the_rightmost_token() {
     assert_eq!(field(body, "HTTPS"), "<absent>");
     assert_eq!(field(body, "SERVER_PORT"), "80");
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// A present RFC 7239 header blocks a client-supplied X-Forwarded family.
 #[test]
 fn trusted_proxy_forwarded_presence_blocks_x_forwarded_fallback() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let response = http_request(
         &addr,
@@ -221,13 +214,12 @@ fn trusted_proxy_forwarded_presence_blocks_x_forwarded_fallback() {
     assert_eq!(field(body, "REQUEST_SCHEME"), "http");
     assert_eq!(field(body, "HTTPS"), "<absent>");
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// A client-supplied X-Forwarded-Host port cannot override SERVER_PORT.
 #[test]
 fn trusted_proxy_x_forwarded_host_does_not_set_port() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let response = http_request(
         &addr,
@@ -244,13 +236,12 @@ fn trusted_proxy_x_forwarded_host_does_not_set_port() {
     let body = raw_response_body(&response);
     assert_eq!(field(body, "SERVER_PORT"), "443");
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// RFC 7239 `Forwarded` has precedence and supplies the host port.
 #[test]
 fn trusted_proxy_forwarded_rfc7239_wins() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let (server, addr, _) = serve(&binary, Some("127.0.0.1/32"));
     let forwarded =
         "for=203.0.113.9;proto=https;host=example.com:8443";
@@ -275,13 +266,12 @@ fn trusted_proxy_forwarded_rfc7239_wins() {
     assert_eq!(field(body, "HTTP_FORWARDED"), forwarded);
     assert_eq!(field(body, "HTTP_X_FORWARDED_FOR"), "198.51.100.1");
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// A malformed allowlist entry is a usage error before the server starts.
 #[test]
 fn trusted_proxy_rejects_malformed_flag() {
-    let (fixture, binary) = compile_app(None);
+    let (_fixture, binary) = compile_app(None);
     let output = output_with_timeout(
         {
             let mut command = Command::new(&binary);
@@ -300,7 +290,6 @@ fn trusted_proxy_rejects_malformed_flag() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let _ = fs::remove_dir_all(fixture);
 }
 
 /// Without the flag, the sorted `$_SERVER` key set matches the base-SHA list.
@@ -326,5 +315,4 @@ echo implode(",", $keys);
             .replace(' ', "")
     );
     drop(server);
-    let _ = fs::remove_dir_all(fixture);
 }

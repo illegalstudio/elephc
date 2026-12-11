@@ -1108,9 +1108,7 @@ fn array_literal_element_type_for_ir_unboxed(
         // Literal inference already returns materializable container storage.
         ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, item),
         ExprKind::ArrayLiteralAssoc(pairs) => assoc_array_literal_type_for_ir(ctx, pairs, item),
-        ExprKind::ConstRef(name) => ctx
-            .constant_value(name.as_str())
-            .map(|(_, ty)| ir_array_storage_type(ty))
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str())
             .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item, ctx.semantic_profile))),
         ExprKind::ScopedConstantAccess { receiver, name } => {
             scoped_constant_value_type_for_ir(ctx, receiver, name, item)
@@ -1152,17 +1150,27 @@ fn array_literal_element_type_for_ir_unboxed(
         }
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
             .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item, ctx.semantic_profile))),
+        // A property that only ever holds null is `Void`: stamp it `mixed` like a literal `null`.
         ExprKind::PropertyAccess { object, property } => property_access_expr_type_for_ir(
             ctx,
             object,
             property,
         )
+        .map(materializable_array_element_type)
         .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item, ctx.semantic_profile))),
         // A static buffer or pointer slot holds a raw word the syntactic `int` would cast.
         ExprKind::StaticPropertyAccess { receiver, property } => {
             static_property_word_type(ctx, receiver, property, item)
                 .map(ir_array_storage_type)
-                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item, ctx.semantic_profile)))
+                .unwrap_or_else(|| {
+                    let loaded = static_property_result_type(ctx, receiver, property, item);
+                    if matches!(loaded.codegen_repr(), PhpType::Void | PhpType::Never) {
+                        // A null-only static slot reads back as null: box it as `mixed`.
+                        PhpType::Mixed
+                    } else {
+                        ir_array_storage_type(infer_expr_type_syntactic(item, ctx.semantic_profile))
+                    }
+                })
         }
         // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
         // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the

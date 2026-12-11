@@ -278,6 +278,15 @@ impl Platform {
         }
     }
 
+    /// Returns `O_WRONLY | O_CREAT | O_EXCL` for atomic exclusive creation with fopen("x").
+    pub fn o_wronly_creat_excl(&self) -> u32 {
+        match self {
+            Platform::MacOS => 0xA01,
+            Platform::Linux => 0xC1,
+            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
+        }
+    }
+
     /// Returns the `O_WRONLY | O_CREAT | O_APPEND` flag combination for `open()`.
     ///
     /// Opens or creates a file for writing, with all writes appended to the end.
@@ -590,6 +599,15 @@ impl Platform {
         match self {
             Platform::MacOS => 0,
             Platform::Linux => 6,
+            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
+        }
+    }
+
+    /// Returns the value of `_SC_ARG_MAX` for `sysconf()`.
+    pub fn sc_arg_max(&self) -> u32 {
+        match self {
+            Platform::MacOS => 1,
+            Platform::Linux => 0,
             Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
         }
     }

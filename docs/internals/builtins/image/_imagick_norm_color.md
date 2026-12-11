@@ -7,7 +7,7 @@ description: "Compiler internals for _imagick_norm_color(): lowering path, type 
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs)
 - **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`_imagick_norm_color`)
 - **Function symbol**: `_imagick_norm_color()`
 

@@ -2,7 +2,7 @@
 //! Lowers keyed array predicates through one storage-neutral callback runtime.
 //!
 //! Called from:
-//! - The ArrayFind, ArrayAny and ArrayAll runtime-function dispatchers.
+//! - The ArrayFind, ArrayFindKey, ArrayAny and ArrayAll runtime-function dispatchers.
 //!
 //! Key details:
 //! - Borrowed stack triples do not acquire EIR operand ownership.
@@ -17,6 +17,11 @@ const BORROWED_BYTES: usize = 64;
 /// Returns the first matching value, retaining its PHP type and independent result owner.
 pub(crate) fn lower_array_find(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     lower_predicate(ctx, inst, "array_find", 0)
+}
+
+/// Returns the first matching entry's key as an independently owned `int|string|null` cell.
+pub(crate) fn lower_array_find_key(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_predicate(ctx, inst, "array_find_key", -1)
 }
 
 /// Returns whether any callback invocation is truthy, stopping at the first match.
@@ -41,6 +46,7 @@ fn lower_predicate(ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str
     let result = abi::int_result_reg(ctx.emitter);
     let callback_error = match mode {
         0 => "array_find(): Argument #2 ($callback) must be a valid callback",
+        -1 => "array_find_key(): Argument #2 ($callback) must be a valid callback",
         1 => "array_any(): Argument #2 ($callback) must be a valid callback",
         _ => "array_all(): Argument #2 ($callback) must be a valid callback",
     };
@@ -54,7 +60,7 @@ fn lower_predicate(ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str
         ctx.callable_callback_scope(),
     );
     abi::emit_call_label(ctx.emitter, "__rt_array_predicate_boxed");
-    if mode != 0 {
+    if mode > 0 {
         abi::emit_store_to_sp(ctx.emitter, result, 0);
         abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
         abi::emit_store_to_sp(ctx.emitter, result, 32);

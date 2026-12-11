@@ -270,6 +270,24 @@ impl Checker {
                         );
                     }
                 }
+                // A parameter the site leaves out takes its default, which writes the promoted
+                // property like an argument would (`new P` over `public $p = 4`).
+                for i in normalized_args.len()..effective_sig.params.len() {
+                    if !param_to_prop.get(i).is_some_and(|mapped| mapped.is_some()) {
+                        continue;
+                    }
+                    let Some(default) = effective_sig.defaults.get(i).and_then(Option::as_ref) else {
+                        continue;
+                    };
+                    let default_ty = self.infer_type(default, env).unwrap_or(PhpType::Mixed);
+                    let param_has_declared_type = declared_flags.get(i).copied().unwrap_or(false);
+                    self.propagate_constructor_arg_type(
+                        class_name.as_str(),
+                        i,
+                        &default_ty,
+                        param_has_declared_type,
+                    );
+                }
                 return Ok(PhpType::Object(class_name));
             } else if !args.is_empty() {
                 return Err(CompileError::new(
@@ -778,7 +796,17 @@ impl Checker {
     ) -> Result<Option<FunctionSig>, CompileError> {
         let lookup_name = function_name.trim_start_matches('\\');
         let builtin_key = php_symbol_key(lookup_name);
-        if let Some(sig) = crate::types::first_class_callable_builtin_sig_with_semantics(&builtin_key, self.semantic_profile) {
+        // Compiler-only builtins are invisible to PHP code, reflection included; a user function
+        // may take the name.
+        let compiler_only =
+            crate::types::checker::builtins::catalog::compiler_only_builtin(&builtin_key);
+        if compiler_only && !self.has_function_decl_folded(lookup_name) {
+            return Ok(None);
+        }
+        if let Some(sig) = (!compiler_only)
+            .then(|| crate::types::first_class_callable_builtin_sig_with_semantics(&builtin_key, self.semantic_profile))
+            .flatten()
+        {
             return Ok(Some(sig));
         }
         let canonical =
@@ -974,6 +1002,10 @@ impl Checker {
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
             StaticReceiver::Named(name) => Ok(name.as_canonical()),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                span,
+                "Dynamic class access is not supported for a class constant",
+            )),
             StaticReceiver::Self_ | StaticReceiver::Static => {
                 self.current_class.clone().ok_or_else(|| {
                     CompileError::new(span, "Cannot use self::class outside a class context")
@@ -1217,6 +1249,10 @@ impl Checker {
             StaticReceiver::Generic(_) => unreachable!(
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                span,
+                "Dynamic class access is not supported for a fiber callable",
+            )),
             StaticReceiver::Named(class_name) => self
                 .resolve_fiber_callable_class_name(class_name.as_str())
                 .map(str::to_string)

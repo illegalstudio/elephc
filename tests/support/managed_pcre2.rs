@@ -603,10 +603,12 @@ fn normalized_output(output: Output) -> String {
         .join(" ")
 }
 
-/// Encodes the inherited allowlisted environment portion of the native fingerprint.
+/// Encodes PATH and SYSTEMROOT, matching `toolchain::fingerprinted_environment`.
+///
+/// Temporary directories are forwarded to recipe builds and are not hashed.
 fn fingerprinted_test_environment() -> String {
     let mut output = String::new();
-    for name in ["PATH", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT"] {
+    for name in ["PATH", "SYSTEMROOT"] {
         let value = std::env::var_os(name)
             .unwrap_or_else(OsString::new)
             .to_string_lossy()

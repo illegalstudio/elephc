@@ -37,7 +37,7 @@ description: "Compiler internals for opendir(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function opendir(string $directory): resource|false
+function opendir(string $directory): mixed
 ```
 
 ## What the type checker enforces

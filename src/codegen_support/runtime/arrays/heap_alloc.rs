@@ -385,6 +385,10 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
 
     // -- fatal error: heap memory exhausted --
     // Cross-helper callers use the shared entry; allocator conditionals stay local.
+    // CONTRACT: jump here (never call) with the TRIED allocation size in x0; the routine never
+    // returns. It reports through `__rt_memory_fatal_report` (php's stdout fatal with location and
+    // stack trace, exit 255). A re-entry while that report runs, or a hosted-PHP build, writes the
+    // minimal stderr message instead. A recorded cdylib boundary unwinds to its handler instead.
     emitter.label_shared("__rt_heap_allocation_failed");
     emitter.label("__rt_heap_exhausted");
     if emitter.cdylib_boundary {
@@ -405,6 +409,16 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
         emitter.instruction("b __rt_throw_current");                            // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
+    if !emitter.phpext_output {
+        // -- the full report, once: a second exhaustion while it runs takes the minimal message --
+        crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_heap_fatal_active");
+        emitter.instruction("ldr x10, [x9]");                                   // read the re-entry guard
+        emitter.instruction("cbnz x10, __rt_heap_exhausted_minimal");           // the report itself ran out of memory: fall back to the bare message
+        emitter.instruction("mov x10, #1");                                     // mark the report as running
+        emitter.instruction("str x10, [x9]");                                   // publish the guard before anything is written
+        emitter.instruction("b __rt_memory_fatal_report");                      // php-shaped report with location and trace (x0 = tried size); never returns
+    }
+    emitter.label("__rt_heap_exhausted_minimal");
     // Preserve the failed request across the two decimal conversions.
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_heap_fail_request");
     emitter.instruction("str x0, [x9]");                                        // remember the allocation size for the diagnostic
@@ -770,6 +784,8 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
 
     // -- fatal error: heap memory exhausted --
     // Keep the same non-returning recovery entry on every target.
+    // CONTRACT: jump here (never call) with the TRIED allocation size in rax; the routine never
+    // returns. See the AArch64 variant for the report/fallback split.
     emitter.label_shared("__rt_heap_allocation_failed");
     emitter.label("__rt_heap_exhausted");
     if emitter.cdylib_boundary {
@@ -795,6 +811,16 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
         emitter.instruction("jmp __rt_throw_current");                          // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
+    if !emitter.phpext_output {
+        // -- the full report, once: a second exhaustion while it runs takes the minimal message --
+        crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_heap_fatal_active", 0);
+        emitter.instruction("test r10, r10");                                   // read the re-entry guard
+        emitter.instruction("jnz __rt_heap_exhausted_minimal");                 // the report itself ran out of memory: fall back to the bare message
+        emitter.instruction("mov r10, 1");                                      // mark the report as running
+        crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_heap_fatal_active", 0); // publish the guard before anything is written
+        emitter.instruction("jmp __rt_memory_fatal_report");                    // php-shaped report with location and trace (rax = tried size); never returns
+    }
+    emitter.label("__rt_heap_exhausted_minimal");
     // Preserve the failed request across the two decimal conversions.
     crate::codegen_support::abi::emit_symbol_address(emitter, "r10", "_heap_fail_request");
     emitter.instruction("mov QWORD PTR [r10], rax");                            // remember the allocation size for the diagnostic
@@ -869,6 +895,30 @@ mod tests {
             }
             assert!(asm.contains(crate::codegen_support::cdylib::BOUNDARY_STATUS));
             assert!(asm.contains("__rt_throw_current"));
+        }
+    }
+
+    /// The exhaustion entry sets the re-entry guard before it branches to the php-shaped report,
+    /// and a second entry (guard already set) reaches the minimal stderr message on every target.
+    #[test]
+    fn heap_exhaustion_guards_reentry_before_the_full_report() {
+        for target in [
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOS),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
+            Target::new(Platform::Linux, Arch::AArch64),
+            Target::new(Platform::Linux, Arch::X86_64),
+        ] {
+            let mut emitter = Emitter::new(target);
+            emit_heap_alloc(&mut emitter);
+            let asm = emitter.output();
+            let entry = asm.find("__rt_heap_exhausted:\n").expect("exhaustion entry");
+            let tail = &asm[entry..];
+            let guard = tail.find("_heap_fatal_active").expect("re-entry guard");
+            let report = tail.find("__rt_memory_fatal_report").expect("full report branch");
+            let minimal = tail.find("__rt_heap_exhausted_minimal:\n").expect("minimal fallback");
+            assert!(guard < report && report < minimal, "{target:?}");
+            assert!(tail[minimal..].contains("_heap_fatal_prefix"), "{target:?}");
         }
     }
 

@@ -15,6 +15,9 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
     let value = lower_function_call_unviewed(ctx, name, args, expr);
+    // `assert_options()` and the ini wrappers can store an `assert.callback` callback, which
+    // the code that stored it binds to a descriptor right away.
+    let value = super::assert_callback::bind_after_call(ctx, name.as_str(), value, expr.span);
     // A call returning a promotable `array<int>` may hand back hash storage; where the checker
     // typed the result as a whole value, it takes the kind-aware `array<mixed>` view. The result
     // is a fresh owner, so the conversion consumes it directly.
@@ -38,7 +41,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
 }
 
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
-fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
         return value;
     }
@@ -71,6 +74,17 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     } else {
         canonical
     };
+    // `forward_static_call*()` is `call_user_func*()` unless its static method callback keeps
+    // the caller's called class.
+    let forwarded_args;
+    let (canonical, args) = match super::forward_static_calls::lower_forward_static_call(ctx, canonical, args, expr) {
+        super::forward_static_calls::ForwardStaticCall::Lowered(value) => return value,
+        super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
+            forwarded_args = positional;
+            (equivalent, forwarded_args.as_slice())
+        }
+        super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
+    };
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;
     }
@@ -95,7 +109,19 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     if let Some(value) = lower_dynamic_call_user_func_array(ctx, canonical, args, expr) {
         return value;
     }
+    if let Some(value) = lower_register_shutdown_function(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_register_tick_function(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_unregister_tick_function(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = exact_array_builtins::lower_in_place_call(ctx, canonical, args, expr) {
         return value;
     }
     // A mutating builtin whose by-reference array argument is a property, static property, or
@@ -165,7 +191,15 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     if let Some(value) = lower_eval_class_probe(ctx, canonical, args, expr) {
         return value;
     }
-    let extension_builtin = source_prefers_extension_builtin(canonical);
+    // A user function may share a compiler-only builtin's name; the compiler's own synthesized
+    // calls (no source span, inside the built-in `ArrayObject` methods) still reach the builtin.
+    // Other synthesized calls, such as `ReflectionFunction::invoke()`, name the user function.
+    let extension_builtin = source_prefers_extension_builtin(canonical)
+        || (!expr.span.is_from_source()
+            && ctx.current_class.as_deref().is_some_and(|class| {
+                php_symbol_key(class.trim_start_matches('\\')) == "arrayobject"
+            })
+            && crate::types::checker::builtins::catalog::compiler_only_builtin(canonical));
     let sig = call_signature(ctx, canonical, extension_builtin);
     let is_extern = ctx.extern_functions.contains_key(canonical);
     let is_user_function = ctx.functions.contains_key(canonical) && !extension_builtin;
@@ -189,6 +223,11 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
             ctx, canonical, sig.as_ref(), args, expr, ctx.builtin_source_mode(),
         ) { return call; }
         if let Some(call) = lower_packed_builtin_call(ctx, canonical, sig.as_ref(), args, expr, ctx.builtin_source_mode()) {
+            return call;
+        }
+        if let Some(call) = variadic_builtin_spread::lower_variadic_builtin_spread(
+            ctx, canonical, sig.as_ref(), args, expr,
+        ) {
             return call;
         }
     }
@@ -236,19 +275,28 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     };
     let reference_property_guard_mark = ctx.reference_property_guards.len();
     begin_call_argument_evaluation(ctx);
+    if !is_extern && !is_user_function
+        && matches!(
+            php_symbol_key(canonical.trim_start_matches('\\')).as_str(),
+            "array_walk" | "array_walk_recursive"
+        )
+    {
+        if let Some(arg) = args.first() {
+            let arg = match &arg.kind {
+                ExprKind::NamedArg { value, .. } => value.as_ref(),
+                _ => arg,
+            };
+            if let ExprKind::Variable(name) = &arg.kind {
+                super::call_arg_coercion::box_heap_element_array_local(ctx, name, arg.span);
+            }
+        }
+    }
     if is_user_function {
         ctx.call_argument_evaluation_scopes.last_mut().expect("call argument scope")
             .live_property_reference_arguments = !args.iter().any(is_spread_arg);
     }
     let mut operands = if is_user_function {
-        // A source-declared `array` has packed-or-hash Mixed storage. Its unpack must walk
-        // runtime keys and bind each boxed cell before entering the direct function ABI, just
-        // like the same fixed signature reached through a builtin descriptor surface.
-        sig.as_ref()
-            .and_then(|signature| {
-                dynamic_spreads::lower_boxed_spread_args(ctx, signature, args, canonical, false)
-            })
-            .unwrap_or_else(|| lower_args_with_signature(ctx, sig.as_ref(), args))
+        dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), args, canonical)
     } else if is_extern {
         lower_args_with_signature(ctx, sig.as_ref(), args)
     } else {
@@ -256,6 +304,7 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     };
     if !is_extern && !is_user_function {
         box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
+        box_object_builtin_operands(ctx, canonical, sig.as_ref(), &mut operands, expr.span);
         retype_array_push_values_for_pointer_storage(ctx, canonical, &mut operands, expr.span);
         boxed_iterable_source::unbox_boxed_iterator_source(
             ctx, canonical, &mut operands, expr.span,
@@ -500,6 +549,123 @@ pub(super) fn box_nullable_pointer_builtin_operands(
     }
 }
 
+/// Boxes each by-value object argument of a builtin that binds its arguments itself at run
+/// time (`RuntimeFnId::binds_arguments_at_runtime`).
+///
+/// That binding tests `Stringable`, calls `__toString()` and names a refused object's runtime
+/// class from a boxed value, the form a `mixed` argument already has, so an object whose class
+/// is known statically is boxed the same way. The box is an owned operand, released after the
+/// call like the boxes of [`box_nullable_pointer_builtin_operands`], which every route to a
+/// builtin also runs.
+///
+/// Boxing consumes the producer's reference, so an exception guard the argument evaluation put
+/// on the object is removed first: left in place, a throw from the call would release that
+/// reference a second time. The box takes over as the guarded operand, so the same throw
+/// releases the box instead, and the post-call release unguards it like any other argument.
+/// Each box's guard goes right after the guard of the nearest earlier guarded operand (or
+/// heads the call's group), so a throw still releases the arguments in parameter order, as
+/// php-src frees a call's arguments.
+pub(super) fn box_object_builtin_operands(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    sig: Option<&FunctionSig>,
+    operands: &mut [crate::ir::ValueId],
+    span: Span,
+) {
+    let Some(signature) = sig.filter(|_| builtin_binds_arguments_at_runtime(name)) else {
+        return;
+    };
+    ctx.begin_argument_guard_scope();
+    for (index, operand) in operands.iter_mut().enumerate() {
+        if !signature.ref_params.get(index).copied().unwrap_or(false)
+            && matches!(ctx.builder.value_php_type(*operand).codegen_repr(), PhpType::Object(_))
+        {
+            ctx.unguard_call_argument(*operand, span);
+            let value = lowered_value_from_id(ctx, *operand);
+            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+            ctx.guard_call_argument(boxed, index, span);
+            *operand = boxed.value;
+        } else {
+            ctx.order_after_call_argument_guard(*operand, index);
+        }
+    }
+    ctx.end_argument_guard_scope();
+}
+
+/// Returns whether the registry builtin `name` binds its arguments itself, at run time
+/// (`RuntimeFnId::binds_arguments_at_runtime`).
+pub(super) fn builtin_binds_arguments_at_runtime(name: &str) -> bool {
+    crate::builtins::registry::lookup(name.trim_start_matches('\\')).is_some_and(|def| matches!(
+        def.spec.semantics.lowering,
+        crate::builtins::semantics::BuiltinLowering::Runtime(
+            crate::ir::RuntimeCallTarget::Function(target)
+                | crate::ir::RuntimeCallTarget::ProfiledFunction { target, .. },
+        ) if target.binds_arguments_at_runtime()
+    ))
+}
+
+/// Raises PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin.
+///
+/// The contract's versioned deprecation is the source: it is raised when the selected PHP
+/// profile is at or past that version, after the arguments were evaluated and before the
+/// call runs, which is where php-src's `zend_deprecated_function()` sits. Prelude-provided
+/// functions raise theirs from their own body and never reach this path.
+fn emit_registry_builtin_deprecation(
+    ctx: &mut LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    span: Span,
+) {
+    if ctx.builder.function().flags.suppress_builtin_deprecation {
+        return;
+    }
+    let Some(message) = crate::builtins::registry::active_deprecation_message(
+        def,
+        crate::codegen_support::compile_php_version(),
+    ) else {
+        return;
+    };
+    super::emit_constant_deprecation(ctx, &message, span);
+}
+
+/// Converts an int, float or bool operand of a `Str -> Str` runtime builtin to a string.
+///
+/// The `UnaryString` targets (`strtoupper()`, `strrev()`, `addslashes()`, ...) have a fixed
+/// `Str` parameter in EIR, while the argument coercion leaves scalar sources unconverted for
+/// the runtime helpers that accept any scalar. The conversion is the one `(string)` emits, so
+/// `strtoupper(1.5)` reads `"1.5"` as PHP's coercive mode does.
+fn convert_unary_string_scalar_operand(
+    ctx: &mut LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    operands: &mut [crate::ir::ValueId],
+    span: Span,
+) {
+    if !matches!(
+        def.spec.semantics.lowering,
+        crate::builtins::semantics::BuiltinLowering::Runtime(
+            crate::ir::RuntimeCallTarget::UnaryString(_)
+        )
+    ) {
+        return;
+    }
+    let Some(operand) = operands.first_mut() else {
+        return;
+    };
+    let source = ctx.builder.value_php_type(*operand).codegen_repr();
+    if !matches!(source, PhpType::Int | PhpType::Float | PhpType::Bool) {
+        return;
+    }
+    *operand = ctx
+        .emit_value(
+            Op::Cast,
+            vec![*operand],
+            Some(Immediate::CastTarget(IrType::Str)),
+            PhpType::Str,
+            Op::Cast.default_effects(),
+            Some(span),
+        )
+        .value;
+}
+
 /// Emits a builtin call and releases owned temporary arguments after the call consumes them.
 pub(super) fn emit_builtin_call_value(
     ctx: &mut LoweringContext<'_, '_>,
@@ -538,7 +704,9 @@ fn emit_builtin_call_value_with_source_mode_and_target(
 ) -> LoweredValue {
     if eval_literal.is_none() {
         if let Some(def) = crate::builtins::registry::lookup(name) {
+            emit_registry_builtin_deprecation(ctx, def, span);
             let mut operands = operands;
+            convert_unary_string_scalar_operand(ctx, def, &mut operands, span);
             super::array_builtin_args::validate_typed_array_push_operands(ctx, def, &operands, span);
             let roots = root_non_aliasing_callback_operands(ctx, def, &mut operands, &php_type, span);
             // A builtin whose effects carry MAY_THROW can reach a codegen guard that jumps

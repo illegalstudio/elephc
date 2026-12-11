@@ -642,7 +642,6 @@ echo "ok\n";
     let stdout = String::from_utf8_lossy(&executed.stdout);
     assert!(stdout.contains("4M"), "{stdout}");
     assert!(stdout.contains("Allowed memory size"), "{stdout}");
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// The memory guard honors `--ini memory_limit` even when the program never calls `ini_get`.
@@ -664,7 +663,6 @@ echo "ok\n";
     let executed = std::process::Command::new(php.with_extension("")).output().unwrap();
     let stdout = String::from_utf8_lossy(&executed.stdout);
     assert!(stdout.contains("Allowed memory size of 4194304 bytes exhausted"), "{stdout}");
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// Tokenizer warnings leave the handler's file empty, like php_error_docref(NULL, ...).

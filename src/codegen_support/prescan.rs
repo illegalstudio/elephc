@@ -85,6 +85,10 @@ pub(crate) fn collect_constants(
             ),
         ),
         ("DIRECTORY_SEPARATOR", str_const(std::path::MAIN_SEPARATOR.to_string())),
+        ("MSG_EAGAIN", int_const(if target_platform == Platform::MacOS { 35 } else { 11 })),
+        ("MSG_ENOMSG", int_const(if target_platform == Platform::MacOS { 91 } else { 42 })),
+        // C `char` is unsigned only on Linux AArch64; Apple's arm64 ABI keeps it signed.
+        ("CHAR_MAX", int_const(if target_platform == Platform::Linux && target.arch == crate::codegen_support::platform::Arch::AArch64 { 255 } else { 127 })),
         ("FNM_NOESCAPE", int_const(fnm_noescape)),
         ("FNM_PATHNAME", int_const(fnm_pathname)),
         ("CODESET", int_const(match target_platform { Platform::MacOS => 0, Platform::Linux => 14, Platform::Windows => panic!("Windows target is not yet supported (see issue #379)") })),
@@ -347,6 +351,24 @@ mod tests {
         assert_eq!(int_constant(&linux, "FNM_PATHNAME"), 1);
         assert_eq!(int_constant(&linux, "FNM_PERIOD"), 4);
         assert_eq!(int_constant(&linux, "FNM_CASEFOLD"), 16);
+    }
+
+    /// Verifies `CHAR_MAX` and `STREAM_PF_INET6` follow the target's C ABI and socket headers.
+    #[test]
+    fn test_char_max_and_inet6_family_follow_target() {
+        use crate::codegen_support::platform::Arch;
+
+        let mac = collect_constants(&vec![], Target::new(Platform::MacOS, Arch::AArch64));
+        assert_eq!(int_constant(&mac, "CHAR_MAX"), 127);
+        assert_eq!(int_constant(&mac, "STREAM_PF_INET6"), 30);
+
+        let linux_arm = collect_constants(&vec![], Target::new(Platform::Linux, Arch::AArch64));
+        assert_eq!(int_constant(&linux_arm, "CHAR_MAX"), 255);
+        assert_eq!(int_constant(&linux_arm, "STREAM_PF_INET6"), 10);
+
+        let linux_x86 = collect_constants(&vec![], Target::new(Platform::Linux, Arch::X86_64));
+        assert_eq!(int_constant(&linux_x86, "CHAR_MAX"), 127);
+        assert_eq!(int_constant(&linux_x86, "STREAM_PF_INET6"), 10);
     }
 
     /// Verifies the prescanned `E_ALL` literal follows the selected PHP profile.

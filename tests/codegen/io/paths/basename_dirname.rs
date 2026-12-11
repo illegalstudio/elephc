@@ -22,7 +22,7 @@ fn test_basename_simple() {
 /// Fixture: various uppercase builtin calls → validates correct output.
 #[test]
 fn test_path_builtins_are_case_insensitive() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("anchor.txt", "");
 echo BASENAME("/etc/passwd") . "|";
@@ -35,7 +35,6 @@ echo $resolved !== false ? "real" : "false";
 "#,
     );
     assert_eq!(out, "passwd|/etc|match|log|real");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies path builtins fall back to global namespace when called from within a namespace.

@@ -296,7 +296,7 @@ pub(super) fn emit_bool_result(ctx: &mut FunctionContext<'_>, value: bool) {
 }
 
 /// Returns a literal string operand when the value was produced by `ConstStr`.
-pub(super) fn optional_const_string_operand(
+pub(in crate::codegen::lower_inst::builtins) fn optional_const_string_operand(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<Option<String>> {
@@ -327,26 +327,5 @@ pub(super) fn optional_const_string_operand(
             .cloned()
             .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))?,
     ))
-}
-
-/// Maps statically-known `php://` standard-stream URLs to native descriptors.
-pub(super) fn php_standard_stream_fd(path: &str) -> Option<i64> {
-    match path {
-        "php://stdin" | "php://input" => Some(0),
-        "php://stdout" | "php://output" => Some(1),
-        "php://stderr" => Some(2),
-        _ => None,
-    }
-}
-
-/// Recognizes `php://fd/N` URLs and returns the descriptor embedded in the URL.
-pub(super) fn php_fd_stream(path: &str) -> Option<i64> {
-    let suffix = path.strip_prefix("php://fd/")?;
-    suffix.parse::<i64>().ok()
-}
-
-/// Recognizes in-memory `php://` stream URLs backed by the temp-file helper.
-pub(super) fn is_php_memory_stream(path: &str) -> bool {
-    path == "php://memory" || path == "php://temp" || path.starts_with("php://temp/")
 }
 

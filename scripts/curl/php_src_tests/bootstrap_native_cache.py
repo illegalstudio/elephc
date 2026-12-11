@@ -8,7 +8,7 @@ to a new fingerprint key; it never downloads or rebuilds. The archives are
 SHA-256-verified by the resolver, and only the receipt's `toolchain_fingerprint`
 field is rewritten, so the linked bits are exactly the pinned build.
 
-The durable cache keys artifacts by a fingerprint that includes PATH/TMPDIR, so
+The durable cache keys artifacts by a fingerprint that includes PATH, so
 artifacts built in another session are not found. This script is a local
 convenience for the php-src audit; prefer `elephc native install --locked` when
 a real rebuild is acceptable.

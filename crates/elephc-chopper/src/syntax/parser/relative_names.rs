@@ -20,6 +20,10 @@
 //!   the statement list it appears in.
 //! - Only a `namespace` token directly followed by `\` is a relative prefix. A segment spelled
 //!   `namespace` elsewhere in a name is not handled here.
+//! - The `use function` imports in effect are tracked alongside the namespace, because php-src
+//!   decides at compile time whether an unqualified call is `assert()`, which the parser needs
+//!   to give the call its generated description. Like php's, the imports start empty at every
+//!   namespace declaration and at the end of a braced block.
 
 use std::cell::{Cell, RefCell};
 
@@ -35,6 +39,9 @@ thread_local! {
     /// `usize::MAX` means no braced namespace body is active. `use` and global `const` are
     /// legal at file scope and directly inside a namespace block, but not in a nested block.
     static NAMESPACE_BODY_DEPTH: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// The `use function` imports in effect: each lowercase alias with the lowercase name it
+    /// imports, its segments joined by `\`.
+    static FUNCTION_IMPORTS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Restores the enclosing parse's namespace and statement depth when a parse scope ends,
@@ -44,13 +51,16 @@ struct ParseScope {
     previous_namespace: Vec<String>,
     previous_depth: usize,
     previous_namespace_body_depth: usize,
+    previous_function_imports: Vec<(String, String)>,
 }
 
 impl Drop for ParseScope {
-    /// Puts back the namespace and statement depth saved when the scope was entered.
+    /// Puts back the namespace, imports and statement depth saved when the scope was entered.
     fn drop(&mut self) {
         let previous = std::mem::take(&mut self.previous_namespace);
         CURRENT_NAMESPACE.with(|current| *current.borrow_mut() = previous);
+        let imports = std::mem::take(&mut self.previous_function_imports);
+        FUNCTION_IMPORTS.with(|current| *current.borrow_mut() = imports);
         STATEMENT_DEPTH.with(|depth| depth.set(self.previous_depth));
         NAMESPACE_BODY_DEPTH.with(|depth| depth.set(self.previous_namespace_body_depth));
     }
@@ -71,6 +81,7 @@ pub(super) fn with_namespace_scope<R>(namespace: Vec<String>, parse: impl FnOnce
         previous_namespace: CURRENT_NAMESPACE.with(|current| current.replace(namespace)),
         previous_depth: STATEMENT_DEPTH.with(|depth| depth.replace(0)),
         previous_namespace_body_depth: NAMESPACE_BODY_DEPTH.with(|depth| depth.replace(usize::MAX)),
+        previous_function_imports: FUNCTION_IMPORTS.with(|current| current.take()),
     };
     parse()
 }
@@ -130,14 +141,39 @@ pub fn enter_braced_namespace_body() -> NamespaceBodyScope {
 }
 
 /// Makes `parts` the current namespace and returns the one it replaces, for a braced block to
-/// hand back to [`restore_namespace`] at its closing brace.
+/// hand back to [`restore_namespace`] at its closing brace. The declaration starts with no
+/// function imports.
 pub fn enter_namespace(parts: Vec<String>) -> Vec<String> {
+    FUNCTION_IMPORTS.with(|current| current.borrow_mut().clear());
     CURRENT_NAMESPACE.with(|current| std::mem::replace(&mut *current.borrow_mut(), parts))
 }
 
-/// Restores the namespace a braced namespace block replaced.
+/// Restores the namespace a braced namespace block replaced; the block's imports end with it.
 pub fn restore_namespace(previous: Vec<String>) {
+    FUNCTION_IMPORTS.with(|current| current.borrow_mut().clear());
     CURRENT_NAMESPACE.with(|current| *current.borrow_mut() = previous);
+}
+
+/// Records a `use function` import, `alias` naming `parts`, for the calls parsed after it.
+pub fn import_function(alias: &str, parts: &[String]) {
+    let alias = alias.to_ascii_lowercase();
+    let target = parts.join("\\").to_ascii_lowercase();
+    FUNCTION_IMPORTS.with(|current| {
+        let mut imports = current.borrow_mut();
+        imports.retain(|(existing, _)| *existing != alias);
+        imports.push((alias, target));
+    });
+}
+
+/// Returns the lowercase name a `use function` import gives the unqualified call `alias`, if any.
+pub fn imported_function(alias: &str) -> Option<String> {
+    FUNCTION_IMPORTS.with(|current| {
+        current
+            .borrow()
+            .iter()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(alias))
+            .map(|(_, target)| target.clone())
+    })
 }
 
 /// Returns the segments of the namespace a relative name at this point resolves against.

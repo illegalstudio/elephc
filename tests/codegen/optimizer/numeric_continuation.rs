@@ -30,7 +30,6 @@ fn assert_modes(source: &str, expected: &str) {
             assert!(php.status.success(), "{}", String::from_utf8_lossy(&php.stderr));
             assert_eq!(output.stdout, php.stdout, "actual PHP oracle");
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -215,7 +214,6 @@ echo exported_numeric_continue($argc + 2), exported_numeric_inclusive($argc+2, I
             let output = command.arg(&path).output().unwrap();
             assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
             assert!(!fs::read_to_string(path.with_extension("s")).unwrap().is_empty());
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }
@@ -256,7 +254,6 @@ fn allocations(source: &str, n: usize) -> u64 {
         assert!(php.status.success());
         assert_eq!(result.stdout, php.stdout, "actual PHP oracle");
     }
-    fs::remove_dir_all(dir).unwrap();
     allocs
 }
 
@@ -378,7 +375,6 @@ echo stored_promotion($argc + 2);
             assert!(compiled.status.success(), "{target}: {}", String::from_utf8_lossy(&compiled.stderr));
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Heterogeneous foreach values preserve float tags after an integer accumulator seed.

@@ -8,6 +8,8 @@
 //! Key details:
 //! - AST variants are cross-pass contracts; adding one requires auditing all walkers and lowerers.
 
+/// Prints an expression back as PHP source for `assert()`'s message.
+mod export;
 mod expr;
 mod ffi;
 mod operators;
@@ -21,6 +23,7 @@ pub use expr::{
     CallableTarget, CastType, Expr, ExprKind, ProducerBinding,
     InstanceOfTarget, MagicConstant, StaticReceiver,
 };
+pub use export::assert_message;
 pub use ffi::{
     c_width_type_names, is_c_width_type_name, CIntWidth, CType, ExternField, ExternParam, PackedField,
 };

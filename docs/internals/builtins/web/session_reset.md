@@ -7,7 +7,7 @@ description: "Compiler internals for session_reset(): lowering path, type checks
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/session.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/session.rs)
 - **Lowering**: [`src/web_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs) (`session_reset`)
 - **Function symbol**: `session_reset()`
 

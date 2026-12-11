@@ -31,16 +31,24 @@ impl Checker {
     ///
     /// The body is walked again while a walk denies a local the promotable `?int` read view
     /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
-    /// its promotions. Denials only grow, which bounds the repetition.
+    /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
+    /// when a call inside it collected a variadic tail the current container cannot hold.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
         decl: &FnDecl,
-        param_types: Vec<(String, PhpType)>,
+        mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
         loop {
             let denials = self.promotable_view_denials_within(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
+            if self.apply_in_flight_variadic_tail(name, decl, &mut param_types) {
+                continue;
+            }
+            if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
+                continue;
+            }
             if self.promotable_view_denials_within(name) == denials {
                 return result;
             }
@@ -119,6 +127,7 @@ impl Checker {
             if let Some(sig) = self
                 .callable_param_sigs
                 .get(&(function_key.clone(), pname.clone()))
+                .filter(|sig| !sig.is_opaque_callable())
                 .cloned()
             {
                 self.closure_return_types
@@ -231,9 +240,16 @@ impl Checker {
         self.callable_array_target_versions = saved_callable_array_target_versions;
         body_check_result?;
         for pname in &callable_param_names {
-            if let Some(sig) = self.callable_sigs.get(pname).cloned() {
-                self.callable_param_sigs
-                    .insert((function_key.clone(), pname.clone()), sig);
+            // Only a parameter no caller has described yet takes the body's own view (the
+            // declared `callable(...)` contract). A recorded entry is the merge of every
+            // caller's callback and the body, which can have reassigned the parameter, must
+            // not overwrite it; the first call site replaces a seeded entry.
+            let key = (function_key.clone(), pname.clone());
+            if !self.callable_param_sigs.contains_key(&key) {
+                if let Some(sig) = self.callable_sigs.get(pname).cloned() {
+                    self.callable_param_sigs.insert(key.clone(), sig);
+                    self.callable_param_declared_origin.insert(key);
+                }
             }
         }
         for (pname, saved_sig, saved_return) in saved_callable_metadata {

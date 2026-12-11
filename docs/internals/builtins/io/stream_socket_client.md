@@ -37,7 +37,7 @@ description: "Compiler internals for stream_socket_client(): lowering path, type
 ## Signature summary
 
 ```php
-function stream_socket_client(string $address): resource|false
+function stream_socket_client(string $address): mixed
 ```
 
 ## What the type checker enforces

@@ -2792,6 +2792,24 @@ try {
     );
 }
 
+/// A `PDOException` built by the prelude's internal factory is still reported from the public
+/// method that failed: compiler-owned helpers never show up in a PHP trace.
+#[test]
+fn test_pdo_exception_trace_hides_compiler_helpers() {
+    let out = compile_and_run(
+        r#"<?php
+function connect(): PDO { return new PDO("sqlite:/nonexistent_dir_elephc_test_xyz/foo.db"); }
+try { connect(); } catch (PDOException $e) {
+    $text = (string) $e;
+    echo str_contains($text, "__elephc") ? "leaked:" . $text : "hidden", "|";
+    echo str_contains($text, "PDO->__construct('sqlite:/nonexis...'") ? "constructor" : $text, "|";
+    echo str_contains($text, "connect()\n#2 {main}") ? "caller" : $text;
+}
+"#,
+    );
+    assert_eq!(out, "hidden|constructor|caller");
+}
+
 /// Verifies PDOException::getCode() reports the SQLSTATE string while errorInfo retains
 /// the native driver code, matching php-src's PDO-specific exception initialization.
 #[test]

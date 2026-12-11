@@ -11,6 +11,7 @@ pub(super) mod util;
 pub mod bzip2;
 pub mod curl;
 pub mod gmp;
+pub mod icu;
 pub mod libssh2;
 pub mod libtidy;
 pub mod libxml2;

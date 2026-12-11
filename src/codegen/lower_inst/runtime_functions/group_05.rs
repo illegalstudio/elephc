@@ -52,9 +52,6 @@ pub(super) fn lower(
         RuntimeFnId::Readfile => Some({
             crate::codegen::lower_inst::builtins::io::lower_readfile(ctx, inst)
         }),
-        RuntimeFnId::Readline => Some({
-            crate::codegen::lower_inst::builtins::io::lower_readline(ctx, inst)
-        }),
         RuntimeFnId::Readlink => Some({
             crate::codegen::lower_inst::builtins::io::lower_readlink(ctx, inst)
         }),

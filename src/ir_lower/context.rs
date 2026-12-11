@@ -334,6 +334,8 @@ pub(crate) struct LoweringSnapshot {
     reflection_method_locals: HashMap<String, (String, String)>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    /// Locals widened to a `?int &$v` parameter's inline tagged cell (see `LoweringContext`).
+    tagged_ref_locals: HashSet<String>,
     reference_marker_array_locals: HashSet<String>,
     borrowed_element_ref_locals: HashSet<String>,
     ref_cell_owner_locals: HashMap<String, LocalSlotId>,
@@ -358,6 +360,7 @@ pub(crate) struct LoweringSnapshot {
     /// Casts that borrowed a concrete string local inside this speculative state.
     provisional_borrowed_string_casts: HashSet<String>,
     append_update_cell_aliases: HashSet<String>,
+    property_ref_alias_sources: HashMap<String, Expr>,
     pending_static_callable_result: Option<StaticCallableBinding>,
     closure_counter: usize,
     hidden_temp_counter: usize,
@@ -381,6 +384,7 @@ pub(crate) struct LoweringSnapshot {
     conditional_local_declarations: HashSet<String>,
     numeric_proof_sealed: bool,
     pointer_reference_bindings: usize,
+    typed_reference_bindings: usize,
 }
 
 /// Lengths of append-only intern pools captured for speculative rollback.
@@ -446,6 +450,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) expression_depth: usize,
     /// Printed callable description (`Class::method`) for argument `TypeError` messages.
     pub(crate) call_description: Option<String>,
+    /// How the method named by `call_description` is selected, so a scalar-parameter check
+    /// can follow the override PHP runs. `None` means unknown: such a check is skipped when
+    /// an override binds the parameter differently.
+    pub(crate) call_guard_dispatch: Option<crate::ir_lower::expr::GuardDispatch>,
     /// Call span of the `ReflectionMethod::invoke*()` currently dispatching its target.
     ///
     /// Reflection calls run under weak typing in php-src, so an explicitly reflected
@@ -453,9 +461,16 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// ordinary constructor calls nested in the forwarded arguments on the calling file's
     /// own `strict_types` mode.
     pub(crate) reflected_invoke_call_span: Option<Span>,
+    /// The calling file's `strict_types` mode while a `forward_static_call*()` call is lowered
+    /// in the coercive mode its callback is bound in. `lower_expr` takes it for the next
+    /// expression it lowers (the callback, then each argument), so those are evaluated in the
+    /// caller's own mode, and puts it back once that expression is lowered.
+    pub(crate) caller_argument_strict_types: Option<bool>,
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
+    /// The generated local whose `(int)` cast binds an `int` parameter, with its deprecation.
+    pub(crate) implicit_int_local: Option<String>,
     /// A by-reference array receiver whose builtin runs on a copy in another layout, published
     /// back into the local once the call returns. See `PendingReceiverLayout`.
     pub(crate) pending_receiver_layout: Option<PendingReceiverLayout>,
@@ -516,6 +531,12 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// This sealed replay proof survives speculative rollback, unlike provisional value IDs.
     pub(crate) owned_string_offset_sites: HashSet<Span>,
     pub(crate) append_update_cell_aliases: HashSet<String>,
+    /// Instance properties behind `$local =& $object->property` aliases.
+    ///
+    /// A mixed by-reference parameter cannot receive the property's raw concrete cell. The call
+    /// boundary rewrites the alias to this property place, passes a boxed temporary, and writes
+    /// the temporary back through the property so PHP's typed-property coercion runs.
+    pub(crate) property_ref_alias_sources: HashMap<String, Expr>,
     initialized_slots: HashSet<LocalSlotId>,
     /// PHP slots assigned by an already lowered store, including conditional stores.
     assigned_php_local_slots: HashSet<LocalSlotId>,
@@ -528,6 +549,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub classes: &'m HashMap<String, ClassInfo>,
     pub enums: &'m HashMap<String, EnumInfo>,
     pub interfaces: &'m HashMap<String, InterfaceInfo>,
+    /// Class-like constants proven not to lead back to themselves.
+    finite_constants: crate::types::checker::constant_cycles::FiniteConstants,
     pub declared_trait_names: &'m [String],
     pub declared_trait_methods:
         &'m HashMap<String, HashMap<String, crate::ir::TraitMethodInfo>>,
@@ -575,6 +598,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// target. Those locals get boxed `Mixed` frame storage from their first store, so
     /// every read of the slot is already a boxed load instead of an owned string detach.
     pub string_incdec_locals: &'m HashSet<(String, String)>,
+    /// Checker-recorded stores into declared scalar locals that bind like a parameter
+    /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
+    pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
     /// Spans of the `unset()` ARGUMENTS whose local binding the CHECKER decided to kill
     /// (`CheckResult::local_bind_kill_sites`), each mapped to the SET of locals killed at that
     /// position. At one of these spans `unset_local` abandons the frame slot after releasing its
@@ -653,6 +679,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     reflection_method_locals: HashMap<String, (String, String)>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    /// Locals widened to the inline tagged cell a `?int &$v` parameter reads. Their frame slot
+    /// stays that cell for the rest of the body; a store of another storage class is refused
+    /// rather than widening it behind the callee's 16-byte write.
+    tagged_ref_locals: HashSet<String>,
     /// Array locals that may contain invoker reference markers, including copies of a
     /// by-reference variadic collector. Their string-key writes must use the storage-aware
     /// writer instead of consuming the container through indexed-to-hash promotion.
@@ -690,6 +720,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub by_ref_return: bool,
     pub in_main: bool,
     pub all_global_var_names: HashSet<String>,
+    /// Literal `$GLOBALS['name']` write targets collected from this body, used to decide
+    /// whether a function-scope read addresses program-global storage or PHP's missing-key
+    /// warning path.
+    pub global_write_names: HashSet<String>,
     /// `true` when lowering for a `--web` compile. Gates whether a bare
     /// request-superglobal name (`$_SERVER`/`$_SESSION`/…) is trusted to
     /// resolve to the fixed `AssocArray{Str, Mixed}` type: only `--web`
@@ -750,6 +784,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Locals bound to a pointer by-reference parameter, checked against their final frame
     /// storage once the body is lowered (`refuse_pointer_reference_bindings`).
     pointer_reference_bindings: Vec<PointerReferenceBinding>,
+    /// Locals bound to a typed by-reference parameter, checked the same way
+    /// (`refuse_boxed_typed_reference_bindings`).
+    pub(crate) typed_reference_bindings: Vec<super::reference_storage::TypedReferenceBinding>,
     source_path: Option<String>,
     /// PHP-visible labels of closures lowered from this body, keyed by their EIR symbol name.
     closure_display_names: HashMap<String, String>,
@@ -791,6 +828,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         generic_call_sites: &'m HashMap<(String, Span), String>,
         loop_storage_types: &'m crate::types::LoopStorageTypes,
         string_incdec_locals: &'m HashSet<(String, String)>,
+        typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
         bind_kill_sites: &'m HashMap<Span, HashSet<String>>,
         ref_detach_sites: &'m HashMap<Span, HashSet<String>>,
         retype_sites: &'m HashMap<Span, HashSet<String>>,
@@ -806,6 +844,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         return_php_type: PhpType,
         in_main: bool,
         all_global_var_names: HashSet<String>,
+        global_write_names: HashSet<String>,
         source_path: Option<String>,
         web: bool,
     ) -> Self {
@@ -842,6 +881,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             local_slots: HashMap::new(),
             local_kinds: HashMap::new(),
             local_types: env,
+            finite_constants: Default::default(),
             initialized_slots: HashSet::new(),
             assigned_php_local_slots: HashSet::new(),
             functions,
@@ -873,6 +913,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             generic_call_sites,
             loop_storage_types,
             string_incdec_locals,
+            typed_scalar_store_sites,
             bind_kill_sites,
             ref_detach_sites,
             retype_sites,
@@ -900,6 +941,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_method_locals: HashMap::new(),
             fiber_start_sigs: HashMap::new(),
             ref_bound_locals: HashSet::new(),
+            tagged_ref_locals: HashSet::new(),
             reference_marker_array_locals: HashSet::new(),
             borrowed_element_ref_locals: HashSet::new(),
             ref_cell_owner_locals: HashMap::new(),
@@ -913,6 +955,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             by_ref_return: false,
             in_main,
             all_global_var_names,
+            global_write_names,
             web,
             owner_name,
             closures: Vec::new(),
@@ -936,6 +979,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             this_storage_stays_concrete: false,
             eval_reference_snapshots: false,
             append_update_cell_aliases: HashSet::new(),
+            property_ref_alias_sources: HashMap::new(),
             argument_guards: HashMap::new(),
             argument_guard_scopes: Vec::new(),
             write_operand_is_borrowed: false,
@@ -956,9 +1000,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
+            typed_reference_bindings: Vec::new(),
             call_description: None,
+            call_guard_dispatch: None,
             reflected_invoke_call_span: None,
+            caller_argument_strict_types: None,
             call_site_span: None,
+            implicit_int_local: None,
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
@@ -993,6 +1041,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_method_locals: self.reflection_method_locals.clone(),
             fiber_start_sigs: self.fiber_start_sigs.clone(),
             ref_bound_locals: self.ref_bound_locals.clone(),
+            tagged_ref_locals: self.tagged_ref_locals.clone(),
             reference_marker_array_locals: self.reference_marker_array_locals.clone(),
             borrowed_element_ref_locals: self.borrowed_element_ref_locals.clone(),
             ref_cell_owner_locals: self.ref_cell_owner_locals.clone(),
@@ -1019,6 +1068,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             owned_string_cast_locals: self.owned_string_cast_locals.clone(),
             provisional_borrowed_string_casts: self.provisional_borrowed_string_casts.clone(),
             append_update_cell_aliases: self.append_update_cell_aliases.clone(),
+            property_ref_alias_sources: self.property_ref_alias_sources.clone(),
             argument_guards: self.argument_guards.clone(),
             argument_guard_scopes: self.argument_guard_scopes.clone(),
             eval_barrier_active: self.eval_barrier_active,
@@ -1036,6 +1086,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             conditional_local_declarations: self.conditional_local_declarations.clone(),
             numeric_proof_sealed: self.numeric_proof_sealed,
             pointer_reference_bindings: self.pointer_reference_bindings.len(),
+            typed_reference_bindings: self.typed_reference_bindings.len(),
         }
     }
 
@@ -1065,6 +1116,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.loop_carried_missing_strings
             .iter()
             .any(|names| names.contains(name))
+    }
+
+    /// Returns whether a `try` handler in this function is active where lowering is now.
+    pub(crate) fn has_active_try_handler(&self) -> bool {
+        !self.try_loop_depths.is_empty()
     }
 
     /// Drops the innermost active `try` handler's record.
@@ -1109,6 +1165,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reflection_method_locals = snapshot.reflection_method_locals;
         self.fiber_start_sigs = snapshot.fiber_start_sigs;
         self.ref_bound_locals = snapshot.ref_bound_locals;
+        self.tagged_ref_locals = snapshot.tagged_ref_locals;
         self.reference_marker_array_locals = snapshot.reference_marker_array_locals;
         self.borrowed_element_ref_locals = snapshot.borrowed_element_ref_locals;
         self.ref_cell_owner_locals = snapshot.ref_cell_owner_locals;
@@ -1123,6 +1180,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reference_call_context = snapshot.reference_call_context;
         crate::ir_lower::diagnostics::rollback_to(snapshot.refusals);
         self.pointer_reference_bindings.truncate(snapshot.pointer_reference_bindings);
+        self.typed_reference_bindings.truncate(snapshot.typed_reference_bindings);
         self.scoped_write_scopes = snapshot.scoped_write_scopes;
         self.taken_owned_temp_values = snapshot.taken_owned_temp_values;
         self.call_argument_evaluation_scopes = snapshot.call_argument_evaluation_scopes;
@@ -1134,6 +1192,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.owned_string_cast_locals = snapshot.owned_string_cast_locals;
         self.provisional_borrowed_string_casts = snapshot.provisional_borrowed_string_casts;
         self.append_update_cell_aliases = snapshot.append_update_cell_aliases;
+        self.property_ref_alias_sources = snapshot.property_ref_alias_sources;
         self.argument_guards = snapshot.argument_guards;
         self.argument_guard_scopes = snapshot.argument_guard_scopes;
         self.eval_barrier_active = snapshot.eval_barrier_active;
@@ -1336,11 +1395,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns a class or interface constant expression resolved with PHP lookup order.
+    ///
+    /// A constant whose initializer leads back to itself answers the `Error` PHP throws when it
+    /// is read, so no caller follows the cycle.
     pub(crate) fn scoped_constant_value(
         &self,
         class_name: &str,
         const_name: &str,
     ) -> Option<crate::parser::ast::Expr> {
+        let scopes = crate::types::checker::constant_cycles::ConstantScopes {
+            classes: self.classes, interfaces: self.interfaces, enums: self.enums,
+            finite: &self.finite_constants,
+        };
+        if let Some((message, span)) = scopes.self_reference(class_name, const_name) {
+            return Some(crate::types::checker::deferred_default_error(message, span));
+        }
         let mut current = Some(class_name);
         while let Some(name) = current {
             if let Some(info) = self.classes.get(name) {
@@ -1550,6 +1619,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.local_slots.contains_key(name)
     }
 
+    /// Returns the declared scalar a store of the value at `site` into `$name` binds to, as the
+    /// checker decided it (`CheckResult::typed_scalar_store_sites`), or `None`.
+    pub(crate) fn declared_scalar_store(&self, name: &str, site: Span) -> Option<PhpType> {
+        self.typed_scalar_store_sites.get(&(name.to_string(), site)).cloned()
+    }
+
     /// Declares a local slot if it does not already exist.
     pub(crate) fn declare_local(&mut self, name: &str, php_type: PhpType) -> LocalSlotId {
         self.declare_local_with_kind(name, php_type, LocalKind::PhpLocal)
@@ -1723,6 +1798,28 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         super::local_binding_origins::prepare_entry(self, name);
         super::local_binding_state::emit(self, slot, true);
         self.set_local_logical_type(name, incoming.clone());
+    }
+
+    /// Rebinds a raw `array<mixed>` variadic collector to an owning slot of PHP's exact `array`.
+    ///
+    /// The argument may hold a hash behind its indexed type. Boxing records the layout from the
+    /// block's heap kind and retains the payload, so the body reads the collector exactly as it
+    /// reads an `array` parameter and its first write splits the caller's storage.
+    pub(crate) fn privatize_boxed_collector_param(&mut self, name: &str) {
+        let php_type = PhpType::php_array();
+        let borrowed = self.load_local(name, None);
+        let boxed = self.box_value_as_mixed(borrowed, PhpType::Mixed, None);
+        let shadow = self.builder.add_local(
+            Some(format!("{}#cow", name)),
+            value_ir_type(&php_type),
+            php_type.clone(),
+            LocalKind::PhpLocal,
+        );
+        self.local_slots.insert(name.to_string(), shadow);
+        self.local_kinds
+            .insert(name.to_string(), LocalKind::PhpLocal);
+        self.local_types.insert(name.to_string(), php_type.clone());
+        self.store_local(name, boxed, php_type, None);
     }
 
     /// Marks a local slot as initialized by caller or synthetic setup.
@@ -3184,6 +3281,37 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         let previous_slot = self.local_slots.get(name).copied();
         let previous_type = self.local_type(name);
+        // A local bound to a `?int &$v` parameter keeps the caller-side tagged cell for the whole
+        // body: the callee wrote a 16-byte `{payload, tag}` pair through its address, and widening
+        // the slot to a boxed `Mixed` cell would re-read those words as a pointer. The checker
+        // re-binds such a name at a recorded retype site when a statement stores another storage
+        // class; anything else (an expression-form store, a loop contract) is refused here rather
+        // than silently miscompiled.
+        if self.tagged_ref_locals.contains(name)
+            && previous_slot
+                .map(|slot| self.builder.local_php_type(slot))
+                .unwrap_or_else(|| previous_type.clone())
+                .codegen_repr()
+                == PhpType::TaggedScalar
+            && !matches!(
+                php_type.codegen_repr(),
+                PhpType::TaggedScalar
+                    | PhpType::Int
+                    | PhpType::Bool
+                    | PhpType::Void
+                    | PhpType::Never
+            )
+        {
+            crate::ir_lower::diagnostics::refuse(
+                span.unwrap_or_else(Span::dummy),
+                &format!(
+                    "${name} was bound to a `?int &$v` by-reference parameter — the call may itself \
+                     be conditional — and keeps that nullable-integer cell for the rest of the \
+                     body; this store would replace its storage. Assign the value to a separate \
+                     variable, or perform the assignment before the call"
+                ),
+            );
+        }
         // A declared object view can sit over a boxed reference payload. PHP validates that
         // view on entry but still permits the function body to replace the shared cell with a
         // different type. Only a physically raw object cell must reject incompatible stores.
@@ -3869,7 +3997,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 self.release_and_abandon_local_binding(name, span);
                 return null;
             }
-            return self.store_local(name, null, PhpType::Void, span);
+            let kind = self
+                .local_kinds
+                .get(name)
+                .copied()
+                .unwrap_or(LocalKind::PhpLocal);
+            let clears_global = self.uses_global_storage(name, kind)
+                && !crate::superglobals::is_superglobal(name);
+            let value = self.store_local(name, null, PhpType::Void, span);
+            if clears_global {
+                self.clear_global_written(name, span);
+            }
+            return value;
         }
         // Reference detachment needs its own checker decision. Ordinary binding kills exclude
         // escaped references, and branch-local mapping changes cannot be applied unconditionally.
@@ -3994,6 +4133,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         self.local_slots.remove(name);
         self.local_kinds.remove(name);
+        self.tagged_ref_locals.remove(name);
         self.local_types.insert(name.to_string(), PhpType::Void);
         self.array_conversions.remove(name);
         self.foreach_int_key_locals.remove(name);
@@ -4389,6 +4529,24 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.mark_ref_bound_local(name);
         self.initialized_slots.insert(slot);
         self.initialized_slots.insert(owner_slot);
+    }
+
+    /// Widens an ordinary local to the nullable tagged cell a `?int &$v` parameter reads.
+    ///
+    /// The callee holds the caller's storage and may write either admitted member (an int or
+    /// null), so the slot must be the 16-byte `{payload, tag}` pair before its address is taken.
+    /// Frame layout applies the widened representation to every access in the function, so the
+    /// local's earlier concrete stores convert to tagged stores and its later reads observe the
+    /// nullable parameter type. The checker reaches this only for a whole ordinary local whose
+    /// current value is an int, a bool PHP coerces at the bind, or null.
+    pub(crate) fn promote_local_tagged_ref_storage(&mut self, name: &str, tagged_ty: &PhpType) {
+        if !self.has_local_slot(name) {
+            return;
+        }
+        let slot = self.declare_local(name, self.local_type(name));
+        self.builder.widen_local_storage_type(slot, tagged_ty.clone());
+        self.set_local_type(name, tagged_ty.clone());
+        self.tagged_ref_locals.insert(name.to_string());
     }
 
     /// Widens a concrete local to boxed `Mixed` storage, then promotes that storage to a
@@ -5513,9 +5671,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns the specialized signature inferred for a callable parameter in this scope.
+    ///
+    /// A record the checker degraded because the callbacks that reach the parameter disagree
+    /// (or can come from callers it cannot see) answers `None`, exactly like a parameter that
+    /// never had one: the invocation then takes the dynamic path.
     pub(crate) fn callable_param_signature(&self, name: &str) -> Option<&FunctionSig> {
         self.callable_param_sigs
             .get(&(self.owner_name.clone(), name.to_string()))
+            .filter(|sig| !sig.is_opaque_callable())
     }
 
     /// Invalidates one local's callable association after a known mutation.
@@ -5663,27 +5826,31 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         {
             self.invalidate_escaped_callable_locals();
         }
-        if let Some(callback_index) = runtime_callback_operand_index(op, immediate) {
-            let binding = operands
-                .get(callback_index)
-                .and_then(|operand| self.static_callable_binding_for_operand(*operand));
-            match binding {
-                Some(StaticCallableBinding::Closure { captures, .. }) => {
-                    self.invalidate_callable_capture_locals(&captures);
+        let callback_indices = runtime_callback_operand_indices(op, immediate);
+        if !callback_indices.is_empty() {
+            // A builtin with two comparators invokes both: each one invalidates what it can reach.
+            for callback_index in callback_indices {
+                let binding = operands
+                    .get(callback_index)
+                    .and_then(|operand| self.static_callable_binding_for_operand(*operand));
+                match binding {
+                    Some(StaticCallableBinding::Closure { captures, .. }) => {
+                        self.invalidate_callable_capture_locals(&captures);
+                    }
+                    Some(StaticCallableBinding::UserFunction(function)) => {
+                        self.invalidate_callable_user_function(&function, None, &[]);
+                    }
+                    Some(
+                        StaticCallableBinding::StaticMethod { .. }
+                        | StaticCallableBinding::StaticMethodDescriptor { .. }
+                        | StaticCallableBinding::InstanceMethod { .. },
+                    ) => self.invalidate_escaped_callable_locals(),
+                    Some(
+                        StaticCallableBinding::ExternFunction(_)
+                        | StaticCallableBinding::Builtin(_),
+                    ) => {}
+                    None => self.invalidate_escaped_callable_locals(),
                 }
-                Some(StaticCallableBinding::UserFunction(function)) => {
-                    self.invalidate_callable_user_function(&function, None, &[]);
-                }
-                Some(
-                    StaticCallableBinding::StaticMethod { .. }
-                    | StaticCallableBinding::StaticMethodDescriptor { .. }
-                    | StaticCallableBinding::InstanceMethod { .. },
-                ) => self.invalidate_escaped_callable_locals(),
-                Some(
-                    StaticCallableBinding::ExternFunction(_)
-                    | StaticCallableBinding::Builtin(_),
-                ) => {}
-                None => self.invalidate_escaped_callable_locals(),
             }
             return;
         }
@@ -5883,6 +6050,103 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.mark_slot_initialized(slot);
     }
 
+    /// Stores one value into a program-global symbol without requiring a local alias slot.
+    ///
+    /// `$GLOBALS['name'] = $value` inside a function addresses program storage directly even
+    /// when the frame also has an ordinary local named `$name`. The value is retained like a
+    /// global-alias store, then the source temporary is released if this frame owned it.
+    pub(crate) fn store_program_global(
+        &mut self,
+        name: &str,
+        value: LoweredValue,
+        span: Option<Span>,
+    ) {
+        let source = value;
+        let source_is_owning = self.value_is_owning_temporary(value);
+        let value = crate::ir_lower::ownership::acquire_if_refcounted(self, value, span);
+        let data = self.intern_global_name(name);
+        self.invalidate_callable_facts_after_user_code(
+            Op::StoreGlobal,
+            &[value.value],
+            Some(&Immediate::GlobalName(data)),
+            Op::StoreGlobal.default_effects(),
+        );
+        self.builder.emit_with_effects(
+            Op::StoreGlobal,
+            vec![value.value],
+            Some(Immediate::GlobalName(data)),
+            IrType::Void,
+            PhpType::Void,
+            Ownership::NonHeap,
+            Op::StoreGlobal.default_effects(),
+            span,
+        );
+        if source_is_owning {
+            crate::ir_lower::ownership::release_if_owned(self, source, span);
+        }
+    }
+
+    /// Returns whether `name` addresses program-global storage rather than a frame local or a
+    /// superglobal projection. Superglobals keep the existing `$GLOBALS` projection path because
+    /// their storage is populated outside `StoreGlobal`.
+    pub(crate) fn has_program_global_storage(&self, name: &str) -> bool {
+        !crate::superglobals::is_superglobal(name)
+            && (self.local_uses_global_storage(name)
+                || self.global_write_names.contains(name)
+                || self.all_global_var_names.contains(name)
+                || self.top_level_env.contains_key(name))
+    }
+
+    /// Reads a program global's written marker as a PHP `bool`.
+    pub(crate) fn global_written(&mut self, name: &str, span: Span) -> LoweredValue {
+        let data = self.intern_global_name(name);
+        self.emit_value(
+            Op::GlobalWritten,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Bool,
+            Op::GlobalWritten.default_effects(),
+            Some(span),
+        )
+    }
+
+    /// Marks a program global as defined without replacing its value.
+    pub(crate) fn mark_global_written(&mut self, name: &str, span: Option<Span>) {
+        let data = self.intern_global_name(name);
+        self.emit_void(
+            Op::MarkGlobalWritten,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            Op::MarkGlobalWritten.default_effects(),
+            span,
+        );
+    }
+
+    /// Clears a program global's written marker after `unset` removes the binding.    /// Clears a program global's written marker after `unset` removes the binding.
+    pub(crate) fn clear_global_written(&mut self, name: &str, span: Option<Span>) {
+        let data = self.intern_global_name(name);
+        self.emit_void(
+            Op::ClearGlobalWritten,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            Op::ClearGlobalWritten.default_effects(),
+            span,
+        );
+    }
+
+    /// Reads a program-global symbol as a PHP `mixed` value.
+    pub(crate) fn load_program_global(&mut self, name: &str, span: Span) -> LoweredValue {
+        let data = self.intern_global_name(name);
+        self.emit_value(
+            Op::LoadGlobal,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Mixed,
+            Op::LoadGlobal.default_effects(),
+            Some(span),
+        )
+    }
+
     /// Emits a store opcode to an already declared local or static-local slot.
     fn store_slot_with_op(
         &mut self,
@@ -6001,6 +6265,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Reports whether construction already registered exceptional ownership for this call operand.
     pub(crate) fn has_call_argument_guard(&self, value: ValueId) -> bool {
         self.argument_guards.contains_key(&value)
+    }
+
+    /// Lists an operand's existing guard as parameter `parameter` of the current capture group,
+    /// so a guard the group registers later for a later parameter goes after it in unwind order.
+    /// An operand without a guard lists nothing.
+    pub(crate) fn order_after_call_argument_guard(&mut self, value: ValueId, parameter: usize) {
+        if let Some(&token) = self.argument_guards.get(&value) {
+            self.argument_guard_scopes.last_mut().expect("active call capture scope").push((parameter, token));
+        }
     }
 
 
@@ -6314,6 +6587,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         span: Option<Span>,
     ) -> LoweredValue {
         let owns_input = self.value_is_owning_temporary(input);
+        // A first-class callable is an owned Closure object held as an `I64` pointer, so `truthy`
+        // would hand it back as its own condition and nothing could release it after the
+        // branch. A Closure is always truthy: materialize that constant and release the
+        // temporary (and the receiver it captured) here.
+        if owns_input
+            && self
+                .builder
+                .value_defining_instruction(input.value)
+                .is_some_and(|inst| inst.op == Op::FirstClassCallableNew)
+        {
+            let result = super::expr::emit_bool_literal(self, true, span);
+            crate::ir_lower::ownership::release_if_owned(self, input, span);
+            return result;
+        }
         let result = self.truthy(input, span);
         // Only release when a distinct boolean was produced; the `I64` fast path
         // in `truthy` returns `input` itself (and non-heap values never own).
@@ -6347,6 +6634,31 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             .unwrap_or_else(|| {
                 crate::php_version::PhpVersion::default().error_reporting_mask()
             })
+    }
+
+    /// Reads the profile-resolved `PHP_VERSION_ID` literal installed during compiler prescan.
+    fn php_version_id(&self) -> i64 {
+        self.constants
+            .get("PHP_VERSION_ID")
+            .and_then(|(value, _)| match &value.kind {
+                ExprKind::IntLiteral(id) => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| i64::from(crate::php_version::PhpVersion::default().version_id()))
+    }
+
+    /// Reads the literal text of a `ConstStr` operand from the module data pool.
+    fn string_literal(&self, value: ValueId) -> Option<String> {
+        let inst = self.builder.value_defining_instruction(value)?;
+        let (Op::ConstStr, Some(Immediate::Data(data))) = (inst.op, inst.immediate.as_ref()) else {
+            return None;
+        };
+        self.data.strings.get(data.as_raw() as usize).cloned()
+    }
+
+    /// Records that a forwarded string value owns nothing of its own.
+    fn mark_value_borrowed(&mut self, value: ValueId) {
+        self.builder.set_value_ownership(value, Ownership::Borrowed);
     }
 
     /// Loads each PHP-visible parameter through its current name binding.
@@ -6539,6 +6851,15 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::IsCallable
                         | crate::ir::RuntimeFnId::ObStart
                         | crate::ir::RuntimeFnId::StripTags
+                        | crate::ir::RuntimeFnId::SetTimeLimit
+                        | crate::ir::RuntimeFnId::ParseIniString
+                        | crate::ir::RuntimeFnId::ParseIniFile
+                        | crate::ir::RuntimeFnId::HighlightString
+                        | crate::ir::RuntimeFnId::HighlightFile
+                        | crate::ir::RuntimeFnId::ShowSource
+                        | crate::ir::RuntimeFnId::PhpStripWhitespace
+                        | crate::ir::RuntimeFnId::Assert
+                        | crate::ir::RuntimeFnId::AssertOptions
                         | crate::ir::RuntimeFnId::Implode
                         | crate::ir::RuntimeFnId::Join
                 ) || target.string_callback_operand_index().is_some()
@@ -6625,6 +6946,28 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
         crate::builtins::semantics::LoweredBuiltinValue {
             value: lowered.value,
         }
+    }
+
+    /// Pins only the lowering-owned temporaries in `owned`, never a borrowed caller operand,
+    /// so the unwind chain owns exactly the references the normal path releases below.
+    fn emit_user_call_owning(
+        &mut self,
+        name: &str,
+        operands: Vec<ValueId>,
+        owned: &[ValueId],
+        php_type: PhpType,
+        span: Option<Span>,
+    ) -> crate::builtins::semantics::LoweredBuiltinValue {
+        let at = span.unwrap_or_else(Span::dummy);
+        let pins = crate::ir_lower::expr::call_operand_owners::pin_in_flight_owners(self, owned, at);
+        let lowered = crate::builtins::semantics::BuiltinLoweringContext::emit_user_call(
+            self, name, operands, php_type, span,
+        );
+        crate::ir_lower::expr::unpin_in_flight_owners(self, pins, at);
+        for value in owned {
+            LoweringContext::emit_void(self, Op::Release, vec![*value], None, Op::Release.default_effects(), span);
+        }
+        lowered
     }
 
     /// Resolves the operand back to the variable it was loaded from and stores through
@@ -6732,6 +7075,22 @@ pub(super) fn runtime_callback_operand_index(op: Op, immediate: Option<&Immediat
         return None;
     };
     target.string_callback_operand_index()
+}
+
+/// Returns every callback operand of a runtime helper that invokes PHP code, in call order:
+/// one for most helpers, two for a set operation with a value and a key comparator.
+fn runtime_callback_operand_indices(op: Op, immediate: Option<&Immediate>) -> Vec<usize> {
+    let (
+        Op::RuntimeCall,
+        Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::Function(target)
+            | crate::ir::RuntimeCallTarget::ProfiledFunction { target, .. },
+        )),
+    ) = (op, immediate)
+    else {
+        return Vec::new();
+    };
+    target.string_callback_operand_indices().collect()
 }
 
 /// Returns whether one emitted operation invokes PHP through an unresolved target.

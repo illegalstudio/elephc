@@ -144,3 +144,31 @@ branch(false, $x, $y); echo $x, $y, "\n";
     );
     assert_heap_clean(out, "2:w|10,20|2:bz|2:bz\n");
 }
+
+/// `foreach ($xs as &$x)` over a by-reference variadic binds `$x` to each caller's variable, as
+/// a direct element write does, for functions and methods, keyed loops and retyping writes, and
+/// the elements stay bound after the loop (issue #2511). The loop variable used to alias a
+/// private copy of the marker, so the callers kept their old values. Expected output is php
+/// 8.5's.
+#[test]
+fn test_by_ref_variadic_foreach_by_reference_writes_back() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function f(int &...$xs): void { foreach ($xs as &$x) { $x = 2; } }
+$a = 5; $b = 6; f($a, $b); echo $a, " ", $b, "|";
+class K { function foo(int|string &...$xs): void { foreach ($xs as &$x) { $x = 9; } } }
+$d = 1; (new K)->foo($d); echo $d, "|";
+function g(&...$xs): void {
+    foreach ($xs as $k => &$x) { $x = "k$k"; }
+    unset($x);
+    $xs[1] = $xs[1] . "!";
+    $y = &$xs[0];
+    $y = $y . "?";
+}
+$p = 1; $q = "z"; g($p, $q); echo $p, " ", $q, "|";
+for ($i = 0; $i < 3; $i++) { $m = $i; f($m); echo $m; }
+echo "\n";
+"#,
+    );
+    assert_heap_clean(out, "2 2|9|k0? k1!|222\n");
+}

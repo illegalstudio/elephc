@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Runtime behavior stays delegated to the non-mutating array hook.
+//! - Arrays of different lengths raise PHP's catchable `ValueError`, matching the compiled
+//!   helper (#2631).
 
 use super::super::super::*;
 
@@ -51,6 +53,8 @@ pub(in crate::interpreter) fn eval_builtin_array_combine(
 }
 
 /// Builds the associative result for `array_combine()` from two eval arrays.
+///
+/// Arrays of different lengths raise PHP's catchable `ValueError` before any pair is built.
 pub(in crate::interpreter) fn eval_array_combine_result(
     keys: RuntimeCellHandle,
     values_array: RuntimeCellHandle,
@@ -59,7 +63,11 @@ pub(in crate::interpreter) fn eval_array_combine_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = values.array_len(keys)?;
     if len != values.array_len(values_array)? {
-        return Err(EvalStatus::RuntimeFatal);
+        return eval_throw_builtin_value_error(
+            "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements",
+            context,
+            values,
+        );
     }
 
     let mut result = super::super::collection_builder::EvalArrayBuilder::assoc(values, len)?;

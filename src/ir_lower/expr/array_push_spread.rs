@@ -241,7 +241,7 @@ fn runtime_string_key_is_positional(
 }
 
 /// Walks an argument snapshot using the ordinary target-neutral iterator contract.
-fn walk_source(
+pub(super) fn walk_source(
     ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span,
     mut body: impl FnMut(&mut LoweringContext<'_, '_>, LoweredValue),
 ) {

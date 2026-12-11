@@ -19,7 +19,7 @@ use crate::support::*;
 const COMPOSER_PSR4: &str = r#"{"autoload": {"psr-4": {"App\\": "src/"}}}"#;
 
 /// Writes `files` into a fresh CLI test directory and returns that directory.
-fn write_project(prefix: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+fn write_project(prefix: &str, files: &[(&str, &str)]) -> crate::support::TestDir {
     let dir = make_cli_test_dir(prefix);
     for (path, source) in files {
         let path = dir.join(path);
@@ -51,7 +51,6 @@ fn compile_project_with_cli_and_run(
     let output = run_binary(&entry_path.with_extension(""), &dir);
     let stdout = String::from_utf8(output.stdout).expect("program output should be UTF-8");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let _ = fs::remove_dir_all(dir);
     assert!(output.status.success(), "program failed: {stderr}\nstdout: {stdout}");
     stdout
 }
@@ -69,7 +68,6 @@ fn check_project_with_cli_expect_failure(
         .output()
         .expect("elephc CLI should run");
     let stderr = String::from_utf8_lossy(&check.stderr).into_owned();
-    let _ = fs::remove_dir_all(dir);
     assert!(!check.status.success(), "the check should fail, got success: {stderr}");
     stderr
 }

@@ -25,7 +25,6 @@ fn function_asm(source: &str, name: &str) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     let asm = fs::read_to_string(path.with_extension("s")).unwrap();
-    fs::remove_dir_all(dir).unwrap();
     asm.split(&format!("@fn name={name}"))
         .nth(1)
         .unwrap_or_else(|| panic!("missing {name} assembly"))
@@ -55,7 +54,10 @@ echo leaf_search($argc + 9), "\n";
     let body = function
         .split("@block name=for.body")
         .nth(1)
-        .expect("search loop body");
+        .expect("search loop body")
+        .split("@block name=")
+        .next()
+        .unwrap();
     assert!(body.contains("__rt_strpos"), "{body}");
     assert!(
         !body.contains("_php_diagnostic_line"),

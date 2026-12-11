@@ -63,3 +63,45 @@ fn xml_handler_registry_entries_require_parser_and_callback() {
         assert!(!error.contains("Undefined"), "{name}: {error}");
     }
 }
+
+/// Verifies the `ext/standard` aliases report arity errors under their own name, with the
+/// bounds of the function each one aliases.
+#[test]
+fn standard_alias_registry_entries_reject_invalid_argument_counts() {
+    for (call, name) in [
+        ("diskfreespace()", "diskfreespace"),
+        ("doubleval()", "doubleval"),
+        ("doubleval(1, 2)", "doubleval"),
+        ("fputs()", "fputs"),
+        ("key_exists('a')", "key_exists"),
+        ("pos()", "pos"),
+        ("set_file_buffer()", "set_file_buffer"),
+        ("socket_get_status()", "socket_get_status"),
+        ("socket_set_blocking()", "socket_set_blocking"),
+        ("strchr('a')", "strchr"),
+        ("stream_register_wrapper('a')", "stream_register_wrapper"),
+    ] {
+        let error = match check_source(&format!("<?php {call};")) {
+            Ok(()) => panic!("{call} must reject an invalid argument count"),
+            Err(error) => error,
+        };
+        assert!(error.contains(&format!("{name}()")), "{name}: {error}");
+        assert!(error.contains("argument"), "{name}: {error}");
+        assert!(!error.contains("Undefined"), "{name}: {error}");
+    }
+}
+
+/// Verifies alias type diagnostics name the alias the program called, not its target.
+#[test]
+fn standard_alias_type_errors_name_the_alias() {
+    expect_error(
+        "<?php key_exists('a', 5);",
+        "key_exists() second argument must be array",
+    );
+    expect_error("<?php pos(5);", "pos() argument must be");
+    expect_error("<?php fputs(5, 'x');", "fputs()");
+    expect_error(
+        "<?php socket_set_blocking('x', true);",
+        "socket_set_blocking()",
+    );
+}

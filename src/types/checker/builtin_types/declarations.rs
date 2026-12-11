@@ -361,9 +361,9 @@ pub(crate) fn inject_builtin_throwables(
         },
     );
     // AssertionError is a PHP builtin Error subclass raised by a failing `assert()`
-    // under `zend.assertions=1`. Declaring it lets explicit new, throw, catch, and
-    // instanceof resolve the class; elephc's `assert()` lowering does not construct
-    // it (see the ERROR-class docs for that divergence).
+    // under `zend.assertions=1` and `assert.exception=1`. `__rt_assert` constructs it natively
+    // through `_assertion_error_class_id`; declaring it also lets explicit new, throw, catch,
+    // and instanceof resolve the class.
     class_map.insert(
         "AssertionError".to_string(),
         FlattenedClass {
@@ -466,9 +466,9 @@ pub(crate) fn inject_builtin_throwables(
     // block keeps the fourteen declarations reading as one table; building four `FlattenedClass`
     // values and dropping them costs nothing measurable next to flattening them.
     //
-    // `builtin_throwable_gate` retains ArgumentCountError for dynamic calls. AssertionError and
-    // UnhandledMatchError have no implicit producer, and ReflectionException is raised inside the Reflection
-    // surface that its own gate decides.
+    // `builtin_throwable_gate` retains ArgumentCountError for dynamic calls, and AssertionError
+    // for a program that calls `assert`. UnhandledMatchError has no implicit producer, and
+    // ReflectionException is raised inside the Reflection surface that its own gate decides.
     // `RuntimeException` is in this list because nothing raises it outside the SPL surface:
     // `_spl_runtime_exception_class_id` is read only by `runtime/spl/doubly_linked_list.rs`. It
     // was unconditional only while `JsonException` was wrongly declared to extend it. When a

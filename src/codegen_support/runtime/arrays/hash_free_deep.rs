@@ -32,7 +32,7 @@ use crate::codegen_support::platform::Arch;
 /// - Heap-backed values (tags 1/4/5/6/7) are released through `__rt_decref_any`
 /// - Tag 11 entries own a managed reference cell and release the same way,
 ///   so the cell outlives the table whenever an escaped alias still holds a count
-/// - `_gc_release_suppressed` is set to 1 before the scan and restored after freeing the struct
+/// - `_gc_release_suppressed` is raised before the scan and restored after freeing the struct
 /// - Child exceptions are accumulated until every key, value, and the container have been released
 pub fn emit_hash_free_deep(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
@@ -169,7 +169,7 @@ pub fn emit_hash_free_deep(emitter: &mut Emitter) {
 ///
 /// # ABI / invariants
 /// - Entries are 64 bytes in separately owned storage, matching AArch64.
-/// - `_gc_release_suppressed` is set to 1 before the scan and restored after freeing the struct
+/// - `_gc_release_suppressed` is raised before the scan and restored after freeing the struct
 /// - Recursive child cleanup routes through `__rt_decref_array`, `__rt_decref_hash`,
 ///   `__rt_decref_object`, `__rt_decref_mixed`, and `__rt_heap_free` as appropriate
 fn emit_hash_free_deep_linux_x86_64(emitter: &mut Emitter) {

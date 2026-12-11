@@ -18,12 +18,16 @@ impl EvalStreamResources {
         Some(self.insert_directory(directory))
     }
 
-    /// Opens an incremental hash context and returns its resource id.
-    pub(crate) fn open_hash_context(&mut self, algo: &[u8]) -> Option<i64> {
+    /// Opens an incremental hash context from a context spec and returns its resource id.
+    ///
+    /// A spec is an algorithm name, optionally followed by a NUL byte and a tagged HMAC
+    /// key, seed or XXH3 secret (`elephc_crypto::elephc_crypto_init_spec`). `None` means
+    /// the spec names no algorithm the bridge implements.
+    pub(crate) fn open_hash_context(&mut self, spec: &[u8]) -> Option<i64> {
         let handle = unsafe {
-            // elephc-crypto reads the algorithm name during this call and returns
-            // an owned opaque context handle on success.
-            elephc_crypto::elephc_crypto_init(algo.as_ptr(), algo.len())
+            // elephc-crypto reads the spec during this call and returns an owned opaque
+            // context handle on success.
+            elephc_crypto::elephc_crypto_init_spec(spec.as_ptr(), spec.len())
         };
         if handle.is_null() {
             return None;

@@ -127,7 +127,21 @@ pub(super) fn dynamic_new_candidate(
             // ONE array, so no site arity ever matches the callee's frame. Calling it directly
             // handed a scalar where the array belongs and produced EMPTY OUTPUT rather than a
             // diagnostic — the worst row of the measured matrix.
-            if constructor.params.len() != arg_count || constructor.variadic.is_some() {
+            // A site passing MORE arguments than a non-variadic constructor declares needs no
+            // thunk either: PHP evaluates the surplus and ignores it, so the call takes the
+            // declared prefix and the IR releases the rest after the dynamic `new`. Refusing the
+            // class here sent the site to the by-name allocator, which never runs a constructor.
+            // A builtin constructor refuses surplus arguments with php's ArgumentCountError
+            // (`dynamic_new_mixed_refusals`), so only a user-declared one takes this path.
+            let builtin_owner = super::dynamic_mixed_candidates::constructor_is_builtin(
+                &ctx.module.class_infos, owner_name,
+            );
+            let surplus = arg_count > constructor.params.len()
+                && constructor.variadic.is_none()
+                && !builtin_owner;
+            if (constructor.params.len() != arg_count && !surplus)
+                || constructor.variadic.is_some()
+            {
                 let thunk = crate::ir_lower::dynamic_constructor_thunk_name(
                     class_info.class_id,
                     arg_count,
@@ -222,11 +236,18 @@ pub(super) fn dynamic_new_without_constructor_candidate(
     class_info: &ClassInfo,
     inst: &Instruction,
 ) -> Result<Option<DynamicNewCandidate>> {
-    let native_factory = matches!(inst.immediate, Some(Immediate::Bool(true)));
+    let native_factory = inst.is_native_factory_allocation();
     if (class_info.is_abstract && !native_factory) || ctx.module.enum_infos.contains_key(class_name) {
         return Ok(None);
     }
-    if class_name != "stdClass" && known_dynamic_new_builtin_class_names().contains(&class_name) {
+    // `ArrayIterator` and `RecursiveArrayIterator` are plain synthetic PHP classes whose
+    // storage lives in ordinary properties, so `ArrayObject::getIterator()` can allocate them
+    // by name exactly like a user subclass and then load their storage.
+    let synthetic_array_iterator = matches!(class_name, "ArrayIterator" | "RecursiveArrayIterator");
+    if class_name != "stdClass"
+        && !synthetic_array_iterator
+        && known_dynamic_new_builtin_class_names().contains(&class_name)
+    {
         return Ok(None);
     }
     if class_name == "SplFixedArray" || is_spl_doubly_linked_list_family(class_name) {
@@ -403,7 +424,7 @@ pub(super) fn emit_dynamic_new_candidate(
         emit_constructor_call(
             ctx,
             result,
-            constructor_args,
+            constructor.declared_args(constructor_args),
             &candidate.class_name,
             &constructor.impl_class,
             &php_symbol_key("__construct"),

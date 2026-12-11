@@ -1,9 +1,11 @@
 [package]
 name = "elephc-generics"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
-publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generic type terms, binding and specialization limits shared by elephc and Magician"
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

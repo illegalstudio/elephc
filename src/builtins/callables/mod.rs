@@ -43,6 +43,8 @@ pub mod class_uses;
 // Callables batch B — lazy_check, delegates to checker::builtins::callables
 pub mod call_user_func;
 pub mod call_user_func_array;
+pub mod forward_static_call;
+pub mod forward_static_call_array;
 
 // Singletons
 pub mod class_alias;

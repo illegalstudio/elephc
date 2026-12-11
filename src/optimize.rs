@@ -880,19 +880,26 @@ impl PostTypecheckOptimizer {
     /// the tail was checked against the joined `mixed` type and the path that skips the store
     /// still holds a concrete value. Required for the same reason as the spans: a driver that
     /// left it out would lower `strlen($m)` against a capture array and panic the compiler.
+    ///
+    /// `nullable_property_read_sites` is `CheckResult::nullable_property_read_sites`: property
+    /// reads on a nullable object union. A tail containing one is not sunk into a branch, because
+    /// the path that did not assign the object holds `Void` and property lowering cannot read it.
     pub fn eliminate_dead_code(
         &self,
         program: Program,
         binding_decision_spans: HashSet<Span>,
         branch_boxed_store_sites: HashSet<Span>,
+        nullable_property_read_sites: HashSet<Span>,
     ) -> Program {
         crate::compiler_stack::with_compiler_stack(|| self.with_guard_sites(|| {
             with_local_binding_decision_spans(binding_decision_spans, || {
-                binding_decisions::with_branch_boxed_store_sites(branch_boxed_store_sites, || {
-                    with_callable_effect_analysis(&self.callable_effects, || {
-                        with_exception_flow_analysis(&self.exception_flow, || {
-                            with_by_ref_signatures(self.by_ref_signatures.clone(), || {
-                                dce_block(program)
+                binding_decisions::with_nullable_property_read_sites(nullable_property_read_sites, || {
+                    binding_decisions::with_branch_boxed_store_sites(branch_boxed_store_sites, || {
+                        with_callable_effect_analysis(&self.callable_effects, || {
+                            with_exception_flow_analysis(&self.exception_flow, || {
+                                with_by_ref_signatures(self.by_ref_signatures.clone(), || {
+                                    dce_block(program)
+                                })
                             })
                         })
                     })
@@ -900,6 +907,92 @@ impl PostTypecheckOptimizer {
             })
         }))
     }
+}
+
+/// One post-typecheck optimizer phase, in the order [`optimize_checked_program`] runs them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostTypecheckPhase {
+    /// Constant propagation, including building the shared analyses.
+    Propagate,
+    /// Pruning of constant control flow.
+    Prune,
+    /// Control-flow normalization.
+    Normalize,
+    /// Dead-code elimination.
+    DeadCode,
+}
+
+impl PostTypecheckPhase {
+    /// The progress and timing label `elephc build --timings` reports for the phase.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Propagate => "opt-prop",
+            Self::Prune => "opt-post",
+            Self::Normalize => "opt-norm",
+            Self::DeadCode => "dce",
+        }
+    }
+}
+
+/// Runs the post-typecheck AST optimizer the way every compilation does: one
+/// [`PostTypecheckOptimizer`] built with the checker's metadata from the program entering it,
+/// then propagation, pruning, normalization and dead-code elimination, each given the checker
+/// facts it requires. `observe` is called with each phase and `true` before it runs, `false`
+/// after.
+///
+/// The compiler pipeline and every test driver that compiles past the checker call this, so a
+/// checker fact an optimizer phase needs is wired once, here.
+pub fn optimize_checked_program(
+    program: Program,
+    check: &crate::types::CheckResult,
+    mut observe: impl FnMut(PostTypecheckPhase, bool),
+) -> Program {
+    observe(PostTypecheckPhase::Propagate, true);
+    // A call that binds a `mixed`/union argument to a declared scalar parameter can throw
+    // `TypeError` at run time even when its callee is pure; the optimizer installs these
+    // around its analyses and every phase.
+    let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
+        &program,
+        &check.functions,
+        &check.classes,
+        &check.interfaces,
+        &check.scalar_guard_arg_sites,
+    );
+    // Substituting a literal for a read of a local the checker boxed as `mixed` would hand EIR
+    // lowering a concrete type the checker never approved for that name, so the pass is told
+    // which names those are and refuses to record a fact for them.
+    let program = optimizer.propagate(
+        program,
+        check.mixed_storage_local_names(),
+        check.buffer_read_sites.clone(),
+    );
+    observe(PostTypecheckPhase::Propagate, false);
+
+    // Pruning and normalization both run the single-case switch rewrite, which materializes the
+    // default body into BOTH branches of the synthesized `if` with the original's spans. The
+    // checker's local-binding decisions are keyed BY SPAN, so these phases are told which spans
+    // carry one and the rewrite vetoes itself rather than duplicating a decision.
+    observe(PostTypecheckPhase::Prune, true);
+    let program = optimizer.prune(program, check.local_binding_decision_spans());
+    observe(PostTypecheckPhase::Prune, false);
+
+    observe(PostTypecheckPhase::Normalize, true);
+    let program = optimizer.normalize(program, check.local_binding_decision_spans());
+    observe(PostTypecheckPhase::Normalize, false);
+
+    // Tail-sinking clones the tail of an `if`/`switch`/`try` into every branch, and a clone keeps
+    // the original's spans: the same span-keyed hazard, in the other pass that clones. A branch
+    // that boxes a local on one path only receives no tail: the tail was checked against the
+    // joined `mixed` type, which the path that skips the store does not hold.
+    observe(PostTypecheckPhase::DeadCode, true);
+    let program = optimizer.eliminate_dead_code(
+        program,
+        check.local_binding_decision_spans(),
+        check.branch_boxed_store_sites.clone(),
+        check.nullable_property_read_sites.clone(),
+    );
+    observe(PostTypecheckPhase::DeadCode, false);
+    program
 }
 
 /// Eliminates dead code for this module.
@@ -913,10 +1006,16 @@ pub fn eliminate_dead_code(
     program: Program,
     binding_decision_spans: HashSet<Span>,
     branch_boxed_store_sites: HashSet<Span>,
+    nullable_property_read_sites: HashSet<Span>,
 ) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
         PostTypecheckOptimizer::new(&program)
-            .eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)
+            .eliminate_dead_code(
+                program,
+                binding_decision_spans,
+                branch_boxed_store_sites,
+                nullable_property_read_sites,
+            )
     })
 }
 
@@ -1060,6 +1159,7 @@ struct InstanceDispatchMetadata {
 struct FunctionEffectBody<'a> {
     body: &'a [Stmt],
     declared_never: bool,
+    implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
     reference_parameters: HashSet<String>,
     return_boundary: Rc<ReturnBoundaryFacts>,
@@ -1071,6 +1171,7 @@ struct StaticMethodBody<'a> {
     context: ClassEffectContext,
     body: &'a [Stmt],
     declared_never: bool,
+    implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
     reference_parameters: HashSet<String>,
     return_boundary: Rc<ReturnBoundaryFacts>,

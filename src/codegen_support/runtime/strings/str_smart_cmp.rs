@@ -294,7 +294,7 @@ pub fn emit_str_numeric_ex(emitter: &mut Emitter) {
     emitter.instruction("cbnz x0, __rt_snx_done");                              // an integer run needs no strtod
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the clipped run for the float parse
     emitter.instruction("mov x1, #0");                                          // strtod endptr = NULL: the run is already clipped
-    emitter.bl_c("strtod");                                                     // parse the clipped numeric run into d0
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
 
     emitter.instruction("b __rt_snx_done");                                     // fall through to the shared epilogue
 
@@ -354,7 +354,7 @@ fn emit_str_numeric_ex_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_snx_done_linux_x86_64");                      // an integer run needs no strtod
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the clipped run for the float parse
     emitter.instruction("xor esi, esi");                                        // strtod endptr = NULL: the run is already clipped
-    emitter.instruction("call strtod");                                         // parse the clipped numeric run into xmm0
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
 
     emitter.instruction("jmp __rt_snx_done_linux_x86_64");                      // fall through to the shared epilogue
 

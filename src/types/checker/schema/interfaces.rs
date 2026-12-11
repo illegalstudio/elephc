@@ -17,6 +17,7 @@ use crate::types::{InterfaceInfo, PhpType, PropertyHookContract};
 
 use super::super::Checker;
 use super::super::InterfaceDeclInfo;
+use super::repeated_interfaces::reject_repeated_interface;
 use super::validation::{
     appends_optional_parameters, build_method_sig, declaration_is_source,
     late_static_return_compatible, method_parameter_widening, validate_signature_compatibility, ParameterWidening,
@@ -104,6 +105,14 @@ fn build_listed_interface_info(
     let mut properties = HashMap::new();
     let mut property_order = Vec::new();
 
+    reject_repeated_interface(
+        "Interface",
+        &interface.name,
+        &interface.extends.iter().map(String::as_str).collect::<Vec<_>>(),
+        &[],
+        |name| interface_map.contains_key(name),
+        interface.span,
+    )?;
     for parent_name in &interface.extends {
         if class_map.contains_key(parent_name) {
             return Err(CompileError::new(

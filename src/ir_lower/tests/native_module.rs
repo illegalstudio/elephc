@@ -127,7 +127,8 @@ fn link_eval_fixture(
     });
     let objects = [directory.join("user.o"), directory.join("runtime.o")];
     for (source, object) in [user, runtime].into_iter().zip(&objects) {
-        let result = crate::linker::assembler_command(target).arg("-o").arg(object).arg(source)
+        let result = crate::linker::assembler_command(target).expect("select native fixture assembler")
+            .arg("-o").arg(object).arg(source)
             .output().expect("assemble staged eval fixture");
         assert!(result.status.success(), "native eval assembly: {}", String::from_utf8_lossy(&result.stderr));
     }

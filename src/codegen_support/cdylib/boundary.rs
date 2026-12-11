@@ -526,6 +526,7 @@ fn emit_scalar_export_aarch64(
         emitter,
         &format!("L_cdylib_{suffix}_stack_limit_ready"),
     );
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     emit_clear_error_inline(emitter);
     emit_validate_string_inputs(emitter, export, &layout.param_offsets, invalid, suffix);
     emit_enter_boundary(emitter, layout.concat_offset, suffix);
@@ -616,6 +617,7 @@ fn emit_scalar_export_x86_64(
         emitter,
         &format!("L_cdylib_{suffix}_stack_limit_ready"),
     );
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     emit_clear_error_inline(emitter);
     emit_validate_string_inputs(emitter, export, &layout.param_offsets, invalid, suffix);
     emit_enter_boundary(emitter, layout.concat_offset, suffix);

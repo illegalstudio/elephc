@@ -387,7 +387,14 @@ impl Checker {
                         continue;
                     }
                     if let Some((_, (_, ty))) = ci.visible_property(prop_name) {
-                        let param_ty = if *is_ref { PhpType::Mixed } else { ty.clone() };
+                        // An untyped property with no default starts as `Void`; feeding that
+                        // back into the parameter would make the constructor assign `Void` to
+                        // `Void` and lose the runtime dispatch PHP gives an untyped parameter.
+                        let param_ty = if *is_ref || matches!(ty, PhpType::Void) {
+                            PhpType::Mixed
+                        } else {
+                            ty.clone()
+                        };
                         method_env.insert(pname.clone(), param_ty.clone());
                         if let Some(ci_mut) = self.classes.get_mut(&class.name) {
                             if let Some(sig) = ci_mut.methods.get_mut("__construct") {
@@ -547,6 +554,21 @@ impl Checker {
             inferred_return
         };
         let method_key = php_symbol_key(&method.name);
+        // An untyped override family whose members return in different shapes shares `mixed`.
+        let effective_return = if method.is_static || method.by_ref_return {
+            effective_return
+        } else {
+            let unified = self.unify_untyped_override_return(
+                &class.name,
+                &method_key,
+                method.return_type.is_some(),
+                effective_return.clone(),
+            );
+            if unified != effective_return {
+                self.widen_untyped_override_family(&class.name, &method_key);
+            }
+            unified
+        };
         // A subclass copies the method signature before body inference runs. Calls through
         // that subclass must use the implementing method's return ABI, or a boxed result can
         // be read as a scalar even though both names dispatch to the same body.

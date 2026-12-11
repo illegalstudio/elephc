@@ -7,19 +7,26 @@ inputs:
 runs:
   using: composite
   steps:
+    # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+    # The producer jobs in ci-build-host.yml compute the same stamp.
+    - name: Stamp the native C toolchain
+      id: stamp
+      shell: bash
+      run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ inputs.target }} --github-output >> "$GITHUB_OUTPUT"
+
     - name: Cache managed native libxml2
       uses: actions/cache@v6
       with:
         path: |
           ~/.cache/elephc/native/artifacts/libxml2
           ~/.cache/elephc/native/artifacts/libmagic
-        key: libxml2-native-v2-${{ inputs.target }}-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+        key: libxml2-native-v2-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
     - name: Cache managed native libtidy
       uses: actions/cache@v6
       with:
         path: |
           ~/.cache/elephc/native/artifacts/libtidy
-        key: libtidy-native-v2-${{ inputs.target }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+        key: libtidy-native-v2-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
     - name: Cache managed native libzip
       uses: actions/cache@v6
       with:
@@ -29,26 +36,35 @@ runs:
           ~/.cache/elephc/native/artifacts/xz
           ~/.cache/elephc/native/artifacts/zlib
           ~/.cache/elephc/native/artifacts/openssl
-        key: libzip-native-v3-${{ inputs.target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+        key: libzip-native-v3-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
     - name: Cache managed native libsodium
       uses: actions/cache@v6
       with:
         path: |
           ~/.cache/elephc/native/artifacts/libsodium
           ~/.cache/elephc/native/sources
-        key: libsodium-native-v2-${{ inputs.target }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+        key: libsodium-native-v2-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+    - name: Cache managed native ICU
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/elephc/native/artifacts/icu
+          ~/.cache/elephc/native/sources
+        key: icu-native-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+        restore-keys: |
+          icu-native-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-
     - name: Cache managed native gmp
       uses: actions/cache@v6
       with:
         path: |
           ~/.cache/elephc/native/artifacts/gmp
-        key: gmp-native-v2-${{ inputs.target }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+        key: gmp-native-v2-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
     - name: Cache managed native openssl-crypto/zlib
       uses: actions/cache@v6
       with:
         path: |
           ~/.cache/elephc/native/artifacts/openssl-crypto
           ~/.cache/elephc/native/artifacts/zlib
-        key: openssl-crypto-native-v2-${{ inputs.target }}-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+        key: openssl-crypto-native-v2-${{ inputs.target }}-fp2-${{ steps.stamp.outputs.stamp }}-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
     - name: Cache native source archives
       uses: ./.github/actions/cache-native-sources

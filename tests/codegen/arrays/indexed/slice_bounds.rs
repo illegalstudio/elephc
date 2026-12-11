@@ -886,8 +886,6 @@ fn test_array_slice_on_a_string_array_picks_the_helper_from_preserve_keys() {
         !key_preserving.contains("__rt_array_slice_str"),
         "the key-preserving form must not reach the string-slot helper: {key_preserving}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Slicing an indexed string array in a loop must not leak or double-free.

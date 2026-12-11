@@ -12,6 +12,7 @@ mod bootstrap;
 mod borrowed_numeric;
 mod calls;
 mod call_operand_scope;
+mod eval_objects;
 mod frame;
 mod floats;
 mod hash_keys;
@@ -31,11 +32,12 @@ mod values;
 pub use bootstrap::emit_copy_frame_pointer;
 pub use bootstrap::{
     emit_cdylib_exit_escape, emit_enable_heap_debug_flag, emit_enable_web_heap_guard_flag,
-    emit_exit, emit_exit_hook, emit_exit_with_result_reg, emit_store_process_args_to_globals,
+    emit_exit, emit_exit_hook, emit_exit_with_result_reg, emit_runtime_exit,
+    emit_shutdown_functions_call, emit_store_process_args_to_globals,
 };
 pub use borrowed_numeric::emit_mixed_numeric_integer_rhs_call;
 pub use calls::{
-    build_outgoing_arg_assignments_for_target, emit_call_label, emit_call_reg,
+    build_outgoing_arg_assignments_for_target, emit_call_label, emit_call_label_checked, emit_call_reg,
     emit_load_temporary_stack_slot, emit_pop_float_reg, emit_pop_reg, emit_pop_reg_pair,
     emit_push_float_reg, emit_push_reg, emit_push_reg_pair, emit_push_result_value,
     emit_release_temporary_stack, emit_reserve_temporary_stack, emit_store_incoming_param,
@@ -69,6 +71,7 @@ pub use registers::{
     nested_call_reg, process_argc_reg, process_argv_reg, temp_int_reg, IncomingArgCursor,
     OutgoingArgAssignment,
 };
+pub use eval_objects::emit_eval_object_has_to_string;
 pub use strings::emit_owned_mixed_string;
 pub use symbols::{
     emit_cmp_reg_to_symbol, emit_dec_symbol, emit_extern_symbol_address,

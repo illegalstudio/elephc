@@ -263,11 +263,33 @@ pub(crate) fn emit_branch_if_mixed_arg_tag(
     }
 }
 
-/// Emits assembly for a descriptor invoker argument-container type mismatch.
+/// Label of the shared routine that reports a descriptor invoker argument-container mismatch.
+pub(crate) const INVOKER_ARGS_ABORT_HELPER: &str = "__elephc_invoker_args_abort";
+
+/// Emits a call to the shared argument-container mismatch routine, defining it on first use.
+///
+/// The diagnostic and the `exit(1)` used to be written out in full inside every descriptor
+/// invoker; the routine never returns.
 pub(crate) fn emit_call_user_func_array_invalid_mixed_args_abort(
     emitter: &mut Emitter,
     data: &mut DataSection,
 ) {
+    if data.claim_shared_helper(INVOKER_ARGS_ABORT_HELPER) {
+        let scope = emitter.begin_out_of_line();
+        emitter.blank();
+        emitter.comment("shared invoker argument-container mismatch abort");
+        emitter.raw(".align 2");
+        emitter.label_global(INVOKER_ARGS_ABORT_HELPER);
+        // A frame keeps the shutdown calls inside the exit sequence System V aligned on x86_64.
+        abi::emit_frame_prologue(emitter, 16);
+        emit_invalid_mixed_args_abort_body(emitter, data);
+        emitter.end_out_of_line(scope);
+    }
+    abi::emit_call_label(emitter, INVOKER_ARGS_ABORT_HELPER);
+}
+
+/// Emits the diagnostic write and process exit shared by every invoker container check.
+fn emit_invalid_mixed_args_abort_body(emitter: &mut Emitter, data: &mut DataSection) {
     let (message_label, message_len) = data.add_string(
         b"Fatal error: callable descriptor invoker expected an indexed or associative argument array\n",
     );

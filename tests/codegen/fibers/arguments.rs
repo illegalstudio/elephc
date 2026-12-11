@@ -211,7 +211,6 @@ echo $f->getReturn();
         "runtime-selected Fiber callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies that a runtime string user-function callback is materialized as a Fiber descriptor.

@@ -47,8 +47,10 @@ mod codegen {
     mod nullable_pointers;
     mod pointer_arrays;
     mod ffi;
+    mod ffi_php_src;
     mod dead_strip;
     mod locals_retype;
+    mod typed_scalar_locals;
     mod stack_guard;
     mod descriptor_reference_layouts;
     mod typed_element_reference_args;

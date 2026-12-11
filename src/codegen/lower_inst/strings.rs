@@ -39,6 +39,11 @@ pub(super) fn lower_const_str(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 }
 
 /// Lowers a `::class` constant by materializing the interned class-name string.
+///
+/// `static` reads the called class's PHP-visible name, which `static::class` reports. The
+/// compiled identity of the called class, which `new static` resolves back to a class, is
+/// requested with [`crate::ir::LATE_STATIC_IDENTITY_CLASS`] instead: an instantiation of a
+/// PHPDoc template shares its visible name with every other instantiation.
 pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let data_id = expect_data(inst)?;
     let class_name = ctx
@@ -49,7 +54,11 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
         .ok_or_else(|| CodegenIrError::missing_entry("class data", data_id.as_raw()))?
         .clone();
     if class_name == "static" {
-        lower_late_static_class_name(ctx)?;
+        lower_late_static_class_name(ctx, "_class_name_entries")?;
+        return store_if_result(ctx, inst);
+    }
+    if class_name == crate::ir::LATE_STATIC_IDENTITY_CLASS {
+        lower_late_static_class_name(ctx, "_class_identity_name_entries")?;
         return store_if_result(ctx, inst);
     }
     let (label, len) = ctx.intern_class_name_data(data_id)?;
@@ -59,16 +68,17 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
     store_if_result(ctx, inst)
 }
 
-/// Lowers `static::class` by resolving the forwarded called-class id at runtime.
-fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>) -> Result<()> {
+/// Lowers `static::class` by resolving the forwarded called-class id at runtime through the
+/// class-id indexed name `table`.
+fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_late_static_class_name_arm64(ctx),
-        Arch::X86_64 => lower_late_static_class_name_x86_64(ctx),
+        Arch::AArch64 => lower_late_static_class_name_arm64(ctx, table),
+        Arch::X86_64 => lower_late_static_class_name_x86_64(ctx, table),
     }
 }
 
 /// Emits the AArch64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>) -> Result<()> {
+fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
@@ -76,7 +86,7 @@ fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>) -> Result<(
     abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_name_count", 0);
     ctx.emitter.instruction("cmp x12, x10");                                    // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("b.hs {}", missing));                      // use an empty class name when metadata is unavailable
-    abi::emit_symbol_address(ctx.emitter, "x11", "_class_name_entries");
+    abi::emit_symbol_address(ctx.emitter, "x11", table);
     ctx.emitter.instruction("lsl x12, x12, #4");                                // convert class id to a 16-byte class-name table offset
     ctx.emitter.instruction("add x11, x11, x12");                               // select the class-name table row for the called class
     ctx.emitter.instruction("ldr x1, [x11]");                                   // load the called class name pointer into the string result
@@ -90,7 +100,7 @@ fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>) -> Result<(
 }
 
 /// Emits the x86_64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>) -> Result<()> {
+fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
@@ -98,7 +108,7 @@ fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>) -> Result<
     abi::emit_load_symbol_to_reg(ctx.emitter, "r9", "_class_name_count", 0);
     ctx.emitter.instruction("cmp r8, r9");                                      // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("jae {}", missing));                       // use an empty class name when metadata is unavailable
-    abi::emit_symbol_address(ctx.emitter, "r10", "_class_name_entries");
+    abi::emit_symbol_address(ctx.emitter, "r10", table);
     ctx.emitter.instruction("shl r8, 4");                                       // convert class id to a 16-byte class-name table offset
     ctx.emitter.instruction("add r10, r8");                                     // select the class-name table row for the called class
     ctx.emitter.instruction("mov rax, QWORD PTR [r10]");                        // load the called class name pointer into the string result

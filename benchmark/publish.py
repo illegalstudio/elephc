@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Publish nightly generated outputs from an isolated checkout of current main."""
+"""Publish nightly generated outputs from an isolated checkout of current main.
+
+Repository statistics and benchmark reports are merged into whatever main holds at push
+time; the regenerated documentation, when the workflow hands one over, is applied as a
+patch and committed ahead of them so a single push carries both.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +21,8 @@ from history import load_history, merge
 from report import generate
 
 STATS = ("clones.json", "clones-badge.svg", "star-history-light.svg", "star-history-dark.svg")
+STATS_MESSAGE = "chore: update repository stats and benchmarks [skip ci]"
+DOCS_MESSAGE = "docs: regenerate builtin reference and compatibility pages [skip ci]"
 
 
 def git(cwd: Path, *arguments: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -26,8 +33,30 @@ def git(cwd: Path, *arguments: str, check: bool = True) -> subprocess.CompletedP
     return result
 
 
-def publish(source: Path, attempts: int = 3) -> bool:
-    """Re-merge history against fresh main on every normal, non-forced push attempt."""
+def commit_generated_docs(work: Path, docs_patch: Path) -> bool:
+    """Commit the regenerated documentation when its patch applies to this main.
+
+    The patch was produced from the commit the workflow started on. `git apply` is atomic,
+    so when main has since changed one of those files the checkout stays untouched and the
+    documentation waits for the next run instead of overwriting a newer edit.
+    """
+    applied = git(work, "apply", "--index", "--whitespace=nowarn", str(docs_patch), check=False)
+    if applied.returncode:
+        print("Generated documentation no longer applies to main; leaving it for the next run.", flush=True)
+        return False
+    if git(work, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        return False
+    git(work, "commit", "--quiet", "-m", DOCS_MESSAGE)
+    return True
+
+
+def publish(source: Path, attempts: int = 3, docs_patch: Path | None = None) -> bool:
+    """Re-merge history against fresh main on every normal, non-forced push attempt.
+
+    With ``docs_patch``, the regenerated documentation is committed first and both commits
+    travel in the same push: every push to main restarts the merge queue, so one a night
+    is the budget.
+    """
     incoming = {suite: load_history(source / "benchmark" / "data" / f"{suite}.json", suite) for suite in SUITES}
     manifest_path = source / "benchmark" / "data" / "imports.json"
     incoming_imports = json.loads(manifest_path.read_text())
@@ -48,6 +77,7 @@ def publish(source: Path, attempts: int = 3) -> bool:
         for attempt in range(1, attempts + 1):
             git(work, "fetch", "--quiet", "--depth=1", "origin", "main")
             git(work, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+            docs = docs_patch is not None and commit_generated_docs(work, docs_patch)
             data_dir = work / "benchmark" / "data"
             for suite, history in incoming.items():
                 current = load_history(data_dir / f"{suite}.json", suite)
@@ -67,13 +97,16 @@ def publish(source: Path, attempts: int = 3) -> bool:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, destination)
             git(work, "add", "--", "benchmark/data", "benchmark/assets", ".github/traffic")
-            if git(work, "diff", "--cached", "--quiet", check=False).returncode == 0:
-                print("Generated repository statistics are already current.")
+            stats = git(work, "diff", "--cached", "--quiet", check=False).returncode != 0
+            if stats:
+                git(work, "commit", "--quiet", "-m", STATS_MESSAGE)
+            if not stats and not docs:
+                print("Generated repository statistics and documentation are already current.")
                 return False
-            git(work, "commit", "--quiet", "-m", "chore: update repository stats and benchmarks [skip ci]")
             push = git(work, "push", "origin", "HEAD:refs/heads/main", check=False)
             if push.returncode == 0:
-                print("Published refreshed repository statistics and benchmark reports.")
+                published = [name for name, done in (("documentation", docs), ("repository statistics", stats)) if done]
+                print(f"Published refreshed {' and '.join(published)}.")
                 return True
             print(f"Publication attempt {attempt} did not push; retrying against current main.", flush=True)
     raise RuntimeError("could not publish generated statistics after refreshing main; no force push was attempted")
@@ -82,10 +115,19 @@ def publish(source: Path, attempts: int = 3) -> bool:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dir", type=Path, default=REPO)
+    parser.add_argument(
+        "--docs-patch",
+        type=Path,
+        help="patch from scripts/docs/generated_docs.py; a missing or empty file publishes statistics only",
+    )
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("publish.py is a CI-only publisher; commit local refreshes through the normal PR workflow")
-    publish(args.source_dir)
+    docs_patch = args.docs_patch
+    if docs_patch is not None and not (docs_patch.is_file() and docs_patch.stat().st_size):
+        print("No regenerated documentation to publish.")
+        docs_patch = None
+    publish(args.source_dir, docs_patch=docs_patch.resolve() if docs_patch else None)
 
 
 if __name__ == "__main__":

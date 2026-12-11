@@ -32,7 +32,6 @@ fn emit_main_ir(source: &str, extra_args: &[&str]) -> String {
         .next()
         .expect("main body")
         .to_string();
-    let _ = fs::remove_dir_all(dir);
     main
 }
 
@@ -56,7 +55,6 @@ fn compile_and_run_cli_variant(source: &str, extra_args: &[&str]) -> String {
         String::from_utf8_lossy(&run.stderr)
     );
     let stdout = String::from_utf8(run.stdout).expect("program stdout is UTF-8");
-    let _ = fs::remove_dir_all(dir);
     stdout
 }
 
@@ -206,7 +204,6 @@ fn test_for_counter_overflow_promotes_to_float() {
             assert!(php.status.success()); assert_eq!(php.stdout, output.stdout);
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// An explicit `(int)` cast keeps php's own conversion, which is the OTHER reason the sink

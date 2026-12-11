@@ -13,6 +13,8 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 elephc-monitoring-contract = { path = "../elephc-monitoring-contract" }
+# A directory listing accumulates under a charge against the program's memory_limit.
+elephc-memory-contract = { path = "../elephc-memory-contract" }
 # poll(2), getaddrinfo(3), mktime(3) and strerror_r(3): php-src's ext/ftp reports
 # the C library's own error strings and uses the C time zone for MDTM, so the
 # bridge calls the same functions instead of approximating them.

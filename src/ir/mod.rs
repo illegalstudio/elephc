@@ -23,6 +23,7 @@ mod pcntl_runtime;
 pub(crate) mod parameter_roots;
 mod print;
 mod runtime_call;
+mod throwable_traces;
 mod types;
 mod validator;
 mod value;
@@ -45,8 +46,8 @@ pub use function::{
 };
 pub use instr::{
     BuiltinId, CheckedNumericChainImmediate, EvalBindingRole, EvalScopeStoreImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,
-    InstId, Instruction, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
-    PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL,
+    InstId, Instruction, IntBoundary, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
+    PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL, scalar_param_guard_reads_receiver,
 };
 pub use module::{
     ClassTable, CloneOverrideApplicator, ClosureScopeVariant, DataId, DataPool, EnumTable, ExternDecl, ExternParamDecl,
@@ -59,6 +60,15 @@ pub use runtime_call::{
 };
 pub use types::{IrHeapKind, IrType};
 pub use validator::{validate_function, validate_module, ValidationError};
+#[cfg(test)]
+pub(crate) use validator::validate_function_call_count;
+
+/// `Op::ConstClassName` data naming the called class's COMPILED name at run time.
+///
+/// `static` reads the PHP-visible name, which every instantiation of a PHPDoc template shares
+/// (`ClassInfo::php_name`). `new static` resolves the name back to a class, so it reads this
+/// identity spelling instead. The `\u{1}` byte keeps it apart from any declarable class name.
+pub const LATE_STATIC_IDENTITY_CLASS: &str = "static\u{1}identity";
 pub use function_variants::{
     collect_dispatch_groups, parse_variant_label, resolve_variant_callee,
     resolve_variant_callee_name, FunctionVariantLabel,

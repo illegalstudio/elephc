@@ -22,7 +22,7 @@
 use super::program::instruction_uses_eval;
 use std::collections::HashSet;
 
-use crate::ir::{Function, Immediate, Module, Op, RuntimeFnId};
+use crate::ir::{Function, Immediate, Module, Op};
 use crate::ir_lower::function;
 use crate::types::{CheckResult, PhpType};
 
@@ -117,6 +117,28 @@ pub(crate) fn lower_referenced_builtin_datetime_methods(
 ) {
     lower_eval_date_alias_methods_if_needed(module, check_result, constants, fiber_return_sigs);
     lower_unserialize_date_methods_if_needed(module, check_result, constants, fiber_return_sigs);
+    // var_dump/print_r reach the synthetic `__debugInfo()` through the runtime
+    // `_class_debuginfo_ptrs` table, which has no EIR call site for the demand scan to
+    // discover. The runtime table carries an entry for every injected date class, so
+    // both projections must be lowered whenever their classes are present even if only
+    // one of DateTime/DateTimeImmutable is instantiated.
+    let debug_key = php_method_key("__debugInfo");
+    let before_debug = module.class_methods.len();
+    for class_name in ["DateTime", "DateTimeImmutable"] {
+        if check_result.classes.contains_key(class_name) {
+            lower_builtin_datetime_method(
+                class_name,
+                &debug_key,
+                module,
+                check_result,
+                constants,
+                fiber_return_sigs,
+            );
+        }
+    }
+    for method in module.class_methods.iter_mut().skip(before_debug) {
+        method.flags.is_synthetic = true;
+    }
     loop {
         let mut methods = referenced_builtin_datetime_methods(module);
         methods.sort();
@@ -223,19 +245,10 @@ fn lower_unserialize_date_methods_if_needed(
     }
 }
 
-/// Returns whether any lowered function calls the runtime unserializer.
-fn module_uses_unserialize(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .any(|function| function.instructions.iter()
-            .any(|inst| inst.runtime_function() == Some(RuntimeFnId::Unserialize)))
+/// Returns whether the program can hydrate objects (`Module::can_hydrate_objects`, the one fact
+/// the checker's property typing shares with lowering and codegen).
+pub(in crate::ir_lower) fn module_uses_unserialize(module: &Module) -> bool {
+    module.can_hydrate_objects()
 }
 
 /// Returns the builtin DateTime-family methods reachable from eval alias dispatch.

@@ -210,15 +210,14 @@ pub(super) fn typed_builtin_requires_descriptor_invoker(
     inst: &crate::ir::Instruction,
     target: crate::ir::RuntimeFnId,
 ) -> bool {
-    let Some(callback_index) = target.string_callback_operand_index() else {
-        return false;
-    };
-    let Some(callback) = inst.operands.get(callback_index).copied() else {
-        return false;
-    };
-    function
-        .value(callback)
-        .is_some_and(|value| value.php_type.codegen_repr() == PhpType::Str)
+    // A builtin with two comparators needs the invoker when either one is a runtime string.
+    target.string_callback_operand_indices().any(|callback_index| {
+        inst.operands
+            .get(callback_index)
+            .copied()
+            .and_then(|callback| function.value(callback))
+            .is_some_and(|value| value.php_type.codegen_repr() == PhpType::Str)
+    })
 }
 
 /// Returns whether a compiler-resident call references the optional eval bridge.

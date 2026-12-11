@@ -9,6 +9,8 @@
 //! - Producers explicitly finish a diagnostic; newlines inside data never delimit it.
 //! - Volatile registers are preserved because legacy producers used a leaf writer.
 //! - Every completed diagnostic publishes cleanup before native or host callbacks can throw.
+//! - A producer marks an `E_COMPILE_WARNING` through `COMPILE_WARNING_FLAG`: level 128, the
+//!   `Warning: ` prefix, and no user handler, as php-src's `zend_error_impl()` decides.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch,
     emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
@@ -16,6 +18,14 @@ use crate::types::PhpType;
 
 /// Set after a direct mask change until an INI write provides a new raw spelling.
 pub(crate) const REPORTING_TEXT_INVALIDATED: &str = "__elephc_ini_reporting_changed";
+
+/// Set by a producer right before it finishes a `Warning: ` diagnostic that php raises as
+/// `E_COMPILE_WARNING`: the dispatcher consumes it, records level 128, and goes straight to
+/// the default path, because php never hands a compile warning to a user error handler.
+pub(crate) const COMPILE_WARNING_FLAG: &str = "_rt_diag_compile_warning";
+
+/// php's `E_COMPILE_WARNING` level.
+const E_COMPILE_WARNING: i64 = 128;
 
 /// A write of the current severity mask preserves PHP's configured INI spelling.
 pub(crate) fn replace_reporting_mask(emitter: &mut Emitter, register: &str, unchanged: &str) {
@@ -173,6 +183,14 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         abi::emit_jump(e, "__rt_warning_category_ready");
         e.label(next);
     }
+    // -- an E_COMPILE_WARNING keeps its `Warning: ` prefix but never reaches a handler --
+    abi::emit_load_symbol_to_reg(e, result, COMPILE_WARNING_FLAG, 0);
+    abi::emit_branch_if_int_result_zero(e, "__rt_warning_runtime_level");
+    abi::emit_store_zero_to_symbol(e, COMPILE_WARNING_FLAG, 0);
+    abi::emit_load_int_immediate(e, result, E_COMPILE_WARNING);
+    save(e, LEVEL);
+    abi::emit_jump(e, "__rt_warning_default");
+    e.label("__rt_warning_runtime_level");
     abi::emit_load_symbol_to_reg(e, result, "_php_error_handler_callable", 0);
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_default");
     abi::emit_load_symbol_to_reg(e, result, "_php_error_handler_mask", 0);
@@ -199,6 +217,7 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     e.label("__rt_warning_default");
     abi::emit_load_temporary_stack_slot(e, result, HANDLED);
     abi::emit_branch_if_int_result_nonzero(e, "__rt_warning_release");
+    emit_record_last_error(e);
     abi::emit_load_symbol_to_reg(e, result, "_php_error_reporting", 0);
     abi::emit_load_temporary_stack_slot(e, scratch, LEVEL);
     ins(e, "and x0, x0, x10", "and rax, r10");
@@ -287,6 +306,46 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     emit_cleanup(e);
     super::arrays::emit_native_frame_owners(e, "__rt_gc_warning_frame_owners", &[ARGS, RESULT]);
     emit_reset(e);
+}
+
+/// Records the diagnostic for `error_get_last()`.
+///
+/// Reached only on php-src's default path (no handler, a mask that excludes the level, or a
+/// handler that returned `false`), and before `error_reporting` and `@` are read, because
+/// `php_error_cb` stores the last error ahead of both. The message is the one a handler
+/// receives: without the level prefix, the location suffix and the line terminator.
+fn emit_record_last_error(e: &mut Emitter) {
+    let arm = e.target.arch == Arch::AArch64;
+    let scratch = if arm { "x10" } else { "r10" };
+    abi::emit_load_symbol_to_reg(e, scratch, "_rt_diag_warning_message_len", 0);
+    ins(e, "cbnz x10, __rt_warning_record_length_ready", "test r10, r10");
+    if !arm {
+        e.instruction("jnz __rt_warning_record_length_ready");                  // keep the length recorded before the location suffix
+    }
+    abi::emit_load_temporary_stack_slot(e, scratch, LENGTH);
+    e.label("__rt_warning_record_length_ready");
+    arg(e, 1, BUFFER);
+    abi::emit_load_temporary_stack_slot(e, if arm { "x11" } else { "r11" }, PREFIX);
+    ins(e, "add x1, x1, x11", "add rsi, r11");
+    ins(e, "sub x2, x10, x11", "mov rdx, r10");
+    if !arm {
+        e.instruction("sub rdx, r11");                                          // drop the level prefix from the recorded length
+    }
+    ins(e, "cbz x2, __rt_warning_record_message_ready", "test rdx, rdx");
+    if !arm {
+        e.instruction("jz __rt_warning_record_message_ready");                  // an empty message has no terminator to strip
+    }
+    ins(e, "add x11, x1, x2", "lea r11, [rsi + rdx]");
+    ins(e, "ldrb w11, [x11, #-1]", "movzx r11d, BYTE PTR [r11 - 1]");
+    ins(e, "cmp w11, #10", "cmp r11d, 10");
+    ins(e, "b.ne __rt_warning_record_message_ready", "jne __rt_warning_record_message_ready");
+    ins(e, "sub x2, x2, #1", "sub rdx, 1");
+    e.label("__rt_warning_record_message_ready");
+    arg(e, 0, LEVEL);
+    for (index, symbol) in [(3, "_php_diagnostic_file"), (4, "_php_diagnostic_file_len"), (5, "_php_diagnostic_line")] {
+        abi::emit_load_symbol_to_reg(e, abi::int_arg_reg_name(e.target, index), symbol, 0);
+    }
+    abi::emit_call_label(e, "__rt_last_error_record");
 }
 
 /// Writes one static diagnostic fragment through the target's diagnostic ABI.

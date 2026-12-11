@@ -111,7 +111,9 @@ fn borrowable_string_read_target(target: RuntimeFnId) -> bool {
         RuntimeFnId::Substr
             | RuntimeFnId::SubstrCount
             | RuntimeFnId::Strpos
+            | RuntimeFnId::Strpbrk
             | RuntimeFnId::Stripos
+            | RuntimeFnId::Stristr
             | RuntimeFnId::Strrpos
             | RuntimeFnId::Strripos
             | RuntimeFnId::StrContains

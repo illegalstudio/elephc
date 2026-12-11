@@ -13,6 +13,8 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+# Key-derivation outputs are charged against the program's memory_limit.
+elephc-memory-contract = { path = "../elephc-memory-contract" }
 # Pure-Rust, musl-friendly (Docker test images). `digest` provides the
 # DynDigest trait + box_clone used to hold a heterogeneous boxed hasher.
 digest = "0.10"
@@ -26,11 +28,10 @@ sha3 = "0.10"
 # 0.1.x is digest-0.10 compatible. Do not "fix" this to 0.10.
 ripemd = "0.1"
 whirlpool = "0.10"
-# PHP-compatible legacy hashes (HAVAL, Tiger, Snefru, GOST94) whose
-# pure-Rust implementations live in the preimage project's audited-by-PHP
-# vectors crate. The crate is not security-reviewed; it is used here only
-# for PHP interoperability, matching the rest of this bridge.
-allthehashes = "0.1.3"
+# GOST R 34.11-94. HAVAL, Tiger and Snefru are vendored incrementally in
+# src/legacy/ (from allthehashes 0.1.3, MIT OR Apache-2.0), which only offered
+# one-shot digests.
+gost94 = "0.10"
 # Murmur3 and xxHash are PHP's non-cryptographic hash() checksums.
 murmur3 = "0.5"
 xxhash-rust = { version = "0.8", features = ["xxh32", "xxh64", "xxh3"] }

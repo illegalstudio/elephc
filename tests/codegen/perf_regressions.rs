@@ -43,7 +43,6 @@ fn compile_and_time(source: &str) -> Duration {
     let start = Instant::now();
     let run = Command::new(&binary).output().expect("run perf fixture");
     let elapsed = start.elapsed();
-    let _ = fs::remove_dir_all(dir);
     assert!(
         run.status.success(),
         "fixture failed: {}",

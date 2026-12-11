@@ -10,11 +10,7 @@
 use super::*;
 
 /// Owns the fixture directory even if a compiler or runtime assertion fails.
-struct Fixture(std::path::PathBuf);
-impl Drop for Fixture {
-    /// Removes only this test's explicitly created directory.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
+struct Fixture(crate::support::TestDir);
 
 /// Runs one fixture in both IR modes, checking heap cleanup and optional PHP equivalence.
 pub(super) fn equivalent(source: &str) {

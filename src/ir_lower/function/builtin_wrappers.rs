@@ -15,6 +15,7 @@ use super::*;
 /// Gives a registry argument strategy the same rooted EIR path as a direct builtin call.
 pub(crate) fn lower_prepared_builtin_callable(
     module: &mut Module, label: &str, name: &str, signature: &FunctionSig, php_only: bool,
+    reports_deprecation: bool,
 ) -> Function {
     let span = Span::dummy();
     let call = Expr::new(ExprKind::FunctionCall {
@@ -38,7 +39,7 @@ pub(crate) fn lower_prepared_builtin_callable(
                 class_name: Name::unqualified("TypeError"),
                 args: vec![Expr::new(ExprKind::StringLiteral(policy.message(name)), span)],
             }, span)), span);
-            return lower_builtin_callable_body(module, label, &internal_signature, php_only, vec![failure]);
+            return lower_builtin_callable_body(module, label, &internal_signature, php_only, reports_deprecation, vec![failure]);
         }
     }
     let mut strict_return = Stmt::new(StmtKind::Return(Some(call.clone())), span);
@@ -54,7 +55,7 @@ pub(crate) fn lower_prepared_builtin_callable(
         then_body: vec![strict_return], elseif_clauses: Vec::new(),
         else_body: Some(vec![weak_return]),
     }, span);
-    lower_builtin_callable_body(module, label, &internal_signature, php_only, vec![branch])
+    lower_builtin_callable_body(module, label, &internal_signature, php_only, reports_deprecation, vec![branch])
 }
 
 /// Lowers a boxed usort wrapper through the same checked body boundary as a direct PHP call.
@@ -72,7 +73,8 @@ pub(crate) fn lower_boxed_usort_callable(
         }).collect(),
     }, span);
     lower_builtin_callable_body(
-        module, label, signature, php_only, vec![Stmt::new(StmtKind::ExprStmt(call), span)],
+        module, label, signature, php_only, true,
+        vec![Stmt::new(StmtKind::Return(Some(call)), span)],
     )
 }
 
@@ -112,17 +114,18 @@ pub(crate) fn lower_array_merge_callable(
         }, span)).collect(),
     }, span);
     lower_builtin_callable_body(
-        module, label, signature, php_only,
+        module, label, signature, php_only, true,
         vec![guard, Stmt::new(StmtKind::Return(Some(merge)), span)],
     )
 }
 
 /// Applies ordinary parameter ownership and exceptional cleanup to a synthetic callable body.
-pub(in crate::ir_lower) fn lower_builtin_callable_body(
+fn lower_builtin_callable_body(
     module: &mut Module,
     label: &str,
     signature: &FunctionSig,
     php_only: bool,
+    reports_deprecation: bool,
     statements: Vec<Stmt>,
 ) -> Function {
     let source_mode = if php_only {
@@ -130,7 +133,7 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
     } else {
         crate::source::SourceMode::Lfc
     };
-    lower_callable_body(module, label, signature, source_mode, true, statements)
+    lower_callable_body(module, label, signature, source_mode, Some(reports_deprecation), statements)
 }
 
 /// Retains the caller's operator policy without creating a public builtin invocation boundary.
@@ -138,13 +141,33 @@ pub(in crate::ir_lower) fn lower_operator_callable_body(
     module: &mut Module, label: &str, signature: &FunctionSig,
     source_mode: crate::source::SourceMode, statements: Vec<Stmt>,
 ) -> Function {
-    lower_callable_body(module, label, signature, source_mode, false, statements)
+    lower_callable_body(module, label, signature, source_mode, None, statements)
+}
+
+/// Lowers a compiler-generated body under the privileged internal source mode.
+///
+/// Internal bodies may call hidden `__elephc_*` helpers and the native methods behind
+/// `FFI\CData`; ordinary source must keep the user-visible method-call refusal.
+pub(in crate::ir_lower) fn lower_internal_callable_body(
+    module: &mut Module,
+    label: &str,
+    signature: &FunctionSig,
+    statements: Vec<Stmt>,
+) -> Function {
+    lower_callable_body(
+        module,
+        label,
+        signature,
+        crate::source::SourceMode::Internal,
+        None,
+        statements,
+    )
 }
 
 /// Shares parameter ownership and exceptional cleanup while keeping invocation contracts explicit.
 fn lower_callable_body(
     module: &mut Module, label: &str, signature: &FunctionSig,
-    source_mode: crate::source::SourceMode, builtin_contract: bool, mut statements: Vec<Stmt>,
+    source_mode: crate::source::SourceMode, builtin_deprecation: Option<bool>, mut statements: Vec<Stmt>,
 ) -> Function {
     for statement in &mut statements {
         statement.source_mode = source_mode;
@@ -155,7 +178,8 @@ fn lower_callable_body(
     );
     function.params = function_params(signature);
     function.signature = Some(signature.clone());
-    function.flags.is_builtin_contract_wrapper = builtin_contract;
+    function.flags.is_builtin_contract_wrapper = builtin_deprecation.is_some();
+    function.flags.suppress_builtin_deprecation = builtin_deprecation == Some(false);
     // Prefer the emitted signatures so a call into an injected prelude helper also sees the
     // hidden `func_args` ABI slots `capture_all_frames` appended to it. Without this map the
     // builtin lowering at the bottom of this wrapper cannot tell the helper needs a collector.
@@ -206,6 +230,7 @@ fn lower_callable_body(
         &Default::default(),
         &Default::default(),
         &Default::default(),
+        &Default::default(), // synthesized bodies declare no typed scalar locals
         &Default::default(),
         &Default::default(),
         // One more empty site map: the merge with core-align left this wrapper lowering with two
@@ -223,6 +248,7 @@ fn lower_callable_body(
         &signature.params,
         None,
         false,
+        Default::default(),
         Default::default(),
         None,
         module.source_path.clone(),

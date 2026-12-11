@@ -205,6 +205,70 @@ pub const BCMATH_NUMBER_OPERATORS: ClassOperators = ClassOperators {
     accepts_any_operands: false,
 };
 
+/// The `FFI` handle's comparison refusal.
+///
+/// php-src installs `zend_fake_compare_objects` on the `FFI` object handlers: any
+/// comparison raises `FFI\Exception: Cannot compare FFI objects` instead of walking the
+/// handle's properties. `FFI\CData` and `FFI\CType` keep their dedicated comparisons.
+pub const FFI_OPERATORS: ClassOperators = ClassOperators {
+    arithmetic: &[],
+    bitwise: &[],
+    shift: &[],
+    properties: &[],
+    dimensions: &[],
+    native_clone: None,
+    json: None,
+    native_casts: &[],
+    checked_numeric_source: None,
+    arithmetic_result: ObjectArithmeticResult::Object,
+    operand_dispatch: ObjectOperandDispatch::Handler,
+    bit_not: None,
+    compare: Some("__elephc_compare"),
+    boolean: None,
+    casts: None,
+    accepts_any_operands: true,
+};
+
+/// FFI CData's pointer arithmetic, ordering, and truthiness handlers.
+///
+/// The adapters are static methods on `FFI\CData`; pointer addition/subtraction and
+/// pointer difference are distinguished at run time by the bridge.
+pub const FFI_CDATA_OPERATORS: ClassOperators = ClassOperators {
+    arithmetic: &[
+        (ObjectArithmetic::Add, "__elephc_add"),
+        (ObjectArithmetic::Sub, "__elephc_sub"),
+        // php-src's `do_operation` handler declines these; the adapters raise the engine's
+        // exact `Unsupported operand types` TypeError instead of letting the compiler reject
+        // the program or silently treating the pointer as a number.
+        (ObjectArithmetic::Mul, "__elephc_mul"),
+        (ObjectArithmetic::Div, "__elephc_div"),
+        (ObjectArithmetic::Mod, "__elephc_mod"),
+        (ObjectArithmetic::Pow, "__elephc_pow"),
+    ],
+    bitwise: &[
+        (ObjectBitwise::And, "__elephc_bitand"),
+        (ObjectBitwise::Or, "__elephc_bitor"),
+        (ObjectBitwise::Xor, "__elephc_bitxor"),
+    ],
+    shift: &[
+        (ObjectShift::Left, "__elephc_shl"),
+        (ObjectShift::Right, "__elephc_shr"),
+    ],
+    properties: &[],
+    dimensions: &[],
+    native_clone: None,
+    json: None,
+    native_casts: &[],
+    checked_numeric_source: None,
+    arithmetic_result: ObjectArithmeticResult::Object,
+    operand_dispatch: ObjectOperandDispatch::Handler,
+    bit_not: None,
+    compare: Some("__elephc_compare"),
+    boolean: Some("__elephc_bool"),
+    casts: None,
+    accepts_any_operands: false,
+};
+
 /// `tidy` and `tidyNode` scalar casts: both render as their text through `__toString`,
 /// cast to `0`/`0.0` for integer and float, and are always truthy. php-src installs
 /// `cast_object` handlers returning exactly those values.

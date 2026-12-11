@@ -31,7 +31,6 @@ fn displaced_caller_blocks(source: &str, caller: &str, dir_name: &str) -> usize 
     let dir = make_cli_test_dir(dir_name);
     let (user_asm, _runtime_asm, _required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
-    let _ = fs::remove_dir_all(dir);
     let globl = format!(".globl _eir_{caller}_");
     let thunk = user_asm
         .find(&globl)

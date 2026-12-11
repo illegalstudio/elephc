@@ -34,7 +34,6 @@ fn test_unused_user_function_is_absent_from_assembly() {
         !user_asm.contains(&format!(".globl {unused}\n")),
         "unused function must not be emitted: {user_asm}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies pruning an unused function preserves the executable program result.
@@ -94,7 +93,6 @@ fn test_exception_dce_exposes_catch_only_function_to_reachability() {
         !user_asm.contains(&format!(".globl {catch_only}\n")),
         "a function referenced only by a disjoint catch must be pruned: {user_asm}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the `examples/exception-routing` program loses every catch-only declaration.
@@ -186,7 +184,6 @@ fn test_exception_routing_example_prunes_catch_only_declarations() {
             "  shipping: delayed, no carrier takes parcels over 30 kg\n",
         )
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies an entirely unused class does not leave a method body in user assembly.
@@ -204,7 +201,39 @@ fn test_unused_user_class_is_absent_from_assembly() {
         !user_asm.contains(&elephc::names::method_symbol("NeverUsed", "hidden")),
         "unused class method must not be emitted"
     );
-    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies `ArrayObject::getIterator()` allocates only within the `ArrayIterator` family.
+///
+/// The iterator class is validated as `ArrayIterator` or a subclass before it is stored, so
+/// the allocator's class ladder holds that family only: `ArrayIterator`,
+/// `RecursiveArrayIterator` and `MyIt` here, however many unrelated classes are live.
+#[test]
+fn test_array_object_iterator_allocation_ignores_unrelated_classes() {
+    let count_cases = |unrelated: usize| {
+        let mut source = String::from(
+            "<?php class MyIt extends ArrayIterator {}\n\
+             $o = new ArrayObject([1], 0, MyIt::class); echo get_class($o->getIterator());\n",
+        );
+        for index in 0..unrelated {
+            source.push_str(&format!(
+                "class Unrelated{index} {{ public $v = {index}; }} echo (new Unrelated{index}())->v;\n"
+            ));
+        }
+        let dir = make_cli_test_dir("elephc_decl_reach_iterator_allocation");
+        let (user_asm, _, _) =
+            compile_source_to_asm_with_options(&source, &dir, 8_388_608, false, false);
+        let _ = fs::remove_dir_all(&dir);
+        user_asm
+            .lines()
+            .filter(|line| {
+                let line = line.trim();
+                line.ends_with(':') && line.contains("getIterator_dynamic_new_no_ctor_mixed_case")
+            })
+            .count()
+    };
+    assert_eq!(count_cases(1), 3, "one allocation branch per ArrayIterator-family class");
+    assert_eq!(count_cases(6), 3, "unrelated classes must not add allocation branches");
 }
 
 /// Verifies a literal method probe retains the named method on its live class.
@@ -222,7 +251,6 @@ fn test_method_exists_literal_keeps_method() {
         user_asm.contains(&elephc::names::method_symbol("T", "hidden")),
         "literal method_exists must retain the probed method"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a retained literal method probe remains observable at runtime.
@@ -383,7 +411,6 @@ fn test_globals_array_alias_keeps_receiver_method_body() {
         user_asm.contains(&elephc::names::method_symbol("B", "foo")),
         "the `$GLOBALS` alias must retain B::foo even before runtime alias semantics are available"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a by-ref callee can replace a differently named caller receiver safely.
@@ -812,7 +839,6 @@ fn test_pdo_query_only_drops_unused_sibling_classes() {
         libraries.iter().any(|library| library == "elephc_pdo"),
         "used PDO program must still link the PDO bridge"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies query-only PDO use omits an unrelated method on the live base class.
@@ -838,7 +864,6 @@ fn test_pdo_query_only_omits_begin_transaction_method() {
             || user_asm.contains(&elephc::names::method_symbol("PDO", "query")),
         "used PDO methods must remain"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the public CLI applies the same PDO method pruning as the in-process fixture pipeline.
@@ -872,7 +897,6 @@ fn test_cli_pdo_query_only_omits_begin_transaction_method() {
         !user_asm.contains(&format!(".globl {begin_transaction}\n")),
         "unused PDO::beginTransaction must not be emitted by the public CLI"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the public CLI dead-strips, links, and executes the pruned query-only PDO surface.
@@ -898,7 +922,6 @@ fn test_program_without_pdo_still_does_not_link_bridge() {
         libraries.iter().all(|library| library != "elephc_pdo"),
         "an unrelated program must not link the PDO bridge"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies executable user assembly respects the safe target-specific dead-strip boundary.
@@ -918,7 +941,6 @@ fn test_user_assembly_respects_linker_dead_strip_boundaries() {
             "Linux user assembly must use per-function sections for --gc-sections"
         );
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[path = "declaration_reachability_families.rs"]

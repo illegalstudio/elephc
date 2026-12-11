@@ -7,7 +7,7 @@ description: "Compiler internals for parse_str(): lowering path, type checks, an
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/standard_string.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/standard_string.rs)
 - **Lowering**: [`src/parse_str_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/parse_str_prelude.rs) (`parse_str`)
 - **Function symbol**: `parse_str()`
 

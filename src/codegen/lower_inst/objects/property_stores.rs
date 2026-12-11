@@ -160,17 +160,31 @@ pub(super) fn emit_reference_property_bind(
 ) -> Result<()> {
     abi::emit_push_reg(ctx.emitter, base_reg);
     super::super::materialize_local_ref_arg_address(ctx, value)?;
+    abi::emit_pop_reg(ctx.emitter, base_reg);
+    emit_reference_property_bind_pointer(ctx, slot, base_reg)
+}
+
+/// Binds one reference-property slot to the managed cell pointer in the integer result register.
+///
+/// `base_reg` holds the receiver. The new cell is retained for the property and the displaced
+/// cell is released, so an existing alias keeps its own storage instead of being written through.
+pub(super) fn emit_reference_property_bind_pointer(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+    base_reg: &str,
+) -> Result<()> {
     let pointer_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, pointer_reg);
+    abi::emit_push_reg(ctx.emitter, base_reg);
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
     let safe = ctx.next_label("reference_property_bind_safe");
     abi::emit_branch_if_int_result_zero(ctx.emitter, &safe);
-    abi::emit_pop_reg(ctx.emitter, pointer_reg);
     abi::emit_pop_reg(ctx.emitter, base_reg);
+    abi::emit_pop_reg(ctx.emitter, pointer_reg);
     abi::emit_call_label(ctx.emitter, "__rt_unmanaged_reference_escape_error");
     ctx.emitter.label(&safe);
-    abi::emit_pop_reg(ctx.emitter, pointer_reg);
     abi::emit_pop_reg(ctx.emitter, base_reg);
+    abi::emit_pop_reg(ctx.emitter, pointer_reg);
     let owns_cell = ctx.module.class_infos.get(&slot.class_name)
         .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
     if owns_cell {
@@ -185,12 +199,7 @@ pub(super) fn emit_reference_property_bind(
         abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
         return Ok(());
     }
-    abi::emit_store_to_address(
-        ctx.emitter,
-        pointer_reg,
-        base_reg,
-        slot.offset,
-    );
+    abi::emit_store_to_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
     abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
     Ok(())
 }

@@ -12,14 +12,14 @@
 //! - Every expected output here was MEASURED on reference PHP 8.5 with the same files.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "{}_{}_{:?}_{}",
@@ -29,7 +29,7 @@ fn make_test_dir(prefix: &str) -> PathBuf {
         id
     ));
     fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -228,7 +228,7 @@ fn compile_with(
     prefix: &str,
     files: &[(&str, &str)],
     args: &[&str],
-) -> (PathBuf, std::process::Output) {
+) -> (crate::test_dir::TestDir, std::process::Output) {
     let dir = make_test_dir(prefix);
     for (name, source) in files {
         fs::write(dir.join(name), source).unwrap();

@@ -110,11 +110,47 @@ pub(in crate::interpreter) fn persistent_reference_target(mut target: EvalRefere
     }
 }
 
+/// Retains the normalized keys of an element target that outlives its call site.
+pub(in crate::interpreter) fn snapshot_persistent_array_keys(target: EvalReferenceTarget) -> EvalReferenceTarget {
+    match target {
+        EvalReferenceTarget::NestedArrayElement { array_target, index: key }
+        | EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
+            let array_target = Box::new(snapshot_persistent_array_keys(*array_target));
+            EvalReferenceTarget::PersistentArrayElement { array_target, key }
+        }
+        target => target,
+    }
+}
+
+/// Detaches an element-alias target a stored parameter inherited from its call site.
+pub(in crate::interpreter) fn detach_inherited_element_target(
+    target: &EvalReferenceTarget,
+) -> Result<Option<EvalReferenceTarget>, EvalStatus> {
+    let resolved = persistent_reference_target(target.clone())?;
+    match resolved {
+        EvalReferenceTarget::NestedArrayElement { .. } | EvalReferenceTarget::PersistentArrayElement { .. } => {
+            Ok(Some(snapshot_persistent_array_keys(resolved)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Materializes one short-lived key cell for an operation on persistent reference metadata.
+pub(in crate::interpreter) fn materialize_array_reference_key(
+    key: &EvalArrayReferenceKey, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    match key {
+        EvalArrayReferenceKey::Int(value) => values.int(*value),
+        EvalArrayReferenceKey::String(bytes) => values.string_bytes_value(bytes),
+    }
+}
+
 /// Identifies property-backed parameters whose call-local reference cell can safely escape.
 pub(in crate::interpreter) fn reference_target_has_object_root(target: &EvalReferenceTarget) -> bool {
     match target {
         EvalReferenceTarget::ObjectProperty { .. } => true,
-        EvalReferenceTarget::NestedArrayElement { array_target, .. } => reference_target_has_object_root(array_target),
+        EvalReferenceTarget::NestedArrayElement { array_target, .. }
+        | EvalReferenceTarget::PersistentArrayElement { array_target, .. } => reference_target_has_object_root(array_target),
         _ => false,
     }
 }

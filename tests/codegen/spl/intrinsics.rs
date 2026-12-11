@@ -19,7 +19,6 @@ fn compile_intrinsic_fixture(source: &str) -> String {
     let dir = make_cli_test_dir("elephc_intrinsic_asm");
     let (user_asm, _runtime_asm, _required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
-    let _ = fs::remove_dir_all(&dir);
     user_asm
 }
 

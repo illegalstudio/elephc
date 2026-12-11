@@ -176,9 +176,12 @@ pub(super) fn lower_builtin_call_args(
         scope.prepared_builtin_reference_arguments = prepared;
         previous
     });
-    let rewritten = builtin_string_callbacks_as_first_class(sig, args);
+    let callback_positions = def.map(crate::builtins::registry::callback_parameter_indices)
+        .unwrap_or_default();
+    let rewritten = builtin_string_callbacks_as_first_class(sig, args, &callback_positions);
     let args = rewritten.as_deref().unwrap_or(args);
-    let normalized = declared_callable_callbacks_as_descriptors(ctx, sig, args);
+    let normalized =
+        declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
@@ -186,13 +189,23 @@ pub(super) fn lower_builtin_call_args(
         coerce_operands_to_params(ctx, signature, operands)
     } else { operands };
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
+    let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
     if let Some(definition) = def {
         super::builtin_comparisons::validate(ctx, definition, sig, &operands,
             args.first().map_or_else(Span::dummy, |arg| arg.span));
     }
     let lowering = def.map(|def| def.spec.semantics.argument_lowering);
+    // Chunks that keep their keys read them from the hash view below, not from the value list.
+    let keeps_chunk_keys = canonical == "array_chunk" && chunk_preserves_keys(args);
+    let chunks_hash_view = keeps_chunk_keys
+        && operands.first().is_some_and(|value| {
+            super::exact_array_builtins::boxes_exact_array(&ctx.builder.value_php_type(*value))
+        });
+    let keeps_keys = keeps_chunk_keys || canonical == "array_slice" && slice_preserves_keys(args);
     let mut operands = match lowering {
-        Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole }) => {
+        Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole })
+            if !chunks_hash_view =>
+        {
             lower_bare_array_values_operand(ctx, sig, args, operands, arg, sole)
         }
         Some(crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { arg }) => {
@@ -219,6 +232,19 @@ pub(super) fn lower_builtin_call_args(
     }
     let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
     super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
+    super::exact_array_builtins::view_operands_as_hashes(
+        ctx, &canonical, keeps_keys, &mut operands, span,
+    );
+    // The chunk runtimes read their size as a raw integer word.
+    if canonical == "array_chunk" {
+        if let Some(size) = operands.get_mut(1) {
+            let value = LoweredValue { value: *size, ir_type: ctx.builder.value_type(*size) };
+            if value.ir_type != IrType::I64 {
+                let value = root_evaluated_call_argument(ctx, value, span);
+                *size = coerce_to_int_at_span(ctx, value, Some(span)).value;
+            }
+        }
+    }
     operands
 }
 
@@ -251,15 +277,18 @@ fn declared_callable_callbacks_as_descriptors(
     ctx: &LoweringContext<'_, '_>,
     sig: Option<&FunctionSig>,
     args: &[Expr],
+    callback_positions: &[usize],
 ) -> Option<Vec<Expr>> {
     let sig = sig?;
     if args.iter().any(is_spread_arg) {
         return None;
     }
     let is_callable_param = |index: usize| {
-        sig.params.get(index).is_some_and(|(name, ty)| {
-            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
-        })
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
     };
     let mut changed = false;
     let rewritten = args
@@ -298,6 +327,44 @@ fn declared_callable_callbacks_as_descriptors(
     changed.then_some(rewritten)
 }
 
+/// Boxes the source of `array_map($callback, $hash)` when the hash's values are not `int`,
+/// `bool` or `string` (objects of different classes, a union, `mixed`), and of
+/// `array_map($callback, $list)` when the list holds objects.
+///
+/// `__rt_hash_map` takes its callback argument ABI from those three value types only, so such a
+/// hash maps through the boxed-array path a declared `array` source already takes, where every
+/// callback input is a `mixed` cell. The checker types the call the same way (`array_map`'s
+/// `check`). The box is rooted like any evaluated argument, so the call's cleanup releases it.
+fn box_array_map_mixed_hash_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    canonical: &str,
+    args: &[Expr],
+    mut operands: Vec<crate::ir::ValueId>,
+) -> Vec<crate::ir::ValueId> {
+    // `array_map(null, $source)` copies its source and keeps the source's own type.
+    if canonical != "array_map"
+        || operands.len() != 2
+        || matches!(ctx.builder.value_php_type(operands[0]), PhpType::Void)
+    {
+        return operands;
+    }
+    let boxes = match ctx.builder.value_php_type(operands[1]).codegen_repr() {
+        PhpType::AssocArray { value, .. } => {
+            !matches!(value.codegen_repr(), PhpType::Int | PhpType::Bool | PhpType::Str)
+        }
+        PhpType::Array(element) => matches!(element.as_ref(), PhpType::Object(_)),
+        _ => false,
+    };
+    if !boxes {
+        return operands;
+    }
+    let span = args.get(1).map_or_else(crate::span::Span::dummy, |arg| arg.span);
+    let source = lowered_value_from_id(ctx, operands[1]);
+    let boxed = coerce_value_for_temp(ctx, source, &PhpType::Mixed, span);
+    operands[1] = root_evaluated_call_argument(ctx, boxed, span).value;
+    operands
+}
+
 /// Lowers a string literal naming a BUILTIN, at a `callable` parameter, as that builtin's
 /// first-class callable: `array_filter($a, 'is_numeric')` as `array_filter($a, is_numeric(...))`.
 ///
@@ -315,18 +382,21 @@ fn declared_callable_callbacks_as_descriptors(
 fn builtin_string_callbacks_as_first_class(
     sig: Option<&FunctionSig>,
     args: &[Expr],
+    callback_positions: &[usize],
 ) -> Option<Vec<Expr>> {
     let sig = sig?;
     if args.iter().any(is_spread_arg) {
         return None;
     }
     // The builtin contracts type most callback parameters `mixed` — `array_filter`, `usort` and
-    // `array_reduce` all do — so the type alone misses them. php-src names every one of them
-    // `$callback`, and that convention is what identifies the position.
+    // `array_reduce` all do — so the type alone misses them. php-src names most of them
+    // `$callback`; the contract's structural metadata (`callback_positions`) covers the rest.
     let is_callable_param = |index: usize| {
-        sig.params.get(index).is_some_and(|(name, ty)| {
-            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
-        })
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
     };
     let builtin_callable = |literal: &Expr| -> Option<Expr> {
         let ExprKind::StringLiteral(function) = &literal.kind else { return None };
@@ -440,7 +510,7 @@ fn lower_bare_array_values_operand(
 }
 
 /// Keeps the sole concrete container alternative of nullable physical storage.
-fn nullable_concrete_container_payload(ty: &PhpType) -> Option<PhpType> {
+pub(super) fn nullable_concrete_container_payload(ty: &PhpType) -> Option<PhpType> {
     let PhpType::Union(members) = ty else { return None; };
     let mut non_null = members.iter().filter(|member| !matches!(member, PhpType::Void | PhpType::Never));
     let payload = non_null.next()?;
@@ -470,6 +540,27 @@ fn lower_planned_builtin_call_args(
     let argument_lowering = crate::builtins::registry::lookup(&canonical)
         .map(|def| def.spec.semantics.argument_lowering.with_semantics(ctx.semantic_profile, ctx.builtin_source_mode()))
         .unwrap_or(crate::builtins::semantics::BuiltinArgumentLowering::Standard);
+    // `proc_open()` boxes every operand for its prelude helper, which applies php-src's
+    // strict or coercive conversions itself: binding a `string|false` cwd to the contract's
+    // `?string` here would convert it before a strict-mode TypeError could be thrown.
+    let value_slots = (canonical == "proc_open").then(|| sig.map(mixed_value_slots)).flatten();
+    let sig = value_slots.as_ref().or(sig);
+    // A spread of a run-time array cannot tell which trailing defaults it omits, so it binds
+    // like a standard call: its length is checked (a catchable ArgumentCountError) and the
+    // defaults it does not reach are materialized. A literal (keyed) spread still names the
+    // omitted ones, and a by-reference PCNTL output keeps its own path.
+    let argument_lowering = if matches!(argument_lowering,
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
+        | crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted)
+        && args.iter().any(|arg| matches!(&arg.kind, ExprKind::Spread(source)
+            if !matches!(source.kind, ExprKind::ArrayLiteral(_)
+                | ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_))))
+        && !sig.is_some_and(|sig| sig.ref_params.iter().any(|by_ref| *by_ref))
+    {
+        crate::builtins::semantics::BuiltinArgumentLowering::Standard
+    } else {
+        argument_lowering
+    };
     let output_locals = prepare_write_only_output_locals(ctx, &canonical, sig, args);
     let capture_regex_output = (canonical == "preg_match" || canonical == "preg_match_all")
         && !output_locals.is_empty();
@@ -493,6 +584,7 @@ fn lower_planned_builtin_call_args(
         && !capture_regex_output
         && !matches!(argument_lowering,
             crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted
+            | crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveUncoerced)
     {
@@ -550,7 +642,20 @@ fn lower_planned_builtin_call_args(
             lower_json_source_args(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::Getenv => {
-            lower_getenv_args(ctx, sig, args)
+            lower_refined_nullable_args(ctx, crate::ir::RuntimeFnId::Getenv, sig, args)
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveNullable => {
+            match crate::builtins::registry::lookup(&canonical)
+                .map(|def| def.spec.semantics.runtime_functions)
+            {
+                Some(crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)) => {
+                    lower_refined_nullable_args(ctx, target, sig, args)
+                }
+                _ => lower_args_with_signature(ctx, sig, args),
+            }
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted => {
+            lower_args_with_signature_trimming_trailing_defaults(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted => {
             let writeback_sig = pcntl_writeback_signature(&canonical, sig);
@@ -715,7 +820,14 @@ fn lower_planned_builtin_call_args(
             lower_positional_builtin_args_with_signature(ctx, sig, args)
         }
         _ if !args.iter().any(is_spread_arg) => {
-            lower_named_builtin_args_with_signature(ctx, sig, args)
+            // A named call materializes every parameter of the signature it is planned
+            // against. Plan it against the parameters the builtin's enforced arity accepts,
+            // so a parameter the contract documents and the backend does not lower
+            // (`str_replace`'s `$count`, `hash`'s `$options`) is not filled with its default.
+            let accepted = sig.and_then(|sig| {
+                crate::builtins::registry::sig_within_enforced_arity(&canonical, sig)
+            });
+            lower_named_builtin_args_with_signature(ctx, accepted.as_ref().or(sig), args)
         }
         _ => lower_args_with_signature(ctx, sig, args),
     };
@@ -942,6 +1054,18 @@ pub(super) fn lower_positional_builtin_args_with_signature(
         .collect()
 }
 
+/// Returns a storage copy of `sig` whose by-value slots are `Mixed`, which suppresses scalar
+/// binding while keeping names, defaults, arity and reference modes.
+fn mixed_value_slots(sig: &FunctionSig) -> FunctionSig {
+    let mut storage = sig.clone();
+    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
+        if !storage.ref_params.get(index).copied().unwrap_or(false) {
+            *ty = PhpType::Mixed;
+        }
+    }
+    storage
+}
+
 /// Uses shared argument planning without converting values before a runtime-owned parameter parser.
 ///
 /// The storage signature retains names, defaults, arity, and reference modes. Mixed value slots
@@ -961,12 +1085,7 @@ fn lower_builtin_args_preserving_values(
     {
         return lower_live_mb_convert_variables_args(ctx, args);
     }
-    let mut storage = sig.clone();
-    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
-        if !storage.ref_params.get(index).copied().unwrap_or(false) {
-            *ty = PhpType::Mixed;
-        }
-    }
+    let storage = mixed_value_slots(sig);
     let capture_output_index = crate::builtins::registry::lookup(name)
         .and_then(|def| def.spec.runtime_builtin_id())
         .filter(|id| matches!(id,
@@ -1032,15 +1151,19 @@ fn lower_live_mb_convert_variables_args(
     operands
 }
 
-/// Preserves a boxed nullable name while reusing shared named and spread argument planning.
-fn lower_getenv_args(
+/// Preserves a boxed nullable operand while reusing shared named and spread argument planning.
+///
+/// The runtime target's refined signature types the operand `string|null`, so a null that is
+/// only known at run time reaches the backend instead of being converted to `""`.
+fn lower_refined_nullable_args(
     ctx: &mut LoweringContext<'_, '_>,
+    target: crate::ir::RuntimeFnId,
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     let mut sig = sig.cloned();
     if let Some(sig) = sig.as_mut() {
-        crate::ir::RuntimeFnId::Getenv.refine_first_class_callable_sig(sig);
+        target.refine_first_class_callable_sig(sig);
     }
     if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) && !args.iter().any(is_spread_arg) {
         lower_positional_builtin_args_with_signature(ctx, sig.as_ref(), args)
@@ -1077,6 +1200,23 @@ pub(super) fn lower_count_args(
         }
     }
     let mut operands = lower_args_with_signature(ctx, sig, &pruned);
+    // PHP decides countability from the RUNTIME class. A receiver typed as an interface or an
+    // extensible class that does not implement `Countable` (the `Iterator` that
+    // `ArrayObject::getIterator()` returns, an `Iterator $it` parameter) may still hold a
+    // Countable object, so it is boxed onto the `Mixed` path, which resolves the runtime class
+    // and raises the TypeError naming it. A final class keeps its static verdict.
+    if let Some(first) = operands.first().copied() {
+        if let PhpType::Object(class_name) = ctx.builder.value_php_type(first).codegen_repr() {
+            if count_receiver_needs_runtime_class(ctx, &class_name) {
+                let lowered = LoweredValue { value: first, ir_type: ctx.builder.value_type(first) };
+                let span = pruned.first().map(|arg| arg.span);
+                // The boxed type records that the cell holds an object, so an explicit `$mode`
+                // (ignored for objects, as in php-src) needs no nested-array proof.
+                let boxed_ty = PhpType::Union(vec![PhpType::Object(class_name.clone()), PhpType::Void]);
+                operands[0] = ctx.box_value_as_mixed(lowered, boxed_ty, span).value;
+            }
+        }
+    }
     // Named and spread plans re-materialize the optional `mode` default even
     // after the AST prune; a trailing constant-zero mode stays a no-op for
     // the unary count contract, so drop the operand (DCE reclaims the const).
@@ -1093,6 +1233,20 @@ pub(super) fn lower_count_args(
         }
     }
     operands
+}
+
+/// Returns true when a `count()` receiver of static type `class_name` needs its runtime class.
+fn count_receiver_needs_runtime_class(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    // An interface receiver (`Countable` itself, or an interface extending it) names no class
+    // whose `count()` codegen could call directly, so the runtime class decides there too.
+    if normalized.is_empty() || ctx.interfaces.contains_key(normalized) {
+        return true;
+    }
+    if super::array_access_types::object_name_satisfies_interface_for_ir(ctx, normalized, "Countable") {
+        return false;
+    }
+    ctx.classes.get(normalized).is_some_and(|info| !info.is_final)
 }
 
 /// Returns true when a `count()` argument is a statically-zero mode.

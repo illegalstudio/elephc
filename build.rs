@@ -7,20 +7,18 @@
 //!
 //! Key details:
 //! - The digest is deterministic, includes ordered Rust source paths and bytes, and emits rerun directives.
-//! - Also generates `elephc_zend_abi.h`, the C header hosted PHP extensions compile
-//!   against, from the elephc-zend crate's Rust source with that crate's own generator,
-//!   so `elephc` embeds it without linking the engine.
-//! - Embeds the neutral Rust value-layout facts for fail-closed producer SDK checks.
+//! - Reads nothing outside the package: the published crate builds from `src/` and
+//!   `shared/` alone. The extension ABI header and value-layout facts are committed
+//!   snapshots under `shared/zend/`, checked against elephc-zend by
+//!   `tests/shared_snapshot_tests.rs`.
+//! - Embeds the bridge bundle index the release leaves in `release/bridge-bundles.json`, or an
+//!   empty one in a checkout.
+//! - The published crate takes its identity from that index instead: the release strips comments
+//!   and test modules from its sources (`scripts/ci/strip_package_sources.py`), so they hash
+//!   differently from the sources the release compiler and its bundles were built from.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-#[path = "crates/elephc-zend/abi_header.rs"]
-mod abi_header;
-
-#[path = "crates/elephc-zend/src/abi/mod.rs"]
-#[allow(dead_code, unused_imports)]
-mod abi;
 
 /// Recursively hashes Rust source files in lexical path order and asks Cargo to rerun for each one.
 fn hash_rust_sources(root: &Path, state: &mut u64) {
@@ -57,6 +55,39 @@ fn hash_bytes(state: &mut u64, bytes: &[u8]) {
     }
 }
 
+/// The compiler build id the release bundle index records, or None for a checkout's empty index.
+///
+/// Panics on an index without a well-formed id: the published crate must not fall back to
+/// hashing its stripped sources, an identity no released bundle carries.
+pub(crate) fn released_build_id(index: &str) -> Option<&str> {
+    if index.trim().is_empty() {
+        return None;
+    }
+    let key = "\"compiler_build_id\"";
+    let id = index.find(key).and_then(|at| {
+        let value = index[at + key.len()..].trim_start().strip_prefix(':')?;
+        value.trim_start().strip_prefix('"')?.split('"').next()
+    });
+    match id {
+        Some(id) if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => Some(id),
+        _ => panic!("release/bridge-bundles.json records no 16-digit hex compiler_build_id"),
+    }
+}
+
+/// The path under `root` to watch for the release bundle index: the index when it exists, else
+/// the `release/` directory it is written to when that exists, else none.
+///
+/// Cargo reruns a build script that watches a missing path on every build, and a rerun
+/// recompiles the whole compiler, so a checkout without the index must not watch it.
+pub(crate) fn index_watch_path(root: &Path) -> Option<PathBuf> {
+    let index = root.join("release").join("bridge-bundles.json");
+    if index.exists() {
+        return Some(index);
+    }
+    let directory = root.join("release");
+    directory.is_dir().then_some(directory)
+}
+
 /// Publishes a source-derived runtime-emitter identity to `runtime_cache`.
 fn main() {
     let mut state = 0xcbf2_9ce4_8422_2325;
@@ -67,17 +98,21 @@ fn main() {
     // invalidates the cache when a runtime source is added or removed.
     println!("cargo:rerun-if-changed=src");
     hash_rust_sources(Path::new("src"), &mut state);
-    println!("cargo:rerun-if-changed=crates/elephc-semantics/src");
-    hash_rust_sources(Path::new("crates/elephc-semantics/src"), &mut state);
-    println!("cargo:rustc-env=ELEPHC_RUNTIME_BUILD_ID={state:016x}");
+    if Path::new("crates/elephc-semantics/src").is_dir() {
+        println!("cargo:rerun-if-changed=crates/elephc-semantics/src");
+        hash_rust_sources(Path::new("crates/elephc-semantics/src"), &mut state);
+    }
 
-    println!("cargo:rerun-if-changed=crates/elephc-zend/src");
-    println!("cargo:rerun-if-changed=crates/elephc-zend/abi_header.rs");
-    let header = abi_header::generate(Path::new("crates/elephc-zend/src"))
-        .unwrap_or_else(|message| panic!("elephc-zend ABI header: {message}"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    fs::write(out.join("elephc_zend_abi.h"), header).expect("write elephc_zend_abi.h");
-    let layout = abi::values::value_layout_facts();
-    fs::write(out.join("elephc_zend_value_layout.rs"), format!("{layout:?}"))
-        .expect("write elephc_zend_value_layout.rs");
+
+    // The release writes the bridge bundle index here before publishing the crate, so a
+    // published compiler verifies bundles against checksums it carries (see `crate::bundles`).
+    // A checkout has no such file and embeds an empty index.
+    if let Some(path) = index_watch_path(Path::new("")) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let index = fs::read_to_string("release/bridge-bundles.json").unwrap_or_default();
+    let build_id = released_build_id(&index).map_or_else(|| format!("{state:016x}"), str::to_owned);
+    println!("cargo:rustc-env=ELEPHC_RUNTIME_BUILD_ID={build_id}");
+    fs::write(out.join("bridge_bundle_index.json"), index).expect("write bridge_bundle_index.json");
 }

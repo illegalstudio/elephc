@@ -22,8 +22,7 @@ fn test_new_object_codegen_sets_heap_kind() {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, _runtime_asm, _) = compile_source_to_asm_with_options(
         "<?php class Foo { public $x = 1; } $o = new Foo();",
@@ -39,8 +38,6 @@ fn test_new_object_codegen_sets_heap_kind() {
         Arch::AArch64 => assert!(user_asm.contains("str x9, [x0, #-8]"), "{user_asm}"),
         Arch::X86_64 => assert!(user_asm.contains("mov QWORD PTR [rax - 8], r10"), "{user_asm}"),
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Returns the generated assembly body for one runtime helper label.
@@ -67,8 +64,7 @@ fn test_unset_codegen_uses_explicit_gc_safe_point() {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, _runtime_asm, _) = compile_source_to_asm_with_options(
         r#"<?php
@@ -112,6 +108,4 @@ unset($map);
             );
         }
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }

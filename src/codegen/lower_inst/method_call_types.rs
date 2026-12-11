@@ -125,4 +125,6 @@ pub(super) enum CalledClassIdArg {
     ThisObject(LocalSlotId),
     /// An object receiver whose header class id is the late-bound called class.
     Object(ValueId),
+    /// An `Int` value holding the called class id (`forward_static_call()`'s forwarded class).
+    Value(ValueId),
 }

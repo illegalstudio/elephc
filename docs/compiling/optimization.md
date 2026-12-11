@@ -17,8 +17,10 @@ trade-offs.
   dead-code elimination, followed by conservative whole-program declaration
   reachability that removes unused functions, classes, and methods before EIR
   lowering. Dynamic lookup and Reflection widen its keep-set, while the
-  prelude-backed `--with-pdo`, `--with-mysqli`, `--with-tz`, and `--with-image`
-  requests, `--with-eval`, and every `#[Export]` function are roots. Always on; not behind a flag. See
+  prelude-backed `--with-<name>` requests (`--with-pdo`, `--with-mysqli`,
+  `--with-tz`, `--with-image`, `--with-curl`, `--with-xml`, and the others
+  listed under [decl-reach](compilation-pipeline.md#middle-ast-optimization)),
+  `--with-eval`, and every `#[Export]` function are roots. Always on; not behind a flag. See
   [The Optimizer](../internals/the-optimizer.md).
 - **EIR optimization passes** — transformations that need value identity, basic
   blocks, or dominance, which the AST cannot express well. Run by a fixed-point
@@ -81,9 +83,11 @@ elephc build --ir-opt=on hot.php
 The environment variable `ELEPHC_IR_OPT=off` disables the passes for a whole run
 without editing each command.
 
-In debug and test builds the driver re-validates each function after **every**
-pass and aborts if a pass produced malformed IR, so optimization bugs surface
-immediately during development. In release builds those checks are compiled out.
+In debug and test builds the driver re-validates each function after every pass
+that reports a change and aborts, naming that pass, if it produced malformed IR,
+so optimization bugs surface immediately during development. One more
+validation when the driver leaves a function catches a pass that changed it
+without reporting the change. In release builds those checks are compiled out.
 
 ### Identity arithmetic folding
 
@@ -164,7 +168,14 @@ dominates every load. The pass changes only effect metadata, never values.
 This pass specializes a boxed checked-arithmetic operation
 (`ICheckedAdd`/`ICheckedSub`/`ICheckedMul`) to its `IChecked*ToInt` form when
 every use of its result observes only the integer payload, removing the
-transient boxed `Mixed` allocation without changing overflow semantics.
+transient boxed `Mixed` allocation without changing overflow semantics. A
+declared `int` return and a declared `int` local or `array<int>` element are such
+observers too, and the specialized operation keeps their overflow rule. A declared
+`int` return binds a promoted float inside `[-2^63, 2^63)` as an `int` and throws its
+`TypeError` for any other, under `declare(strict_types=1)` too (PHP refuses every float
+there; the unoptimized return boundary has the same gap). A declared `int` local does
+the same in coercive mode and throws for every promoted float under
+`declare(strict_types=1)`. An `array<int>` element throws for every promoted float.
 The same proof removes numeric local-slot retirement immediately before an
 overwrite, or at the end of a binding when no later access to the slot is
 reachable (a counter whose name a later straight-line assignment re-binds).
@@ -268,6 +279,10 @@ release bookkeeping. The replacement `ICheckedNumericChainToInt` instruction
 keeps in-range values in scalar registers. At the first overflow it promotes
 the exact accumulator and operand to PHP float semantics, evaluates the
 remaining suffix in order, and applies the normal float-to-int conversion once.
+A chain stored into a declared `int` local binds its result like an `int`
+parameter instead: the float result is stored when it fits the int range and
+throws that local's `TypeError` otherwise, and under `declare(strict_types=1)`
+the first overflow throws, since a promoted float could never satisfy it.
 
 Chain fusion can also cross private local storage, including the data local in
 a versioned integer loop. It follows each writer to every read before overwrite,
@@ -547,6 +562,8 @@ accept, as a borrowed argument) plus a few of its own:
   remain eligible;
 - the program does not observe PHP frames: when anything can call `debug_backtrace()` (or
   the eval bridge is linked), every method call stays, so backtraces never lose a frame.
+  When the program can print a Throwable's stack trace (`echo $e`, `getTraceAsString()`),
+  every function or method that can raise one keeps its real call too.
 
 The splice keeps what a real call does. A receiver that is null at run time still raises
 `Call to a member function m() on null` before the body runs (the check is omitted only
@@ -589,6 +606,8 @@ Owning strings, arrays, objects and arbitrary `mixed` frame storage, reference
 or variadic parameters, methods, closures, generators, static/global aliases,
 exception handlers and unresolved dispatch retain ordinary calls. Eval or
 backtrace argument snapshots anywhere in the module disable this optimization.
+Recursion that can raise a Throwable also stays in programs that can print its
+stack trace, because PHP lists every level.
 Mutual components are limited to 16 functions and 4096 total EIR instructions
 per entry to bound code duplication; self recursion has no cloning limit.
 
@@ -702,6 +721,17 @@ Packed field reads and writes are also known to be plain loads and stores, so
 the loop index and locals stored into packed fields stay in registers and no
 `concat_reset` is kept between statements. The rewrite is target-independent and
 disabled by `--no-ir-opt`. See `examples/buffer-loops/main.php`.
+
+### Array operator operands
+
+A `+`, `-` or `*` on `mixed` values throws PHP's `Unsupported operand types` when
+either side is an array. `guard_array_operator_operands`
+(`src/ir_passes/array_operator_operands.rs`) runs once after the passes above,
+and also with `--no-ir-opt`. It publishes the boxed result of inner arithmetic
+as a call-operand owner across such an operator, so the `TypeError` releases it,
+and it hands a `?int` operand over with its tag, so the message says `null`.
+Operators whose operands are proven numeric are left alone, which is why it runs
+after the passes that match their shape.
 
 ### Fresh Mixed assignment transfer
 

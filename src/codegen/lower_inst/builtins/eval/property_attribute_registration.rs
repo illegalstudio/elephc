@@ -23,7 +23,7 @@ pub(super) fn register_eval_native_class_default_errors(ctx: &mut FunctionContex
             abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, argument + 1), len as i64);
         }
         let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_register_native_class_default_error");
-        abi::emit_call_label(ctx.emitter, &symbol);
+        abi::emit_call_label_checked(ctx.emitter, &symbol);
         let registered = ctx.next_label("eval_native_class_default_registered");
         abi::emit_branch_if_int_result_nonzero(ctx.emitter, &registered);
         super::status::emit_eval_fatal_message(ctx, "Fatal error: eval() native class default registration failed\n");

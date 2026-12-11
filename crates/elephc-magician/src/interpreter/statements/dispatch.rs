@@ -386,6 +386,17 @@ pub(in crate::interpreter) fn execute_stmt(
                 let (value, source) = array_literals::evaluate_argument_array(elements, context, scope, values)?;
                 (value, Some(source))
             } else { (eval_owned_expr(value, context, scope, values)?, packet) };
+            let value = match coerce_declared_scalar_local(declared, value, context, values) {
+                Ok(Some(converted)) => {
+                    eval_release_value(context, values, value)?;
+                    converted
+                }
+                Ok(None) => value,
+                Err(status) => {
+                    let _ = eval_release_value(context, values, value);
+                    return Err(status);
+                }
+            };
             let checked = validate_generic_local(declared, name, value, context, values);
             if let Err(error) = checked { let _ = eval_release_value(context, values, value); return Err(error); }
             let previous = scope.local_type(name).cloned();
@@ -429,7 +440,7 @@ pub(in crate::interpreter) fn execute_stmt(
                 }
             };
             eval_release_value(context, values, current)?;
-            for replaced in set_owned_scope_cell(
+            for replaced in assign_owned_scope_cell(
                 context,
                 scope,
                 name.clone(),

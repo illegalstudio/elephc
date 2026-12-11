@@ -39,7 +39,6 @@ fn run_variants(source: &str, optimized: bool, argvs: &[&[&str]]) -> Vec<(bool, 
             )
         })
         .collect();
-    fs::remove_dir_all(dir).expect("remove buffer increment fixture");
     runs
 }
 
@@ -63,7 +62,6 @@ fn emit_ir(source: &str, optimized: bool) -> String {
         .output()
         .expect("emit buffer increment EIR");
     assert!(output.status.success(), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
-    fs::remove_dir_all(dir).expect("remove buffer increment EIR fixture");
     String::from_utf8(output.stdout).expect("EIR is UTF-8")
 }
 

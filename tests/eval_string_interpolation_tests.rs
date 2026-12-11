@@ -40,28 +40,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static TEST_ID: AtomicUsize = AtomicUsize::new(0);
-
-/// Owns each fixture directory through compiler diagnostic and assertion failures.
-struct TestDirectory(PathBuf);
-
-impl std::ops::Deref for TestDirectory {
-    type Target = Path;
-    /// Keeps ordinary path operations available without releasing directory ownership.
-    fn deref(&self) -> &Path { &self.0 }
-}
-
-impl AsRef<Path> for TestDirectory {
-    /// Passes the owned directory to filesystem and command APIs.
-    fn as_ref(&self) -> &Path { &self.0 }
-}
-
-impl Drop for TestDirectory {
-    /// Removes only this fixture's explicitly created directory on every exit.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
 
 /// Expected capability reminder for eval fixtures that intentionally omit regex support.
 const EVAL_WITHOUT_REGEX_REMINDER: &str =
@@ -71,13 +49,8 @@ const EVAL_WITHOUT_REGEX_REMINDER: &str =
 const DYN_HELPER: &str = "function dyn(string $s): string { return substr('x' . $s, 1); }";
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> TestDirectory {
-    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
-    let tid = std::thread::current().id();
-    let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    TestDirectory(dir)
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+    crate::test_dir::TestDir::new(prefix)
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -181,7 +154,6 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
     assert_eq!(run_binary_in(&dir, &bin), expected);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies interpolation of every scalar type a runtime-interpreted fragment can hold.
@@ -293,7 +265,6 @@ echo "\n";
     );
     let bin = compile(&dir, &source, "elephc_interp_include");
     assert_eq!(run_binary_in(&dir, &bin), "included:[W]|W|AK|\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the AOT and interpreted `eval()` paths produce identical output for ONE
@@ -347,5 +318,4 @@ echo "after\n";
         stderr.contains("Parse error: eval() fragment is invalid"),
         "expected an eval parse-error refusal, got stderr:\n{stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

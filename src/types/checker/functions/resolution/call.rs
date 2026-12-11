@@ -15,18 +15,6 @@ use std::collections::HashSet;
 use crate::types::checker::{Checker, FnDecl};
 
 impl Checker {
-    /// Determines the element type for a variadic parameter's container.
-    ///
-    /// If the element type is `Iterable`, returns `Mixed` since iterables can
-    /// hold heterogeneous values at runtime. Otherwise returns the element type unchanged.
-    pub(super) fn variadic_container_elem_ty(elem_ty: PhpType) -> PhpType {
-        if matches!(elem_ty, PhpType::Iterable) {
-            PhpType::Mixed
-        } else {
-            elem_ty
-        }
-    }
-
     /// Reports whether `arg` unpacks an int-keyed hash local whose checked value type may not
     /// describe its storage.
     ///
@@ -51,21 +39,6 @@ impl Checker {
                 env.get(name),
                 Some(PhpType::AssocArray { key, .. }) if **key == PhpType::Int
             )
-    }
-
-    /// Returns true if any named argument in `args` does not correspond to a
-    /// declared regular (non-variadic) parameter in `regular_params`.
-    ///
-    /// Used to decide whether a variadic parameter should receive type `Iterable`
-    /// (when unknown named args may flow into it) or `Array<elem>` (when all
-    /// named args are known).
-    pub(super) fn has_unknown_named_variadic_arg(args: &[Expr], regular_params: &[String]) -> bool {
-        args.iter().any(|arg| {
-            matches!(
-                &arg.kind,
-                ExprKind::NamedArg { name, .. } if !regular_params.iter().any(|param| param == name)
-            )
-        })
     }
 
     /// Resolves a function call by name, normalizes arguments (named, spread),
@@ -128,7 +101,7 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
-        if !self.can_name_function(name) {
+        if !self.can_name_function_at(name, span) {
             return Err(self.unresolved_function_call_error(name, span));
         }
         if let Some(extern_name) = self.canonical_extern_function_name_folded(name) {
@@ -190,6 +163,7 @@ impl Checker {
             }
         }
 
+        self.record_return_reader(name);
         self.refresh_completed_inferred_callee(name);
         if self.failed_body_rewalk_is_due(name) {
             return self.rewalk_failed_function_body_at_call(name, args, span, caller_env);
@@ -270,6 +244,7 @@ impl Checker {
             if self.respecialize_resolved_function_params_if_needed(
                 name,
                 &normalized_args,
+                &plan,
                 caller_env,
             )? {
                 sig = self.functions.get(name).cloned().ok_or_else(|| {
@@ -483,7 +458,13 @@ impl Checker {
                             && !decl.ref_params.get(i).copied().unwrap_or(false)
                             && declared_ty.codegen_repr() == PhpType::Callable
                             && ty.codegen_repr() == PhpType::Mixed;
-                        if !descriptor_projected_callable {
+                        // A boxed unpack slot bound to a class-like or `array` parameter is
+                        // checked at run time by EIR lowering (`boxed_slot_object_param`), which
+                        // is also what a call checked after this signature is resolved relies on.
+                        let runtime_checked_slot = !decl.ref_params.get(i).copied().unwrap_or(false)
+                            && crate::types::object_boundary::runtime_param_boundary(&declared_ty, &ty)
+                                .is_some();
+                        if !descriptor_projected_callable && !runtime_checked_slot {
                             self.require_compatible_arg_type(
                                 &declared_ty,
                                 &ty,
@@ -531,19 +512,27 @@ impl Checker {
                     ));
                 }
                 if ty == PhpType::Callable {
-                    if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        // A callback with no known signature must not leave another caller's
+                        // record standing as if it described this one too.
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 if is_callable_array_type(&ty) {
-                    if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_array_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 let param_name = decl
@@ -661,6 +650,7 @@ impl Checker {
                             can_widen_by_ref_local,
                             layout_contract,
                             &format!("Function '{}' parameter ${}", name, param_name),
+                            false,
                         )?;
                         self.record_boxed_reference_output(
                             arg,
@@ -728,6 +718,7 @@ impl Checker {
                         can_widen_by_ref_local,
                         false,
                         &format!("Function '{}' parameter ${}", name, param_name),
+                        false,
                     )?;
                     self.record_boxed_reference_output(
                         arg,
@@ -865,21 +856,20 @@ impl Checker {
                     &format!("Variadic parameter ${}", vp),
                 )?;
                 param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
-            } else if Self::has_unknown_named_variadic_arg(args, &decl.params) {
-                param_types.push((vp.clone(), PhpType::Iterable));
             } else {
-                let variadic_elem_ty = if args.len() > decl.params.len() {
-                    let first = &args[decl.params.len()];
-                    if self.spreads_reference_entry_hash(first, caller_env) {
-                        PhpType::Mixed
-                    } else {
-                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
-                    }
-                } else {
-                    PhpType::Int
-                };
-                let variadic_elem_ty = Self::variadic_container_elem_ty(variadic_elem_ty);
-                param_types.push((vp.clone(), PhpType::Array(Box::new(variadic_elem_ty))));
+                // Every collected argument decides the storage, not only the first: a body
+                // compiled for the first one's type reads the others as raw words of it. A call
+                // that collects nothing leaves the `int` placeholder for a later call to replace.
+                let container =
+                    match self.variadic_tail_container(&plan, caller_env)? {
+                        Some(container) => {
+                            self.param_specialization_seen
+                                .insert((name.to_string(), decl.params.len()));
+                            container
+                        }
+                        None => PhpType::Array(Box::new(PhpType::Int)),
+                    };
+                param_types.push((vp.clone(), container));
             }
         }
 

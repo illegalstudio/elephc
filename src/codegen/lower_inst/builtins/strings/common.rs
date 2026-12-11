@@ -158,7 +158,7 @@ pub(in crate::codegen::lower_inst::builtins) fn load_string_arg_to_regs(
 }
 
 /// Materializes an arbitrary EIR value as a PHP string in caller-selected registers.
-pub(in crate::codegen::lower_inst::builtins) fn load_value_as_string_to_regs(
+pub(in crate::codegen::lower_inst) fn load_value_as_string_to_regs(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     name: &str,
@@ -246,7 +246,7 @@ pub(in crate::codegen::lower_inst::builtins) fn load_value_as_string_to_regs(
 /// String payloads are borrowed directly from the boxed cell instead of being
 /// persisted. Scalar payloads stringify into concat scratch storage, which is
 /// reset by the usual request/function concat-base cleanup.
-pub(super) fn emit_mixed_borrowed_string_to_regs(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+pub(in crate::codegen::lower_inst) fn emit_mixed_borrowed_string_to_regs(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => emit_mixed_borrowed_string_aarch64(ctx, value),
         Arch::X86_64 => emit_mixed_borrowed_string_x86_64(ctx, value),

@@ -16,6 +16,7 @@ mod builtin_datetime;
 mod clone_overrides;
 mod closure_hints;
 mod captured_binding_origins;
+mod keyed_variadic_closures;
 mod closure_scopes;
 mod context;
 mod diagnostics;
@@ -48,8 +49,10 @@ mod object_boundary_checks;
 mod program;
 mod program_eval;
 mod boxed_operators;
+mod string_bitwise;
 mod reference_property_validators;
 mod reference_local_validators;
+mod reference_storage;
 pub use reference_property_validators::enable_native_reference_validation;
 mod property_initializers;
 mod property_default_errors;
@@ -66,6 +69,7 @@ mod checked_arithmetic;
 mod numeric_domains;
 mod numeric_operands;
 mod throwable_constructors;
+mod throwable_to_string;
 mod validation_context;
 mod core_methods;
 
@@ -76,6 +80,7 @@ pub(crate) use expr::{
     body_contains_eval_call, body_writes_local, call_mutated_local_arguments, expr_writes_local,
     stmt_writes_local,
 };
+pub(crate) use expr::expand_static_call_spread_args;
 #[allow(unused_imports)] // used by the binary's pipeline only
 pub(crate) use program::module_runs_interpreted_code;
 

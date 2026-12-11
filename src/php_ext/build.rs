@@ -416,7 +416,10 @@ fn admit(inputs: &BuildInputs<'_>, archive: &Path) -> Result<(), NativeError> {
             engine_hooks.join(", ")
         ))),
         Verdict::Review { reason } => {
-            eprintln!("warning: hosted extension '{}': {reason}", inputs.name);
+            crate::errors::sink::emit_line(
+                crate::errors::sink::LineSeverity::Warning,
+                format!("warning: hosted extension '{}': {reason}", inputs.name),
+            );
             Ok(())
         }
         Verdict::Admit { .. } => Ok(()),

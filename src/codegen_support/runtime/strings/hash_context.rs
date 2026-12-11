@@ -13,7 +13,7 @@
 //!   these helpers back were renamed to `internal: true` `__elephc_hash_ctx_*` and are
 //!   called only from that prelude's elephc-PHP wrappers. Everything below is unchanged
 //!   by that migration except the resource id (next bullet).
-//! - The `elephc_crypto_init`/`_clone` handle is still boxed as a Mixed cell
+//! - The `elephc_crypto_init_spec`/`_clone` handle is still boxed as a Mixed cell
 //!   (tag 9, kind 2), which is what owns it, but it NO LONGER TAKES A PHP RESOURCE ID:
 //!   the object holds the cell in a property, the cell never reaches user code, and PHP
 //!   counts the context in the object handle space instead. `__rt_mixed_from_value`
@@ -110,7 +110,7 @@ pub fn emit_hash_context(emitter: &mut Emitter) {
 }
 
 /// `__rt_hash_init` — in: algo ptr/len (AArch64 x1/x2, x86_64 rax/rdx). Calls
-/// `elephc_crypto_init`; an unknown algorithm (null handle) throws `\ValueError`;
+/// `elephc_crypto_init_spec`; an unknown algorithm (null handle) throws `\ValueError`;
 /// otherwise boxes the handle as a Mixed resource (tag 9). Out: Mixed in x0/rax.
 fn emit_hash_init(emitter: &mut Emitter) {
     emitter.blank();
@@ -129,7 +129,7 @@ fn emit_hash_init(emitter: &mut Emitter) {
             emitter.instruction("mov x1, x2");                                  // C ABI name_len = algorithm string length
 
             abi::emit_symbol_address(emitter, "x9", "_elephc_crypto_init_fn");
-            emitter.instruction("ldr x9, [x9]");                                // load the elephc_crypto_init entry pointer
+            emitter.instruction("ldr x9, [x9]");                                // load the elephc_crypto_init_spec entry pointer
 
             emitter.instruction("cbz x9, __rt_hash_init_unknown");              // missing runtime → fail closed as unknown algorithm
 
@@ -168,7 +168,7 @@ fn emit_hash_init(emitter: &mut Emitter) {
 
             emitter.instruction("mov rsi, rdx");                                // C ABI name_len = algorithm string length
 
-            abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_crypto_init_fn", 0); // load the elephc_crypto_init entry pointer
+            abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_crypto_init_fn", 0); // load the elephc_crypto_init_spec entry pointer
             emitter.instruction("test r9, r9");                                 // missing runtime → fail closed as unknown algorithm
 
             emitter.instruction("jz __rt_hash_init_unknown_x86");               // jump to the ValueError throw when unavailable

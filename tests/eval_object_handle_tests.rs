@@ -46,7 +46,6 @@
 mod managed_pcre2_support;
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -57,13 +56,11 @@ const EVAL_WITHOUT_REGEX_REMINDER: &str =
     "warning: dynamic eval was compiled without optional regex support";
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -103,7 +100,7 @@ fn elephc_diagnostics(stderr: &str) -> String {
 /// Asserts a clean compile with no elephc diagnostics: a compile that emitted a
 /// warning is not a parity result, and an over-widened local surfaces here as a hard
 /// error rather than as wrong output.
-fn compile_php(stem: &str, source: &str, flags: &[&str]) -> PathBuf {
+fn compile_php(stem: &str, source: &str, flags: &[&str]) -> crate::test_dir::OwnedPath {
     let dir = make_test_dir("elephc_eval_object_handle");
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
@@ -129,7 +126,8 @@ fn compile_php(stem: &str, source: &str, flags: &[&str]) -> PathBuf {
         diagnostics.is_empty(),
         "unexpected elephc diagnostics:\n{diagnostics}"
     );
-    dir.join(stem)
+    let binary = dir.join(stem);
+    crate::test_dir::OwnedPath::new(dir, binary)
 }
 
 /// Compiles `source`, runs the executable and returns its STDOUT.

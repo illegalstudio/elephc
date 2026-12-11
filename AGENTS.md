@@ -30,7 +30,7 @@ The compiler outputs a native binary next to the source file (e.g., `file.php` �
 
 **Every feature must have tests before it's considered done.** The test suite is the primary quality gate.
 
-Local agent runs should stay focused. By default, run only the build checks and tests needed to validate the implementation or regression you touched, then rely on CI for the complete matrix. Do **not** run the full local suite (`cargo test`, `cargo test -- --include-ignored`, or full Linux Docker scripts) unless the user explicitly asks for it, you are doing a release/pre-release verification, CI is unavailable for the needed signal, or a broad/high-risk change cannot be validated responsibly with focused tests.
+Local agent runs should stay focused. By default, run only the build checks and tests needed to validate the implementation or regression you touched, then rely on CI for the complete matrix. Do **not** run the full local suite (`cargo test`, `cargo test -- --include-ignored`, or full Linux Docker scripts) unless the user explicitly asks for it, CI is unavailable for the needed signal, or a broad/high-risk change cannot be validated responsibly with focused tests.
 
 ### Running tests
 
@@ -56,7 +56,7 @@ necessary local target validation.
 ./scripts/test-linux-arm64.sh --rebuild            # rebuild the Docker image first
 ```
 
-Some tests are marked `#[ignore]` because they require external libraries (e.g., SDL2) not available in CI. Run ignored tests only when the change touches that surface, during explicit release verification, or when the user asks for them.
+Some tests are marked `#[ignore]` because they require external libraries (e.g., SDL2) not available in CI. Run ignored tests only when the change touches that surface or when the user asks for them.
 
 ### Test strategy during development
 
@@ -98,6 +98,7 @@ For docs-only, workflow-only, or configuration-only changes, replace Rust test r
 - **New operator**: needs a Pratt parser binding power test verifying precedence relative to adjacent operators
 - **New statement type**: needs at least one codegen test showing correct output, one test for edge cases (empty body, nested), and one error test for malformed syntax
 - **New built-in function**: needs codegen tests for normal use and error test for wrong argument count/types
+- **CLI change** (command, flag, help text, exit status, or stdout/stderr routing): needs a parser unit test for every new or changed value and an entry in `tests/cli_tests.rs` for end-to-end behavior. A flag is not complete until it appears in the scoped help, the CLI contract suite, and the authoritative `docs/compiling/cli-reference.md`.
 - **Bug fix**: must include a regression test that would have caught the bug
 - **Every feature also needs an example** in `examples/`. If an existing example can showcase the new feature naturally, update it. Otherwise, create a new `examples/<name>/main.php` with its own `.gitignore` (containing `*.s`, `*.o`, `main`). Examples should be small, readable programs that demonstrate real use cases — not just test cases.
 
@@ -145,7 +146,7 @@ by EIR lowering and `src/codegen/`.
 | `crates/elephc-chopper/src/syntax/lexer/` | `tokenize()` | Source → `Vec<(Token, Span)>` |
 | `crates/elephc-chopper/src/syntax/parser/` | `parse()` | Tokens → `Program` (Vec of Stmt). Pratt parser for expressions |
 | `src/magic_constants/`, `src/magic_constants.rs` | `substitute_file_and_scope_constants()` | Lowers PHP magic constants before resolver/name-resolver/optimizer passes |
-| `src/conditional.rs` | `apply()` | Applies compiler `ifdef` conditional branches |
+| `src/conditional/` | `apply()` | Applies compiler `ifdef` conditional branches |
 | `src/goto_lowering.rs`, `src/goto_lowering/` | `lower_program()` | Validates each file's `goto` jumps and rewrites them into dispatch loops (`while` + `continue N`) before any pass that reads control flow; no `StmtKind::Goto` survives it |
 | `src/resolver/` | `resolve()` | Resolves `include`/`require`, discovers declarations, and tracks include-loaded function variants. Runs before namespace/name canonicalization |
 | `src/name_resolver/` | `resolve()` | Applies namespace/use rules, rewrites references to canonical fully-qualified names, handles PHP-style builtin fallback, and flattens namespace-only AST nodes before type checking |
@@ -157,7 +158,7 @@ by EIR lowering and `src/codegen/`.
 | `src/codegen/` | `generate()` | Active EIR → target assembly backend |
 | `src/codegen_support/abi/` | ABI helpers | Target-specific argument materialization, frame layout, registers, stack slots, symbols, and call helpers |
 | `src/codegen_support/runtime/` | Runtime emitters | Shared `__rt_*` helpers and runtime data used by generated programs |
-| `src/codegen/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
+| `src/codegen_support/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
 | `src/runtime_cache.rs` | `prepare_runtime_object()` | Builds/reuses the target runtime object before final linking |
 | `src/errors/` | `report()` | Error formatting with line:col |
 | `crates/elephc-chopper/src/syntax/span.rs` | `Span` | Source position (line, col) attached to all AST nodes |
@@ -200,7 +201,7 @@ the bridge's `flag_name` (`crate_name` minus the `elephc-` prefix): `--with-pdo`
 entry point). An unknown `--with-<name>` is a hard CLI error listing the valid
 crates. The end-to-end wiring is CLI (`src/cli.rs`, `with_crates`) → pipeline
 (`src/pipeline.rs`: force-link + prelude forcing) → linker
-(`src/linker.rs`: `forced_whole_archive`).
+(`src/linker/mod.rs`: `forced_whole_archive`).
 
 `--with-regex` is the explicit non-bridge exception: it enables
 `RuntimeFeatures::regex` for opaque dynamic eval source, resolves the managed
@@ -241,6 +242,47 @@ has no catalog dependencies, and a missing package fails closed with the
 reports each pairing as a `native:<package>` field, and the release probe adds exactly
 those packages, so a new pairing needs no edit in `scripts/verify-release-artifact.sh`.
 
+### Published crates and `shared/`
+
+The compiler is also a library (`src/api/`, see `docs/compiling/rust-library.md`) published
+to crates.io with the nine workspace crates it depends on: `builtin-contract`, `chopper`,
+`generics`, `monitoring-contract`, `pcntl`, `phar`, `probe`, `process-context` and
+`reference`. They share `[workspace.package] version` and require each other exactly through
+`[workspace.dependencies]`; `scripts/ci/set_workspace_version.py` is the only thing that
+changes that version. Every other crate stays `publish = false`.
+
+A workspace crate the compiler starts to build with (a normal, build or optional dependency of it
+or of one of those nine; dev-dependencies do not count) must be published with it, and crates.io
+accepts it only once a maintainer has registered it: reserved the name and set `release.yml` as its
+trusted publisher. The root `Cargo.toml` lists the registered crates in
+`[workspace.metadata.crates-io] registered`, and `scripts/ci/check_published_crates.py` (run by
+the `crate-package` job, and with `--registry` by the release before it publishes anything) fails
+for a crate missing there. Do not add a name to that list yourself: ask a maintainer in the pull
+request to register the crate, and they add it. Declare the crate in `[workspace.dependencies]`
+with the exact version, and give it `version.workspace = true` without `publish = false`.
+
+The published compiler crate carries only what `include` in the root `Cargo.toml` lists, and
+Cargo never packages files of a nested crate. Non-test code under `src/` must therefore not
+`include_str!`/`include_bytes!`/`#[path]` into `crates/`: a file both the compiler and a bridge
+need lives under `shared/` (`tests/package_contents_tests.rs` enforces this). A crate that embeds
+a file from `shared/` lists its directory in `[package.metadata.elephc] inputs` of its manifest,
+so the linker rebuilds the bridge archive when that file changes (a unit test in
+`src/bridge_sources/tests.rs` enforces this). Generated files
+the compiler embeds from elephc-zend are committed snapshots in `shared/zend/`; after an ABI
+change, refresh them with `ELEPHC_UPDATE_SNAPSHOTS=1 cargo test --test integration
+shared_snapshot_tests::`.
+
+crates.io caps a package at 10 MiB compressed and does not raise the limit, so the release runs
+`scripts/ci/strip_package_sources.py` on its checkout before publishing. The script removes every
+comment from `build.rs` and `src/`, doc comments included except those of `src/lib.rs` and
+`src/api/`, and every `#[cfg(test)]` module, inline or in its own files, keeping each remaining
+line at its number. Code must therefore never depend on a comment or on a file that only a test
+module declares, and a test module must be gated by exactly `#[cfg(test)]` to be left out.
+`tests/package_strip_tests.rs` checks that nothing but comments and test modules disappears; the
+`crate-package` CI job builds the stripped crates and fails when the compiler package exceeds
+9.5 MiB. The stripped sources hash differently, so `build.rs` takes the published crate's
+`ELEPHC_RUNTIME_BUILD_ID` from the release bundle index instead.
+
 ### Codegen layout
 
 - `src/ir_lower/` is the active high-level lowering layer. Add PHP-visible semantics there.
@@ -277,7 +319,7 @@ Common places to audit:
 - Namespace/use/FQN rewriting in `src/name_resolver/`
 - Type checking, inference, return analysis, warnings, and type compatibility in `src/types/`
 - Optimizer folding, propagation, DCE, control-flow normalization, and effect modeling in `src/optimize/`
-- Program usage scans in `src/codegen/program_usage/`
+- Program usage scans in `src/codegen_support/program_usage/`
 - Local/hidden-slot declaration in `src/ir_lower/context.rs` and frame placement in `src/codegen/`
 - Ownership metadata in `src/ir_lower/ownership.rs`, EIR ownership lowering in `src/codegen/lower_inst/ownership.rs`, and related runtime/GC paths
 - EIR lowering in `src/ir_lower/` plus EIR backend lowering in `src/codegen/`
@@ -334,15 +376,26 @@ Key invariants:
   `RuntimeBuiltinId` plus the versioned boxed-cell C ABI when runtime helper semantics
   agree, remove superseded hooks, and retain documented adapters only for by-ref/lvalue,
   callable, reflection, resource, eval-declaration, or strict signature-subset behavior.
-- Before opening a PR that adds, removes, or changes PHP-visible builtins, run the
-  `update-builtin-docs` skill or the equivalent CI sequence:
+- **Never commit generated documentation in a Pull Request.** The builtin reference
+  pages, `docs/php/compatibility.*`, the two JSON registries under `scripts/docs/`, and
+  the `elephc:generated:symbols` block of each module page are regenerated on `main` by
+  the nightly `Repository Stats` workflow; CI's `Generated docs untouched` job rejects a
+  PR that changes them (CONTRIBUTING.md § "Generated documentation"). Undo an accidental
+  regeneration with
+  `python3 scripts/docs/generated_docs.py restore --base origin/main --merge-base`.
+- CI still runs the generators on the PR. To reproduce that locally before opening a PR
+  that adds, removes, or changes PHP-visible builtins, run the `update-builtin-docs`
+  skill or the equivalent sequence:
   `cargo build --example gen_builtins --features curl`,
   `python3 scripts/docs/extract_builtins.py --render --force`,
   `python3 scripts/docs/audit_builtins.py`, and
   `python3 scripts/docs/elephc_builtins/validate_site_compat.py`, plus
   `python3 scripts/audit_builtin_eir_boundary.py --enforce-target-architecture`.
-  Commit the
-  generated docs and registry.
+  Then restore the generated files instead of committing them.
+- The contract crate's tests gate structure, floors and one debt ceiling, not exact
+  totals: adding a builtin edits no count. A contract belongs in the
+  `crates/elephc-builtin-contract/src/catalog_data/` file of its `PhpModule` (`standard`
+  and `elephc` are split by `Area`).
 
 ### Adding a new EIR optimization pass
 
@@ -352,7 +405,7 @@ Key invariants:
 
 - Implement the `IrPass` trait in `src/ir_passes/<pass>.rs` and register it in `default_passes()` (`src/ir_passes/driver.rs`); the driver re-runs the whole set per function to a fixed point, capped by `MAX_PASS_ITERATIONS`.
 - Reuse `src/ir_passes/rewrite.rs` (RAUW via `replace_all_uses` + shared fold helpers) instead of re-walking operands/terminators. Keep rewrites dominance-safe and PHP-equivalent; cross-check edge cases (division by zero, signed-zero/`NaN` floats) with `php -r`.
-- Debug/test builds re-validate each function after every pass and panic (naming the pass) on malformed IR or non-convergence; both guards compile out of `--release`.
+- Debug/test builds re-validate each function after every pass that reports a change, and once more when the driver leaves it, and panic (naming the pass) on malformed IR or non-convergence; both guards compile out of `--release`.
 - Behavior must be identical with `--ir-opt` on or off except for performance (gate: `--ir-opt=on|off` / `--no-ir-opt`, env `ELEPHC_IR_OPT`, default on). Add unit tests (`src/ir_passes/tests/`) and e2e tests (`tests/codegen/optimizer/`) using runtime-unknown values (e.g. `$argc`) so the construct survives AST folding.
 
 ### Call argument semantics
@@ -591,7 +644,7 @@ sidebar:
 
 **Documentation must be kept up to date.** When adding a new feature:
 
-1. **PHP syntax feature** (operator, built-in, statement, etc.) → update the relevant page in `docs/php/`. Add the function signature, parameters, return type, and a short example. For builtins, prefer the generated-docs path: run the `update-builtin-docs` skill before opening a PR, or run the manual builtins docs sequence above. Commit updates under `docs/php/builtins*`, `docs/internals/builtins/`, and `scripts/docs/builtin_registry.json`.
+1. **PHP syntax feature** (operator, built-in, statement, etc.) → update the relevant page in `docs/php/`. Add the function signature, parameters, return type, and a short example. For builtins, the per-function reference under `docs/php/builtins*`, `docs/internals/builtins/`, and `scripts/docs/builtin_registry.json` is generated from the contract and published on `main` by the nightly `Repository Stats` workflow: run the `update-builtin-docs` skill to check that it generates, but do not commit its output (CONTRIBUTING.md § "Generated documentation").
 2. **Compiler extension** (pointer, buffer, extern, ifdef) → update the relevant page in `docs/beyond-php/`.
 3. **Compiler internals change** (pipeline, type checker, optimizer, codegen, runtime, ABI, memory model) → update the relevant page in `docs/internals/`.
 4. **Compilation flow or CLI change** (new/changed flag, env var, pipeline phase, target, output mode) → update the relevant page in `docs/compiling/`, keeping `docs/compiling/cli-reference.md` authoritative and in sync with `src/cli.rs`. Mirror user-facing flag examples in `README.md`.
@@ -616,7 +669,7 @@ sidebar:
 - **Do not edit `CHANGELOG.md` during ordinary development.** Feature, fix, refactor, documentation, dependency, and maintenance Pull Requests must not add entries under `[Unreleased]` or a numbered release.
 - Keep `[Unreleased]` empty between releases. Do not accumulate one changelog bullet per Pull Request.
 - Only an explicit release-preparation task may add, move, rewrite, or remove changelog bullets.
-- Before cutting a release, run the `prepare-release-changelog` skill. It must reconcile every merged Pull Request and direct commit since the latest published release against the exact candidate SHA, then write the approved user-facing bullets directly under the numbered candidate release section. An incomplete source ledger or unresolved commit is a release blocker.
+- Before cutting a release, run the `doc-update` skill and then the `elephc-release` skill. Release preparation is a static audit: it runs no local test suite and takes build and test evidence from CI on the exact candidate commit. `elephc-release` must reconcile every merged Pull Request and direct commit since the latest published release against the exact candidate SHA, then write the approved user-facing bullets directly under the numbered candidate release section. An incomplete source ledger or unresolved commit is a release blocker.
 - If the target version is not known, stop and ask for it before editing the changelog. Do not use `[Unreleased]` as a staging section for a known release.
 
 When cutting a release:

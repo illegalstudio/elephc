@@ -58,7 +58,7 @@ impl Checker {
         {
             return Ok(PhpType::Mixed);
         }
-        if *op == BinOp::Add && (is_array_like_type(&lt) || is_array_like_type(&rt)) {
+        if *op == BinOp::Add && (is_array_operand_type(&lt) || is_array_operand_type(&rt)) {
             return self.infer_array_union_type(&lt, &rt, left, right, expr);
         }
         if let Some(rule) = crate::semantics::numeric::operand_rule(self.semantic_profile, self.semantic_source_mode, op) {
@@ -202,6 +202,11 @@ impl Checker {
                 Ok(PhpType::Str)
             }
             BinOp::And | BinOp::Or | BinOp::Xor => Ok(PhpType::Bool),
+            // PHP applies `&`, `|` and `^` to two strings byte by byte; the lowering calls a
+            // synthetic helper for them (`crate::ir_lower::string_bitwise`).
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if lt == PhpType::Str && rt == PhpType::Str => {
+                Ok(PhpType::Str)
+            }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
                 let lt_ok = is_integer_operand_type(self, &lt);
                 let rt_ok = is_integer_operand_type(self, &rt);
@@ -315,6 +320,11 @@ impl Checker {
         right: &Expr,
         expr: &Expr,
     ) -> Result<PhpType, CompileError> {
+        // A declared `array` is either storage shape until run time, so its union with any
+        // array is the same unrestricted contract; the boxed operand takes the runtime union.
+        if (lt.is_php_array() || rt.is_php_array()) && is_array_operand_type(lt) && is_array_operand_type(rt) {
+            return Ok(PhpType::php_array());
+        }
         match (lt, rt) {
             (PhpType::Array(left_elem), PhpType::Array(right_elem)) => {
                 if is_empty_indexed_array_literal(left) {
@@ -563,6 +573,21 @@ impl Checker {
         // on. Recorded before entering the closure scope, which saves and restores the
         // enclosing set.
         for capture in capture_refs {
+            // A local bound to a `?int &$v` parameter holds the caller-side tagged cell, which is
+            // the 16-byte nullable-integer pair. A by-reference capture needs one boxed `Mixed`
+            // cell the closure can write any value through, and widening the tagged slot in place
+            // would reinterpret the words the callee already wrote. PHP rebinds the variable; a
+            // native frame would have to move it, so the capture is refused instead.
+            if self.tagged_reference_locals.contains(capture) {
+                return Err(CompileError::new(
+                    expr.span,
+                    &format!(
+                        "Cannot capture ${capture} by reference after it was bound to a `?int &$v` \
+                         parameter: the variable holds that nullable-integer cell, while a \
+                         by-reference capture needs a boxed cell. Capture a separate variable"
+                    ),
+                ));
+            }
             self.pending_ref_capture_invalidations.insert(capture.clone());
             self.ref_aliased_locals.insert(capture.clone());
             self.by_ref_captured_locals.insert(capture.clone());
@@ -1315,6 +1340,10 @@ impl Checker {
             StaticReceiver::Generic(_) => unreachable!(
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                span,
+                "Dynamic class access is not supported for a callable array",
+            )),
             StaticReceiver::Named(name) => self
                 .resolve_callable_array_class_name(name.as_str())
                 .map(str::to_string)
@@ -1727,6 +1756,12 @@ fn expr_contains_nullsafe_member(expr: &Expr) -> bool {
 /// Returns `true` if `ty` is an array-like type (flat `Array` or `AssocArray`).
 fn is_array_like_type(ty: &PhpType) -> bool {
     matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+}
+
+/// Returns `true` if `ty` is an array-like type or the declared `array` contract, whose storage
+/// shape is known only at run time.
+fn is_array_operand_type(ty: &PhpType) -> bool {
+    is_array_like_type(ty) || ty.is_php_array()
 }
 
 /// Returns `true` if `ty` is a valid operand type for numeric binary operators

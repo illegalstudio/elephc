@@ -20,7 +20,6 @@ fn run_property_loop(source: &str, optimized: bool) -> std::process::Output {
     let compile = command.arg(&path).output().unwrap();
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     let output = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(dir).unwrap();
     output
 }
 
@@ -45,7 +44,6 @@ fn test_buffer_property_loop_guarded_resolution_matches_both_modes() {
     assert!(fill.contains("buffer_property_entry_"), "{fill}");
     assert_eq!(fill.matches("= buffer_resolve ").count(), 1, "{fill}");
     assert!(fill.contains("buffer_set_resolved"), "{fill}");
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// An uninitialized property stays unread on zero-trip and fails on the first entered read.
@@ -111,7 +109,6 @@ fn test_buffer_property_loop_emits_on_all_supported_targets() {
         if target.starts_with("ios-") { command.args(["--emit", "staticlib"]); }
         let output = command.arg(&path).output().unwrap();
         assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -184,7 +181,6 @@ $scan(null, $count);
     let path = dir.join("main.php");
     fs::write(&path, source).unwrap();
     let emitted = elephc_cli_command(&dir).arg("--emit-ir").arg(&path).output().unwrap();
-    fs::remove_dir_all(dir).unwrap();
     assert!(emitted.status.success(), "{}", String::from_utf8_lossy(&emitted.stderr));
     let ir = String::from_utf8(emitted.stdout).unwrap();
     let scan = ir.split_once("  function scan(").unwrap().1.split("\n  function ").next().unwrap();

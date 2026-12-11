@@ -250,23 +250,26 @@ pub fn seed_cli_populated_superglobals(
 fn seed_for(name: &str, server_enabled: bool, env_enabled: bool) -> Vec<crate::parser::ast::Stmt> {
     use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
     use crate::synthetic_class::{
-        e_bool, e_call, e_index, e_int, e_str, e_var, s_array_assign, s_assign,
+        e_bool, e_call, e_index, e_int, e_str, e_var, s_array_assign, s_assign, s_typed_assign, t_mixed,
     };
 
     let span = crate::span::Span::synthetic();
     let empty = || Expr::new(ExprKind::ArrayLiteral(Vec::new()), span);
+    // The initial snapshot contains strings, but PHP lets the script replace
+    // either superglobal with any value. Keep the binding dynamically typed.
+    let environment = || s_typed_assign(t_mixed(), name, e_call("getenv", Vec::new()));
 
     match name {
         // `$_ENV` is `getenv()`: PHP populates it from the same environment, and
         // the two compare equal entry for entry.
         "_ENV" if !env_enabled => vec![s_assign("_ENV", empty())],
-        "_ENV" => vec![s_assign("_ENV", e_call("getenv", Vec::new()))],
+        "_ENV" => vec![environment()],
         "_SERVER" if !server_enabled => vec![s_assign("_SERVER", empty())],
         "_SERVER" => {
             // The environment first, then PHP's own keys on top — the order
             // matters only if a variable is literally named `argv`, in which case
             // PHP's key wins, as it does here.
-            let mut out = vec![s_assign("_SERVER", e_call("getenv", Vec::new()))];
+            let mut out = vec![environment()];
             let invoked = || e_index(e_var("argv"), e_int(0));
             for key in ["PHP_SELF", "SCRIPT_NAME", "SCRIPT_FILENAME", "PATH_TRANSLATED"] {
                 out.push(s_array_assign("_SERVER", e_str(key), invoked()));
@@ -303,7 +306,7 @@ mod tests {
             Some(StmtKind::Synthetic(seeds)) => seeds
                 .iter()
                 .filter_map(|stmt| match &stmt.kind {
-                    StmtKind::Assign { name, .. } => Some(name.clone()),
+                    StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. } => Some(name.clone()),
                     _ => None,
                 })
                 .collect(),

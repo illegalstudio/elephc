@@ -96,5 +96,4 @@ fn test_mbstring_catalog_forced_runtime_callable() {
         .env("ELEPHC_MBSTRING_CALLBACK", "mb_list_encodings").output().unwrap();
     assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
     assert_eq!(executed.stdout, b"79");
-    std::fs::remove_dir_all(dir).unwrap();
 }

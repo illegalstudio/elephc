@@ -47,6 +47,8 @@ mod loops;
 mod array_write_core;
 mod boxed_write_parents;
 mod boxed_write_owners;
+mod element_write_order;
+mod element_write_late_fetch;
 mod dimension_incdec_results;
 pub(crate) use dimension_incdec_results::{ValueIncDecLocals, value_incdec_locals, publish_value_incdec};
 mod buffer_element_updates;
@@ -121,7 +123,7 @@ use static_property_helpers::*;
 
 pub(crate) use control_exit::{
     lower_throw_access_error, lower_throw_access_error_expr, lower_throw_access_error_expr_as,
-    lower_throw_access_exception,
+    lower_throw_access_exception, lower_throw_access_exception_expr_as,
     lower_throw_access_error_message, throw_lowered_exception,
 };
 pub(crate) use control_exit::terminate_return;
@@ -155,6 +157,7 @@ pub(crate) use property_array_writes::reject_null_receiver_before_element_read;
 pub(crate) use buffer_element_updates::{guard_property_expression_update, lower_buffer_expression_update, BufferExpressionUpdate};
 pub(crate) use static_property_writes::lower_static_property_array_assign_with_diagnosed_key;
 pub(crate) use nested_array_writes::lower_nested_array_assign_after_read;
+pub(crate) use nested_array_writes::capture_globals_array_target;
 pub(super) use array_write_storage::{
     finish_indexed_array_local_write, load_array_local_for_write, prepare_indexed_array_local_write,
     ref_bound_mixed_indexed_array_write,

@@ -10,6 +10,10 @@
 use super::*;
 
 /// Applies member increment/decrement to a runtime value using PHP numeric semantics.
+///
+/// A null decrement and any bool step leave the value unchanged with PHP 8's warning. A
+/// non-numeric string steps with PHP's string rules (`eval_string_step`); a numeric one
+/// steps numerically (`"9"++` is `int(10)`).
 pub(in crate::interpreter) fn eval_inc_dec_value(
     current: RuntimeCellHandle,
     increment: bool,
@@ -24,6 +28,19 @@ pub(in crate::interpreter) fn eval_inc_dec_value(
             elephc_semantics::numeric::NULL_DECREMENT_WARNING,
         )?;
         return values.retain(current);
+    }
+    if values.type_tag(current)? == EVAL_TAG_BOOL {
+        let step = if increment { "Increment" } else { "Decrement" };
+        values.warning(&format!(
+            "Warning: {step} on type bool has no effect, this will change in the next major version of PHP\n"
+        ))?;
+        return values.retain(current);
+    }
+    if values.type_tag(current)? == EVAL_TAG_STRING {
+        let bytes = values.string_bytes(current)?;
+        if crate::interpreter::numeric_text_float(&bytes).is_none() {
+            return eval_string_step(current, &bytes, increment, values);
+        }
     }
     let one = values.int(1)?;
     let result = if increment {
@@ -40,6 +57,46 @@ pub(in crate::interpreter) fn eval_inc_dec_value(
         }
         (Ok(value), Ok(())) => Ok(value),
     }
+}
+
+/// Steps a non-numeric string like php-src's `increment_string`, as the compiled runtime's
+/// `__rt_str_inc_dec` does: `++` carries perl-style (`"az"` to `"ba"`, `"Zz"` to `"AAa"`) and
+/// stops at the first non-alphanumeric byte, `""++` is `"1"`, `""--` is `int(-1)`, and `--`
+/// leaves any other string unchanged.
+fn eval_string_step(
+    current: RuntimeCellHandle,
+    bytes: &[u8],
+    increment: bool,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    match (increment, bytes.is_empty()) {
+        (true, true) => values.string("1"),
+        (false, true) => values.int(-1),
+        (false, false) => values.retain(current),
+        (true, false) => values.string_bytes_value(&alphanumeric_increment(bytes)),
+    }
+}
+
+/// Returns PHP's perl-style increment of a non-empty string.
+fn alphanumeric_increment(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    for index in (0..out.len()).rev() {
+        let (wrapped, prefix) = match out[index] {
+            b'z' => (b'a', b'a'),
+            b'Z' => (b'A', b'A'),
+            b'9' => (b'0', b'1'),
+            b'a'..=b'y' | b'A'..=b'Y' | b'0'..=b'8' => {
+                out[index] += 1;
+                return out;
+            }
+            _ => return out,
+        };
+        out[index] = wrapped;
+        if index == 0 {
+            out.insert(0, prefix);
+        }
+    }
+    out
 }
 
 /// Reads the property after the evaluated RHS and balances every compound-assignment operand.

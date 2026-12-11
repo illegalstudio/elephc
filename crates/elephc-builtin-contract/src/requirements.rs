@@ -16,6 +16,7 @@ const CRYPTO: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_crypt
 const OPENSSL_CRYPTO: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_openssl")];
 const PHAR: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_phar")];
 const PCNTL: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_pcntl")];
+const PROC: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_proc")];
 const FILEINFO: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_fileinfo")];
 const XML: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_xml")];
 const GMP: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_gmp")];
@@ -32,9 +33,11 @@ const ICONV_BRIDGE: &[BuiltinRequirement] = &[
     BuiltinRequirement::MacOsLibrary("iconv"),
 ];
 const REGEX: &[BuiltinRequirement] = &[BuiltinRequirement::RuntimeCapability("pcre2")];
+const INTL: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_intl")];
 
 /// Returns fixed neutral requirements for one canonical shared contract ID.
 pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement] {
+    if crate::catalog_sysv::CONTRACTS.iter().any(|c| c.id == id) { return &[BuiltinRequirement::Bridge("elephc_sysv")]; }
     if crate::catalog_pgsql::CONTRACTS.iter().any(|c| c.id == id) { return &[BuiltinRequirement::Bridge("elephc_pgsql")]; }
     if matches_name(id, &["finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type"]) { return FILEINFO; }
     if matches_name(id, &["mb_ereg_match", "mb_split", "mb_ereg_replace", "mb_eregi_replace",
@@ -59,6 +62,16 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
         .any(|name| id == BuiltinId::from_canonical_name(name))
     {
         return PASSWORD;
+    }
+    if crate::catalog_proc::contract_names()
+        .any(|name| id == BuiltinId::from_canonical_name(name))
+    {
+        return PROC;
+    }
+    if crate::catalog_intl::contract_names()
+        .any(|name| id == BuiltinId::from_canonical_name(name))
+    {
+        return INTL;
     }
     if matches_name(
         id,
@@ -156,11 +169,24 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
             "hash_copy",
             "hash_file",
             "hash_final",
+            "hash_hkdf",
             "hash_hmac",
+            "hash_hmac_algos",
+            "hash_hmac_file",
             "hash_init",
+            "hash_pbkdf2",
             "hash_update",
+            "hash_update_file",
+            "hash_update_stream",
             "md5",
+            "md5_file",
+            "mhash",
+            "mhash_count",
+            "mhash_get_block_size",
+            "mhash_get_hash_name",
+            "mhash_keygen_s2k",
             "sha1",
+            "sha1_file",
         ],
     ) {
         return CRYPTO;
@@ -181,12 +207,14 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
         &[
             "__elephc_phar_bzip2_archive",
             "__elephc_phar_decompress_archive",
+            "__elephc_phar_entry_op",
             "__elephc_phar_get_file_metadata",
             "__elephc_phar_get_metadata",
             "__elephc_phar_get_signature_hash",
             "__elephc_phar_get_signature_type",
             "__elephc_phar_get_stub",
             "__elephc_phar_gzip_archive",
+            "__elephc_phar_has_entry",
             "__elephc_phar_list_entries",
             "__elephc_phar_set_compression",
             "__elephc_phar_set_file_metadata",

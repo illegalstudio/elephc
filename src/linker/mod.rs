@@ -12,20 +12,33 @@
 
 mod archive_dedup;
 mod bridges;
+mod bundle_contents;
 mod chunked_assembly;
 mod command;
+pub mod in_tree;
+pub mod libsystem_stub;
+// The assembler is kept byte-identical to the feature branch that also cuts a listing into
+// parallel slices (`Names::promoted`, `prefetch_build_version` and `Assembled::final_sect` serve
+// that follow-up), so the parts this driver does not call yet are allowed to be unused.
+#[allow(dead_code)]
+mod inhouse;
+mod object_compare;
+mod locator;
 mod native_packages;
 mod pdo;
 mod sdk;
 
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::Command;
 
-use crate::codegen::platform::{AppleVariant, Platform, Target};
+use crate::codegen::platform::{AppleVariant, Arch, Platform, Target};
 use crate::codegen::Emit;
 use crate::link_plan::{LinkItem, LinkPlan};
 
 use self::command::{LinkPaths, MacSdk};
+pub(crate) use self::bundle_contents::bundle_archives;
+pub(crate) use self::command::status_capturing_when_collecting;
+pub(crate) use self::locator::{set_active as set_bridge_locator, source_tree_has_bridges, BridgeLocator};
 
 /// Structured failure produced while preparing typed linker inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +64,22 @@ pub enum LinkError {
         /// fallbacks were not tried, and the fix is to correct or unset the variable rather
         /// than to place an archive next to the binary, which the override would ignore.
         override_dir: Option<String>,
+    },
+    /// An external tool (the linker, `xcrun` for the Apple SDK) failed; the message is
+    /// complete and is printed as is.
+    Tool {
+        /// The tool's failure diagnostic, including its captured output in library mode.
+        message: String,
+    },
+    /// The bridge bundle a library compilation resolves archives from could not be used, or
+    /// does not carry the bridge for the compilation's target.
+    Bundle {
+        /// The bridge linker name that was needed.
+        name: String,
+        /// Why the bundle could not provide it.
+        message: String,
+        /// A command that resolves it.
+        recovery: Option<String>,
     },
 }
 
@@ -122,6 +151,10 @@ impl std::fmt::Display for LinkError {
                          `elephc --print-capabilities` lists every archive this binary can need."
                     ),
                 }
+            }
+            Self::Tool { message } => formatter.write_str(message),
+            Self::Bundle { name, message, .. } => {
+                write!(formatter, "required Elephc bridge `{name}` is not available: {message}")
             }
         }
     }
@@ -195,36 +228,100 @@ pub(crate) fn pdo_system_libraries() -> Vec<&'static str> {
 /// Shared by the user object and the cached runtime object. Both must carry the
 /// same platform or the link fails on whichever one disagrees, and they used to
 /// build this command separately.
-pub(crate) fn assembler_command(target: Target) -> Command {
+///
+/// Fails only when an iOS target's SDK cannot be resolved; the message names the fix.
+pub(crate) fn assembler_command(target: Target) -> Result<Command, String> {
     if target.platform == Platform::MacOS && target.apple_variant != AppleVariant::MacOS {
-        let sdk_path = sdk::macos_sdk_path(target.apple_sdk_name());
+        let sdk_path = sdk::macos_sdk_path(target.apple_sdk_name())?;
         let mut assembler = Command::new("clang");
         assembler
             .arg("-c")
             .args(["-target", &target.apple_clang_triple()])
             .args(["-isysroot", &sdk_path]);
-        return assembler;
+        return Ok(assembler);
     }
     let mut assembler = Command::new(target.assembler_cmd());
     if target.platform == Platform::MacOS {
         assembler.args(["-arch", target.darwin_arch_name()]);
     }
-    assembler
+    Ok(assembler)
 }
 
-/// Invokes the target assembler for one generated assembly source file.
-pub(crate) fn assemble(target: Target, asm_path: &Path, obj_path: &Path) {
-    match chunked_assembly::try_assemble(target, asm_path, obj_path) {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(error) => {
-            eprintln!("Assembler error: {error}");
-            process::exit(1);
-        }
+/// Assembles one generated assembly source file: in process on macOS AArch64 (see
+/// [`in_tree`]), otherwise, or when the in-tree assembler refuses the listing, with the system
+/// assembler.
+///
+/// Returns the diagnostic the command line prints when assembly fails: the system assembler's
+/// own, as it stands, or an in-tree failure prefixed with `Assembler error:`.
+pub(crate) fn assemble(target: Target, asm_path: &Path, obj_path: &Path) -> Result<(), String> {
+    let system_failure = std::cell::RefCell::new(None);
+    let system = |out: &Path| {
+        assemble_with_system(target, asm_path, out).map_err(|message| {
+            *system_failure.borrow_mut() = Some(message.clone());
+            message
+        })
+    };
+    match in_tree::assemble_file(target, asm_path, obj_path, &system) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(system_failure
+            .take()
+            .unwrap_or_else(|| format!("Assembler error: {error}"))),
     }
-    let mut assembler = assembler_command(target);
+}
+
+/// Assembles a runtime listing file into a cache object, in process where the in-tree
+/// assembler applies and with the system assembler otherwise or on refusal.
+pub(crate) fn assemble_runtime_file(
+    target: Target,
+    asm_path: &Path,
+    obj_path: &Path,
+) -> Result<(), String> {
+    let system = |out: &Path| {
+        let mut assembler = assembler_command(target)?;
+        assembler.arg("-o").arg(out).arg(asm_path);
+        // The library API keeps the assembler's own output out of the host's terminal.
+        let (status, output) = command::status_capturing_when_collecting(&mut assembler).map_err(|err| {
+            format!(
+                "failed to run runtime assembler '{}' for '{}': {}",
+                target.assembler_cmd(),
+                out.display(),
+                err
+            )
+        })?;
+        if status.success() {
+            // Collected output of a successful run is a warning, as for every other tool.
+            if !output.is_empty() {
+                crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, output);
+            }
+            Ok(())
+        } else if output.is_empty() {
+            Err("runtime assembler failed".to_string())
+        } else {
+            Err(format!("{output}\nruntime assembler failed"))
+        }
+    };
+    in_tree::assemble_file(target, asm_path, obj_path, &system).map(|_| ())
+}
+
+/// The Apple SDK an Apple `target` assembles and links against, or the diagnostic naming how
+/// to install it. Used by the library's preflight; the link resolves the same path itself.
+pub(crate) fn apple_sdk_path(target: Target) -> Result<String, String> {
+    sdk::macos_sdk_path(target.apple_sdk_name())
+}
+
+/// Invokes the target's system assembler for one generated assembly source file, through the
+/// chunked path when the listing is large enough to need it.
+///
+/// Returns the diagnostic the command line prints when assembly fails.
+fn assemble_with_system(target: Target, asm_path: &Path, obj_path: &Path) -> Result<(), String> {
+    match chunked_assembly::try_assemble(target, asm_path, obj_path) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(error) => return Err(format!("Assembler error: {error}")),
+    }
+    let mut assembler = assembler_command(target)?;
     assembler.arg("-o").arg(obj_path).arg(asm_path);
-    command::run_tool("Assembler", &mut assembler);
+    command::run_tool("Assembler", &mut assembler)
 }
 
 /// Packs the compiled objects into a static library with `ar`.
@@ -237,14 +334,14 @@ pub(crate) fn assemble(target: Target, asm_path: &Path, obj_path: &Path) {
 ///
 /// `rcs` replaces the archive, creates it when absent, and writes the symbol
 /// index in one step -- no separate `ranlib` pass is needed on either platform.
-pub(crate) fn archive(archive_path: &Path, object: &Path, runtime_object: &Path) {
+pub(crate) fn archive(archive_path: &Path, object: &Path, runtime_object: &Path) -> Result<(), String> {
     // A stale archive would otherwise keep members from the previous build,
     // because `r` replaces matching names but never removes vanished ones.
     let _ = std::fs::remove_file(archive_path);
 
     let mut ar = Command::new("ar");
     ar.arg("rcs").arg(archive_path).arg(object).arg(runtime_object);
-    command::run_tool("ar", &mut ar);
+    command::run_tool("ar", &mut ar)
 }
 
 /// Removes the symbol table from a linked executable.
@@ -265,9 +362,9 @@ pub(crate) fn strip_symbols(target: Target, emit: Emit, bin_path: &Path) -> Resu
         return Ok(());
     }
     let tool = target.strip_cmd();
-    match Command::new(tool).arg(bin_path).status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("{tool} exited with {status}")),
+    match status_capturing_when_collecting(Command::new(tool).arg(bin_path)) {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((status, _)) => Err(format!("{tool} exited with {status}")),
         Err(error) => Err(format!("could not run {tool}: {error}")),
     }
 }
@@ -277,62 +374,8 @@ pub(crate) fn bake_debug_info(target: Target, bin_path: &Path) -> bool {
     if target.platform != Platform::MacOS {
         return true;
     }
-    let status = Command::new("dsymutil").arg(bin_path).status();
-    matches!(status, Ok(status) if status.success())
-}
-
-/// Adapts the existing raw linker arguments into a typed plan and links the output.
-///
-/// Raw libraries retain their legacy dynamic behavior. New managed dependency
-/// integration should call [`link_with_plan`] with exact archive items instead.
-#[allow(dead_code)] // Retained as a compatibility adapter while non-pipeline callers migrate.
-pub(crate) fn link(
-    target: Target,
-    emit: Emit,
-    bin_path: &Path,
-    obj_path: &Path,
-    runtime_object_path: &Path,
-    extra_link_libs: &[String],
-    extra_link_paths: &[String],
-    extra_frameworks: &[String],
-    forced_whole_archive: &[String],
-) {
-    let mut plan = LinkPlan::new();
-    for library in extra_link_libs {
-        plan.push(LinkItem::named_user(library));
-    }
-    for path in extra_link_paths {
-        plan.push(LinkItem::SearchPath(PathBuf::from(path)));
-    }
-    for framework in extra_frameworks {
-        plan.push(LinkItem::Framework(framework.clone()));
-    }
-    if let Err(error) = link_with_plan(
-        target,
-        emit,
-        bin_path,
-        obj_path,
-        runtime_object_path,
-        &plan,
-        forced_whole_archive,
-    ) {
-        eprintln!("Linker error: {error}");
-        process::exit(1);
-    }
-}
-
-/// Resolves bridge inputs and executes a linker command from an already typed plan.
-pub(crate) fn link_with_plan(
-    target: Target,
-    emit: Emit,
-    bin_path: &Path,
-    obj_path: &Path,
-    runtime_object_path: &Path,
-    plan: &LinkPlan,
-    forced_whole_archive: &[String],
-) -> Result<(), LinkError> {
-    link_with_plan_and_inputs(target, emit, bin_path, obj_path, runtime_object_path,
-        plan, forced_whole_archive).map(|_| ())
+    let status = status_capturing_when_collecting(Command::new("dsymutil").arg(bin_path));
+    matches!(status, Ok((status, _)) if status.success())
 }
 
 /// Links normally and returns exact archive paths plus bridge names for executable caches.
@@ -345,23 +388,33 @@ pub(crate) fn link_with_plan_and_inputs(
     plan: &LinkPlan,
     forced_whole_archive: &[String],
 ) -> Result<Vec<(PathBuf, Option<String>)>, LinkError> {
-    with_link_command(target, emit, bin_path, obj_path, runtime_object_path, plan,
-        forced_whole_archive, command::execute_link_command).map(|(_, inputs)| inputs)
+    let (linked, inputs) = with_link_command(
+        target, emit, bin_path, obj_path, runtime_object_path, plan, forced_whole_archive,
+        |rendered, macos_stub| match macos_stub {
+            Some((sdk_path, sdk_version, eligible)) => {
+                command::execute_macos_link(rendered, sdk_path, sdk_version, eligible, bin_path)
+            }
+            None => command::execute_link_command(rendered),
+        },
+    )?;
+    linked.map_err(|message| LinkError::Tool { message })?;
+    Ok(inputs)
 }
 
 /// Captures a staged fixture's real linker diagnostics without exiting its owning test process.
 #[cfg(test)]
 pub(crate) fn link_test_fixture(
     target: Target, bin_path: &Path, obj_path: &Path, runtime_object_path: &Path, plan: &LinkPlan,
-) -> Result<process::Output, LinkError> {
+) -> Result<std::process::Output, LinkError> {
     with_link_command(target, Emit::Executable, bin_path, obj_path, runtime_object_path, plan,
-        &[], command::capture_link_command).map(|(output, _)| output)
+        &[], |rendered, _| command::capture_link_command(rendered)).map(|(output, _)| output)
 }
 
 /// Shares archive resolution, SDK selection and cleanup between normal and captured execution.
 fn with_link_command<R>(
     target: Target, emit: Emit, bin_path: &Path, obj_path: &Path, runtime_object_path: &Path,
-    plan: &LinkPlan, forced_whole_archive: &[String], execute: impl FnOnce(command::RenderedCommand) -> R,
+    plan: &LinkPlan, forced_whole_archive: &[String],
+    execute: impl FnOnce(command::RenderedCommand, Option<(&str, &str, bool)>) -> R,
 ) -> Result<(R, Vec<(PathBuf, Option<String>)>), LinkError> {
     let resolved = bridges::resolve(plan, forced_whole_archive, target.platform)?;
     let inputs = resolved.plan.items().iter().filter_map(|item| match item {
@@ -374,19 +427,26 @@ fn with_link_command<R>(
         }
         _ => None,
     }).collect();
+    // The SDK is selected by the target's Apple variant, not by the host: an
+    // iOS build resolves the iOS SDK even though it runs on macOS. It is resolved
+    // before the dedup scratch exists, so a missing SDK leaves nothing behind.
+    let apple_sdk = target.apple_sdk_name();
+    let sdk_path = match (target.platform == Platform::MacOS)
+        .then(|| sdk::macos_sdk_path(apple_sdk))
+        .transpose()
+    {
+        Ok(path) => path,
+        Err(message) => return Err(LinkError::Tool { message }),
+    };
     let prepared = (target.platform == Platform::MacOS)
         .then(|| archive_dedup::prepare(&resolved.plan));
     let render_plan = prepared
         .as_ref()
         .map(|prepared| &prepared.plan)
         .unwrap_or(&resolved.plan);
-
-    // The SDK is selected by the target's Apple variant, not by the host: an
-    // iOS build resolves the iOS SDK even though it runs on macOS.
-    let apple_sdk = target.apple_sdk_name();
-    let sdk_path = (target.platform == Platform::MacOS).then(|| sdk::macos_sdk_path(apple_sdk));
-    let sdk_version =
-        (target.platform == Platform::MacOS).then(|| sdk::macos_sdk_version(apple_sdk));
+    let sdk_version = sdk_path
+        .as_deref()
+        .map(|path| sdk::macos_sdk_version(apple_sdk, path));
     let mac_sdk = sdk_path
         .as_deref()
         .zip(sdk_version.as_deref())
@@ -399,7 +459,7 @@ fn with_link_command<R>(
         Vec::new()
     };
 
-    let rendered = command::render_link_command(
+    let mut rendered = command::render_link_command(
         target,
         emit,
         LinkPaths {
@@ -412,7 +472,19 @@ fn with_link_command<R>(
         mac_sdk,
         &homebrew_paths,
     );
-    let output = execute(rendered);
+    if let Some(real_ld) = sdk_path.as_deref().and_then(sdk::direct_linker) {
+        rendered.use_program(real_ld);
+    }
+    let macos_stub = match (&sdk_path, &sdk_version) {
+        (Some(sdk_path), Some(sdk_version)) if emit == Emit::Executable => {
+            let eligible = target.apple_variant == AppleVariant::MacOS
+                && target.arch == Arch::AArch64
+                && libsystem_stub::plan_allows_stub(render_plan);
+            Some((sdk_path.as_str(), sdk_version.as_str(), eligible))
+        }
+        _ => None,
+    };
+    let output = execute(rendered, macos_stub);
 
     if let Some(prepared) = prepared {
         prepared.cleanup();

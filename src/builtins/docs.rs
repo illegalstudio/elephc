@@ -56,6 +56,7 @@ fn area_str(area: Area) -> &'static str {
         Area::Random => "random",
         Area::Sodium => "sodium",
         Area::Password => "password",
+        Area::Intl => "intl",
     }
 }
 
@@ -194,7 +195,9 @@ fn semantics_json(semantics: BuiltinSemantics) -> Value {
         BuiltinArgumentLowering::Date => "date",
         BuiltinArgumentLowering::JsonSource => "json_source",
         BuiltinArgumentLowering::Getenv => "getenv",
+        BuiltinArgumentLowering::PreserveNullable => "preserve_nullable",
         BuiltinArgumentLowering::PcntlPreserveOmitted => "pcntl_preserve_omitted",
+        BuiltinArgumentLowering::PreserveOmitted => "preserve_omitted",
         BuiltinArgumentLowering::PregReplaceCallback => "preg_replace_callback",
         BuiltinArgumentLowering::PositionalRegex => "positional_regex",
         BuiltinArgumentLowering::UserValueSort => "user_value_sort",

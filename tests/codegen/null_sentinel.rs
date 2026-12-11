@@ -12,6 +12,12 @@ use crate::support::*;
 
 #[path = "null_sentinel/benches.rs"]
 mod benches;
+#[path = "null_sentinel/null_only_array_elements.rs"]
+mod null_only_array_elements;
+#[path = "null_sentinel/null_only_properties.rs"]
+mod null_only_properties;
+#[path = "null_sentinel/property_defaults.rs"]
+mod property_defaults;
 #[path = "null_sentinel/repros.rs"]
 mod repros;
 #[path = "null_sentinel/tagged.rs"]

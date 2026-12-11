@@ -43,7 +43,7 @@ builtin! {
 /// and the backend's boxed `Mixed` layout in agreement (`Union(Str, False).codegen_repr()` is
 /// `Mixed`); the `phpversion` builtin documents the same reasoning and the miscompile that
 /// disagreement causes.
-fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     Ok(cx
         .checker
         .normalize_union_type(vec![PhpType::Str, PhpType::False]))

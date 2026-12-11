@@ -37,6 +37,36 @@ fn test_strtoupper() {
     assert_eq!(out, "HELLO WORLD");
 }
 
+/// A float, int or bool argument to a `Str -> Str` runtime builtin is converted to its PHP
+/// string form, through direct calls, a string callable, `call_user_func()` and `array_map()`.
+#[test]
+fn test_unary_string_builtins_convert_scalar_arguments() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$f = $argc + 0.5;
+$i = intdiv($argc, 1) + 9;
+$t = $argc > 0;
+$n = $argc < 0;
+echo strtoupper($f), "|", strtolower($f), "|", strrev($f), "|", nl2br($f), "|", addslashes($f), "\n";
+echo strtoupper($i), "|", strrev($i), "|", bin2hex($i), "|", base64_encode($f), "\n";
+echo strtoupper($t), "|", strrev($n), "|", urlencode($f * 1e20), "\n";
+$fn = 'strrev';
+echo $fn($f), "|", call_user_func('strtoupper', $f), "|", implode(",", array_map('strrev', [$f, $i])), "\n";
+for ($k = 0; $k < 3; $k++) { echo strrev($f + $k), " "; }
+"#,
+    );
+    assert!(out.success, "program crashed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "1.5|1.5|5.1|1.5|1.5\n10|01|3130|MS41\n1||1.5E%2B20\n5.1|1.5|5.1,01\n5.1 5.2 5.3 "
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
 /// Verifies ucfirst capitalizes the first character of a string.
 #[test]
 fn test_ucfirst() {
@@ -130,6 +160,37 @@ echo "|", str_repeat("ab", 0), "|", str_repeat("ab", 2);
 fn test_strrev() {
     let out = compile_and_run(r#"<?php echo strrev("Hello");"#);
     assert_eq!(out, "olleH");
+}
+
+/// Verifies ROT13 wraps both ASCII cases and preserves NUL and high bytes.
+#[test]
+fn test_str_rot13_bytes_and_involution() {
+    let out = compile_and_run(r#"<?php
+echo str_rot13("Hello, PHP!"), "|";
+echo bin2hex(str_rot13("\x00A\xffz")), "|";
+echo str_rot13(str_rot13("Abc XYZ!"));
+"#);
+    assert_eq!(out, "Uryyb, CUC!|004eff6d|Abc XYZ!");
+}
+
+/// Verifies namespaced, case-insensitive and named calls resolve the PHP builtin.
+#[test]
+fn test_str_rot13_named_and_namespaced() {
+    let out = compile_and_run(r#"<?php
+namespace Demo;
+echo \STR_ROT13(string: "Abc"), "|", function_exists("str_rot13");
+"#);
+    assert_eq!(out, "Nop|1");
+}
+
+/// Verifies the transform reserves owned storage when its output exceeds concat scratch.
+#[test]
+fn test_str_rot13_large_result() {
+    let out = compile_and_run(r#"<?php
+$result = str_rot13(str_repeat("A", 65537));
+echo strlen($result), "|", substr($result, 0, 2), "|", substr($result, -2);
+"#);
+    assert_eq!(out, "65537|NN|NN");
 }
 
 /// Verifies grapheme_strrev reverses ASCII text like strrev while returning the PHP string|false shape.
@@ -1158,4 +1219,46 @@ echo "|", $null;"#;
             "eval={eval}"
         );
     }
+}
+
+/// Verifies `html_entity_decode()` applies the runtime quote policy, including a dynamic flag
+/// value, while decoding the common entities in every policy.
+#[test]
+fn test_html_entity_decode_quote_flags() {
+    let out = compile_and_run(
+        r#"<?php
+echo html_entity_decode("&quot;x&quot;", ENT_NOQUOTES), "\n";
+echo html_entity_decode("&quot;x&quot;", ENT_COMPAT), "\n";
+echo html_entity_decode("&#039;x&#039;", ENT_COMPAT), "\n";
+echo html_entity_decode("&#039;x&#039;", ENT_QUOTES), "\n";
+echo html_entity_decode("&lt;&amp;&gt;", ENT_NOQUOTES), "\n";
+$flags = ENT_NOQUOTES;
+echo html_entity_decode("&quot;y&quot;", $flags), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "&quot;x&quot;\n\"x\"\n&#039;x&#039;\n'x'\n<&>\n&quot;y&quot;\n"
+    );
+}
+
+/// Verifies a dynamic HTML5/XML/XHTML doctype flag fails closed at runtime instead of
+/// silently decoding through the HTML 4.01 table.
+#[test]
+fn test_html_entity_decode_dynamic_doctype_fails_closed() {
+    let out = compile_and_run(
+        r#"<?php
+function decode_flags($flags) { return html_entity_decode("&lt;", $flags); }
+var_dump(decode_flags(ENT_QUOTES));
+try {
+    var_dump(decode_flags(ENT_HTML5));
+} catch (Error $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"<\"\nhtml_entity_decode() currently supports only the HTML 4.01 doctype flags (ENT_HTML401); HTML5/XML/XHTML entity tables are not implemented\n"
+    );
 }

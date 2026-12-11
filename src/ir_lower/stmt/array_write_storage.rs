@@ -322,7 +322,9 @@ fn emit_array_append_operation(
 /// Extracts an admitted value into a declared builder's scalar or callable element storage.
 ///
 /// The checker separately proves the declared element, current receiver and stable RHS type
-/// agree at this source point. Unknown or widening appends retain their previous semantics.
+/// agree at this source point. An `int|float` contract is integer arithmetic appended to a
+/// declared `array<int>`: `narrow_integer_arithmetic_append` stores its int and refuses an
+/// overflowed float. Unknown or widening appends retain their previous semantics.
 fn coerce_declared_array_append(
     ctx: &mut LoweringContext<'_, '_>, array_ty: &PhpType,
     value: LoweredValue, span: Span,
@@ -330,6 +332,9 @@ fn coerce_declared_array_append(
     let Some(Some(element)) = ctx.array_append_element_types
         .get(&(ctx.loop_storage_scope.clone(), span)).cloned() else { return value; };
     let PhpType::Array(current) = array_ty.codegen_repr() else { return value; };
+    if element.is_int_float_union() {
+        return narrow_integer_arithmetic_append(ctx, &current, value, span);
+    }
     let target = element.codegen_repr();
     if current.codegen_repr() != target { return value; }
     let source = ctx.builder.value_php_type(value.value).codegen_repr();
@@ -351,6 +356,33 @@ fn coerce_declared_array_append(
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
     result
+}
+
+/// Narrows integer arithmetic appended to a declared `array<int>` local to its `int` element.
+///
+/// The checker proved the value holds an int, the float overflow promoted it to, or `null` read
+/// before a local's first store. An int is stored as is; anything else violates the declaration
+/// and throws the `TypeError` eval raises for the same write (`Array write violates typed local
+/// array<int>`), through the narrowing a declared `int` local uses, always strict: a generic
+/// element contract binds no float, as in eval. A value in neither a box nor a float register (a
+/// tagged `?int`, a `null`) is boxed first, so the narrowing reads its runtime tag. A value
+/// already lowered as an `int`, or a receiver that is no longer `array<int>`, is left to the
+/// ordinary append.
+fn narrow_integer_arithmetic_append(
+    ctx: &mut LoweringContext<'_, '_>, current: &PhpType,
+    value: LoweredValue, span: Span,
+) -> LoweredValue {
+    if current.codegen_repr() != PhpType::Int {
+        return value;
+    }
+    let value = match ctx.builder.value_php_type(value.value).codegen_repr() {
+        PhpType::Int => return value,
+        PhpType::Mixed | PhpType::Float => value,
+        _ => ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)),
+    };
+    crate::ir_lower::expr::narrow_to_typed_local_int(
+        ctx, value, "Array write violates typed local array<int>", true, span,
+    )
 }
 
 /// Prepares an indexed-array local for an offset assignment.

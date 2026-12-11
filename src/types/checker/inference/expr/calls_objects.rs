@@ -117,6 +117,10 @@ impl Checker {
                 if matches!(ty, PhpType::Mixed | PhpType::Union(_) | PhpType::Str) {
                     return Ok(PhpType::Mixed);
                 }
+                // `~` on a string flips every byte (`crate::ir_lower::string_bitwise`).
+                if ty == PhpType::Str {
+                    return Ok(PhpType::Str);
+                }
                 if !matches!(ty, PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Void) {
                     return Err(CompileError::new(
                         expr.span,
@@ -296,7 +300,18 @@ impl Checker {
                 self.record_unresolved_callee_argument_aliases(args, env);
                 self.infer_type(name_expr, env)?;
                 for arg in args {
-                    self.infer_type(arg, env)?;
+                    let ty = self.infer_type(arg, env)?;
+                    // The selected constructor may declare a scalar parameter: EIR lowering
+                    // checks a runtime-typed positional argument against it, through the
+                    // fixed-class binding of each class whose constructor needs the check.
+                    let positional = !matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. });
+                    if positional
+                        && [PhpType::Int, PhpType::Float, PhpType::Str, PhpType::Bool].iter().any(|declared| {
+                            crate::types::param_binding::runtime_scalar_guard_needed(declared, &ty, self.strict_types)
+                        })
+                    {
+                        self.record_scalar_guard_arg_site(arg.span);
+                    }
                 }
                 Ok(PhpType::Mixed)
             }
@@ -405,6 +420,12 @@ impl Checker {
                     crate::parser::ast::StaticReceiver::Generic(_) => unreachable!(
                         "StaticReceiver::Generic must be instantiated by generics::classes"
                     ),
+                    crate::parser::ast::StaticReceiver::Dynamic(_) => {
+                        return Err(CompileError::new(
+                            expr.span,
+                            "Dynamic class access is not supported for `new`",
+                        ));
+                    }
                     crate::parser::ast::StaticReceiver::Self_ => {
                         self.current_class.clone().ok_or_else(|| {
                             CompileError::new(

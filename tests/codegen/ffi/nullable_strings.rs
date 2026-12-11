@@ -78,7 +78,6 @@ fn run_nullable_string_program_capture(body: &str, gc_stats: bool) -> ProgramOut
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 

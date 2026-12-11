@@ -412,9 +412,9 @@ fn procedural_functions() -> Program {
                 if_then(
                     not(call("is_array", vec![var("array")])),
                     vec![
-                        // php-src's parameter error uses zend_zval_type_name: gettype's
-                        // spellings for scalars differ, objects report their class, and
-                        // resources stay "resource".
+                        // php-src's parameter error uses zend_zval_value_name: gettype's
+                        // spellings for scalars differ, bools report their value, objects
+                        // report their class, and resources stay "resource".
                         assign("_given", call("gettype", vec![var("array")])),
                         if_then(
                             bin(var("_given"), BinOp::StrictEq, e_str("integer")),
@@ -426,7 +426,10 @@ fn procedural_functions() -> Program {
                         ),
                         if_then(
                             bin(var("_given"), BinOp::StrictEq, e_str("boolean")),
-                            vec![assign("_given", e_str("bool"))],
+                            vec![assign(
+                                "_given",
+                                e_ternary(var("array"), e_str("true"), e_str("false")),
+                            )],
                         ),
                         if_then(
                             bin(var("_given"), BinOp::StrictEq, e_str("NULL")),

@@ -76,17 +76,3 @@ pub(in crate::interpreter) fn eval_stream_string(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Converts an optional one-byte delimiter argument to a byte value.
-pub(in crate::interpreter) fn eval_optional_delimiter(
-    value: Option<RuntimeCellHandle>,
-    default: u8,
-    values: &mut impl RuntimeValueOps,
-) -> Result<u8, EvalStatus> {
-    let Some(value) = value else {
-        return Ok(default);
-    };
-    if values.type_tag(value)? == EVAL_TAG_NULL {
-        return Ok(default);
-    }
-    Ok(values.string_bytes(value)?.first().copied().unwrap_or(default))
-}

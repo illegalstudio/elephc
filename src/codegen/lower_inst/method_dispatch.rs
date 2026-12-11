@@ -38,12 +38,59 @@ fn static_receiver_declares_method(
 /// Overridable methods check literal `false` and `null` parameters on the runtime
 /// implementation. Generic final declarations also select the runtime instantiation's
 /// diagnostic name, even though object-only variance preserves literal parameter types.
+///
+/// An explicit `__toString()` call asks the eval bridge first, like every other string
+/// conversion: an eval subclass keeps its compiled parent's class id and vtable.
 pub(super) fn lower_method_call(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if let Some(Immediate::InitializedGetter { method, property }) = inst.immediate {
         return super::magic_property_guards::lower_initialized_getter(ctx, inst, method, property);
     }
     let object = expect_operand(inst, 0)?;
     let method_name = method_name_data(ctx, inst)?.to_string();
+    if !typed_tostring_call_needs_eval_probe(ctx, object, &method_name)? {
+        return lower_native_method_call(ctx, inst, object, method_name);
+    }
+    let native_label = ctx.next_label("typed_tostring_native");
+    let done_label = ctx.next_label("typed_tostring_done");
+    builtins::lower_eval_context_free_method_call(
+        ctx, inst, object, &method_name, &native_label, &done_label,
+    )?;
+    ctx.emitter.label(&native_label);
+    lower_native_method_call(ctx, inst, object, method_name)?;
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Returns whether a call is `__toString()` on a receiver whose static class an eval class may
+/// extend. Mixed and interface receivers already ask the bridge in their own dispatch, except
+/// that Throwable interfaces are lowered as intrinsics.
+fn typed_tostring_call_needs_eval_probe(
+    ctx: &FunctionContext<'_>,
+    object: ValueId,
+    method_name: &str,
+) -> Result<bool> {
+    if !ctx.module.required_runtime_features.eval_bridge
+        || php_symbol_key(method_name) != "__tostring"
+    {
+        return Ok(false);
+    }
+    let Some((class_name, _)) = objects::nullable_object_receiver_class(ctx, object)? else {
+        return Ok(false);
+    };
+    let class_name = class_name.trim_start_matches('\\');
+    let intrinsic = is_throwable_standard_method_call(ctx, class_name, method_name);
+    Ok(!class_name.is_empty()
+        && (intrinsic || ctx.module.class_infos.contains_key(class_name))
+        && super::conversions::object_class_dispatches_tostring(ctx, class_name))
+}
+
+/// Lowers the compiled dispatch of an instance-method call on a typed receiver.
+fn lower_native_method_call(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    method_name: String,
+) -> Result<()> {
     if let Some((class_name, true)) = objects::nullable_object_receiver_class(ctx, object)? {
         if !class_name.is_empty() {
             if !static_receiver_declares_method(ctx, &class_name, &method_name) {
@@ -405,6 +452,13 @@ pub(super) fn class_is_same_or_subclass(
     false
 }
 
+/// Returns whether a class's emitted `__toString` can reach the optional elephc-phar bridge.
+fn phar_archive_helper_class(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+    let key = class_name.trim_start_matches('\\').to_ascii_lowercase();
+    matches!(key.as_str(), "phar" | "phardata" | "pharfileinfo")
+        || class_is_same_or_subclass(ctx, class_name, "Phar")
+}
+
 /// Collects concrete class-method candidates for a boxed `Mixed` receiver.
 pub(super) fn mixed_method_candidates(
     ctx: &FunctionContext<'_>,
@@ -425,6 +479,14 @@ fn method_candidates(
     let class_names = ctx.module.class_infos.keys().cloned().collect::<Vec<_>>();
     let mut candidates = Vec::new();
     for class_name in class_names {
+        // `Phar::__toString` reaches the optional elephc-phar bridge. A program that never
+        // uses Phar does not link that bridge, so including the builtin class in a shared
+        // `Mixed` string ladder would leave an undefined symbol at link time.
+        if !ctx.module.required_runtime_features.phar_archive
+            && phar_archive_helper_class(ctx, &class_name)
+        {
+            continue;
+        }
         if let Some(ancestor) = ancestor {
             if !class_is_same_or_subclass(ctx, &class_name, ancestor) {
                 continue;

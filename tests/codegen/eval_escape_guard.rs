@@ -19,11 +19,9 @@ fn run_eval_fixture(source: &str, optimized: bool) -> std::process::Output {
     let compiled = elephc_cli_command(&dir).args([mode, "--heap-debug"])
         .arg(&php).output().expect("compile eval escape fixture");
     if !compiled.status.success() {
-        fs::remove_dir_all(&dir).expect("remove failed eval fixture");
         panic!("eval compile failed: {}", String::from_utf8_lossy(&compiled.stderr));
     }
     let output = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(dir).expect("remove eval fixture");
     output
 }
 

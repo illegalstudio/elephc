@@ -3772,7 +3772,7 @@ fn lower_array_push_unboxed_mixed_x86_64(
 }
 
 /// Materializes the appended value as an owned boxed Mixed cell.
-fn prepare_boxed_mixed_value_for_container(
+pub(super) fn prepare_boxed_mixed_value_for_container(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
 ) -> Result<()> {
@@ -4119,9 +4119,12 @@ fn box_value_for_mixed_container(
     } else {
         false
     };
-    // A `?ptr<T>` boxes by its declared type, so address 0 is stored as PHP null.
+    // A `?ptr<T>` boxes by its declared type, so address 0 is stored as PHP null, and a
+    // resource keeps its resource tag instead of boxing as its integer id.
     let raw_ty = ctx.raw_value_php_type(value)?;
-    let box_ty = if crate::types::is_nullable_pointer_type(&raw_ty) {
+    let box_ty = if crate::types::is_nullable_pointer_type(&raw_ty)
+        || matches!(raw_ty, PhpType::Resource(_))
+    {
         raw_ty
     } else {
         value_ty.codegen_repr()

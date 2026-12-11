@@ -87,7 +87,6 @@ pub(in crate::interpreter) fn eval_builtin_filesystem_call(
         "popen" => super::popen::eval_popen_declared_call(args, context, scope, values),
         "readdir" => super::readdir::eval_readdir_declared_call(args, context, scope, values),
         "readfile" => super::readfile::eval_readfile_declared_call(args, context, scope, values),
-        "readline" => super::readline::eval_readline_declared_call(args, context, scope, values),
         "readlink" => super::readlink::eval_readlink_declared_call(args, context, scope, values),
         "realpath" => super::realpath::eval_realpath_declared_call(args, context, scope, values),
         "realpath_cache_get" => super::realpath_cache_get::eval_realpath_cache_get_declared_call(args, context, scope, values),

@@ -678,8 +678,6 @@ echo iterator_apply(new Range(), $cb, $args);
         &[],
     );
     assert_eq!(out, ":2201");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that iterator apply dynamic assoc args for returned callable signature.

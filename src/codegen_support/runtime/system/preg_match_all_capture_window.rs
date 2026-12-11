@@ -16,7 +16,8 @@
 //! - Without `PREG_UNMATCHED_AS_NULL`, a SET_ORDER row (and therefore the single
 //!   `preg_match()` row) stops at the highest participating group, like php-src.
 //! - `PREG_CAPTURE_FIRST_ONLY` is private to elephc: the helper stops after the first
-//!   match and returns that SET_ORDER row itself instead of a list of rows.
+//!   match and returns that SET_ORDER row itself instead of a list of rows. That row gets
+//!   PHP's `MARK` entry (`preg_mark`); the rows of a real `preg_match_all()` do not yet.
 
 use elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
 
@@ -198,9 +199,12 @@ fn emit_set_row_limit_x86_64(emitter: &mut Emitter, s: &CaptureWindowSlots) {
 /// In single-match mode, makes the finished row the result and leaves the search loop.
 ///
 /// Emitted right after the row is complete, before it would be boxed into the outer
-/// list. Ordinary SET_ORDER calls fall through to that boxing unchanged.
+/// list. Ordinary SET_ORDER calls fall through to that boxing unchanged. The row first
+/// goes through `__rt_preg_capture_mark`, which adds PHP's `MARK` entry when the match
+/// passed a `(*MARK:name)` verb; the compiled regex is still alive here.
 pub(super) fn emit_first_only_row_result(
     emitter: &mut Emitter,
+    handle_off: usize,
     preg_flags_off: usize,
     outer_off: usize,
     row_off: usize,
@@ -213,8 +217,10 @@ pub(super) fn emit_first_only_row_result(
             emitter.instruction("b.eq __rt_pma_cap_first_only_skip");           // ordinary SET_ORDER boxes the row into the list
             emitter.instruction(&format!("ldr x0, [sp, #{}]", outer_off));      // reload the still-empty outer list
             emitter.instruction("bl __rt_decref_array");                        // release the list the row replaces
-            emitter.instruction(&format!("ldr x9, [sp, #{}]", row_off));        // reload the owned row
-            emitter.instruction(&format!("str x9, [sp, #{}]", outer_off));      // return the row itself as $matches
+            emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));     // pass the live compiled opaque handle
+            emitter.instruction(&format!("ldr x1, [sp, #{}]", row_off));        // pass the owned row
+            emitter.instruction("bl __rt_preg_capture_mark");                   // append MARK when the match passed a (*MARK:name) verb
+            emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));      // return the row itself as $matches
             emitter.instruction("b __rt_pma_cap_done");                         // stop after the first match
             emitter.label("__rt_pma_cap_first_only_skip");
         }
@@ -225,8 +231,10 @@ pub(super) fn emit_first_only_row_result(
             emitter.instruction("jz __rt_pma_cap_first_only_skip_linux_x86_64"); // ordinary SET_ORDER boxes the row into the list
             emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", outer_off)); // reload the still-empty outer list
             emitter.instruction("call __rt_decref_array");                      // release the list the row replaces
-            emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", row_off)); // reload the owned row
-            emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", outer_off)); // return the row itself as $matches
+            emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // pass the live compiled opaque handle
+            emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", row_off)); // pass the owned row
+            emitter.instruction("call __rt_preg_capture_mark");                 // append MARK when the match passed a (*MARK:name) verb
+            emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off)); // return the row itself as $matches
             emitter.instruction("jmp __rt_pma_cap_done_linux_x86_64");          // stop after the first match
             emitter.label("__rt_pma_cap_first_only_skip_linux_x86_64");
         }

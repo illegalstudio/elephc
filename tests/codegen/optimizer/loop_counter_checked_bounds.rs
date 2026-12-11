@@ -118,7 +118,6 @@ fn run(source: &str, optimized: bool, php_oracle: bool) -> String {
         assert_eq!(output.stdout, php.stdout, "actual PHP oracle");
     }
     let text = String::from_utf8(output.stdout).unwrap();
-    fs::remove_dir_all(dir).unwrap();
     text
 }
 
@@ -129,7 +128,6 @@ fn optimized_ir(source: &str) -> String {
     fs::write(&path, source).unwrap();
     let output = elephc_cli_command(&dir).arg("--emit-ir").arg(&path).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    fs::remove_dir_all(dir).unwrap();
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -536,7 +534,6 @@ fn test_array_sum_loop_emits_on_all_supported_targets() {
             asm.contains("__rt_array_sum_int"),
             "{target}: missing the reduction helper call\n{asm}"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -635,7 +632,6 @@ echo fill($argc), "\n";
             !body.contains("__rt_array_push_int") && !body.contains("__rt_array_push_reserved"),
             "{target}: the reserved append must not call a helper\n{body}"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -681,7 +677,6 @@ fn test_array_get_bounds_emits_on_all_supported_targets() {
             body.contains(direct_load),
             "{target}: missing the direct payload load\n{body}"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -741,7 +736,6 @@ fn test_checked_bound_counters_emit_on_all_supported_targets() {
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(!fs::read_to_string(path.with_extension("s")).unwrap().is_empty());
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }

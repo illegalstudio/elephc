@@ -11,6 +11,7 @@
 //!   normalized callable invocation.
 
 use super::*;
+use elephc_builtin_contract::{eval_support, BackendImplementation, BackendSupport};
 use std::borrow::Cow;
 
 mod first_class;
@@ -124,6 +125,9 @@ fn eval_call_with_error_name(
     if eval_ftp_builtin_name(name) {
         return eval_builtin_ftp_call(name, args, context, scope, values);
     }
+    if eval_readline_builtin_name(name) {
+        return eval_builtin_readline_call(name, args, context, scope, values);
+    }
     // ALL EIGHT OPcache functions are prelude-provided on the native side (they are not
     // catalog builtins), so eval carries a fallback handler for each. Every one of those
     // handlers is guarded the same way, and the uniformity is the point rather than a
@@ -207,9 +211,17 @@ fn eval_call_with_error_name(
     if let Some(function) = context.native_function(name) {
         return eval_native_function(function, args, context, scope, values);
     }
-    // A known builtin may require an unavailable prelude or capability. Preserve
-    // that diagnostic; an undefined function is a catchable PHP Error.
-    if elephc_builtin_contract::lookup(name).is_some() {
+    // Native-prelude functions exist only when their host registered the declaration, and
+    // runtime-bridge builtins only when the host registered their compiled wrapper.
+    // Other catalogued builtins retain their unavailable-capability diagnostic.
+    if elephc_builtin_contract::lookup(name).is_some_and(|contract| {
+        !matches!(
+            eval_support(contract),
+            BackendSupport::Implemented(
+                BackendImplementation::Prelude | BackendImplementation::RuntimeBridge
+            )
+        )
+    }) {
         return Err(EvalStatus::UnsupportedConstruct);
     }
     eval_throw_error(

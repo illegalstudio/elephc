@@ -1,0 +1,276 @@
+//! Purpose:
+//! Codegen tests for `getopt()`: php-src's command-line option parser over the arguments the
+//! process received.
+//!
+//! Called from:
+//! - `tests/codegen_tests_ext.rs`.
+//!
+//! Key details:
+//! - Every expected line was produced by the PHP 8.5 CLI running the same script with the
+//!   same arguments. `show()` prints integer keys bare, string keys quoted and `false` as `F`,
+//!   then the `$rest_index` after `|`.
+
+use crate::support::*;
+
+/// The printer every fixture starts with.
+const SHOW: &str = r#"<?php
+function show($options, $rest) {
+    foreach ($options as $key => $value) {
+        echo is_int($key) ? $key : "'" . $key . "'", "=";
+        if (is_array($value)) {
+            echo "[";
+            foreach ($value as $item) {
+                echo $item === false ? "F" : "'" . $item . "'", ",";
+            }
+            echo "]";
+        } else {
+            echo $value === false ? "F" : "'" . $value . "'";
+        }
+        echo " ";
+    }
+    echo "| ", $rest, "\n";
+}
+"#;
+
+/// Runs `body` after the printer once per argument vector and checks each output line.
+fn assert_getopt_runs(body: &str, cases: &[(&[&str], &str)]) {
+    let source = format!("{SHOW}{body}");
+    let argvs = cases.iter().map(|(argv, _)| *argv).collect::<Vec<_>>();
+    let outputs = compile_and_run_per_argv(&source, &argvs);
+    for (output, (argv, expected)) in outputs.iter().zip(cases) {
+        assert_eq!(output, expected, "arguments {argv:?}");
+    }
+}
+
+/// Short and long options, their values, groups, repeats and every way the parse stops.
+#[test]
+fn test_getopt_parses_options_like_php() {
+    assert_getopt_runs(
+        r#"$options = getopt("ab:c::1", ["long", "req:", "opt::", "42", "0x", "007:", " 7", "-3"], $rest);
+show($options, $rest);
+"#,
+        &[
+            (&[], "| 1\n"),
+            (
+                &["-a", "-b", "val", "-cX", "--long", "--req", "r", "--opt=o", "rest1", "-a"],
+                "'a'=F 'b'='val' 'c'='X' 'long'=F 'req'='r' 'opt'='o' | 9\n",
+            ),
+            (&["-ab1"], "'a'=F 'b'='1' | 2\n"),
+            (&["-a", "-a", "-a"], "'a'=[F,F,F,] | 4\n"),
+            (&["-b", "x", "-b", "y", "-b", "z"], "'b'=['x','y','z',] | 7\n"),
+            (&["-1", "--42"], "1=F 42=F | 3\n"),
+            (&["--0x", "--007=5"], "'0x'=F '007'='5' | 3\n"),
+            (&["--req"], "| 2\n"),
+            (&["-c", "v"], "'c'=F | 2\n"),
+            (&["--", "-a"], "| 2\n"),
+            (&["-", "-a"], "| 1\n"),
+            (&["-x", "-a"], "'a'=F | 3\n"),
+            (&["-xa"], "'a'=F | 2\n"),
+            (&["-a:"], "'a'=F | 2\n"),
+            (&["--long=val"], "'long'=F | 2\n"),
+            (&["--req="], "| 2\n"),
+            (&["--opt", "x"], "'opt'=F | 2\n"),
+            (&["-b", "-a"], "'b'='-a' | 3\n"),
+            (&["--req==x"], "'req'='x' | 2\n"),
+            (&["--opt="], "| 2\n"),
+            (&["-c", "-cV", "-c"], "'c'=[F,'V',F,] | 4\n"),
+            (&["-b"], "| 2\n"),
+            (&["-cab"], "'c'='ab' | 2\n"),
+            (&["-bc", "-a"], "'b'='c' 'a'=F | 3\n"),
+            (&["---3", "--x"], "-3=F | 3\n"),
+            (&["-- 7", "--"], "7=F | 3\n"),
+        ],
+    );
+}
+
+/// Long options are converted to strings, with the array warning, and cut at NUL; the
+/// arguments are the process's, whatever the script does to `$argv`; `$rest_index` binds by
+/// name in a function; a boxed non-array `$long_options` is a TypeError.
+#[test]
+fn test_getopt_converts_long_options_and_reads_process_arguments() {
+    let body = r#"set_error_handler(function ($level, $message) {
+    echo "warning: ", $message, "\n";
+    return true;
+});
+$long = [1, 2.5, true, "ab\0cd:", ["x"], null, "::", ":", "", "z::"];
+$options = getopt("", $long, $rest);
+show($options, $rest);
+$argv = ["x", "-q"];
+$_SERVER['argv'] = ["x", "-q"];
+show(getopt("q"), -1);
+function inner() {
+    $rest = 99;
+    $options = getopt("q", rest_index: $rest);
+    show($options, $rest);
+}
+inner();
+show(getopt("a", []), -1);
+show(getopt("a\0b"), -1);
+show(getopt("a-b"), -1);
+$decoded = json_decode('["z:"]', true);
+show(getopt("", $decoded), -1);
+try {
+    getopt("a", json_decode('null'));
+} catch (TypeError $error) {
+    echo $error->getMessage(), "\n";
+}
+"#;
+    let source = format!("{SHOW}{body}");
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["--1", "--2.5", "--1", "--ab=v", "--Array", "--", "-b"],
+            "1=[F,F,] '2.5'=F 'ab'=F 'Array'=F | 7\n| -1\n| 7\n| -1\n| -1\n| -1\n| -1\n",
+        ),
+        (
+            &["--z=1", "--=", "--=2", "-a", "-b"],
+            "'z'='1' ''=F | 6\n| -1\n| 6\n'a'=F | -1\n'a'=F | -1\n'a'=F | -1\n'z'='1' | -1\n",
+        ),
+        (
+            &["-a", "-q", "--z", "v"],
+            "'z'=F | 4\n'q'=F | -1\n'q'=F | 4\n'a'=F | -1\n'a'=F | -1\n'a'=F | -1\n'z'='v' | -1\n",
+        ),
+    ];
+    let argvs = cases.iter().map(|(argv, _)| *argv).collect::<Vec<_>>();
+    let outputs = compile_and_run_per_argv(&source, &argvs);
+    let warning = "warning: Array to string conversion\n";
+    let type_error = "getopt(): Argument #2 ($long_options) must be of type array, null given\n";
+    for (output, (argv, expected)) in outputs.iter().zip(cases) {
+        assert_eq!(output, &format!("{warning}{expected}{type_error}"), "arguments {argv:?}");
+    }
+}
+
+/// A long option that cannot become a string throws PHP's `Error`, as a throwing
+/// `__toString()` and a throwing warning handler propagate; every throw releases what the
+/// parse had built, and the call resolves under any case and with a leading backslash.
+#[test]
+fn test_getopt_throws_while_converting_long_options_and_releases_on_throw() {
+    let source = r#"<?php
+class Loud {
+    public function __toString(): string {
+        throw new RuntimeException("loud");
+    }
+}
+class Named {
+    public function __toString(): string {
+        return "name:";
+    }
+}
+$caught = [];
+for ($i = 0; $i < 20; $i++) {
+    foreach ([["a", "b:", new stdClass()], ["x", function () {}], ["y:", new Loud(), "z"]] as $long) {
+        try {
+            getopt("", $long);
+        } catch (Throwable $e) {
+            $caught[get_class($e) . ": " . $e->getMessage()] = true;
+        }
+    }
+    set_error_handler(function ($level, $message) {
+        throw new ErrorException($message);
+    });
+    try {
+        getopt("", ["a", ["x"], "b"]);
+    } catch (ErrorException $e) {
+        $caught["ErrorException: " . $e->getMessage()] = true;
+    }
+    restore_error_handler();
+}
+foreach ($caught as $message => $seen) {
+    echo $message, "\n";
+}
+$options = GETOPT("", [new Named()], $rest);
+echo $options["name"], " ", $rest, "\n";
+echo implode(",", array_keys(\getopt("a"))), "\n";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["--name=x", "-a"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Error: Object of class stdClass could not be converted to string\n\
+         Error: Object of class Closure could not be converted to string\n\
+         RuntimeException: loud\n\
+         ErrorException: Array to string conversion\n\
+         x 3\n\
+         a\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A `__toString()` that reassigns or edits the variable holding `$long_options` leaves the
+/// parse reading the array it was given, as php-src's by-value parameter does, for a hash and
+/// for an indexed array, and a throw after the drop releases it.
+#[test]
+fn test_getopt_keeps_long_options_a_conversion_drops() {
+    let source = r#"<?php
+class Drop {
+    public function __construct(private string $name, private bool $throws = false) {}
+    public function __toString(): string {
+        if ($this->name === "named") {
+            $GLOBALS['named'] = null;
+        } elseif ($this->name === "listed") {
+            $GLOBALS['listed'] = null;
+        } else {
+            $GLOBALS['thrown'] = null;
+        }
+        $GLOBALS['noise'] = str_repeat("z", 40);
+        if ($this->throws) {
+            throw new RuntimeException("dropped");
+        }
+        return "b";
+    }
+}
+class Edit {
+    public function __toString(): string {
+        $GLOBALS['edited']['second'] = "zz";
+        $GLOBALS['edited'][] = "added";
+        return "b";
+    }
+}
+for ($i = 0; $i < 20; $i++) {
+    $named = ["first" => new Drop("named"), "second" => str_repeat("c", 2), "third" => "d:"];
+    $fromNamed = getopt("", $named);
+    $listed = [new Drop("listed"), str_repeat("c", 2), "d:"];
+    $fromListed = getopt("", $listed);
+    $edited = ["first" => new Edit(), "second" => str_repeat("c", 2), "third" => "d:"];
+    $fromEdited = getopt("", $edited);
+    $thrown = ["first" => new Drop("thrown", true), "second" => str_repeat("c", 2)];
+    try {
+        getopt("", $thrown);
+    } catch (RuntimeException $e) {
+        $message = $e->getMessage();
+    }
+}
+echo implode(",", array_keys($fromNamed)), " ", $fromNamed["d"], "\n";
+echo implode(",", array_keys($fromListed)), "\n";
+echo implode(",", array_keys($fromEdited)), " ", $edited["second"], ",", $edited[0], "\n";
+echo $message, " ", var_export($named, true), var_export($thrown, true), "\n";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["--b", "--cc", "--d=x", "--zz"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "b,cc,d x\nb,cc,d\nb,cc,d zz,added\ndropped NULLNULL\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Repeated options, converted long options and both result shapes release everything.
+#[test]
+fn test_getopt_releases_its_results() {
+    // `@` silences the array warning: a handler still installed at exit is reported live (#2808).
+    let source = r#"<?php
+for ($i = 0; $i < 20; $i++) {
+    $options = @getopt("ab:c::", [7, "long:", ["x"]], $rest);
+    $copy = $options;
+    unset($options);
+    $options = getopt("a");
+}
+echo count($copy), " ", count($options), " ", $rest, "\n";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        source,
+        &[&["-a", "-a", "-bx", "-b", "y", "--7", "--long", "v", "-c", "-cz", "--long=w"]],
+    );
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "5 1 12\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

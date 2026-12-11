@@ -11,12 +11,7 @@
 use crate::support::*;
 
 /// Removes only this fixture's unique directory, including on assertion failure.
-pub(super) struct FixtureDir(pub(super) std::path::PathBuf);
-
-impl Drop for FixtureDir {
-    /// Retires the generated source, assembly, objects and executable for this fixture.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
+pub(super) struct FixtureDir(pub(super) crate::support::TestDir);
 
 /// Emits one target-dialect instruction for the executable runtime harness.
 pub(super) fn instruction(out: &mut String, arm: &str, x86: &str) {

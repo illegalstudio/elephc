@@ -6,14 +6,14 @@ description: "Creates a temporary file."
 ## tmpfile()
 
 ```php
-function tmpfile(): resource|false
+function tmpfile(): mixed
 ```
 
 Creates a temporary file.
 
 **Parameters**: none.
 
-**Returns**: `resource|false`
+**Returns**: `mixed`
 
 ## Availability
 

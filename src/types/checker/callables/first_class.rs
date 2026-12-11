@@ -36,7 +36,7 @@ impl Checker {
     ) -> Result<FunctionSig, CompileError> {
         match target {
             CallableTarget::Function(name) => {
-                if !self.can_name_function(name.as_str()) {
+                if !self.can_name_function_at(name.as_str(), span) {
                     return Err(self.unresolved_function_call_error(name.as_str(), span));
                 }
                 let canonical_function_name = self
@@ -151,6 +151,12 @@ impl Checker {
                         "StaticReceiver::Generic must be instantiated by generics::classes"
                     ),
                     StaticReceiver::Named(class_name) => class_name.as_str().to_string(),
+                    StaticReceiver::Dynamic(_) => {
+                        return Err(CompileError::new(
+                            span,
+                            "Dynamic class access is not supported for a first-class callable",
+                        ));
+                    }
                     StaticReceiver::Self_ => {
                         self.current_class.as_ref().cloned().ok_or_else(|| {
                             CompileError::new(
@@ -346,7 +352,12 @@ impl Checker {
                     span,
                     env,
                 )?;
-                self.specialize_untyped_function_params(&function_name, &normalized_args, env)?;
+                self.specialize_untyped_function_params(
+                    &function_name,
+                    &normalized_args,
+                    &plan,
+                    env,
+                )?;
             }
             CallableTarget::StaticMethod { receiver, method } => {
                 let call_expr = Expr::new(
@@ -650,6 +661,7 @@ impl Checker {
     ) -> Option<String> {
         match receiver {
             StaticReceiver::Named(class_name) => Some(class_name.as_str().to_string()),
+            StaticReceiver::Dynamic(_) => None,
             // Same contract every other checker site states: a generic receiver is instantiated
             // into an ordinary named one before type checking, so a template never reaches here.
             StaticReceiver::Generic(_) => unreachable!(

@@ -40,12 +40,17 @@ pub(super) fn dynamic_eval_capability_warning(
 }
 
 /// Computes output paths for .s (assembly), .o (object), binary, and .map (source map) files
-/// derived from the input filename.
+/// derived from the input filename, with an optional exact final-artifact path.
 ///
 /// Executable mode produces `<stem>` (no extension). Cdylib mode produces
 /// `lib<stem>.so` (Linux) or `lib<stem>.dylib` (macOS), matching the conventional
 /// shared-library naming that `dlopen(3)` and linker `-l` flags expect.
-pub(super) fn output_paths(filename: &str, target: Target, emit: Emit) -> OutputPaths {
+pub(super) fn output_paths(
+    filename: &str,
+    target: Target,
+    emit: Emit,
+    output: Option<&Path>,
+) -> OutputPaths {
     let path = Path::new(filename);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
     let parent = path.parent().unwrap_or(Path::new("."));
@@ -59,11 +64,57 @@ pub(super) fn output_paths(filename: &str, target: Target, emit: Emit) -> Output
         Emit::Staticlib => format!("lib{}.a", stem),
         Emit::Phpext => format!("{}.so", stem),
     };
+    let header_base = output.unwrap_or(path);
+    let header_parent = header_base.parent().unwrap_or(Path::new("."));
+    let header_stem = header_base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
     OutputPaths {
         asm: parent.join(format!("{}.s", stem)),
         obj: parent.join(format!("{}.o", stem)),
-        bin: parent.join(bin_name),
+        bin: output
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| parent.join(bin_name)),
         source_map: parent.join(format!("{}.map", stem)),
-        header: (emit.is_library() && emit != Emit::Phpext).then(|| parent.join(format!("lib{}.h", stem))),
+        header: (emit.is_library() && emit != Emit::Phpext).then(|| {
+            let name = if output.is_some() && header_stem.starts_with("lib") {
+                format!("{header_stem}.h")
+            } else {
+                format!("lib{header_stem}.h")
+            };
+            header_parent.join(name)
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A custom library output that already carries `lib` does not double the header prefix.
+    #[test]
+    fn library_header_does_not_double_the_lib_prefix() {
+        let target = Target::detect_host();
+        let paths = output_paths(
+            "app.php",
+            target,
+            Emit::Cdylib,
+            Some(Path::new("build/libapp.so")),
+        );
+        assert_eq!(paths.header.as_deref(), Some(Path::new("build/libapp.h")));
+    }
+
+    /// A bare custom library stem still receives the conventional `lib` header prefix.
+    #[test]
+    fn library_header_prefixes_a_bare_custom_stem() {
+        let target = Target::detect_host();
+        let paths = output_paths(
+            "app.php",
+            target,
+            Emit::Cdylib,
+            Some(Path::new("build/app.so")),
+        );
+        assert_eq!(paths.header.as_deref(), Some(Path::new("build/libapp.h")));
     }
 }

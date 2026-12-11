@@ -48,3 +48,47 @@ pub(crate) fn hmac(algo: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     outer.update(&inner_digest);
     Some(outer.finalize_box())
 }
+
+/// An HMAC key expanded once into its two primed digest states, so every message hashed
+/// under the same key costs two compression passes instead of four.
+///
+/// PBKDF2 and HKDF call HMAC with one key thousands of times; php-src precomputes the
+/// same two contexts (`K1`/`K2`) for exactly that reason.
+pub(crate) struct HmacKey {
+    /// The digest state after absorbing K' ^ ipad.
+    inner: Box<dyn crate::algos::HashState>,
+    /// The digest state after absorbing K' ^ opad.
+    outer: Box<dyn crate::algos::HashState>,
+}
+
+impl HmacKey {
+    /// Expands `key` for `algo`. Returns None for an unknown algorithm or a non-crypto
+    /// checksum, the two cases PHP rejects with a ValueError.
+    pub(crate) fn new(algo: &str, key: &[u8]) -> Option<Self> {
+        let k = block_key(algo, key)?;
+        let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+        let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+        let mut inner = make(algo)?;
+        inner.update(&ipad);
+        let mut outer = make(algo)?;
+        outer.update(&opad);
+        Some(Self { inner, outer })
+    }
+
+    /// Computes HMAC(key, parts[0] || parts[1] || ...) as raw digest bytes.
+    pub(crate) fn sign(&self, parts: &[&[u8]]) -> Vec<u8> {
+        let mut inner = self.inner.box_clone();
+        for part in parts {
+            inner.update(part);
+        }
+        let inner_digest = inner.finalize_box();
+        let mut outer = self.outer.box_clone();
+        outer.update(&inner_digest);
+        outer.finalize_box()
+    }
+
+    /// Raw digest size of the underlying algorithm in bytes.
+    pub(crate) fn output_size(&self) -> usize {
+        self.inner.output_size()
+    }
+}

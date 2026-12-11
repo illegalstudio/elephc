@@ -57,7 +57,9 @@ pub fn emit_strcmp(emitter: &mut Emitter) {
 
     // -- all shared bytes equal: compare by length --
     emitter.label("__rt_strcmp_len");
-    emitter.instruction("sub x0, x2, x4");                                      // return len_a - len_b as tiebreaker
+    emitter.instruction("cmp x2, x4");                                          // order the two compared lengths
+    emitter.instruction("cset x0, hi");                                         // a longer first operand compares as 1, equal lengths as 0
+    emitter.instruction("csinv x0, x0, xzr, hs");                               // a shorter first operand compares as -1 (php 8.2+ never returns the raw difference)
     emitter.instruction("ret");                                                 // return to caller
 }
 
@@ -94,7 +96,9 @@ fn emit_strcmp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the byte-difference result to the caller
 
     emitter.label("__rt_strcmp_len_linux_x86_64");
-    emitter.instruction("mov rax, rsi");                                        // seed the length-tiebreak result from the first string length
-    emitter.instruction("sub rax, rcx");                                        // return the signed length difference once the shared prefix is equal
+    emitter.instruction("xor eax, eax");                                        // clear the result before the flag-preserving sequence below
+    emitter.instruction("cmp rsi, rcx");                                        // order the two compared lengths
+    emitter.instruction("seta al");                                             // a longer first operand compares as 1, equal lengths as 0
+    emitter.instruction("sbb rax, 0");                                          // a shorter first operand borrows down to -1 (php 8.2+ never returns the raw difference)
     emitter.instruction("ret");                                                 // return the length-difference result to the caller
 }

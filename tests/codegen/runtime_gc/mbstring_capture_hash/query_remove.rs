@@ -42,7 +42,6 @@ fn test_mbstring_query_remove_native_destructor_boundary() {
             assert!(output.success, "{}: {}\n{}", directory.display(), output.stdout, output.stderr);
             assert_eq!(output.stdout, expected(destructors), "{}", directory.display());
             assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {}", directory.display(), output.stderr);
-            std::fs::remove_dir_all(directory).unwrap();
         }
     }
 }

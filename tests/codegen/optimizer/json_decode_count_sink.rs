@@ -110,7 +110,6 @@ fn emit_main_ir(source: &str) -> String {
         .next()
         .expect("main body")
         .to_string();
-    let _ = fs::remove_dir_all(dir);
     main
 }
 

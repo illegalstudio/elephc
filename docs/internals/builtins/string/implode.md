@@ -21,7 +21,7 @@ description: "Compiler internals for implode(): lowering path, type checks, and 
 ## Semantic descriptor
 
 - **Target strategy**: `runtime_call`
-- **Validation**: `mixed_inputs`
+- **Validation**: `signature`
 - **Result type source**: `declared`
 - **Result ownership**: `fresh`
 - **Effects**: `shared`

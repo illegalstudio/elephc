@@ -23,7 +23,7 @@ fn main() {
     let src = manifest.join("src");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-changed=include");
+    println!("cargo:rerun-if-changed=../../shared/zend");
     println!("cargo:rerun-if-changed=abi_header.rs");
 
     let header = abi_header::generate(&src).unwrap_or_else(|message| panic!("elephc-zend ABI header: {message}"));

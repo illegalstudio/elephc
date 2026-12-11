@@ -7,9 +7,9 @@
 //!
 //! Key details:
 //! - Each prelude (PDO, mysqli, tz, image, hash, tokenizer, curl, xml, fileinfo, var_export,
-//!   web environment, web request, random, bcmath, gmp, listIdentifiers, preg_grep, OPcache/INI,
-//!   version, and core's WeakMap/WeakReference) is injected only when the program uses its
-//!   surface, and that decision has to be taken before name resolution so a
+//!   web environment, web request, random, bcmath, gmp, proc, listIdentifiers, preg_grep,
+//!   OPcache/INI, version, and core's WeakMap/WeakReference) is injected only when the program
+//!   uses its surface, and that decision has to be taken before name resolution so a
 //!   namespaced caller resolves to the injected declarations. The Composer/SPL autoload pass runs
 //!   AFTER name resolution, so a class file it loads that uses `PDO` or `CurlHandle` was never
 //!   scanned: the prelude was skipped and the program failed with `Unknown type: PDO`.
@@ -54,8 +54,10 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("tidy", crate::tidy_prelude::program_uses_surface),
     ("pgsql", crate::pgsql_prelude::program_uses_surface),
     ("zip", crate::zip_prelude::program_uses_surface),
+    ("sysv", crate::sysv_prelude::program_uses_surface),
     ("fileinfo", crate::fileinfo_prelude::program_uses_surface),
     ("ftp", crate::ftp_prelude::program_uses_surface),
+    ("readline", crate::readline_prelude::program_uses_surface),
     ("var_export", crate::var_export_prelude::program_uses_surface),
     ("web_environment", crate::web_prelude::program_observes_environment),
     ("web_request", crate::web_prelude::program_observes_request),
@@ -64,11 +66,13 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("gmp", crate::gmp_prelude::program_uses_gmp),
     ("sodium", crate::sodium_prelude::program_uses_sodium),
     ("password", crate::password_prelude::program_uses_password),
+    ("proc", crate::proc_prelude::program_uses_proc),
     ("list_id", crate::list_id_prelude::program_uses_list_identifiers),
     ("weak_map", crate::core_prelude::program_uses_weak_map),
     ("weak_reference", crate::core_prelude::program_uses_weak_reference),
     ("pcre", crate::pcre_prelude::program_uses_surface),
     ("uri", crate::uri_prelude::program_uses_uri),
+    ("ffi", crate::ffi_prelude::detect::program_uses_ffi),
 ];
 
 /// Every prelude function decided per name (the OPcache/INI and version preludes' own lists).

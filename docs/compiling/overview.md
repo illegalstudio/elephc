@@ -6,12 +6,12 @@ sidebar:
 ---
 
 elephc is an ahead-of-time compiler: it reads a tagged `.php` or tagless `.lfc`
-file and produces a
-standalone native binary with no PHP, Zend Engine, or external virtual-machine
-dependency. Ordinary source is machine code linked against a small hand-written
-runtime baked into the executable. Experimental dynamic `eval()` is the explicit
-exception: fragments that cannot be AOT-lowered embed the optional Magician
-interpreter bridge in that same standalone binary.
+file and produces a standalone native binary with no PHP, Zend Engine, or
+external virtual-machine dependency. Ordinary source and eligible literal
+`eval()` fragments compile to machine code. When an `eval()` call needs runtime
+evaluation, the compiler statically links [Magician](../php/eval.md), Elephc's
+embedded PHP interpreter, into the binary. Magician also powers
+[`elephc repl`](repl.md).
 
 ## Basic invocation
 
@@ -32,9 +32,10 @@ elephc build hello.lfc
 ```
 
 The compiler writes the output binary next to the source file, using the source
-name without its extension (`hello.php` or `hello.lfc` → `hello`). Nothing else
-is produced by default — no intermediate object files are left behind, no cache
-pollution in your project directory. See
+name without its extension (`hello.php` or `hello.lfc` → `hello`). The generated
+assembly stays beside it as `hello.s`. Nothing else is produced by default: the
+intermediate object file is removed, and no cache is written to your project
+directory. See
 [LFC source files](../beyond-php/lfc-source-files.md) for tags, mixed-project
 includes/autoloading, and `--php-only`.
 
@@ -80,7 +81,10 @@ run. See [The Runtime](../internals/the-runtime.md) for what those routines are.
 | [Native dependencies](native-dependencies.md) | `elephc native`, project manifests/locks, verified artifacts, cache identity, and toolchain selection |
 | [Optimization and codegen controls](optimization.md) | `--regalloc`, `--ir-opt`, `--null-repr`, and what they do |
 | [Output formats and diagnostics](output-and-diagnostics.md) | `--emit`, `--emit-asm`, `--emit-ir`, `--check`, `--timings`, `--source-map`, `--gc-stats`, `--heap-debug` |
+| [Source maps](source-maps.md) | The JSON schema written by `--source-map` |
 | [Linking, heap, and conditional compilation](linking-and-conditional-compilation.md) | `--link`, `--link-path`, `--framework`, `--heap-size`, `--define` |
+| [Using elephc from Rust](rust-library.md) | The library API: sources, options, artifacts, diagnostics, and failures |
+| [Interactive REPL](repl.md) | `elephc repl`: persistent eval sessions, multiline input, history, and the cached session host |
 
 For the internals behind these phases, see
 [The Pipeline](../internals/how-elephc-works.md),

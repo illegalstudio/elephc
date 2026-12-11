@@ -23,14 +23,15 @@ pub mod declaration_groups;
 /// Resolves relative `namespace\name` references against the namespace being parsed.
 mod relative_names;
 mod runtime_templates;
+pub mod ticks;
 pub(crate) mod tokenizer_feedback;
 pub mod stmt;
 
 pub use attributes::{consume_attribute_lists, parse_attribute_lists};
 pub use relative_names::{
     at_file_or_namespace_level, at_top_level_statement, current_namespace_parts,
-    enter_braced_namespace_body, enter_namespace, enter_statement, relative_name_starts_at,
-    restore_namespace,
+    enter_braced_namespace_body, enter_namespace, enter_statement, import_function,
+    imported_function, relative_name_starts_at, restore_namespace,
 };
 
 /// Re-exports the root AST node for a parsed PHP file, containing all top-level statements.
@@ -47,6 +48,15 @@ use crate::syntax::span::Span;
 /// Shares class-like name token grammar with source attribution tools.
 pub fn name_part_from_token(token: &Token, metadata: &crate::syntax::lexer::TokenMetadata) -> Option<String> {
     stmt::name_part_from_token(token, metadata)
+}
+
+/// Returns a process-unique id for parser-generated incdec capture locals.
+pub(crate) fn next_generated_incdec_id() -> u64 {
+    GENERATED_INCDEC_ID.with(|id| {
+        let next = id.get().wrapping_add(1);
+        id.set(next);
+        next
+    })
 }
 
 /// Caps syntactic delimiter nesting before recursive expression parsing can
@@ -67,6 +77,11 @@ thread_local! {
     static VALIDATION_ONLY: Cell<bool> = const { Cell::new(false) };
     /// Whether the input is a tagless fragment for the runtime interpreter.
     static RUNTIME_FRAGMENT: Cell<bool> = const { Cell::new(false) };
+    /// Monotonic id for parser-generated incdec capture locals.
+    ///
+    /// Two statements in different included files can share a span line/column, so a
+    /// span-derived name is not unique across the merged program.
+    static GENERATED_INCDEC_ID: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Restores the enclosing parser's fragment mode, including on unwind.
@@ -393,6 +408,8 @@ fn parse_with_recovery_inner(tokens: &[SpannedToken]) -> Result<Program, Vec<Com
 /// Parses tokens whose nesting depth is already known to be within the compiler's limit.
 fn parse_checked_tokens(tokens: &[SpannedToken]) -> Result<Program, Vec<CompileError>> {
     let validate_only = validation_only();
+    // Every file and eval fragment starts with ticks off, like php-src's file context.
+    let _ticks = ticks::scope(0);
     let mut pos = 0;
     let mut stmts = Vec::new();
     let mut errors = Vec::new();

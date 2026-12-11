@@ -11,7 +11,7 @@
 use super::*;
 
 /// Owns one isolated fixture directory, including cleanup during test unwinding.
-struct Fixture(std::path::PathBuf);
+struct Fixture(crate::support::TestDir);
 
 impl Fixture {
     /// Writes the PHP source into a fresh fixture directory.
@@ -37,11 +37,6 @@ impl Fixture {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).expect("UTF-8 output")
     }
-}
-
-impl Drop for Fixture {
-    /// Removes task-owned source, assembly, object, and executable files.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
 /// Extracts the body of a named function from textual EIR.

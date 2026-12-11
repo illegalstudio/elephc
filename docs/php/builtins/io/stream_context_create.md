@@ -6,7 +6,7 @@ description: "Creates a stream context."
 ## stream_context_create()
 
 ```php
-function stream_context_create(array $options = null, array $params = null): resource
+function stream_context_create(array $options = null, array $params = null): mixed
 ```
 
 Creates a stream context.
@@ -15,7 +15,7 @@ Creates a stream context.
 - `$options` (`array`), default `null`, optional
 - `$params` (`array`), default `null`, optional
 
-**Returns**: `resource`
+**Returns**: `mixed`
 
 ## Availability
 

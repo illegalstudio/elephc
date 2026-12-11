@@ -23,6 +23,8 @@
 //! - A resource against an int, float or string compares numerically: the resource
 //!   converts to its display id and a string to its leading numeric run, so a resource
 //!   with id 5 equals `5`, `5.0` and `"5abc"`, as in PHP.
+//! - An enum case against an int or float is false with no conversion warning: PHP
+//!   enums are not comparable, unlike ordinary objects, which convert to `1`.
 //! - Internal object adapters run before the ordinary PHP comparison table, including
 //!   bool/null conversion; unordered adapter results never mean equality.
 
@@ -77,9 +79,18 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x0, x1, [sp, #0]");                                // save both boxed operands for the later helper calls
     emitter.instruction("str x2, [sp, #16]");                                   // save the current recursion depth
     emitter.instruction("stp x3, x4, [sp, #80]");                               // save optional numeric reference storage across warnings
+    // -- a top-level comparison starts with no remembered object for the cycle test --
+    super::stack_error::emit_guard_reset_at_top_level(emitter, "x2", "__rt_mle_guard_kept");
+    // -- a level near the stack floor raises PHP's comparison Error; the depth cap only
+    //    applies when no floor is published --
+    super::stack_error::emit_stack_check(emitter, "__rt_mle_level_ok", Some("__rt_mle_depth_cap"));
+    emitter.label("__rt_mle_depth_cap");
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the recursion depth for the fallback cap
     abi::emit_load_int_immediate(emitter, "x9", MAX_LOOSE_EQ_DEPTH);
     emitter.instruction("cmp x2, x9");                                          // has the walk reached the cyclic-structure cap?
     emitter.instruction("b.ge __rt_mle_false");                                 // stop instead of recursing into a cycle forever
+    emitter.label("__rt_mle_level_ok");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the left boxed operand for unboxing
 
     // -- unbox both operands into concrete tag/payload triples --
     emitter.instruction("bl __rt_mixed_unbox");                                 // left cell -> x0=tag, x1=lo, x2=hi
@@ -406,9 +417,16 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the current recursion depth
     emitter.instruction("mov QWORD PTR [rbp - 88], rcx");                       // save optional left numeric reference storage
     emitter.instruction("mov QWORD PTR [rbp - 96], r8");                        // save optional right numeric reference storage
+    // -- a top-level comparison starts with no remembered object for the cycle test --
+    super::stack_error::emit_guard_reset_at_top_level(emitter, "rdx", "__rt_mle_guard_kept");
+    // -- a level near the stack floor raises PHP's comparison Error; the depth cap only
+    //    applies when no floor is published --
+    super::stack_error::emit_stack_check(emitter, "__rt_mle_level_ok", Some("__rt_mle_depth_cap"));
+    emitter.label("__rt_mle_depth_cap");
     abi::emit_load_int_immediate(emitter, "r10", MAX_LOOSE_EQ_DEPTH);
     emitter.instruction("cmp rdx, r10");                                        // has the walk reached the cyclic-structure cap?
     emitter.instruction("jge __rt_mle_false");                                  // stop instead of recursing into a cycle forever
+    emitter.label("__rt_mle_level_ok");
 
     // -- unbox both operands into concrete tag/payload triples --
     emitter.instruction("mov rax, rdi");                                        // move the left cell into the unbox input register
@@ -753,21 +771,36 @@ fn emit_null_float_compare(emitter: &mut Emitter) {
 }
 
 /// Reports object or Closure numeric conversion using the opposite operand's numeric tag.
+///
+/// An enum case is not comparable with a number in PHP: it answers false without the
+/// conversion warning.
 fn emit_object_numeric_warning(emitter: &mut Emitter, left_object: bool) {
     let checked = if left_object { "__rt_mle_left_numeric_object_checked" } else { "__rt_mle_right_numeric_object_checked" };
+    let callable = if left_object { "__rt_mle_left_numeric_callable" } else { "__rt_mle_right_numeric_callable" };
     match emitter.target.arch {
         Arch::AArch64 => {
             let (object, tag) = if left_object { (32, 24) } else { (56, 48) };
             emitter.instruction(&format!("ldr x0, [sp, #{tag}]"));              // identify the value form before any warning can run PHP
             emitter.instruction("cmp x0, #10");                                 // only descriptors can represent non-object callables
-            emitter.instruction(&format!("b.ne {checked}"));                    // ordinary objects keep their numeric conversion
+            emitter.instruction(&format!("b.eq {callable}"));                   // callable descriptors need their object handle checked
+            emitter.instruction(&format!("ldr x0, [sp, #{object}]"));           // borrow the object for its class enum kind
+            emitter.instruction("bl __rt_obj_is_enum");                         // x0 = non-zero for a native or eval enum case
+            emitter.instruction("cbnz x0, __rt_mle_false");                     // an enum case is never loosely equal to a number
+            emitter.instruction(&format!("b {checked}"));                       // ordinary objects keep their numeric conversion
+            emitter.label(callable);
             emitter.instruction(&format!("ldr x0, [sp, #{object}]"));           // borrow the descriptor for the allocation-free handle lookup
             crate::codegen_support::callable_descriptor::emit_require_object_handle(emitter, "x0", "__rt_mle_false");
         }
         Arch::X86_64 => {
             let (object, tag) = if left_object { (40, 32) } else { (64, 56) };
             emitter.instruction(&format!("cmp QWORD PTR [rbp - {tag}], 10"));   // only descriptors can represent non-object callables
-            emitter.instruction(&format!("jne {checked}"));                     // ordinary objects keep their numeric conversion
+            emitter.instruction(&format!("je {callable}"));                     // callable descriptors need their object handle checked
+            emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {object}]")); // borrow the object for its class enum kind
+            abi::emit_call_label(emitter, "__rt_obj_is_enum"); // rax = non-zero for a native or eval enum case
+            emitter.instruction("test rax, rax");                               // is the object an enum case?
+            emitter.instruction("jnz __rt_mle_false");                          // an enum case is never loosely equal to a number
+            emitter.instruction(&format!("jmp {checked}"));                     // ordinary objects keep their numeric conversion
+            emitter.label(callable);
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {object}]")); // borrow the descriptor for the allocation-free handle lookup
             crate::codegen_support::callable_descriptor::emit_require_object_handle(emitter, "rax", "__rt_mle_false");
         }

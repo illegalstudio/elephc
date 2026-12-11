@@ -903,6 +903,13 @@ pub fn function_variant_active_symbol(name: &str) -> String {
 pub fn ir_global_symbol(name: &str) -> String {
     format!("_eir_global_{}", mangle_fqn(name.trim_start_matches('\\')))
 }
+/// Returns the written-marker symbol that records whether a program global was assigned.
+///
+/// A separate symbol keeps the value slot's ABI unchanged while `$GLOBALS` projection and
+/// undefined-global diagnostics can distinguish "assigned null" from "never defined".
+pub fn ir_global_written_symbol(name: &str) -> String {
+    format!("_eir_global_written_{}", mangle_fqn(name.trim_start_matches('\\')))
+}
 
 /// Returns the runtime guard symbol for a `define()` constant name.
 ///
@@ -937,12 +944,35 @@ pub fn method_symbol(class_name: &str, method_name: &str) -> String {
     join_php_symbol("_method", &[class_name, method_name])
 }
 
+/// Method `unserialize()` runs on an `ArrayObject` (or subclass) to re-check its restored state.
+///
+/// The `-` keeps it out of PHP's method namespace, so no user `__wakeup()` can replace or
+/// shadow it, and reflection, `method_exists()` and `is_callable()` never see it. The runtime's
+/// restore table calls it in place of `__wakeup()`, as PHP runs `ArrayObject::__unserialize()`.
+pub const ARRAY_OBJECT_RESTORE_HOOK: &str = "__elephc-restore";
+
 /// Returns the generated `vtable_methods` key of a slot retired by a widening override.
 ///
 /// `#` cannot appear in a PHP identifier, so the key never collides with a method name, and the
 /// inherited parameter count keeps the keys of successive widenings of one method distinct.
 pub fn narrowed_vtable_slot_key(method_key: &str, inherited_param_count: usize) -> String {
     format!("{method_key}#abi{inherited_param_count}")
+}
+
+/// Returns the generated `vtable_methods` key of a slot retired by a return-representation change.
+///
+/// An override whose return travels in a different physical shape than the inherited slot's
+/// (`int` in a register where the ancestor returns a boxed `mixed`) keeps the ancestor's slot
+/// behind a converting adapter. Successive such overrides can keep one parameter count, so the
+/// retired slot number, unique within one class's vtable, distinguishes their keys.
+pub fn narrowed_return_vtable_slot_key(method_key: &str, slot: usize) -> String {
+    format!("{method_key}#ret{slot}")
+}
+
+/// Returns the EIR function name of the adapter the runtime calls for `owner`'s destructor
+/// when that destructor returns a value the runtime must release.
+pub fn destructor_discard_adapter_name(owner: &str) -> String {
+    join_php_symbol("_destruct_discard", &[owner])
 }
 
 /// Returns the EIR function name of the adapter behind one retired vtable slot.

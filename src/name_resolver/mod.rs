@@ -151,7 +151,8 @@ fn rewrite_callback_literal_args(
     symbols: &Symbols,
 ) -> Vec<Expr> {
     let callback_positions: &[usize] = match function_name {
-        "call_user_func" | "call_user_func_array" => &[0],
+        "call_user_func" | "call_user_func_array" | "forward_static_call"
+        | "forward_static_call_array" => &[0],
         "array_map" | "array_filter" | "array_reduce" | "array_walk" => &[0],
         "usort" | "uksort" | "uasort" => &[1],
         _ => &[],

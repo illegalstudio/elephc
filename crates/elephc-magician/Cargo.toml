@@ -6,6 +6,11 @@ license = "MIT"
 description = "Optional eval bridge staticlib for elephc compiled PHP programs"
 publish = false
 
+# Directories outside this crate that its sources embed (the timezone database version it embeds): the linker
+# rebuilds the bridge archive when a file there changes (src/bridge_sources.rs).
+[package.metadata.elephc]
+inputs = ["../../shared/tz"]
+
 [lib]
 crate-type = ["staticlib", "rlib"]
 
@@ -32,12 +37,15 @@ crate-type = ["staticlib", "rlib"]
 curl = ["elephc-builtin-contract/curl"]
 
 [dependencies]
-elephc-semantics = { path = "../elephc-semantics" }
+elephc-semantics = { workspace = true }
 elephc-chopper = { path = "../elephc-chopper" }
 elephc-process-context = { path = "../elephc-process-context" }
 elephc-generics = { path = "../elephc-generics" }
 elephc-builtin-contract = { path = "../elephc-builtin-contract" }
 elephc-crypto = { path = "../elephc-crypto" }
+# `elephc-crypto` charges key-derivation outputs through this crate; its host symbols come
+# from the compiled runtime, or from `test_host!` in this crate's own test binary.
+elephc-memory-contract = { path = "../elephc-memory-contract" }
 elephc-iconv = { path = "../elephc-iconv" }
 elephc-phar = { path = "../elephc-phar" }
 elephc-pcntl = { path = "../elephc-pcntl" }

@@ -10,4 +10,6 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 elephc-monitoring-contract = { path = "../elephc-monitoring-contract" }
+# pg_lo_read() charges its length against the program's memory_limit.
+elephc-memory-contract = { path = "../elephc-memory-contract" }
 regex = "1"

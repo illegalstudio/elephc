@@ -20,7 +20,6 @@ fn run_receiver_fixture(source: &str, optimized: bool) -> String {
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let output = run_binary(&path.with_extension(""), &dir);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    fs::remove_dir_all(dir).unwrap();
     String::from_utf8(output.stdout).unwrap()
 }
 

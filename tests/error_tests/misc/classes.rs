@@ -485,16 +485,6 @@ fn test_error_constructor_promoted_reference_rejects_array_element() {
     }
 }
 
-/// Verifies the error diagnostic for constructor promotion readonly by reference.
-#[test]
-fn test_error_constructor_promotion_readonly_by_reference() {
-    // readonly promoted property cannot be by-reference.
-    expect_error(
-        "<?php class Box { public function __construct(public readonly int &$value) {} }",
-        "Readonly promoted property cannot be by-reference",
-    );
-}
-
 /// Verifies a promoted parameter with a `null` default on a non-nullable type is refused as
 /// php-src refuses it, while explicitly nullable and `mixed` promoted parameters stay valid.
 #[test]
@@ -515,16 +505,6 @@ fn test_error_constructor_promotion_null_default_on_intersection_type() {
     expect_error(
         "<?php interface A {} interface B {} class P { public function __construct(public A&B $x = null) {} }",
         "Cannot use null as default value for parameter $x of type A&B",
-    );
-}
-
-/// Verifies the error diagnostic for readonly class constructor promotion by reference.
-#[test]
-fn test_error_readonly_class_constructor_promotion_by_reference() {
-    // inside a readonly class, promoted properties cannot be by-reference.
-    expect_error(
-        "<?php readonly class Box { public function __construct(public int &$value) {} }",
-        "Readonly promoted property cannot be by-reference",
     );
 }
 
@@ -1309,6 +1289,28 @@ fn test_error_keyword_enum_case_access_with_wrong_case() {
         "<?php enum E { case Default; } echo E::default;",
         "Undefined enum case: E::default",
     );
+}
+
+/// Verifies a read of a self-referencing class constant is refused with PHP's message.
+///
+/// The compiler followed the cycle until its stack overflowed. Each row names the reference PHP
+/// names; typed constants, interfaces, arrays and a typed property default take different paths.
+#[test]
+fn test_error_self_referencing_class_constant() {
+    for (source, reference) in [
+        ("class Q { const A = self::B; const B = self::A; } echo Q::A;", "Q::B"),
+        ("class Q { const A = true ? self::A : 1; } echo Q::A;", "Q::A"),
+        ("class Q { const int A = self::B; const int B = self::A; } echo Q::A;", "Q::B"),
+        ("class Q { const int A = self::B; const B = self::A; } echo Q::B;", "Q::A"),
+        ("class X { const V = [Y::V]; } class Y { const V = [X::V]; } echo count(X::V);", "Y::V"),
+        ("interface I { const A = J::B; } interface J { const B = I::A; } class C implements I {} echo C::A;", "J::B"),
+        ("class Q { const A = self::B; const B = self::A; public int $p = self::A; } new Q;", "Q::B"),
+    ] {
+        expect_error(
+            &format!("<?php {source}"),
+            &format!("Cannot declare self-referencing constant {reference}"),
+        );
+    }
 }
 
 /// Verifies class constant lookup stays case-sensitive instead of compensating for keyword

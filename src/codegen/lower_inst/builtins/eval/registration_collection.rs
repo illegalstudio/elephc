@@ -22,6 +22,7 @@ pub(super) fn eval_native_function_registrations(
             signature: function_signature_from_eir(function),
             bridge_supported: function_signature_can_bridge_with_eval(function),
             is_internal: function.flags.is_internal,
+            runtime_builtin: false,
         })
         .collect()
 }

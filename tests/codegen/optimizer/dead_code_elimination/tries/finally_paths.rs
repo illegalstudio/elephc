@@ -47,8 +47,6 @@ echo answer();
         &[],
     );
     assert_eq!(out, "17");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a guard invalidated before a finally block is reflected inside the finally.
@@ -224,8 +222,6 @@ run(true, false);
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies an exception thrown while evaluating an `exit` argument still enters `finally`

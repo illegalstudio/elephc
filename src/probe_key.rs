@@ -26,9 +26,12 @@ pub(crate) fn build_key() -> Result<[u8; KEY_LEN], String> {
         if let Some(key) = parse_hex_key(hex.trim()) {
             return Ok(key);
         }
-        eprintln!(
-            "warning: ELEPHC_PROBE_KEY is not {} hex characters; generating a random key",
-            KEY_LEN * 2
+        crate::errors::sink::emit_line(
+            crate::errors::sink::LineSeverity::Warning,
+            format!(
+                "warning: ELEPHC_PROBE_KEY is not {} hex characters; generating a random key",
+                KEY_LEN * 2
+            ),
         );
     }
     random_key()

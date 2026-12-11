@@ -369,6 +369,12 @@ fn match_site(function: &Function, index: &Index, slot: LocalSlotId, store: Inst
     if instructions[load_at + 1..binop_at].iter().any(|id| slots_of(function, *id).contains(&slot)) {
         return None;
     }
+    // An operand pinned for a throwing operator is published right before the arithmetic and
+    // retired right after it. The pin joins the update, so it runs whole on the generic path
+    // only: the integer fast path cannot throw and needs no pin.
+    let (setup, pinned) = pin_setup(function, instructions, binop_at, slot);
+    members.extend(setup);
+    let mut retired: HashSet<(Op, LocalSlotId)> = HashSet::new();
     // After the arithmetic: releases of its result, and the one release of the slot.
     for (at, id) in instructions.iter().enumerate().skip(binop_at + 1) {
         let inst = function.instruction(*id)?;
@@ -377,9 +383,16 @@ fn match_site(function: &Function, index: &Index, slot: LocalSlotId, store: Inst
         let releases_slot = at < store_at
             && inst.op == Op::ReleaseLocalSlot
             && inst.immediate == Some(Immediate::LocalSlot(slot));
-        if releases_result || releases_slot {
+        let retires_pin = at < store_at
+            && matches!(inst.op, Op::PopCallOperandOwner | Op::UnsetLocal)
+            && matches!(inst.immediate, Some(Immediate::LocalSlot(pin)) if pinned.contains(&pin))
+            && matches!(inst.immediate, Some(Immediate::LocalSlot(pin)) if retired.insert((inst.op, pin)));
+        if releases_result || releases_slot || retires_pin {
             members.insert(*id);
         }
+    }
+    if retired.len() != pinned.len() * 2 {
+        return None;
     }
     let last = members.iter().map(|id| index.position[id].1).max()?;
     for id in &instructions[binop_at..=last] {
@@ -400,6 +413,38 @@ fn match_site(function: &Function, index: &Index, slot: LocalSlotId, store: Inst
         }
     }
     Some(Site { binop, load, members, op, other, local_on_left })
+}
+
+/// Returns the instructions that publish pinned operands right before `binop_at`, and the
+/// hidden slots they pin.
+///
+/// Each pin is a release of its hidden slot, the store of the operand and the
+/// `push_call_operand_owner`, with nothing else between them and the arithmetic.
+fn pin_setup(
+    function: &Function,
+    instructions: &[InstId],
+    binop_at: usize,
+    slot: LocalSlotId,
+) -> (Vec<InstId>, HashSet<LocalSlotId>) {
+    let mut setup = Vec::new();
+    let mut pinned = HashSet::new();
+    for id in instructions[..binop_at].iter().rev() {
+        let Some(inst) = function.instruction(*id) else { break };
+        let Some(Immediate::LocalSlot(pin)) = inst.immediate else { break };
+        let hidden = function.locals.get(pin.as_raw() as usize).is_some_and(|local| {
+            matches!(local.kind, LocalKind::OwnedTemp | LocalKind::HiddenTemp)
+        });
+        if pin == slot || !hidden {
+            break;
+        }
+        match inst.op {
+            Op::PushCallOperandOwner if pinned.insert(pin) => {}
+            Op::StoreLocal | Op::ReleaseLocalSlot if pinned.contains(&pin) => {}
+            _ => break,
+        }
+        setup.push(*id);
+    }
+    (setup, pinned)
 }
 
 /// Returns the instruction that loads `slot` and defines `value`, when there is one.
@@ -671,8 +716,14 @@ fn rewrite_update(function: &mut Function, local: Companions, site: &Site) {
         return;
     };
     // The update's own instructions go to the generic block. What sat between them, and
-    // everything after, continues in the join block.
-    let tail = function.blocks[block.as_raw() as usize].instructions.split_off(binop_at);
+    // everything after, continues in the join block. A pinned operand's setup sits right
+    // before the arithmetic, so the split starts at it.
+    let start = function.blocks[block.as_raw() as usize]
+        .instructions
+        .iter()
+        .position(|id| site.members.contains(id))
+        .map_or(binop_at, |first| first.min(binop_at));
+    let tail = function.blocks[block.as_raw() as usize].instructions.split_off(start);
     let terminator = function.blocks[block.as_raw() as usize].terminator.take();
     let last = tail.iter().rposition(|id| site.members.contains(id)).unwrap_or(0);
     let mut update = Vec::new();

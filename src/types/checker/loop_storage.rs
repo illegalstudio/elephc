@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 
-use crate::parser::ast::{CastType, Expr, ExprKind, Stmt, StmtKind};
+use crate::parser::ast::{ArrayEntry, CastType, Expr, ExprKind, Stmt, StmtKind};
 use crate::types::{
     array_key_contiguity_is_unproven, merge_array_key_types, normalized_array_key_type, PhpType,
     TypeEnv,
@@ -98,6 +98,12 @@ pub(super) struct LoopWrites<'a> {
     pub shared_bindings: HashSet<&'a str>,
     /// Avoids extra exception inference for the common case of a loop without handlers.
     pub has_catches: bool,
+    /// Locals an `&$x` expression or a by-reference array entry hands to other storage.
+    ///
+    /// Read only by `integer_locals`; the loop fixed point keeps its own reference rules.
+    pub taken_references: Vec<&'a str>,
+    /// Whether a runtime `include` runs here: the included code can rebind any local.
+    pub runtime_include: bool,
 }
 
 /// Facts about element writes that the body check applies and the fixed point must share.
@@ -116,6 +122,10 @@ pub(super) struct ElementStorageFacts {
     /// `Checker::element_storage_type` decides for the body, so the loop's contract already
     /// holds the boxed payload the write stores.
     pub boxed_volatile_locals: HashSet<String>,
+    /// Appended values, by identity, that the body check converts to a declared `array<int>`
+    /// local's integer element (`integer_locals::loop_integer_appends`). They contribute `int`,
+    /// so integer arithmetic appended in a loop keeps the declared storage.
+    pub integer_appends: HashSet<*const Expr>,
 }
 
 /// Stable physical contracts and the evidence used to reason about iteration entry reads.
@@ -314,6 +324,9 @@ fn apply_array_write_evidence(
                 PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
                     | PhpType::Array(_) | PhpType::AssocArray { .. });
         let incoming = if boxed_volatile { PhpType::Mixed } else { incoming };
+        let integer_append = write.index.is_none()
+            && element_storage.integer_appends.contains(&(write.value as *const Expr));
+        let incoming = if integer_append { PhpType::Int } else { incoming };
         let Some(current) = env.get(write.name).cloned() else {
             continue;
         };
@@ -1065,10 +1078,13 @@ pub(super) fn collect_value_assignment_stmt<'a>(
         StmtKind::IncludeOnceGuard { body, .. }
         | StmtKind::NamespaceBlock { body, .. }
         | StmtKind::Synthetic(body) => collect_value_assignments(body, out),
+        StmtKind::Include { path, .. } => {
+            out.runtime_include = true;
+            collect_value_assignments_from_expr(path, out);
+        }
         StmtKind::ExprStmt(expr)
         | StmtKind::Echo(expr)
         | StmtKind::Throw(expr)
-        | StmtKind::Include { path: expr, .. }
         | StmtKind::ConstDecl { value: expr, .. } => {
             collect_value_assignments_from_expr(expr, out);
         }
@@ -1100,6 +1116,17 @@ pub(super) fn collect_value_assignments_from_expr<'a>(
     }
     if let ExprKind::Closure { capture_refs, .. } = &expr.kind {
         out.references.extend(capture_refs.iter().map(String::as_str));
+    }
+    match &expr.kind {
+        ExprKind::Reference(inner) => out.taken_references.extend(local_container_write_root(inner)),
+        ExprKind::ArrayLiteralMixed(entries) => {
+            for entry in entries {
+                if let ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) = entry {
+                    out.taken_references.extend(local_container_write_root(value));
+                }
+            }
+        }
+        _ => {}
     }
     if matches!(expr.kind,
         ExprKind::FunctionCall { .. } | ExprKind::MethodCall { .. }

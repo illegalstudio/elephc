@@ -934,6 +934,7 @@ fn parse_class_like_method(
         *pos += 1;
         (false, Vec::new())
     } else {
+        let _body = crate::syntax::parser::ticks::body_start();
         (true, parse_block(tokens, pos)?)
     };
     if !promoted_properties.is_empty() {
@@ -1537,7 +1538,10 @@ fn parse_property_hooks(
                     )])
                 }
             }
-            Some(Token::LBrace) => Some(parse_block(tokens, pos)?),
+            Some(Token::LBrace) => {
+                let _body = crate::syntax::parser::ticks::body_start();
+                Some(parse_block(tokens, pos)?)
+            }
             _ => {
                 return Err(CompileError::new(
                     hook_span,

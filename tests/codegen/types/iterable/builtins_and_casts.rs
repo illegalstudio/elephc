@@ -247,8 +247,7 @@ fn test_iterable_cleanup_uses_uniform_decref_dispatch() {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, _runtime_asm, _) = compile_source_to_asm_with_options(
         "<?php
@@ -267,8 +266,6 @@ fn test_iterable_cleanup_uses_uniform_decref_dispatch() {
         Arch::AArch64 => assert!(user_asm.contains("bl __rt_decref_any"), "{user_asm}"),
         Arch::X86_64 => assert!(user_asm.contains("call __rt_decref_any"), "{user_asm}"),
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The SPL iterator functions read a source out of a boxed union slot once a guard narrowed it

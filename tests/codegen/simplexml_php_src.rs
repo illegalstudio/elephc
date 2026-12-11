@@ -12,8 +12,8 @@
 //!   assets symlinked beside a `test.php` entry file, so `__DIR__` resolves as under
 //!   php-src.
 //! - stdout and stderr share one OS file so diagnostic order is preserved.
-//! - The `.phpt` files under `tests/php_src/simplexml/` remain the provenance copy and
-//!   the input for `scripts/gen_php_src_simplexml_cases.py`.
+//! - The inline cases in `simplexml_php_src_cases.rs` are canonical; only XML/DTD/entity
+//!   assets remain under `tests/php_src/simplexml/`.
 //! - Fixtures needing the managed libxml2 artifact skip through
 //!   `skip_without_xml_native`; CI sets `ELEPHC_TEST_REQUIRE_XML_NATIVE=1` to turn that
 //!   skip into a provisioning failure.
@@ -83,13 +83,6 @@ fn link_assets(work: &Path) {
     for entry in fs::read_dir(CORPUS).expect("fixture corpus") {
         let entry = entry.expect("fixture entry");
         let name = entry.file_name();
-        if entry
-            .path()
-            .extension()
-            .is_some_and(|extension| extension == "phpt")
-        {
-            continue;
-        }
         link_asset(&entry.path(), &work.join(name));
     }
 }
@@ -157,7 +150,7 @@ fn run_case_with_exit(source: &str, fatal: bool) -> String {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)
             .map(|duration| duration.subsec_nanos()).unwrap_or(0);
         let candidate = std::env::temp_dir().join(format!(
-            "elephc_simplexml_phpt_{}_{:?}_{id}_{nanos}",
+            "elephc_simplexml_php_src_{}_{:?}_{id}_{nanos}",
             std::process::id(), std::thread::current().id()
         ));
         match fs::DirBuilder::new().mode(0o700).create(&candidate) {

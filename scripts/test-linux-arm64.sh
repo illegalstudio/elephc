@@ -47,7 +47,13 @@ TARGET_VOLUME="${ELEPHC_DOCKER_TARGET_VOLUME:-elephc-target-linux-arm64-$WORKTRE
 KEEP_TARGET_VOLUME="${ELEPHC_KEEP_DOCKER_TARGET_VOLUME:-0}"
 DOCKERFILE="$PROJECT_DIR/Dockerfile.test-linux-arm64"
 DOCKER_ROOT="$(docker info -f '{{.DockerRootDir}}')"
-AVAILABLE_KIB="$(df -Pk "$DOCKER_ROOT" | awk 'NR == 2 {print $4}')"
+# Docker Desktop reports a VM path (for example /var/lib/docker) that is not visible on the
+# host. Fall back to the project filesystem for the disk guard in that case.
+DOCKER_DF_ROOT="$DOCKER_ROOT"
+if ! df -Pk "$DOCKER_DF_ROOT" >/dev/null 2>&1; then
+    DOCKER_DF_ROOT="$PROJECT_DIR"
+fi
+AVAILABLE_KIB="$(df -Pk "$DOCKER_DF_ROOT" | awk 'NR == 2 {print $4}')"
 if (( AVAILABLE_KIB < MIN_FREE_KIB )); then
     echo "Docker has less than $MIN_FREE_GIB GiB free; refusing to start the test." >&2
     exit 1
@@ -112,7 +118,7 @@ trap 'exit 143' TERM
 # libelephc_fileinfo.a / libelephc_magician.a / libelephc_curl.a exist in the target dir:
 # `cargo test` alone never emits the staticlib crate-type.
 #
-# Then materialize the managed native libxml2, libmagic, and libzip packages. The
+# Then materialize the managed native libxml2, libmagic, libzip, and ICU packages. The
 # xml parser uses libxml2; fileinfo uses libmagic and its embedded database; zip
 # uses libzip and its bzip2/LZMA/zlib/OpenSSL chain. The freshly
 # built compiler installs all three into a cache on the target volume
@@ -121,12 +127,13 @@ trap 'exit 143' TERM
 # ELEPHC_XML_LIBXML2_LIB_DIR compiles the crate's libxml2-calling unit tests in
 # (crates/elephc-xml/build.rs), and ELEPHC_TEST_REQUIRE_XML_NATIVE turns a
 # missing artifact into a loud failure in tests/codegen/xml instead of a skip.
-# The corresponding FILEINFO and ZIP variables enable native tests and forbid
-# fileinfo/zip skips.
+# The corresponding FILEINFO, ZIP, and INTL variables enable native tests and
+# forbid fileinfo/zip/intl skips; ICU backs ext/intl.
 # shellcheck disable=SC2016 # Expanded by the container shell.
-DOCKER_TEST_COMMAND='cargo build -p elephc-tls -p elephc-pdo -p elephc-crypto -p elephc-openssl -p elephc-bcmath -p elephc-gmp -p elephc-sodium -p elephc-password -p elephc-random -p elephc-mbstring -p elephc-iconv -p elephc-phar -p elephc-tz -p elephc-image -p elephc-web -p elephc-pcntl -p elephc-xml -p elephc-fileinfo -p elephc-ftp -p elephc-tidy -p elephc-tokenizer -p elephc-filter -p elephc-magician -p elephc-reference -p elephc-instr -p elephc-probe -p elephc-curl -p elephc-uri -p elephc-zip -p elephc-pgsql -p elephc-zend \
+DOCKER_TEST_COMMAND='cargo build -p elephc-tls -p elephc-pdo -p elephc-crypto -p elephc-openssl -p elephc-ffi -p elephc-bcmath -p elephc-gmp -p elephc-intl -p elephc-sodium -p elephc-password -p elephc-random -p elephc-mbstring -p elephc-iconv -p elephc-phar -p elephc-tz -p elephc-image -p elephc-web -p elephc-pcntl -p elephc-xml -p elephc-fileinfo -p elephc-ftp -p elephc-readline -p elephc-proc -p elephc-sysv -p elephc-tidy -p elephc-tokenizer -p elephc-filter -p elephc-magician -p elephc-reference -p elephc-instr -p elephc-probe -p elephc-curl -p elephc-uri -p elephc-zip -p elephc-pgsql -p elephc-zend \
     && cargo build --bin elephc \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/xml/elephc.toml \
+    && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/intl/elephc.toml \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/fileinfo/elephc.toml \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/zip/elephc.toml \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/tidy/elephc.toml \
@@ -138,6 +145,7 @@ DOCKER_TEST_COMMAND='cargo build -p elephc-tls -p elephc-pdo -p elephc-crypto -p
        ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$(sh scripts/ci/sodium_lib_dir.sh linux-aarch64)" \
        ELEPHC_TEST_REQUIRE_XML_NATIVE=1 \
        ELEPHC_TEST_REQUIRE_FILEINFO_NATIVE=1 \
+       ELEPHC_TEST_REQUIRE_INTL_NATIVE=1 \
        ELEPHC_TEST_REQUIRE_TIDY_NATIVE=1 \
        ELEPHC_TEST_REQUIRE_ZIP_NATIVE=1 \
        ELEPHC_TEST_REQUIRE_SODIUM_NATIVE=1 \

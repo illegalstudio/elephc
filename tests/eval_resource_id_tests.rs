@@ -73,13 +73,11 @@ const EVAL_WITHOUT_REGEX_REMINDER: &str =
     "warning: dynamic eval was compiled without optional regex support";
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -175,7 +173,6 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     eprintln!("fixture {prefix}: executing");
     assert_eq!(run_binary_in(&dir, &bin), expected);
     eprintln!("fixture {prefix}: completed");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies resources created INSIDE `eval()` are numbered 5, 6, 7, ... like PHP's.
@@ -326,7 +323,6 @@ echo get_resource_id($a), ",", get_resource_id($b), ",", get_resource_id($c), "\
     let bin = compile(&dir, source, "elephc_eval_rid_stable");
     let first = run_binary_in(&dir, &bin);
     let second = run_binary_in(&dir, &bin);
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(first, "5,6,8\n", "first run diverged from PHP 8.5.6");
     assert_eq!(second, first, "eval resource ids changed between two runs");
 }

@@ -66,7 +66,6 @@ echo $i;
     let output = run_binary(&path.with_extension(""), &dir);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A counter that passes PHP_INT_MAX stays a float on the following steps.

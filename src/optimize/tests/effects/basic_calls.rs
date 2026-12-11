@@ -278,6 +278,35 @@ fn test_effect_analysis_preserves_throwing_builtin_metadata() {
     assert_eq!(eliminate_dead_code(vec![statement.clone()]), vec![statement]);
 }
 
+/// Verifies `sleep()`/`usleep()` keep their catchable negative-duration `ValueError` visible to
+/// try/catch pruning: C `sleep()`/`usleep()` take unsigned parameters, so the lowering raises
+/// PHP's `ValueError` for a negative duration, and the call must stay throwing and observable —
+/// otherwise dead-code elimination would drop the diagnostic and try/catch pruning would remove
+/// the `try` that must catch it.
+#[test]
+fn test_effect_analysis_preserves_sleep_usleep_throwing_metadata() {
+    for (name, arg) in [("sleep", -1), ("usleep", -5)] {
+        let expr = Expr::new(
+            ExprKind::FunctionCall {
+                name: Name::from(name),
+                args: vec![Expr::int_lit(arg)],
+            },
+            Span::dummy(),
+        );
+
+        assert!(expr_effect(&expr).may_throw, "{name}");
+        assert!(expr_is_observable(&expr), "{name}");
+
+        let statement = Stmt::new(StmtKind::ExprStmt(expr), Span::dummy());
+        assert_eq!(
+            prune_constant_control_flow(vec![statement.clone()]),
+            vec![statement.clone()],
+            "{name}"
+        );
+        assert_eq!(eliminate_dead_code(vec![statement.clone()]), vec![statement], "{name}");
+    }
+}
+
 /// Verifies callback builtins combine a known callback summary with intrinsic array work.
 #[test]
 fn test_effect_analysis_refines_builtin_with_known_pure_callback() {

@@ -38,8 +38,6 @@ fn compile_strict_cli_and_run(source: &str) -> String {
         output.status.success(),
         "strict-compiled binary exited with error"
     );
-
-    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -59,8 +57,6 @@ fn compile_cli_expect_error(source: &str, flags: &[&str]) -> String {
         !compile_out.status.success(),
         "expected elephc to fail with flags {flags:?}, but it succeeded"
     );
-
-    let _ = fs::remove_dir_all(&dir);
     String::from_utf8_lossy(&compile_out.stderr).into_owned()
 }
 
@@ -250,7 +246,7 @@ fn test_php_only_extension_syntax_fails() {
 /// Verifies strict PHP accepts an otherwise unused define for mixed PHP/LFC projects.
 #[test]
 fn test_php_only_with_unused_define_is_valid() {
-    let output = compile_cli_file_and_run(
+    let output = compile_cli_file_and_run_with_flags(
         "<?php echo 1;",
         &["--php-only", "--define", "FEATURE"],
     );
@@ -312,8 +308,6 @@ fn compile_strict_cli_and_run_expect_failure(source: &str) -> String {
         !output.status.success(),
         "expected the strict binary to fail at runtime"
     );
-
-    let _ = fs::remove_dir_all(&dir);
     format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

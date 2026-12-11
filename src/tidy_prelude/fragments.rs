@@ -488,6 +488,9 @@ function __elephc_tidy_repair_parse_into(int $doc, string $data, mixed $encoding
  */
 function __elephc_tidy_read_file(string $filename, bool $use_include_path, string $label, string $mode): string|false
 {
+    if (strpos($filename, "\0") !== false) {
+        throw new ValueError($label . ': Argument #1 ($filename) must not contain any null bytes');
+    }
     if ($filename === '') {
         throw new ValueError('Path must not be empty');
     }

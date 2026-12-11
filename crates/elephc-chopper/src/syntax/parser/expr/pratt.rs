@@ -416,10 +416,31 @@ fn parse_expr_bp_inner(
                         span,
                     );
                 } else {
-                    return Err(CompileError::new(
-                        span,
-                        "Dynamic class access (`$class::X`) is only supported for method calls",
-                    ));
+                    // `$class::$property` is a dynamic static-property read; `$class::CONST` is
+                    // a dynamic class-constant read. They are distinct PHP syntaxes even though
+                    // both members arrive here through the postfix loop.
+                    lhs = match member.kind {
+                        ExprKind::Variable(property) => Expr::new(
+                            ExprKind::StaticPropertyAccess {
+                                receiver: crate::syntax::parser::ast::StaticReceiver::Dynamic(Box::new(lhs)),
+                                property,
+                            },
+                            span,
+                        ),
+                        ExprKind::StringLiteral(name) => Expr::new(
+                            ExprKind::ScopedConstantAccess {
+                                receiver: crate::syntax::parser::ast::StaticReceiver::Dynamic(Box::new(lhs)),
+                                name,
+                            },
+                            span,
+                        ),
+                        _ => {
+                            return Err(CompileError::new(
+                                span,
+                                "Dynamic class access requires a literal member name",
+                            ));
+                        }
+                    };
                 }
             }
             Token::Arrow | Token::QuestionArrow => {

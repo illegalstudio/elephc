@@ -126,5 +126,4 @@ fn test_cdylib_export_calls_are_transactions() {
     let composed = row(&table, "CALL compose_label");
     assert_eq!(composed[0], "2", "{table}");
     assert!(composed.contains(&"50.0%"), "one of the two calls failed: {table}");
-    fs::remove_dir_all(&dir).ok();
 }

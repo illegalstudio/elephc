@@ -33,11 +33,11 @@ pub const ABI_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/elephc_zend
 
 /// The macros extensions expand (`RETURN_STR`, `ZEND_PARSE_PARAMETERS_START`,
 /// `ZEND_HASH_FOREACH_*`...): the one part of the ABI that must be C text.
-pub const MACROS_HEADER: &str = include_str!("../include/zend_macros.h");
+pub const MACROS_HEADER: &str = include_str!("../../../shared/zend/include/zend_macros.h");
 
 /// File names extensions include (`php.h`, `zend_API.h`...). Each becomes a
 /// one-line header including `elephc_zend.h`.
-pub const HEADER_NAMES: &str = include_str!("../include/headers.list");
+pub const HEADER_NAMES: &str = include_str!("../../../shared/zend/include/headers.list");
 
 /// Every header an extension build needs, as (relative path, contents).
 pub fn include_tree() -> Vec<(String, String)> {

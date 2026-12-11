@@ -91,6 +91,9 @@ pub struct RuntimeFeatures {
     /// `_munmap` still imported, binary unchanged at 52 064 bytes. Both arms have to go for the
     /// helper to become unreferenced and collectable.
     pub generator: bool,
+    /// True when the program uses `FFI`: selects the output writer that honors the
+    /// replaceable `zend_write` hook owned by the `elephc_ffi` bridge.
+    pub ffi: bool,
     /// True when the program can hold a `popen()` pipe resource, i.e. when its EIR calls
     /// `RuntimeFnId::Popen` — the only producer of resource kind 3.
     ///
@@ -128,6 +131,11 @@ pub struct RuntimeFeatures {
     /// all route through `__rt_fopen` and the synthetic-wrapper metadata tables. When
     /// false those helpers and their ~74 KiB of `.bss` are omitted.
     pub user_stream_wrapper: bool,
+    /// True when the program answers UTF-8 case mapping (`mb_strtolower()`, `mb_strtoupper()`,
+    /// `mb_convert_case()`, `mb_stripos()`, `mb_strripos()`) in the native runtime instead of
+    /// the mbstring bridge. Selects `__rt_mb_case_utf8`, `__rt_mb_stripos_utf8` and the
+    /// Unicode case tables they read, about 58 KiB of data.
+    pub mb_case: bool,
 }
 
 impl RuntimeFeatures {
@@ -169,6 +177,8 @@ impl RuntimeFeatures {
             | ((self.user_stream_wrapper as u64) << 19)
             | ((self.sodium as u64) << 20)
             | ((self.pgsql_legacy_resources as u64) << 21)
+            | ((self.ffi as u64) << 22)
+            | ((self.mb_case as u64) << 23)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -196,6 +206,8 @@ impl RuntimeFeatures {
             filter: false,
             addcslashes: false,
             user_stream_wrapper: false,
+            ffi: false,
+            mb_case: false,
         }
     }
 
@@ -225,6 +237,8 @@ impl RuntimeFeatures {
             filter: true,
             addcslashes: true,
             user_stream_wrapper: true,
+            ffi: true,
+            mb_case: true,
         }
     }
 }
@@ -290,6 +304,12 @@ pub fn link_requirements_for_runtime_features(features: RuntimeFeatures) -> Vec<
         // Regex is a separate optional capability registered only when enabled.
         requirements.push(LinkRequirement::Bridge("elephc_magician"));
         requirements.push(LinkRequirement::Bridge("elephc_bcmath"));
+        // The eval catalog registers the callable wrapper of every runtime-bridge builtin,
+        // and a wrapper references the bridge its builtin calls (`str_shuffle` and the
+        // Mt19937 state) whether or not the AOT source names that builtin.
+        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
+            requirements.push(LinkRequirement::Bridge(library));
+        }
     }
     if features.native_reference_validation {
         requirements.push(LinkRequirement::Bridge("elephc_reference"));
@@ -400,12 +420,21 @@ fn required_classes_include_phar_archive_helpers(program: &Program) -> bool {
         .any(|name| is_phar_archive_helper_class_name(name))
 }
 
-/// Returns true when a class has generated methods that publish PHAR bridge pointers.
-fn is_phar_archive_helper_class_name(name: &str) -> bool {
+/// Returns true when a class belongs to the optional PHAR bridge surface.
+///
+/// Those method bodies call `elephc_phar_*` entry points, so they may only be emitted when
+/// `phar_archive` is enabled and the bridge is linked. `SplFileObject` and
+/// `SplTempFileObject` are core SPL classes and stay available without the bridge.
+pub(crate) fn is_phar_bridge_backed_class_name(name: &str) -> bool {
     matches!(
         php_symbol_key(name.trim_start_matches('\\')).as_str(),
-        "phar" | "phardata" | "splfileobject" | "spltempfileobject"
+        "phar" | "phardata" | "pharfileinfo"
     )
+}
+
+/// Returns true when a class has generated methods that publish PHAR bridge pointers.
+fn is_phar_archive_helper_class_name(name: &str) -> bool {
+    is_phar_bridge_backed_class_name(name)
 }
 
 /// Returns true when a statement body contains a direct regex builtin call.
@@ -728,8 +757,10 @@ fn filter_call_selects_regexp(name: &str, args: &[Expr]) -> bool {
         | "__elephc_filter_input_array_strict" => {
             filter_argument_may_select_regexp(args.get(1))
         }
-        "call_user_func" => dispatcher_may_select_regexp(args),
-        "call_user_func_array" => dispatcher_array_may_select_regexp(args),
+        "call_user_func" | "forward_static_call" => dispatcher_may_select_regexp(args),
+        "call_user_func_array" | "forward_static_call_array" => {
+            dispatcher_array_may_select_regexp(args)
+        }
         _ => false,
     }
 }
@@ -850,7 +881,7 @@ fn call_array_element<'a>(array: &'a Expr, index: usize) -> Option<&'a Expr> {
 fn regex_callback_dispatch_call(name: &str, args: &[Expr]) -> bool {
     if !matches!(
         php_symbol_key(name.trim_start_matches('\\')).as_str(),
-        "call_user_func" | "call_user_func_array"
+        "call_user_func" | "call_user_func_array" | "forward_static_call" | "forward_static_call_array"
     ) {
         return false;
     }
@@ -881,7 +912,8 @@ fn static_receiver_has_regex_call(receiver: &StaticReceiver) -> bool {
         StaticReceiver::Named(_)
         | StaticReceiver::Self_
         | StaticReceiver::Static
-        | StaticReceiver::Parent => false,
+        | StaticReceiver::Parent
+        | StaticReceiver::Dynamic(_) => false,
     }
 }
 
@@ -1257,11 +1289,23 @@ fn function_call_needs_descriptor_invoker(name: &str, args: &[Expr]) -> bool {
         // Literal function names also need argument adaptation: a declared PHP `array`
         // parameter is boxed and cannot receive the regex runtime's raw match array.
         "preg_replace_callback" => return true,
-        "call_user_func" | "call_user_func_array" | "array_map" => args.first(),
+        "call_user_func" | "call_user_func_array" | "forward_static_call"
+        | "forward_static_call_array" | "array_map" | "register_shutdown_function"
+        | "register_tick_function" | "unregister_tick_function" => args.first(),
         "array_filter" | "array_walk" | "array_walk_recursive" | "array_reduce" | "usort"
-        | "uasort" | "uksort" | "iterator_apply" | "array_find"
+        | "uasort" | "uksort" | "iterator_apply" | "array_find" | "array_find_key"
         | "array_any" | "array_all" => args.get(1),
-        "array_udiff" | "array_uintersect" => args.get(2),
+        "array_udiff" | "array_uintersect" | "array_diff_ukey" | "array_intersect_ukey"
+        | "array_diff_uassoc" | "array_intersect_uassoc" | "array_udiff_assoc"
+        | "array_uintersect_assoc" => args.get(2),
+        // Two comparators: either one may be a runtime callable.
+        "array_udiff_uassoc" | "array_uintersect_uassoc" => {
+            return args
+                .iter()
+                .skip(2)
+                .take(2)
+                .any(callback_arg_may_be_runtime_dispatch);
+        }
         _ => return false,
     };
     callback.is_some_and(callback_arg_may_be_runtime_dispatch)
@@ -1371,7 +1415,8 @@ mod tests {
         assert!(link_requirements_for_runtime_features(RuntimeFeatures::none()).is_empty());
     }
 
-    /// Verifies eval requests Magician and shared scalar bridges without an unused MIME provider.
+    /// Verifies eval requests Magician, the runtime-bridge libraries (`elephc_random`) and the
+    /// shared scalar bridges without an unused MIME provider.
     #[test]
     fn test_eval_runtime_features_require_magician_and_bcmath_bridges() {
         assert_eq!(
@@ -1382,6 +1427,7 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
@@ -1405,7 +1451,8 @@ mod tests {
         assert_eq!(combined.iter().filter(|entry| **entry == LinkRequirement::Bridge("elephc_reference")).count(), 1);
     }
 
-    /// Verifies eval plus regex requests PCRE2 and both eval bridge archives.
+    /// Verifies eval plus regex requests PCRE2, the eval bridge archives and the runtime-bridge
+    /// libraries.
     #[test]
     fn test_eval_with_regex_requires_managed_pcre2_and_magician_bridge() {
         assert_eq!(
@@ -1418,6 +1465,7 @@ mod tests {
                 LinkRequirement::NativePackage("pcre2"),
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
@@ -1608,6 +1656,7 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );

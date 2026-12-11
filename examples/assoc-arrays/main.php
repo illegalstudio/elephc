@@ -180,6 +180,17 @@ $shots = ["IMG1" => 1, "img1" => 2, "IMG10" => 3, "img2" => 4];
 ksort($shots, SORT_NATURAL | SORT_FLAG_CASE);
 echo "Ignoring case: " . implode(", ", array_keys($shots)) . "\n";
 
+// uksort() hands each key to the comparator with its own type: an integer key stays an int and
+// a string key stays a string, so one comparator can rank both kinds in a single array.
+$inventory = ["widget" => 3, 404 => 1, "gadget" => 7, 12 => 2];
+uksort($inventory, function ($a, $b) {
+    if (is_int($a) !== is_int($b)) {
+        return is_int($a) ? -1 : 1;
+    }
+    return $a <=> $b;
+});
+echo "Numbers first: " . implode(", ", array_keys($inventory)) . "\n";
+
 // A spread can sit beside explicit keys, in any order. A spread's elements take the next free
 // INTEGER key at the position the spread occupies, so the order is observable in the result.
 $ports = [8080, 8081];

@@ -19,7 +19,12 @@ use crate::types::PhpType;
 
 builtin! {
     contract: "floatval",
-    semantics: BuiltinSemantics {
+    semantics: floatval_semantics(),
+}
+
+/// Builds the float-cast semantics shared by `floatval` and its alias `doubleval`.
+pub(super) const fn floatval_semantics() -> BuiltinSemantics {
+    BuiltinSemantics {
         validation: BuiltinValidation::ExplicitNumericCast(elephc_semantics::numeric_cast::NumericCastTarget::Float),
         result_type: BuiltinResultType::Declared,
         effects: BuiltinEffects::Shared(effects),
@@ -32,7 +37,7 @@ builtin! {
         argument_lowering: crate::builtins::semantics::BuiltinArgumentLowering::Standard,
         callable: BuiltinCallablePolicy::Prepared(crate::builtins::semantics::callable_accepts_any_source),
         lowering: BuiltinLowering::Eir(lower),
-    },
+    }
 }
 
 /// Returns the conservative effect contract of the reusable EIR float cast.

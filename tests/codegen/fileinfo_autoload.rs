@@ -9,17 +9,9 @@
 //! - Reuses the managed native cache and removes the fixture even after assertion failures.
 
 use crate::support::*;
-use std::path::PathBuf;
 
 /// Owns the Composer fixture until compilation and execution assertions finish.
-struct FileinfoAutoloadProject(PathBuf);
-
-impl Drop for FileinfoAutoloadProject {
-    /// Removes only this test's project on success and unwinding.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct FileinfoAutoloadProject(crate::support::TestDir);
 
 /// Composer-only object and procedural references must inject and link fileinfo automatically.
 #[test]

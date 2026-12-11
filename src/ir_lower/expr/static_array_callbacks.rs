@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
+//! - Each unrolled callback call binds coercively, as php-src binds a callback an internal
+//!   function invokes, whatever the calling file's `strict_types`.
 
 use super::*;
 
@@ -67,8 +69,10 @@ pub(super) fn lower_static_array_map(
     // grow the payload and store a new pointer into the slot.
     let owner = publish_constructed_container(ctx, array, expr.span);
     for item in items {
-        let value = lower_static_callable_call(ctx, callback.clone(), std::slice::from_ref(item), expr)
-            .expect("a directly callable static binding lowers each mapped element");
+        let value = with_internal_caller_strictness(|| {
+            lower_static_callable_call(ctx, callback.clone(), std::slice::from_ref(item), expr)
+        })
+        .expect("a directly callable static binding lowers each mapped element");
         let array = load_published_container(ctx, owner, array_type.clone(), item.span);
         ctx.emit_void(
             Op::ArrayPush,
@@ -112,10 +116,28 @@ pub(super) fn lower_static_array_walk(
     }
     for item in items {
         let item_value = lower_expr(ctx, item);
-        lower_static_callable_value_call(ctx, callback.clone(), vec![item_value.value], expr)
-            .expect("a value-callable static binding lowers each walked element");
+        with_internal_caller_strictness(|| {
+            lower_static_callable_value_call(ctx, callback.clone(), vec![item_value.value], expr)
+        })
+        .expect("a value-callable static binding lowers each walked element");
     }
     Some(lower_null(ctx, expr))
+}
+
+/// Lowers one unrolled callback invocation in the mode an internal caller binds it: coercive.
+///
+/// php-src binds a callback that `array_map()` or `array_walk()` invokes by the internal
+/// function's mode, never by the calling file's `strict_types`, so
+/// `array_map('set_time_limit', [false])` sets 0 in a strict file. The direct call this path
+/// emits would otherwise inherit the statement's strict profile.
+fn with_internal_caller_strictness<T>(lower: impl FnOnce() -> T) -> T {
+    crate::source::with_parse_mode(
+        crate::source::SourceProfile {
+            mode: crate::source::current_parse_mode(),
+            strict_types: false,
+        },
+        lower,
+    )
 }
 
 /// Returns whether a literal array element can be reordered around callback invocation safely.

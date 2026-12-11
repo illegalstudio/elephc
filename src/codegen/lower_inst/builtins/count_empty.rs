@@ -85,9 +85,10 @@ pub(in crate::codegen) fn emit_count_countable_guard_from_result(
 /// The upstream tag guard lets every object through: whether a class is countable depends on its
 /// class id, which the guard does not resolve. `__rt_mixed_count` does resolve it — the runtime's
 /// own containers by id, then any PHP `Countable` through the dense method table — and answers
-/// `-1` for an object that is neither. A count of `-1` is one no container can produce, so it is
-/// safe to read as that verdict, and it is the only way to tell a non-countable object apart from
-/// an empty one: both used to answer `0`, silently, where PHP stops.
+/// `-1` for an object that is neither, which is the only way to tell a non-countable object apart
+/// from an empty one: both used to answer `0`, silently, where PHP stops. A user
+/// `Countable::count()` may return `-1` too, so that answer is re-checked against the receiver's
+/// class: a class with a `count` entry in the dense table keeps its `-1`.
 ///
 /// The class name is read from the same dense metadata table `get_class()` uses, so the message is
 /// php-src's wording verbatim, class name included.
@@ -112,20 +113,44 @@ fn emit_non_countable_object_type_error(
     // to come from the object itself.
     ctx.load_value_to_result(value)?;
     let receiver_reg = abi::int_result_reg(ctx.emitter);
+    let not_countable = ctx.next_label("count_object_not_countable");
+    let user_minus_one = ctx.next_label("count_object_user_minus_one");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("ldr x0, [x0, #8]");                        // unbox the object payload from the Mixed cell
+            // -- a Countable class may answer -1 itself: only a class without `count` raises --
+            ctx.emitter.instruction("ldr x11, [x0]");                           // load the receiver's class id (x9 is the symbol scratch)
+            ctx.emitter.instruction(&format!("tbnz x11, #63, {}", not_countable)); // synthetic negative ids have no metadata
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_iface_method_count", 0);
+            ctx.emitter.instruction("cmp x11, x10");                            // is the id within the dense table?
+            ctx.emitter.instruction(&format!("b.hs {}", not_countable));        // out-of-range ids have no entry
+            abi::emit_symbol_address(ctx.emitter, "x10", "_class_count_ptrs");
+            ctx.emitter.instruction("ldr x10, [x10, x11, lsl #3]");             // the class's `count`, or 0
+            ctx.emitter.instruction(&format!("cbnz x10, {}", user_minus_one));  // a Countable class returned -1 itself
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // unbox the object payload from the Mixed cell
+            // -- a Countable class may answer -1 itself: only a class without `count` raises --
+            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the receiver's class id
+            ctx.emitter.instruction("test r10, r10");                           // reject negative synthetic class ids
+            ctx.emitter.instruction(&format!("js {}", not_countable));          // synthetic ids have no metadata
+            ctx.emitter.instruction("cmp r10, QWORD PTR [rip + _class_iface_method_count]"); // is the id within the dense table?
+            ctx.emitter.instruction(&format!("jae {}", not_countable));         // out-of-range ids have no entry
+            ctx.emitter.instruction("lea r11, [rip + _class_count_ptrs]");      // dense Countable::count table
+            ctx.emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");      // the class's `count`, or 0
+            ctx.emitter.instruction("test r11, r11");                           // does the class implement Countable?
+            ctx.emitter.instruction(&format!("jnz {}", user_minus_one));        // a Countable class returned -1 itself
         }
     }
+    ctx.emitter.label(&not_countable);
     runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, receiver_reg, "object");
     runtime_class_messages::emit_concat_static_prefix(ctx, COUNT_TYPE_ERROR_PREFIX);
     runtime_class_messages::emit_concat_static_suffix(ctx, " given");
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_type_error_from_string_result(ctx);
 
+    ctx.emitter.label(&user_minus_one);
+    abi::emit_load_int_immediate(ctx.emitter, receiver_reg, -1);               // restore the method's own -1
     ctx.emitter.label(&countable);
     Ok(())
 }
@@ -156,11 +181,27 @@ fn emit_count_countable_guard(ctx: &mut FunctionContext<'_>, value: ValueId) -> 
 pub(crate) fn lower_count(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "count", 1, 2)?;
     let value = expect_operand(inst, 0)?;
-    let ty = ctx.value_php_type(value)?.codegen_repr();
+    let declared = ctx
+        .function
+        .value(value)
+        .map(|metadata| metadata.php_type.clone())
+        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
+    let ty = declared.codegen_repr();
     if inst.operands.len() == 2 {
-        require_recursive_count_is_flat(&ty)?;
+        require_recursive_count_is_flat(&declared)?;
         emit_count_mode_guard(ctx, expect_operand(inst, 1)?)?;
     }
+    // php-src ignores a validated `$mode` for a Countable object and calls `count()` with no
+    // argument, so the method call below sees the receiver only.
+    let receiver_only;
+    let inst = if inst.operands.len() == 2 && matches!(ty, PhpType::Object(_)) {
+        let mut single = inst.clone();
+        single.operands.truncate(1);
+        receiver_only = single;
+        &receiver_only
+    } else {
+        inst
+    };
     match ty {
         PhpType::Array(_) | PhpType::AssocArray { .. } => {
             ctx.load_value_to_result(value)?;
@@ -235,8 +276,8 @@ pub(in crate::codegen::lower_inst) fn lower_empty(ctx: &mut FunctionContext<'_>,
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
         }
         PhpType::Str => {
-            ctx.load_value_to_result(value)?;
-            emit_string_length_zero_bool(ctx);
+            predicates::emit_string_truthiness(ctx, value)?; // "" and "0" are both empty in PHP
+            invert_bool_result(ctx);
         }
         ty if ty.codegen_repr() == PhpType::TaggedScalar => { // Includes nullable integer unions.
             emit_tagged_scalar_empty_bool(ctx, value)?;
@@ -386,22 +427,6 @@ pub(in crate::codegen::lower_inst) fn emit_x86_64_float_zero_from_flags(ctx: &mu
     ctx.emitter.instruction("and al, r10b");                                    // a NAN is not empty, so clear the unordered case
 }
 
-/// Emits true when the loaded string length register is zero.
-pub(in crate::codegen::lower_inst) fn emit_string_length_zero_bool(ctx: &mut FunctionContext<'_>) {
-    let len_reg = abi::string_result_regs(ctx.emitter).1;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #0", len_reg));           // compare the empty() string length against zero
-            ctx.emitter.instruction("cset x0, eq");                             // return true when the string length is zero
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, 0", len_reg));            // compare the empty() string length against zero
-            ctx.emitter.instruction("sete al");                                 // materialize true when the string length is zero
-            ctx.emitter.instruction("movzx rax, al");                           // widen the boolean byte into the integer result register
-        }
-    }
-}
-
 /// Inverts a canonical 0/1 boolean result in the integer result register.
 pub(in crate::codegen::lower_inst) fn invert_bool_result(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
@@ -458,7 +483,17 @@ fn emit_count_mode_guard(ctx: &mut FunctionContext<'_>, mode: ValueId) -> Result
 /// `array<int>` slot from an `array<array<int>>` slot; recursing anyway would either read
 /// integers as pointers or silently undercount. Until the array header carries an element tag,
 /// a receiver that CAN nest is refused with an explicit diagnostic instead.
-fn require_recursive_count_is_flat(ty: &PhpType) -> Result<()> {
+fn require_recursive_count_is_flat(declared: &PhpType) -> Result<()> {
+    // An object receiver boxed for its runtime class keeps its `Object|null` type: it reaches
+    // the `Mixed` path as an object (or null, which raises) and never as a nested array.
+    if let PhpType::Union(members) = declared {
+        if members.iter().all(|member| matches!(member, PhpType::Object(_) | PhpType::Void))
+            && members.iter().any(|member| matches!(member, PhpType::Object(_)))
+        {
+            return Ok(());
+        }
+    }
+    let ty = &declared.codegen_repr();
     let element = match ty {
         PhpType::Array(elem) => elem.codegen_repr(),
         PhpType::AssocArray { value, .. } => value.codegen_repr(),

@@ -160,24 +160,36 @@ class RecoveryStates(unittest.TestCase):
                                     capture_output=True, text=True)
             return result.returncode == 0
 
-        def startup_recovered(first, state, second, recovered):
-            """A container pull dies with no status; one fresh runner may then pass."""
-            return (first == "failure" and state == "" and second == "success" and recovered == "passed")
-
         results = ("success", "failure", "cancelled", "skipped", "")
         statuses = ("passed", "retryable-transfer", "retryable-stall", "failed", "", "ready")
+        marks = ("true", "")
         for first in results:
             for state in statuses:
-                for second in results:
-                    for recovered in statuses:
-                        primary = {"result": first, "outputs": {"status": state}}
-                        recovery = {"result": second, "outputs": {"status": recovered}}
-                        expected = (first == "success" and (
-                            (state == "passed" and second == "skipped") or
-                            (state in ("retryable-transfer", "retryable-stall")
-                             and second == "success" and recovered == "passed")
-                        )) or startup_recovered(first, state, second, recovered)
-                        self.assertEqual(verdict(primary, recovery), expected, (primary, recovery))
+                for mark in marks:
+                    for second in results:
+                        for recovered in statuses:
+                            # The primary job result is deliberately irrelevant: it runs
+                            # under continue-on-error, so the verdict must not read it.
+                            primary = {"result": first, "outputs": {"status": state, "complete": mark}}
+                            recovery = {"result": second, "outputs": {"status": recovered}}
+                            expected = (mark == "true" and (
+                                (state == "passed" and second == "skipped") or
+                                (state in ("retryable-transfer", "retryable-stall")
+                                 and second == "success" and recovered == "passed")
+                            )) or (state == "" and mark == "" and second == "success" and recovered == "passed")
+                            self.assertEqual(verdict(primary, recovery), expected, (primary, recovery))
+        # A dead primary has no outputs at all: recovery alone decides.
+        self.assertTrue(verdict(
+            {"result": "failure", "outputs": {}},
+            {"result": "success", "outputs": {"status": "passed"}},
+        ))
+        self.assertFalse(verdict({"result": "failure", "outputs": {}}, {"result": "failure", "outputs": {}}))
+        self.assertFalse(verdict({"result": "failure", "outputs": {}}, {"result": "skipped"}))
+        self.assertFalse(verdict({"result": "failure", "outputs": {"status": "failed"}},
+                                 {"result": "success", "outputs": {"status": "passed"}}))
+        # Passed status but the job still failed later (audit): no complete marker.
+        self.assertFalse(verdict({"result": "failure", "outputs": {"status": "passed"}},
+                                 {"result": "skipped"}))
         self.assertFalse(verdict({"result": "success"}, {"result": "skipped"}))
         self.assertTrue(verdict(
             {"result": "failure", "outputs": {}},
@@ -232,7 +244,7 @@ class WorkflowRecovery(unittest.TestCase):
         self.assertEqual(recovery.pop("needs"), "primary")
         condition = recovery.pop("if")
         self.assertIn("!cancelled()", condition)
-        self.assertIn("needs.primary.result == 'success'", condition)
+        self.assertNotIn("needs.primary.result", condition)
         self.assertIn("needs.primary.outputs.status == 'retryable-transfer'", condition)
         self.assertIn("needs.primary.outputs.status == 'retryable-stall'", condition)
         self.assertIn("needs.primary.outputs.status == ''", condition)
@@ -242,6 +254,11 @@ class WorkflowRecovery(unittest.TestCase):
         self.assertEqual(steps[1]["id"], "guard")
         primary.pop("name")
         recovery.pop("name")
+        # Only the primary hides its own failure; the extra marker output and step are its own.
+        self.assertIs(primary.pop("continue-on-error"), True)
+        self.assertEqual(primary["outputs"].pop("complete"), "${{ steps.complete.outputs.complete }}")
+        marker = primary["steps"].pop()
+        self.assertEqual((marker["id"], marker["if"]), ("complete", "success()"))
         self.assertEqual(primary["steps"][-1]["with"].pop("execution"), "primary")
         self.assertEqual(recovery["steps"][-1]["with"].pop("execution"), "recovery")
         self.assertEqual(primary, recovery)
@@ -286,7 +303,19 @@ class WorkflowRecovery(unittest.TestCase):
         audit = self.action["runs"]["steps"][-1]
         self.assertEqual(audit["if"], "always()")
         self.assertEqual(audit["uses"], "./.github/actions/assert-consumer-builds")
-        self.assertNotIn("continue-on-error", json.dumps(self.workflow))
+        # Only the primary job may hide its failure, and the verdict must not read its result.
+        jobs = self.workflow["jobs"]
+        self.assertIs(jobs["primary"].get("continue-on-error"), True)
+        self.assertNotIn("continue-on-error", jobs["recovery"])
+        self.assertNotIn("continue-on-error", gate)
+        self.assertNotIn("primary.result", gate["steps"][0]["run"])
+        self.assertIn("recovery.result", gate["steps"][0]["run"])
+        self.assertEqual(jobs["primary"]["steps"][-1]["id"], "complete")
+        # The caller gate trusts the called workflow result: nothing but the verdict may fail it
+        # when the primary dies, so no caller may override that with its own continue-on-error.
+        for job in self.main["jobs"].values():
+            if job.get("uses") == "./.github/workflows/ci-test-shard.yml":
+                self.assertNotIn("continue-on-error", job)
 
     def test_diagnostic_uploads_do_not_override_tests_or_audits(self):
         """Reports are optional; test execution, integrity and build audits remain gates."""

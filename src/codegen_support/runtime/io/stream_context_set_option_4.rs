@@ -94,6 +94,13 @@ pub fn emit_stream_context_set_option_4(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #56]");                                   // existing sub-hash pointer
 
     emitter.label("__rt_scso4_have_sub");
+    // -- own the value bytes: an int/float/bool value was just formatted into the
+    //    transient concat buffer, which the next conversion overwrites --
+    emitter.instruction("ldr x1, [sp, #32]");                                   // val_ptr to persist
+    emitter.instruction("ldr x2, [sp, #40]");                                   // val_len to persist
+    emitter.instruction("bl __rt_str_persist");                                 // x1/x2 = heap-owned copy of the value
+    emitter.instruction("str x1, [sp, #32]");                                   // keep the owned value pointer
+    emitter.instruction("str x2, [sp, #40]");                                   // keep the owned value length
     // -- insert option → value (as string) into the sub-hash --
     emitter.instruction("ldr x0, [sp, #56]");                                   // sub-hash
     emitter.instruction("ldr x1, [sp, #16]");                                   // opt_ptr
@@ -180,6 +187,13 @@ fn emit_stream_context_set_option_4_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], rdi");                       // existing sub-hash from hash_get's value_lo (rdi on x86_64)
     emitter.label("__rt_scso4_have_sub_x86");
 
+    // -- own the value bytes: an int/float/bool value was just formatted into the
+    //    transient concat buffer, which the next conversion overwrites --
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // val_ptr to persist
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // val_len to persist
+    emitter.instruction("call __rt_str_persist");                               // rax/rdx = heap-owned copy of the value
+    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // keep the owned value pointer
+    emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // keep the owned value length
     // -- insert option → value into the sub-hash --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // sub-hash
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // opt_ptr

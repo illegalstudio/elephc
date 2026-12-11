@@ -89,6 +89,9 @@ pub enum RuntimeCallTarget {
     CallableParameterIsByRef,
     /// Initializes a builtin Throwable constructor without assuming a compact receiver layout.
     ThrowableInitialize,
+    /// Renders a borrowed builtin Throwable and its previous chain as PHP's
+    /// `Exception::__toString()` text and returns one caller-owned string.
+    ThrowableToString,
     /// Appends an exception to the END of another's `previous` chain, as php-src's
     /// `zend_exception_set_previous` does when an exception leaves a `finally` that was entered
     /// with one pending. Borrows the new exception (operand 0) and CONSUMES the pending one
@@ -283,6 +286,10 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Void,
             }),
+            RuntimeCallTarget::ThrowableToString => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Heap(IrHeapKind::Object)],
+                result: IrType::Str,
+            }),
             RuntimeCallTarget::ExceptionChain | RuntimeCallTarget::ExceptionFinallyChain => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Void,
@@ -434,6 +441,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::WeakReferenceGet => "object.weak_reference_get",
             RuntimeCallTarget::ExecutablePath => "process.executable_path",
             RuntimeCallTarget::ThrowableInitialize => "object.throwable_initialize",
+            RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",
             RuntimeCallTarget::ExceptionChain => "object.exception_chain",
             RuntimeCallTarget::ExceptionFinallyChain => "object.exception_finally_chain",
             RuntimeCallTarget::ExceptionDiscard => "object.exception_discard",
@@ -518,11 +526,18 @@ pub enum UnaryStringRuntime {
     RawUrlDecode,
     RawUrlEncode,
     StripSlashes,
+    StrRot13,
     StrReverse,
     StrToLower,
     StrToUpper,
     UrlDecode,
     UrlEncode,
+    Utf8Encode,
+    Utf8Decode,
+    StripCSlashes,
+    QuotedPrintableDecode,
+    ConvertUuencode,
+    Soundex,
 }
 
 impl UnaryStringRuntime {
@@ -540,11 +555,18 @@ impl UnaryStringRuntime {
             UnaryStringRuntime::RawUrlDecode => "string.raw_url_decode",
             UnaryStringRuntime::RawUrlEncode => "string.raw_url_encode",
             UnaryStringRuntime::StripSlashes => "string.strip_slashes",
+            UnaryStringRuntime::StrRot13 => "string.rot13",
             UnaryStringRuntime::StrReverse => "string.reverse",
             UnaryStringRuntime::StrToLower => "string.to_lower",
             UnaryStringRuntime::StrToUpper => "string.to_upper",
             UnaryStringRuntime::UrlDecode => "string.url_decode",
             UnaryStringRuntime::UrlEncode => "string.url_encode",
+            UnaryStringRuntime::Utf8Encode => "string.utf8_encode",
+            UnaryStringRuntime::Utf8Decode => "string.utf8_decode",
+            UnaryStringRuntime::StripCSlashes => "string.strip_c_slashes",
+            UnaryStringRuntime::QuotedPrintableDecode => "string.quoted_printable_decode",
+            UnaryStringRuntime::ConvertUuencode => "string.convert_uuencode",
+            UnaryStringRuntime::Soundex => "string.soundex",
         }
     }
 

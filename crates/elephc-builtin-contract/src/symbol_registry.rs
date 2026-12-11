@@ -214,6 +214,17 @@ mod tests {
         }
     }
 
+    /// Verifies the managed PostgreSQL table holds only ext/pgsql constants: the backends
+    /// report that table as `get_defined_constants(true)['pgsql']`, so a constant of another
+    /// module placed there would be grouped under pgsql.
+    #[test]
+    fn pgsql_constant_table_holds_only_pgsql_constants() {
+        for constant in crate::catalog_constants::PGSQL_CONSTANTS {
+            assert_eq!(constant.module, crate::PhpModule::Pgsql, "{}", constant.name);
+        }
+        assert_eq!(crate::catalog_constants::PGSQL_CONSTANTS.len(), 77);
+    }
+
     /// Verifies both catalogs validate and resolve representative names.
     #[test]
     fn class_and_constant_catalogs_validate_and_resolve() {

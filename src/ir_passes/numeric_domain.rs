@@ -88,6 +88,8 @@ struct LocalAccess {
 impl<'a> NumericInputs<'a> {
     /// Binds all cached facts to an immutable function and its handler policy.
     pub(crate) fn new(function: &'a Function) -> Self {
+        #[cfg(test)]
+        INPUTS_CREATED.with(|created| created.set(created.get() + 1));
         let enabled = !function.instructions.iter().any(|inst| matches!(inst.op,
             Op::TryPushHandler | Op::CatchBind | Op::FinallyEnter));
         Self { function, enabled, proven: HashSet::new(), rejected: HashSet::new(),
@@ -259,6 +261,14 @@ fn local_accesses(function: &Function) -> Vec<LocalAccess> {
 std::thread_local! {
     /// Counts expensive slot eligibility checks within this test thread's proof.
     static SLOT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Counts `NumericInputs` constructions, each of which starts with empty whole-function caches.
+    static INPUTS_CREATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns how many `NumericInputs` this test thread has constructed so far.
+#[cfg(test)]
+pub(crate) fn inputs_created() -> usize {
+    INPUTS_CREATED.with(|created| created.get())
 }
 
 #[cfg(test)]

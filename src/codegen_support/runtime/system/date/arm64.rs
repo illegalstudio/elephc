@@ -60,35 +60,22 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     //   [sp+48..55] = format index
     //   [sp+56..63] = UTC flag (1 = gmtime, 0 = localtime)
     //   [sp+80..95] = saved x29, x30
-    emitter.instruction("sub sp, sp, #128");                                    // allocate 128 bytes (extra slots for the c/r format-include)
-    emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
+    emitter.instruction("sub sp, sp, #192");                                    // allocate 192 bytes (c/r format-include slots and the decimal scratch)
+    emitter.instruction("stp x29, x30, [sp, #176]");                            // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // set new frame pointer
 
     // -- save inputs --
-    emitter.instruction("str x0, [sp, #0]");                                    // save timestamp
+    emitter.instruction("str x0, [sp, #0]");                                    // save timestamp (the lowering always passes a real one, -1 included)
     emitter.instruction("str x1, [sp, #8]");                                    // save format ptr
     emitter.instruction("str x2, [sp, #16]");                                   // save format len
-    emitter.instruction("str x3, [sp, #56]");                                   // save UTC flag across libc calls
+    emitter.instruction("str x3, [sp, #56]");                                   // save UTC flag across the decomposition
 
-    // -- if timestamp is -1, get current time --
-    emitter.instruction("cmn x0, #1");                                          // compare x0 with -1 (cmn adds 1, checks if zero)
-    emitter.instruction("b.ne __rt_date_have_time");                            // skip if timestamp provided (not -1)
-    emitter.instruction("mov x0, #0");                                          // NULL argument
-    emitter.bl_c("time");                                            // time(NULL) → x0=current timestamp
-    emitter.instruction("str x0, [sp, #0]");                                    // save current timestamp
-
-    // -- decompose timestamp via localtime (local) or gmtime (UTC) --
+    // -- decompose the timestamp without depending on libc succeeding for any 64-bit value --
     emitter.label("__rt_date_have_time");
     emitter.instruction("bl __rt_tz_init_utc");                                 // default the timezone to UTC once the timestamp is resolved (PHP-compatible) unless set
-    emitter.instruction("add x0, sp, #0");                                      // x0 = pointer to timestamp on stack
-    emitter.instruction("ldr x4, [sp, #56]");                                   // reload the UTC-vs-local decomposition flag
-    emitter.instruction("cmp x4, #0");                                          // check whether UTC decomposition was requested
-    emitter.instruction("b.ne __rt_date_use_gmtime");                           // nonzero flag → decompose as UTC
-    emitter.bl_c("localtime");                                       // localtime(&timestamp) → x0=struct tm (local)
-    emitter.instruction("b __rt_date_decomposed");                              // skip the UTC decomposition path
-    emitter.label("__rt_date_use_gmtime");
-    emitter.bl_c("gmtime");                                          // gmtime(&timestamp) → x0=struct tm (UTC)
-    emitter.label("__rt_date_decomposed");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // x0 = timestamp
+    emitter.instruction("ldr x1, [sp, #56]");                                   // x1 = UTC-vs-local decomposition flag
+    emitter.instruction("bl __rt_tm_fill");                                     // x0 = broken-down time with a 64-bit year
     emitter.instruction("str x0, [sp, #24]");                                   // save tm pointer
 
     // -- set up output buffer in concat_buf --
@@ -273,13 +260,20 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #32]");                                   // save output position
     emitter.instruction("b __rt_date_next");                                    // continue to next format char
 
-    // -- format: Y (4-digit year = tm_year + 1900) --
+    // -- format: Y (year with at least 4 digits, "-0001" for negative years) --
+    //    inside the c / r sub-formats PHP prints the year with printf's "%04lld", whose width
+    //    counts the sign ("-001"), so those use one digit less for a negative year
     emitter.label("__rt_date_fmt_Y");
     emitter.instruction("ldr x0, [sp, #24]");                                   // load tm pointer
-    emitter.instruction("ldr w0, [x0, #20]");                                   // load tm_year (offset 20)
-    emitter.instruction("sxtw x0, w0");                                         // sign-extend to 64 bits
-    emitter.instruction("add x0, x0, #1900");                                   // tm_year + 1900 = actual year
-    emitter.instruction("bl __rt_date_write_4digit");                           // write 4-digit number
+    emitter.instruction("ldr x0, [x0, #56]");                                   // load the full 64-bit Gregorian year
+    emitter.instruction("mov x1, #4");                                          // base width: four digits
+    emitter.instruction("ldr x2, [sp, #80]");                                   // inside a c / r sub-format?
+    emitter.instruction("cbnz x2, __rt_date_Y_write");                          // c / r count the sign inside the width
+    emitter.instruction("cmp x0, #0");                                          // negative year?
+    emitter.instruction("b.ge __rt_date_Y_write");                              // non-negative years need no extra width
+    emitter.instruction("mov x1, #5");                                          // "-" plus four digits
+    emitter.label("__rt_date_Y_write");
+    emitter.instruction("bl __rt_date_write_sint");                             // write the signed, zero-padded year
     emitter.instruction("b __rt_date_next");                                    // continue
 
     // -- format: m (month 01-12 = tm_mon + 1) --
@@ -430,7 +424,8 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     // -- format: U (Unix timestamp) --
     emitter.label("__rt_date_fmt_U");
     emitter.instruction("ldr x0, [sp, #0]");                                    // load original timestamp
-    emitter.instruction("bl __rt_date_write_uint");                             // write as decimal digits to the live output position
+    emitter.instruction("mov x1, #0");                                          // no zero padding
+    emitter.instruction("bl __rt_date_write_sint");                             // write as signed decimal digits (negative timestamps keep their sign)
     emitter.instruction("b __rt_date_next");                                    // continue
 
     // -- format: l (full day name) --
@@ -527,16 +522,15 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #32]");                                   // save output position
     emitter.instruction("b __rt_date_next");                                    // continue
 
-    // -- format: y (2-digit year = (tm_year + 1900) mod 100) --
+    // -- format: y (year % 100 with C's signed remainder, printed with "%02d") --
     emitter.label("__rt_date_fmt_y");
     emitter.instruction("ldr x0, [sp, #24]");                                   // load tm pointer
-    emitter.instruction("ldr w0, [x0, #20]");                                   // load tm_year (years since 1900)
-    emitter.instruction("sxtw x0, w0");                                         // sign-extend to 64 bits
-    emitter.instruction("add x0, x0, #1900");                                   // tm_year + 1900 = full year
+    emitter.instruction("ldr x0, [x0, #56]");                                   // load the full 64-bit Gregorian year
     emitter.instruction("mov x3, #100");                                        // divisor = 100
-    emitter.instruction("udiv x4, x0, x3");                                     // century = year / 100
-    emitter.instruction("msub x0, x4, x3, x0");                                 // year mod 100 = year - century*100
-    emitter.instruction("bl __rt_date_write_2digit");                           // write zero-padded 2-digit year
+    emitter.instruction("sdiv x4, x0, x3");                                     // century = year / 100, truncated like C
+    emitter.instruction("msub x0, x4, x3, x0");                                 // year % 100, negative for negative years like PHP
+    emitter.instruction("mov x1, #2");                                          // "%02d": width two, sign included
+    emitter.instruction("bl __rt_date_write_sint");                             // write the signed, zero-padded remainder
     emitter.instruction("b __rt_date_next");                                    // continue
 
     // -- format: h (hour 01-12, zero-padded) --
@@ -626,26 +620,13 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("cmp x1, #1");                                          // is it February (index 1)?
     emitter.instruction("b.ne __rt_date_t_write");                              // non-February uses table value directly
     // -- February: extend to 29 days in leap years --
-    emitter.instruction("ldr w0, [x6, #20]");                                   // load tm_year (years since 1900)
-    emitter.instruction("sxtw x0, w0");                                         // sign-extend to 64 bits
-    emitter.instruction("add x0, x0, #1900");                                   // tm_year + 1900 = full year
-    emitter.instruction("mov x3, #4");                                          // divisor = 4
-    emitter.instruction("udiv x4, x0, x3");                                     // year / 4
-    emitter.instruction("msub x5, x4, x3, x0");                                 // year mod 4
-    emitter.instruction("cmp x5, #0");                                          // divisible by 4?
-    emitter.instruction("b.ne __rt_date_t_write");                              // not divisible by 4 → 28 days
-    emitter.instruction("mov x3, #100");                                        // divisor = 100
-    emitter.instruction("udiv x4, x0, x3");                                     // year / 100
-    emitter.instruction("msub x5, x4, x3, x0");                                 // year mod 100
-    emitter.instruction("cmp x5, #0");                                          // divisible by 100?
-    emitter.instruction("b.ne __rt_date_t_feb29");                              // div by 4, not 100 → leap → 29
-    emitter.instruction("mov x3, #400");                                        // divisor = 400
-    emitter.instruction("udiv x4, x0, x3");                                     // year / 400
-    emitter.instruction("msub x5, x4, x3, x0");                                 // year mod 400
-    emitter.instruction("cmp x5, #0");                                          // divisible by 400?
-    emitter.instruction("b.ne __rt_date_t_write");                              // div by 100, not 400 → 28 days
-    emitter.label("__rt_date_t_feb29");
+    emitter.instruction("ldr x0, [x6, #56]");                                   // load the full 64-bit Gregorian year
+    emitter.instruction("bl __rt_date_is_leap");                                // x0 = 1 in a leap year (signed arithmetic, negative years too)
+    emitter.instruction("cbz x0, __rt_date_t_write_28");                        // common year → 28 days
     emitter.instruction("mov w7, #29");                                         // leap February has 29 days
+    emitter.instruction("b __rt_date_t_write");                                 // write the day count
+    emitter.label("__rt_date_t_write_28");
+    emitter.instruction("mov w7, #28");                                         // common February has 28 days
     emitter.label("__rt_date_t_write");
     emitter.instruction("mov x0, x7");                                          // move day count into x0 for the writer
     emitter.instruction("bl __rt_date_write_num");                              // write 1- or 2-digit day count
@@ -654,29 +635,9 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     // -- format: L (leap year flag: 1 or 0) --
     emitter.label("__rt_date_fmt_L");
     emitter.instruction("ldr x0, [sp, #24]");                                   // load tm pointer
-    emitter.instruction("ldr w0, [x0, #20]");                                   // load tm_year (years since 1900)
-    emitter.instruction("sxtw x0, w0");                                         // sign-extend to 64 bits
-    emitter.instruction("add x0, x0, #1900");                                   // tm_year + 1900 = full year
-    emitter.instruction("mov x3, #4");                                          // divisor = 4
-    emitter.instruction("udiv x4, x0, x3");                                     // year / 4
-    emitter.instruction("msub x5, x4, x3, x0");                                 // year mod 4
-    emitter.instruction("cmp x5, #0");                                          // divisible by 4?
-    emitter.instruction("b.ne __rt_date_L_no");                                 // not divisible by 4 → not leap
-    emitter.instruction("mov x3, #100");                                        // divisor = 100
-    emitter.instruction("udiv x4, x0, x3");                                     // year / 100
-    emitter.instruction("msub x5, x4, x3, x0");                                 // year mod 100
-    emitter.instruction("cmp x5, #0");                                          // divisible by 100?
-    emitter.instruction("b.ne __rt_date_L_yes");                                // div by 4, not 100 → leap
-    emitter.instruction("mov x3, #400");                                        // divisor = 400
-    emitter.instruction("udiv x4, x0, x3");                                     // year / 400
-    emitter.instruction("msub x5, x4, x3, x0");                                 // year mod 400
-    emitter.instruction("cmp x5, #0");                                          // divisible by 400?
-    emitter.instruction("b.eq __rt_date_L_yes");                                // div by 400 → leap
-    emitter.label("__rt_date_L_no");
-    emitter.instruction("mov w10, #48");                                        // '0' (not a leap year)
-    emitter.instruction("b __rt_date_L_emit");                                  // emit the flag
-    emitter.label("__rt_date_L_yes");
-    emitter.instruction("mov w10, #49");                                        // '1' (leap year)
+    emitter.instruction("ldr x0, [x0, #56]");                                   // load the full 64-bit Gregorian year
+    emitter.instruction("bl __rt_date_is_leap");                                // x0 = 1 in a leap year (signed arithmetic, negative years too)
+    emitter.instruction("add w10, w0, #48");                                    // '0' or '1'
     emitter.label("__rt_date_L_emit");
     emitter.instruction("ldr x9, [sp, #32]");                                   // load output position
     emitter.instruction("strb w10, [x9]");                                      // write leap-year flag char
@@ -805,8 +766,8 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("str x11, [x10]");                                      // store updated offset
 
     // -- tear down stack frame --
-    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #128");                                    // deallocate stack frame
+    emitter.instruction("ldp x29, x30, [sp, #176]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #192");                                    // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
 
     // -- helper: write 2-digit zero-padded number from x0 to output --
@@ -894,24 +855,21 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // load tm pointer
     emitter.instruction("bl __rt_date_iso_week");                               // x0 = ISO week, x1 = ISO year
     emitter.instruction("mov x0, x1");                                          // move ISO year into the writer register
-    emitter.instruction("bl __rt_date_write_4digit");                           // write 4-digit ISO year
+    emitter.instruction("mov x1, #0");                                          // PHP prints the ISO year without zero padding
+    emitter.instruction("bl __rt_date_write_sint");                             // write the signed ISO year
     emitter.instruction("b __rt_date_next");                                    // continue
 
     // -- format: X (expanded year, always signed, minimum 4 digits) --
     emitter.label("__rt_date_fmt_X");
     emitter.instruction("ldr x0, [sp, #24]");                                   // load tm pointer
-    emitter.instruction("ldr w0, [x0, #20]");                                   // load tm_year (offset 20)
-    emitter.instruction("sxtw x0, w0");                                         // sign-extend to 64 bits
-    emitter.instruction("add x0, x0, #1900");                                   // tm_year + 1900 = actual year
+    emitter.instruction("ldr x0, [x0, #56]");                                   // load the full 64-bit Gregorian year
     emitter.instruction("mov x1, #1");                                          // force_sign = 1 (X always prints a sign)
     emitter.instruction("b __rt_date_yexp_common");                             // tail-jump to the shared expanded-year body (ends in `b __rt_date_next`)
 
     // -- format: x (expanded year, signed only outside [0,9999]) --
     emitter.label("__rt_date_fmt_x");
     emitter.instruction("ldr x0, [sp, #24]");                                   // load tm pointer
-    emitter.instruction("ldr w0, [x0, #20]");                                   // load tm_year (offset 20)
-    emitter.instruction("sxtw x0, w0");                                         // sign-extend to 64 bits
-    emitter.instruction("add x0, x0, #1900");                                   // tm_year + 1900 = actual year
+    emitter.instruction("ldr x0, [x0, #56]");                                   // load the full 64-bit Gregorian year
     emitter.instruction("mov x1, #0");                                          // force_sign = 0 (x omits sign for [0,9999])
     emitter.instruction("b __rt_date_yexp_common");                             // tail-jump to the shared expanded-year body (ends in `b __rt_date_next`)
 
@@ -936,15 +894,39 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     // Implementation note: we cannot call `__rt_itoa` from inside the format loop because that
     // helper writes its scratch digits into the shared `_concat_buf` and advances `_concat_off`
     // by 21 bytes, clobbering the format loop's own output area. This helper instead extracts
-    // digits right-to-left into the per-frame scratch at [sp+80..112] (32 bytes, more than enough
-    // for any 64-bit unsigned value: 20 max digits + headroom) and then copies the resulting
+    // digits right-to-left into the per-frame scratch at [sp+128..160) (32 bytes, more than enough
+    // for any 64-bit unsigned value: 20 max digits + headroom; clear of the c/r sub-format save
+    // slots at [sp+80..104), which an expanded year inside `c` would otherwise overwrite) and then copies the resulting
     // byte range into the live output position. Advances [sp, #32] by the digit count. Clobbers
     // x0..x14 (caller-saved per the AAPCS).
     emitter.label("__rt_date_write_uint");
-    emitter.instruction("add x10, sp, #111");                                   // digit cursor at end of local 32-byte scratch
+    emitter.instruction("mov x1, #0");                                          // no zero padding
+    emitter.instruction("b __rt_date_write_upad");                              // share the padded unsigned writer
+
+    // -- helper: write the signed 64-bit integer in x0 like printf's "%0*lld" --
+    //
+    // Input: x0 = value, x1 = minimum width counting the sign (0 = no padding). A negative value
+    // prints '-' and then its magnitude zero-padded to width - 1 digits, as PHP's date() does for
+    // negative years and timestamps. INT64_MIN negates to itself and reads back as 2^63 unsigned.
+    emitter.label("__rt_date_write_sint");
+    emitter.instruction("cmp x0, #0");                                          // negative value?
+    emitter.instruction("b.ge __rt_date_write_upad");                           // non-negative values need no sign
+    emitter.instruction("ldr x9, [sp, #32]");                                   // load output position
+    emitter.instruction("mov w12, #45");                                        // '-' (45)
+    emitter.instruction("strb w12, [x9]");                                      // write the minus sign
+    emitter.instruction("add x9, x9, #1");                                      // advance output position
+    emitter.instruction("str x9, [sp, #32]");                                   // save output position
+    emitter.instruction("neg x0, x0");                                          // continue with the magnitude
+    emitter.instruction("cmp x1, #0");                                          // any padding requested?
+    emitter.instruction("b.le __rt_date_write_upad");                           // none: nothing to subtract
+    emitter.instruction("sub x1, x1, #1");                                      // the sign takes one column of the width
+
+    // -- helper: write the unsigned 64-bit integer in x0, zero-padded to at least x1 digits --
+    emitter.label("__rt_date_write_upad");
+    emitter.instruction("add x10, sp, #159");                                   // digit cursor at the end of the 32-byte scratch at [sp+128..160)
     emitter.instruction("mov x11, #0");                                         // digit count = 0
     emitter.label("__rt_date_write_uint_loop");
-    emitter.instruction("cbz x0, __rt_date_write_uint_zero_check");             // quotient zero -> all digits extracted
+    emitter.instruction("cbz x0, __rt_date_write_uint_pad");                    // quotient zero -> all digits extracted
     emitter.instruction("mov x12, #10");                                        // divisor
     emitter.instruction("udiv x13, x0, x12");                                   // quotient = value / 10
     emitter.instruction("msub x14, x13, x12, x0");                              // remainder = value - quotient*10
@@ -954,12 +936,21 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("add x11, x11, #1");                                    // increment digit count
     emitter.instruction("mov x0, x13");                                         // value = quotient for the next iteration
     emitter.instruction("b __rt_date_write_uint_loop");                         // continue extracting
+    emitter.label("__rt_date_write_uint_pad");
+    emitter.instruction("cmp x11, x1");                                         // enough digits for the requested width?
+    emitter.instruction("b.ge __rt_date_write_uint_zero_check");                // yes: no padding needed
+    emitter.instruction("cmp x11, #31");                                        // never overrun the 32-byte scratch
+    emitter.instruction("b.ge __rt_date_write_uint_zero_check");                // the scratch is full
+    emitter.instruction("mov w14, #48");                                        // '0' pad digit
+    emitter.instruction("strb w14, [x10]");                                     // store the pad digit at the cursor
+    emitter.instruction("sub x10, x10, #1");                                    // move cursor left
+    emitter.instruction("add x11, x11, #1");                                    // count the pad digit
+    emitter.instruction("b __rt_date_write_uint_pad");                          // keep padding
     emitter.label("__rt_date_write_uint_zero_check");
     emitter.instruction("cbnz x11, __rt_date_write_uint_copy");                 // at least one digit -> skip the zero special case
     emitter.instruction("mov w12, #48");                                        // '0' (48) for the input value 0
-    emitter.instruction("strb w12, [sp, #111]");                                // store the lone zero at the end of the scratch
-    emitter.instruction("mov x10, sp");                                         // reset cursor so x10+1 lands on the zero byte
-    emitter.instruction("add x10, x10, #110");                                  // x10+1 -> the zero byte at [sp+111]
+    emitter.instruction("strb w12, [sp, #159]");                                // store the lone zero at the end of the scratch
+    emitter.instruction("add x10, sp, #158");                                   // x10+1 -> the zero byte at [sp+159]
     emitter.instruction("mov x11, #1");                                         // digit count = 1
     emitter.label("__rt_date_write_uint_copy");
     emitter.instruction("add x1, x10, #1");                                     // x1 = start of the digit string
@@ -1075,19 +1066,24 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     // -- format: B (Swatch Internet Time: beats of the UTC+1 day, 000-999) --
     emitter.label("__rt_date_fmt_B");
     emitter.instruction("ldr x0, [sp, #0]");                                    // load the original Unix timestamp (UTC-based)
-    emitter.instruction("add x0, x0, #3600");                                   // shift to Biel Mean Time (UTC+1)
     emitter.instruction("movz x13, #0x5180");                                   // load 86400 (seconds per day), low 16 bits
     emitter.instruction("movk x13, #0x1, lsl #16");                             // load 86400, high bits
-    emitter.instruction("sdiv x14, x0, x13");                                   // truncated quotient of the BMT timestamp
-    emitter.instruction("msub x15, x14, x13, x0");                              // remainder (carries the dividend's sign)
-    emitter.instruction("cmp x15, #0");                                         // negative remainder (pre-epoch timestamp)?
-    emitter.instruction("b.ge __rt_date_B_scaled");                             // non-negative → already the seconds of the BMT day
-    emitter.instruction("add x15, x15, x13");                                   // floor-mod into [0, 86400)
-    emitter.label("__rt_date_B_scaled");
+    emitter.instruction("sdiv x14, x0, x13");                                   // truncated quotient of the timestamp
+    emitter.instruction("msub x15, x14, x13, x0");                              // timestamp % 86400 with the dividend's sign, like PHP (no overflow near INT64_MAX)
+    emitter.instruction("add x15, x15, #3600");                                 // shift to Biel Mean Time (UTC+1)
     emitter.instruction("mov x13, #10");                                        // scale so beats = seconds*10/864 (one beat = 86.4 s)
     emitter.instruction("mul x15, x15, x13");                                   // seconds of the BMT day * 10
+    emitter.instruction("cmp x15, #0");                                         // negative (pre-epoch timestamp)?
+    emitter.instruction("b.ge __rt_date_B_scaled");                             // non-negative → already within the beat range
+    emitter.instruction("movz x13, #0x2F00");                                   // load 864000, low 16 bits
+    emitter.instruction("movk x13, #0xD, lsl #16");                             // load 864000, high bits
+    emitter.instruction("add x15, x15, x13");                                   // wrap into the day like PHP does
+    emitter.label("__rt_date_B_scaled");
     emitter.instruction("mov x13, #864");                                       // scaled divisor for one beat
-    emitter.instruction("udiv x0, x15, x13");                                   // beats 0-999
+    emitter.instruction("udiv x0, x15, x13");                                   // beats, possibly past 999
+    emitter.instruction("mov x13, #1000");                                      // PHP reports beats modulo 1000
+    emitter.instruction("udiv x14, x0, x13");                                   // beats / 1000
+    emitter.instruction("msub x0, x14, x13, x0");                               // beats % 1000
     emitter.instruction("mov x13, #100");                                       // split off the hundreds digit
     emitter.instruction("udiv x14, x0, x13");                                   // hundreds digit value
     emitter.instruction("msub x15, x14, x13, x0");                              // beats % 100
@@ -1169,36 +1165,37 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.label("__rt_date_iso_week");
     emitter.instruction("sub sp, sp, #16");                                     // sub-frame (this helper calls weeks_in_year)
     emitter.instruction("str x30, [sp, #0]");                                   // save link register
-    emitter.instruction("ldr w2, [x0, #24]");                                   // tm_wday (0=Sunday)
-    emitter.instruction("ldr w3, [x0, #28]");                                   // tm_yday (0-based day of year)
-    emitter.instruction("ldr w4, [x0, #20]");                                   // tm_year (years since 1900)
-    emitter.instruction("add w4, w4, #1900");                                   // full Gregorian year
-    emitter.instruction("mov w5, #7");                                          // ISO weekday: Sunday maps to 7
-    emitter.instruction("cmp w2, #0");                                          // is it Sunday?
-    emitter.instruction("csel w5, w5, w2, eq");                                 // iso_dow = (wday==0) ? 7 : wday
-    emitter.instruction("add w3, w3, #1");                                      // ordinal day = tm_yday + 1
-    emitter.instruction("sub w6, w3, w5");                                      // ordinal - iso_dow
-    emitter.instruction("add w6, w6, #10");                                     // + 10 (ISO week offset)
-    emitter.instruction("mov w7, #7");                                          // days per week
-    emitter.instruction("udiv w6, w6, w7");                                     // candidate ISO week number
-    emitter.instruction("cmp w6, #1");                                          // week < 1 → belongs to previous year
+    emitter.instruction("ldrsw x2, [x0, #24]");                                 // tm_wday (0=Sunday)
+    emitter.instruction("ldrsw x3, [x0, #28]");                                 // tm_yday (0-based day of year)
+    emitter.instruction("ldr x4, [x0, #56]");                                   // full 64-bit Gregorian year
+    emitter.instruction("mov x5, #7");                                          // ISO weekday: Sunday maps to 7
+    emitter.instruction("cmp x2, #0");                                          // is it Sunday?
+    emitter.instruction("csel x5, x5, x2, eq");                                 // iso_dow = (wday==0) ? 7 : wday
+    emitter.instruction("add x3, x3, #1");                                      // ordinal day = tm_yday + 1
+    emitter.instruction("sub x6, x3, x5");                                      // ordinal - iso_dow
+    emitter.instruction("add x6, x6, #10");                                     // + 10 (ISO week offset, always positive)
+    emitter.instruction("mov x7, #7");                                          // days per week
+    emitter.instruction("udiv x6, x6, x7");                                     // candidate ISO week number
+    emitter.instruction("cmp x6, #1");                                          // week < 1 → belongs to previous year
     emitter.instruction("b.lt __rt_date_iso_prev");                             // handle the early-January case
-    emitter.instruction("mov w0, w4");                                          // weeks_in_year argument = this year
-    emitter.instruction("bl __rt_date_weeks_in_year");                          // w0 = weeks in this year
-    emitter.instruction("cmp w6, w0");                                          // week > weeks_in_year → next year's week 1
+    emitter.instruction("str x6, [sp, #8]");                                    // keep the candidate week across the helper
+    emitter.instruction("mov x0, x4");                                          // weeks_in_year argument = this year
+    emitter.instruction("bl __rt_date_weeks_in_year");                          // x0 = weeks in this year
+    emitter.instruction("ldr x6, [sp, #8]");                                    // reload the candidate week
+    emitter.instruction("cmp x6, x0");                                          // week > weeks_in_year → next year's week 1
     emitter.instruction("b.gt __rt_date_iso_next");                             // handle the late-December case
-    emitter.instruction("mov w0, w6");                                          // ISO week = candidate
-    emitter.instruction("mov w1, w4");                                          // ISO year = this year
+    emitter.instruction("mov x0, x6");                                          // ISO week = candidate
+    emitter.instruction("mov x1, x4");                                          // ISO year = this year
     emitter.instruction("b __rt_date_iso_done");                                // done
     emitter.label("__rt_date_iso_prev");
-    emitter.instruction("sub w4, w4, #1");                                      // ISO year = previous year
-    emitter.instruction("mov w0, w4");                                          // weeks_in_year argument = previous year
-    emitter.instruction("bl __rt_date_weeks_in_year");                          // w0 = ISO week (last week of prev year)
-    emitter.instruction("mov w1, w4");                                          // ISO year = previous year
+    emitter.instruction("sub x4, x4, #1");                                      // ISO year = previous year
+    emitter.instruction("mov x0, x4");                                          // weeks_in_year argument = previous year
+    emitter.instruction("bl __rt_date_weeks_in_year");                          // x0 = ISO week (last week of prev year)
+    emitter.instruction("mov x1, x4");                                          // ISO year = previous year
     emitter.instruction("b __rt_date_iso_done");                                // done
     emitter.label("__rt_date_iso_next");
-    emitter.instruction("mov w0, #1");                                          // ISO week = 1
-    emitter.instruction("add w1, w4, #1");                                      // ISO year = next year
+    emitter.instruction("mov x0, #1");                                          // ISO week = 1
+    emitter.instruction("add x1, x4, #1");                                      // ISO year = next year
     emitter.label("__rt_date_iso_done");
     emitter.instruction("ldr x30, [sp, #0]");                                   // restore link register
     emitter.instruction("add sp, sp, #16");                                     // release the sub-frame
@@ -1208,19 +1205,19 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.label("__rt_date_weeks_in_year");
     emitter.instruction("sub sp, sp, #16");                                     // sub-frame (this helper calls dow_dec31)
     emitter.instruction("str x30, [sp, #0]");                                   // save link register
-    emitter.instruction("str w0, [sp, #8]");                                    // save the year argument
-    emitter.instruction("bl __rt_date_dow_dec31");                              // w0 = weekday of 31 Dec of this year
-    emitter.instruction("cmp w0, #4");                                          // Thursday? → 53-week year
+    emitter.instruction("str x0, [sp, #8]");                                    // save the year argument
+    emitter.instruction("bl __rt_date_dow_dec31");                              // x0 = weekday of 31 Dec of this year
+    emitter.instruction("cmp x0, #4");                                          // Thursday? → 53-week year
     emitter.instruction("b.eq __rt_date_wiy_53");                               // yes → 53 weeks
-    emitter.instruction("ldr w0, [sp, #8]");                                    // reload the year
-    emitter.instruction("sub w0, w0, #1");                                      // previous year
-    emitter.instruction("bl __rt_date_dow_dec31");                              // w0 = weekday of 31 Dec of previous year
-    emitter.instruction("cmp w0, #3");                                          // Wednesday? → 53-week year (leap)
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the year
+    emitter.instruction("sub x0, x0, #1");                                      // previous year
+    emitter.instruction("bl __rt_date_dow_dec31");                              // x0 = weekday of 31 Dec of previous year
+    emitter.instruction("cmp x0, #3");                                          // Wednesday? → 53-week year (leap)
     emitter.instruction("b.eq __rt_date_wiy_53");                               // yes → 53 weeks
-    emitter.instruction("mov w0, #52");                                         // otherwise 52 weeks
+    emitter.instruction("mov x0, #52");                                         // otherwise 52 weeks
     emitter.instruction("b __rt_date_wiy_done");                                // done
     emitter.label("__rt_date_wiy_53");
-    emitter.instruction("mov w0, #53");                                         // 53-week year
+    emitter.instruction("mov x0, #53");                                         // 53-week year
     emitter.label("__rt_date_wiy_done");
     emitter.instruction("ldr x30, [sp, #0]");                                   // restore link register
     emitter.instruction("add sp, sp, #16");                                     // release the sub-frame
@@ -1228,18 +1225,37 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
 
     // -- helper: weekday of 31 December (w0=year → w0=0..6, 0=Sunday) --
     emitter.label("__rt_date_dow_dec31");
-    emitter.instruction("mov w1, w0");                                          // accumulator = year
-    emitter.instruction("mov w2, #4");                                          // divisor 4
-    emitter.instruction("udiv w3, w0, w2");                                     // year / 4
-    emitter.instruction("add w1, w1, w3");                                      // + leap-year contribution
-    emitter.instruction("mov w2, #100");                                        // divisor 100
-    emitter.instruction("udiv w3, w0, w2");                                     // year / 100
-    emitter.instruction("sub w1, w1, w3");                                      // - century contribution
-    emitter.instruction("mov w2, #400");                                        // divisor 400
-    emitter.instruction("udiv w3, w0, w2");                                     // year / 400
-    emitter.instruction("add w1, w1, w3");                                      // + 400-year contribution
-    emitter.instruction("mov w2, #7");                                          // days per week
-    emitter.instruction("udiv w3, w1, w2");                                     // accumulator / 7
-    emitter.instruction("msub w0, w3, w2, w1");                                 // accumulator mod 7 = weekday of 31 Dec
+    emitter.instruction("mov x1, x0");                                          // accumulator = year
+    emitter.instruction("mov x2, #4");                                          // divisor 4
+    emitter.instruction("sdiv x3, x0, x2");                                     // truncated year / 4
+    emitter.instruction("msub x5, x3, x2, x0");                                 // remainder, negative for negative years
+    emitter.instruction("cmp x5, #0");                                          // negative remainder?
+    emitter.instruction("b.ge __rt_date_dow_f4");                               // exact or positive: truncation already floors
+    emitter.instruction("sub x3, x3, #1");                                      // floor the quotient for negative years
+    emitter.label("__rt_date_dow_f4");
+    emitter.instruction("add x1, x1, x3");                                      // + leap-year contribution
+    emitter.instruction("mov x2, #100");                                        // divisor 100
+    emitter.instruction("sdiv x3, x0, x2");                                     // truncated year / 100
+    emitter.instruction("msub x5, x3, x2, x0");                                 // remainder, negative for negative years
+    emitter.instruction("cmp x5, #0");                                          // negative remainder?
+    emitter.instruction("b.ge __rt_date_dow_f100");                             // exact or positive: truncation already floors
+    emitter.instruction("sub x3, x3, #1");                                      // floor the quotient for negative years
+    emitter.label("__rt_date_dow_f100");
+    emitter.instruction("sub x1, x1, x3");                                      // - century contribution
+    emitter.instruction("mov x2, #400");                                        // divisor 400
+    emitter.instruction("sdiv x3, x0, x2");                                     // truncated year / 400
+    emitter.instruction("msub x5, x3, x2, x0");                                 // remainder, negative for negative years
+    emitter.instruction("cmp x5, #0");                                          // negative remainder?
+    emitter.instruction("b.ge __rt_date_dow_f400");                             // exact or positive: truncation already floors
+    emitter.instruction("sub x3, x3, #1");                                      // floor the quotient for negative years
+    emitter.label("__rt_date_dow_f400");
+    emitter.instruction("add x1, x1, x3");                                      // + 400-year contribution
+    emitter.instruction("mov x2, #7");                                          // days per week
+    emitter.instruction("sdiv x3, x1, x2");                                     // truncated accumulator / 7
+    emitter.instruction("msub x0, x3, x2, x1");                                 // accumulator % 7, negative for a negative sum
+    emitter.instruction("cmp x0, #0");                                          // negative weekday?
+    emitter.instruction("b.ge __rt_date_dow_done");                             // already in 0..6
+    emitter.instruction("add x0, x0, #7");                                      // floor the weekday into 0..6
+    emitter.label("__rt_date_dow_done");
     emitter.instruction("ret");                                                 // return to caller
 }

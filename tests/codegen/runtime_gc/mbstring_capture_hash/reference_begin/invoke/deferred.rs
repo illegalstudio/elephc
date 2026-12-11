@@ -60,7 +60,6 @@ echo "done\n";
     let expected = "keep:1\nkeep:1\nbefore collection\ncollection:0\nafter collection\ndrain:drop:10\nnested keep:1\nnested drain:0\nnested collection:0\ndrop:20\ndrop:11\ncaught:deferred cleanup\nempty drain:0\n";
     assert_eq!(output.stdout, format!("{}done\n", expected.repeat(4)), "{}", directory.display());
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}\n{}", directory.display(), output.stderr);
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// Retains the fixture's borrowed Mixed argument as the sole extra owner transferred to request storage.

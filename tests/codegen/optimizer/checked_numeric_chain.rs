@@ -32,7 +32,6 @@ pub(super) fn emit_main_ir(source: &str, extra_args: &[&str]) -> String {
         .next()
         .expect("main body")
         .to_string();
-    let _ = fs::remove_dir_all(dir);
     main
 }
 
@@ -58,7 +57,6 @@ pub(super) fn emit_target_assembly(source: &str, target: &str) -> String {
     );
     let assembly = fs::read_to_string(php_path.with_extension("s"))
         .expect("read checked numeric chain assembly");
-    let _ = fs::remove_dir_all(dir);
     assembly
 }
 
@@ -85,7 +83,6 @@ fn compile_and_run_variant(source: &str, extra_args: &[&str]) -> (String, String
         String::from_utf8(run.stdout).expect("program stdout is UTF-8"),
         String::from_utf8(run.stderr).expect("program stderr is UTF-8"),
     );
-    let _ = fs::remove_dir_all(dir);
     (stdout, stderr)
 }
 
@@ -167,14 +164,16 @@ echo (int) ((PHP_INT_MIN + $one) - PHP_INT_MAX);
 }
 
 /// Matches the checked-multiply sink when `INT_MIN * -1` enters a fused overflow path.
+///
+/// `$minus` is `-1` as a plain runtime int (`1 ^ -2`): `-$one` is a checked subtraction, which
+/// would join the chain itself instead of feeding the single multiply sink.
 #[test]
 fn test_checked_numeric_chain_int_min_overflow_matches_checked_mul_sink() {
     let source = r#"<?php
 $one = $argc;
-// The bitwise result stays an integer with range analysis disabled.
-$minusOne = ~($one ^ 1);
-echo (int) (PHP_INT_MIN * $minusOne), "|";
-echo (int) (PHP_INT_MIN * $minusOne + $one), "|";
+$minus = $one ^ -2;
+echo (int) (PHP_INT_MIN * $minus), "|";
+echo (int) (PHP_INT_MIN * $minus + $one), "|";
 echo (int) (PHP_INT_MIN * -$one + $one);
 "#;
     let optimized_ir = emit_main_ir(source, &[]);

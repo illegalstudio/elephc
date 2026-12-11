@@ -35,13 +35,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -236,6 +234,39 @@ fn with_ftp_reports_extension_loaded() {
     let dir = make_test_dir("ext_ftp_forced");
     let src = "<?php echo extension_loaded('ftp') ? 'yes' : 'no';";
     let bin = compile_with_flags(&dir, src, "app", &["--with-ftp"]);
+    assert_eq!(run_binary(&bin), "yes");
+}
+
+/// Verifies a bridge-free program does not report readline merely because its constant is
+/// predefined. The name is built from two literals: the bare literal `'readline'` names
+/// the `readline()` function, which links the bridge.
+#[test]
+fn unused_readline_reports_extension_not_loaded() {
+    let dir = make_test_dir("ext_no_readline");
+    let src = "<?php echo READLINE_LIB, '|', extension_loaded('read' . 'line') ? 'yes' : 'no';";
+    let bin = compile_with_flags(&dir, src, "app", &[]);
+    assert_eq!(run_binary(&bin), "readline|no");
+}
+
+/// Verifies naming a `readline*` function auto-links the bridge and exposes its extension
+/// name.
+#[test]
+fn readline_usage_reports_readline_extension_loaded() {
+    let dir = make_test_dir("ext_readline_auto");
+    let src = "<?php echo function_exists('readline_info') ? 'fn' : 'none', '|', \
+               extension_loaded('readline') ? 'yes' : 'no', '|', \
+               in_array('readline', get_loaded_extensions(), true) ? 'listed' : 'unlisted';";
+    let bin = compile_with_flags(&dir, src, "app", &[]);
+    assert_eq!(run_binary(&bin), "fn|yes|listed");
+}
+
+/// Verifies `--with-readline` reports the extension even when no readline function is
+/// named.
+#[test]
+fn with_readline_reports_extension_loaded() {
+    let dir = make_test_dir("ext_readline_forced");
+    let src = "<?php echo extension_loaded('read' . 'line') ? 'yes' : 'no';";
+    let bin = compile_with_flags(&dir, src, "app", &["--with-readline"]);
     assert_eq!(run_binary(&bin), "yes");
 }
 

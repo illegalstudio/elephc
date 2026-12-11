@@ -8,8 +8,10 @@
 //! Key details:
 //! - macOS resolves `iconv_open` from `libiconv`, so the extern block links it there;
 //!   glibc and musl provide the same symbols from libc itself.
-//! - Opening a converter first installs a UTF-8 `LC_CTYPE`, because glibc drives
-//!   `//TRANSLIT` from that locale and the PHP CLI installs one at startup too.
+//! - glibc drives `//TRANSLIT` from `LC_CTYPE`. A compiled program starts in PHP's
+//!   `C.UTF-8` (`__rt_startup_locale`), so conversions use whatever `LC_CTYPE` the process
+//!   has, like php-src's: opening a converter never changes the locale, which would undo a
+//!   `setlocale()` call or a library host's choice.
 //! - Apple's iconv (Citrus-based since macOS 14) stores the `//TRANSLIT` and `//IGNORE`
 //!   options on the converter it shares between every descriptor of one charset pair, and
 //!   each `iconv_open()` overwrites them. Each call therefore re-applies its own descriptor's
@@ -22,7 +24,6 @@
 
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
-use std::sync::Once;
 #[cfg(target_vendor = "apple")]
 use std::sync::{Mutex, MutexGuard};
 
@@ -42,18 +43,20 @@ unsafe extern "C" {
     ) -> usize;
     /// Closes a native conversion descriptor and releases its resources.
     fn iconv_close(cd: *mut c_void) -> c_int;
-    /// Queries or replaces the process locale for the requested category.
+    /// Queries or replaces the process locale for the requested category (tests only).
+    #[cfg(test)]
     fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
     /// Sets one GNU-compatible option on a descriptor; Apple stores it per charset pair.
     #[cfg(target_vendor = "apple")]
     fn iconvctl(cd: *mut c_void, request: c_int, argument: *mut c_void) -> c_int;
 }
 
-/// `LC_CTYPE` category number. glibc and musl number it 0, but Apple's BSD-derived libc
-/// numbers it 2 and uses 0 for `LC_ALL`, where the same value would replace every category.
-#[cfg(target_vendor = "apple")]
+/// `LC_CTYPE` category number, read and set by the tests that install PHP's startup locale.
+/// glibc and musl number it 0, but Apple's BSD-derived libc numbers it 2 and uses 0 for
+/// `LC_ALL`, where the same value would replace every category.
+#[cfg(all(test, target_vendor = "apple"))]
 const LC_CTYPE: c_int = 2;
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(all(test, not(target_vendor = "apple")))]
 const LC_CTYPE: c_int = 0;
 
 /// `LC_NUMERIC` category number, read by the tests that check only `LC_CTYPE` changes.
@@ -118,27 +121,6 @@ impl PairOptions {
     }
 }
 
-/// Guards the one-time character-classification locale setup.
-static LOCALE_INIT: Once = Once::new();
-
-/// Selects a UTF-8 character-classification locale once per process.
-///
-/// glibc resolves `//TRANSLIT` through `LC_CTYPE`, so a program left in the default `C`
-/// locale transliterates every non-ASCII character to `?`. The PHP CLI installs a UTF-8
-/// `LC_CTYPE` at startup, and matching that is what makes `iconv($from, "ASCII//TRANSLIT",
-/// $text)` produce the same bytes here as it does under php. Only `LC_CTYPE` is touched,
-/// and only the first time a conversion is opened.
-fn ensure_ctype_locale() {
-    LOCALE_INIT.call_once(|| {
-        for name in [c"C.UTF-8", c"", c"UTF-8"] {
-            let applied = unsafe { setlocale(LC_CTYPE, name.as_ptr()) };
-            if !applied.is_null() {
-                return;
-            }
-        }
-    });
-}
-
 /// POSIX `E2BIG`: the output buffer ran out of room.
 const E2BIG: i32 = 7;
 /// POSIX `EINVAL`: the input ends inside a valid but truncated sequence.
@@ -168,7 +150,6 @@ impl Converter {
     /// The error carries the charset names exactly as the caller spelled them so the
     /// rendered diagnostic matches php-src's `Wrong encoding, conversion from ...` text.
     pub fn open(from: &[u8], to: &[u8]) -> IconvResult<Self> {
-        ensure_ctype_locale();
         let wrong_charset = || IconvError::WrongCharset {
             from: String::from_utf8_lossy(from).into_owned(),
             to: String::from_utf8_lossy(to).into_owned(),
@@ -454,9 +435,36 @@ fn last_errno() -> i32 {
 /// Returns the process's current `LC_NUMERIC` locale name, for locale-isolation tests.
 #[cfg(test)]
 pub(crate) fn numeric_locale_name() -> Vec<u8> {
-    let name = unsafe { setlocale(LC_NUMERIC, std::ptr::null()) };
+    locale_name(LC_NUMERIC)
+}
+
+/// Returns the process's current `LC_CTYPE` locale name, for locale-isolation tests.
+#[cfg(test)]
+pub(crate) fn ctype_locale_name() -> Vec<u8> {
+    locale_name(LC_CTYPE)
+}
+
+/// Reads one category's locale name without changing it.
+#[cfg(test)]
+fn locale_name(category: c_int) -> Vec<u8> {
+    let name = unsafe { setlocale(category, std::ptr::null()) };
     if name.is_null() {
         return Vec::new();
     }
     unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes().to_vec()
+}
+
+/// Guards the tests' one-time install of PHP's startup `LC_CTYPE`.
+#[cfg(test)]
+static STARTUP_LOCALE: std::sync::Once = std::sync::Once::new();
+
+/// Installs PHP's startup `LC_CTYPE` (`C.UTF-8`, else `C`) once in the test process, as a
+/// compiled program's entry does, for the tests whose `//TRANSLIT` output depends on it.
+#[cfg(test)]
+pub(crate) fn install_php_startup_locale() {
+    STARTUP_LOCALE.call_once(|| unsafe {
+        if setlocale(LC_CTYPE, c"C.UTF-8".as_ptr()).is_null() {
+            setlocale(LC_CTYPE, c"C".as_ptr());
+        }
+    });
 }

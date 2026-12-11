@@ -20,6 +20,12 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github/actions/notarize-macos/notarize.sh"
 # The runner's own keychains, including a path with a space for the parser.
 SEARCH_LIST = ["/Users/runner/Library/Keychains/login.keychain-db", "/Library/Keychains/Fixture Keychain.keychain-db"]
+# The condition of the signing steps. Every macOS build signs, except a dispatched dry run of the
+# release, which publishes nothing (tests/release_workflow_tests.rs holds it to that).
+SIGNING_CONDITION = {
+    "release": "runner.os == 'macOS' && needs.source.outputs.dry-run != 'true'",
+    "nightly": "runner.os == 'macOS'",
+}
 
 
 def read_yaml(path):
@@ -329,7 +335,7 @@ class NotarizationTests(unittest.TestCase):
                 workflow = read_yaml(ROOT / f".github/workflows/{name}.yml")
                 steps = workflow["jobs"]["build"]["steps"]
                 sign = next(step for step in steps if step.get("name") == "Sign and notarize macOS binary")
-                self.assertEqual(sign["if"], "runner.os == 'macOS'")
+                self.assertEqual(sign["if"], SIGNING_CONDITION[name])
                 self.assertFalse(sign.get("continue-on-error", False))
                 names = [step.get("name") for step in steps]
                 order = [names.index(n) for n in (
@@ -355,7 +361,7 @@ class NotarizationTests(unittest.TestCase):
         for name in ("release", "nightly"):
             workflow = read_yaml(ROOT / f".github/workflows/{name}.yml")
             step = next(s for s in workflow["jobs"]["build"]["steps"] if s.get("name") == "Verify packaged macOS signature")
-            self.assertEqual(step["if"], "runner.os == 'macOS'")
+            self.assertEqual(step["if"], SIGNING_CONDITION[name])
             for mode in ("valid", "different-bytes", "invalid-signature"):
                 with self.subTest(workflow=name, mode=mode):
                     self.log.unlink(missing_ok=True)

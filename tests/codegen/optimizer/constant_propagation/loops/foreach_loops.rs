@@ -48,6 +48,4 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "1238");
-
-    let _ = fs::remove_dir_all(&dir);
 }

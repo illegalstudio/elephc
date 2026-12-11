@@ -122,12 +122,25 @@ completed_count() {
     grep -cE '^test [^ ]+ \.\.\. (ok|FAILED|ignored)' "$pass1_log" 2>/dev/null || true
 }
 
+# The pass-1 output goes to a log, not to this script's stdout, so the CI wrapper that
+# watches for the first test (scripts/ci/run_test_shard.py, START_MARKER) cannot see
+# libtest's `running N tests` line. Say once, on stdout, that the pass printed it. The
+# wording is matched by START_MARKER.
+start_announced=""
+announce_start() {
+    if [[ -z $start_announced ]] && grep -qE '^running [0-9]+ tests?$' "$pass1_log" 2>/dev/null; then
+        start_announced=1
+        echo "eval shard $shard/$shard_count: single-process pass started"
+    fi
+}
+
 started=$(date +%s)
 last_progress=$started
 last_completed=$(completed_count)
 watchdog_reason=""
 while kill -0 "$tee_pid" 2>/dev/null; do
     sleep 5
+    announce_start
     # The pass may have exited on its own during the sleep. Judging the budget then would stop
     # a process that already finished and replace its real status with 124: macOS shards
     # reported "75 passed ... finished in 1797.91s" and failed with 124 exactly that way.

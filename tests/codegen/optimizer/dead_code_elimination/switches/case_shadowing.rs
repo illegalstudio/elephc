@@ -49,8 +49,6 @@ echo "!";
         &[],
     );
     assert_eq!(out, "a!");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that unreachable case labels inside a live mixed switch case are pruned while the

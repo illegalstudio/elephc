@@ -38,12 +38,7 @@ mod coroutines;
 mod extern_callbacks;
 
 /// Removes only this test's fixture tree after the server guard has stopped.
-struct Fixture(PathBuf);
-
-impl Drop for Fixture {
-    /// Removes sources, generated artifacts, and logs owned by this fixture.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
+struct Fixture(crate::test_dir::TestDir);
 
 /// Compiles a persistent application with an isolated log shared by its forked workers.
 fn application(fixture: &Fixture, source: &str) -> PathBuf {

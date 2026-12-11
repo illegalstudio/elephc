@@ -3726,7 +3726,8 @@ echo "|", ((gettimeofday(true) > 1700000000.0) ? "float_ok" : "float_bad");
 }
 
 /// Verifies `uniqid()` composes `gettimeofday()` and `sprintf` into PHP's 13-hex-digit body,
-/// keeps the prefix, and appends an entropy suffix under `$more_entropy`. Injected by the
+/// keeps the prefix, and appends php-src's `%.8F` entropy suffix (one digit, a dot, eight
+/// decimals: 23 characters without a prefix) under `$more_entropy`. Injected by the
 /// version prelude as a pure-PHP declaration (like `zend_version`), so no fixture asserts the
 /// clock-dependent value itself.
 #[test]
@@ -3736,10 +3737,14 @@ fn test_uniqid_shape_prefix_and_entropy() {
 $u = uniqid();
 echo strlen($u) === 13 ? "len" : "badlen";
 echo "|", str_starts_with(uniqid("pre_"), "pre_") ? "prefix" : "badprefix";
-echo "|", str_contains(uniqid("", true), ".") ? "entropy" : "noentropy";
+$e = uniqid("", true);
+$shaped = strlen($e) === 23 && ctype_xdigit(substr($e, 0, 13)) && ctype_digit($e[13])
+    && $e[14] === "." && ctype_digit(substr($e, 15));
+echo "|", $shaped ? "entropy" : "noentropy:" . $e;
+echo "|", strlen(uniqid("p_", true));
 "#,
     );
-    assert_eq!(out, "len|prefix|entropy");
+    assert_eq!(out, "len|prefix|entropy|25");
 }
 
 /// Verifies `random_bytes()` composes `random_int()`/`chr()` into a `$length`-byte string,
@@ -4045,6 +4050,51 @@ echo strlen($o), "|", trim($o), "\n";
     assert_eq!(out, "10|phpinfo()\n");
 }
 
+/// `phpcredits()` prints PHP 8.5's CLI credits for constant and run-time flags: the sizes and
+/// digests are PHP 8.5.13's, `CREDITS_FULLPAGE` adds nothing in text form, bit 128 selects
+/// the websites section, which has no PHP constant, and the name resolves case-insensitively
+/// and fully qualified.
+#[test]
+fn test_phpcredits_prints_php_text_for_each_flag() {
+    let out = compile_and_run(
+        r#"<?php
+function capture(int $flags): string {
+    ob_start();
+    $result = phpcredits($flags);
+    return ob_get_clean() . ($result ? "|true" : "|false");
+}
+foreach ([CREDITS_GROUP, CREDITS_GENERAL, CREDITS_SAPI, CREDITS_MODULES, CREDITS_DOCS, CREDITS_QA, CREDITS_FULLPAGE, 0, 128, CREDITS_ALL, CREDITS_ALL & ~CREDITS_MODULES] as $flags) {
+    $text = capture($flags);
+    echo $flags, " ", strlen($text), " ", md5($text), "\n";
+}
+$runtime = $argc * 0 + (CREDITS_GROUP | CREDITS_QA);
+ob_start();
+var_dump(phpcredits($runtime));
+echo ob_get_clean();
+ob_start();
+phpcredits();
+echo strlen(ob_get_clean()), "\n";
+ob_start();
+\PHPCREDITS(CREDITS_GROUP);
+echo strlen(ob_get_clean()), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "1 175 151976014ad89a488e648b4f31a7f0e4\n2 1003 524816f920715b65bf20c93ae060f81c\n\
+         4 549 376339352249ea0de878260d7d89bdee\n8 3992 1209c47428fe10001b92f96b93700416\n\
+         16 440 c9e25d7a59b8b8658bf8bcd757a8cdd5\n64 347 1945228b169f51077ae313eaa9a76469\n\
+         32 17 328d5b0011f29da13f0b84befd5ae806\n0 17 328d5b0011f29da13f0b84befd5ae806\n\
+         128 415 461c0edc3e3f91a092e019d12d02b543\n\
+         4294967295 6819 dc6e2bd65d605798278c66cca8461f84\n\
+         4294967287 2844 0f6ada240ac9b3ace55b118981b22ec8\nPHP Credits\n\nPHP Group\n\
+         Thies C. Arntzen, Stig Bakken, Shane Caraveo, Andi Gutmans, Rasmus Lerdorf, Sam Ruby, Sascha Schumann, Zeev Suraski, Jim Winstead, Andrei Zmievski\n\
+         \nPHP Quality Assurance Team\n\
+         Ilia Alshanetsky, Joerg Behrens, Antony Dovgal, Stefan Esser, Moriyoshi Koizumi, Magnus Maatta, Sebastian Nohn, Derick Rethans, Melvyn Sopacua, Pierre-Alain Joye, Dmitry Stogov, Felipe Pena, David Soria Parra, Stanislav Malyshev, Julien Pauli, Stephen Zarkos, Anatol Belski, Remi Collet, Ferenc Kovacs\n\
+         bool(true)\n6814\n170\n"
+    );
+}
+
 /// The rendered version follows the selected `--php-version` profile.
 #[test]
 fn test_phpinfo_reports_selected_php_profile() {
@@ -4096,4 +4146,132 @@ echo str_contains($output, "fileinfo support => enabled") ? "yes" : "no";
 "#,
     );
     assert_eq!(out, "yes");
+}
+
+// --- Sleep functions ---
+
+/// Verifies `sleep()` with a negative duration raises PHP's `ValueError` instead of hanging:
+/// C `sleep()` takes an unsigned parameter, so without the emitted sign guard `-1` wraps to
+/// ~4 billion seconds and the compiled binary never returns. The uncaught diagnostic carries
+/// php-src's verbatim message and the process exits with PHP's uncaught-exception status 255,
+/// exactly like `php -n`; the statement after the call never runs.
+#[test]
+fn test_sleep_negative_duration_uncaught_value_error() {
+    let output = compile_and_run_capture("<?php sleep(-1); echo \"after\\n\";");
+    assert_eq!(output.status.code(), Some(255), "{}", output.stderr);
+    assert!(!output.success);
+    assert!(
+        output.stderr.contains(
+            "Uncaught ValueError: sleep(): Argument #1 ($seconds) must be greater than or equal to 0"
+        ),
+        "{}",
+        output.stderr
+    );
+    assert!(!output.stdout.contains("after"), "{}", output.stdout);
+}
+
+/// Verifies `usleep()` with a negative duration raises the same catchable `ValueError` family
+/// with php-src's `$microseconds` wording, rather than wrapping into C `usleep()`'s unsigned
+/// parameter and hanging. Exit status and diagnostic match `php -n`.
+#[test]
+fn test_usleep_negative_duration_uncaught_value_error() {
+    let output = compile_and_run_capture("<?php usleep(-5); echo \"after\\n\";");
+    assert_eq!(output.status.code(), Some(255), "{}", output.stderr);
+    assert!(!output.success);
+    assert!(
+        output.stderr.contains(
+            "Uncaught ValueError: usleep(): Argument #1 ($microseconds) must be greater than or equal to 0"
+        ),
+        "{}",
+        output.stderr
+    );
+    assert!(!output.stdout.contains("after"), "{}", output.stdout);
+}
+
+/// Verifies the negative-duration `ValueError` from `sleep()` is catchable: `catch (ValueError)`
+/// and `catch (Throwable)` both match, `getMessage()` carries php-src's exact wording, and the
+/// script continues afterwards. Expected output is the `php -n` oracle's stdout verbatim.
+#[test]
+fn test_sleep_negative_duration_is_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+try { sleep(-1); echo "no-throw|"; } catch (ValueError $e) { echo "value|", $e->getMessage(), "|"; }
+try { sleep(-2); } catch (Throwable $e) { echo get_class($e), "|", $e->getMessage(), "|"; }
+echo "done";
+"#,
+    );
+    assert_eq!(
+        out,
+        "value|sleep(): Argument #1 ($seconds) must be greater than or equal to 0|ValueError|sleep(): Argument #1 ($seconds) must be greater than or equal to 0|done"
+    );
+}
+
+/// Verifies the negative-duration `ValueError` from `usleep()` is catchable with the
+/// `$microseconds` wording, matching the `php -n` oracle's stdout verbatim.
+#[test]
+fn test_usleep_negative_duration_is_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+try { usleep(-5); echo "no-throw|"; } catch (ValueError $e) { echo "value|", $e->getMessage(), "|"; }
+try { usleep(-6); } catch (Throwable $e) { echo get_class($e), "|", $e->getMessage(), "|"; }
+echo "done";
+"#,
+    );
+    assert_eq!(
+        out,
+        "value|usleep(): Argument #1 ($microseconds) must be greater than or equal to 0|ValueError|usleep(): Argument #1 ($microseconds) must be greater than or equal to 0|done"
+    );
+}
+
+/// Verifies zero and positive durations keep their pre-fix behavior, identical to `php -n`:
+/// `sleep(0)` and `sleep(1)` return int(0), `usleep(0)`/`usleep(1000)` return NULL, and no
+/// `ValueError` is raised for any of them.
+#[test]
+fn test_sleep_zero_and_positive_durations_unchanged() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(sleep(0));
+var_dump(usleep(0));
+var_dump(usleep(1000));
+var_dump(sleep(1));
+echo "done";
+"#,
+    );
+    assert_eq!(out, "int(0)\nNULL\nNULL\nint(0)\ndone");
+}
+
+/// Verifies the sign check is emitted in the generated code, not folded at compile time: the
+/// duration arrives from `getenv()`, so the same fixture throws a catchable `ValueError` when the
+/// environment holds a negative value and runs normally when it holds zero — the `php -n` oracle
+/// produces exactly these two stdout streams for the same fixture.
+#[test]
+fn test_sleep_usleep_negative_duration_from_runtime_env() {
+    let fixture = r#"<?php
+$seconds = (int) getenv('ELEPHC_TEST_SLEEP_SECONDS');
+$microseconds = (int) getenv('ELEPHC_TEST_USLEEP_MICROSECONDS');
+try { sleep($seconds); echo "sleep-no-throw|"; } catch (ValueError $e) { echo "sleep|", $e->getMessage(), "|"; }
+try { usleep($microseconds); echo "usleep-no-throw|"; } catch (ValueError $e) { echo "usleep|", $e->getMessage(), "|"; }
+echo "done";
+"#;
+    let negative = compile_and_run_capture_with_env(
+        fixture,
+        &[
+            ("ELEPHC_TEST_SLEEP_SECONDS", std::ffi::OsStr::new("-1")),
+            ("ELEPHC_TEST_USLEEP_MICROSECONDS", std::ffi::OsStr::new("-5")),
+        ],
+    );
+    assert!(negative.success, "{}", negative.stderr);
+    assert_eq!(
+        negative.stdout,
+        "sleep|sleep(): Argument #1 ($seconds) must be greater than or equal to 0|usleep|usleep(): Argument #1 ($microseconds) must be greater than or equal to 0|done"
+    );
+    let zero = compile_and_run_capture_with_env(
+        fixture,
+        &[
+            ("ELEPHC_TEST_SLEEP_SECONDS", std::ffi::OsStr::new("0")),
+            ("ELEPHC_TEST_USLEEP_MICROSECONDS", std::ffi::OsStr::new("0")),
+        ],
+    );
+    assert!(zero.success, "{}", zero.stderr);
+    assert_eq!(zero.stdout, "sleep-no-throw|usleep-no-throw|done");
 }

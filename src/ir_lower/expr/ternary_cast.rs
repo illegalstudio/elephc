@@ -114,6 +114,12 @@ pub(super) fn lower_cast(ctx: &mut LoweringContext<'_, '_>, target: &CastType, i
         return lower_array_cast(ctx, inner, expr);
     }
     let value = lower_expr(ctx, inner);
+    if matches!((target, &inner.kind), (CastType::Int, ExprKind::Variable(name))
+        if ctx.implicit_int_local.as_ref() == Some(name))
+    {
+        return ctx.emit_value(Op::Cast, vec![value.value], Some(Immediate::ImplicitIntCast),
+            PhpType::Int, Op::Cast.default_effects(), Some(expr.span));
+    }
     lower_scalar_cast_value(ctx, target, value, expr)
 }
 
@@ -182,15 +188,42 @@ pub(super) fn lower_scalar_cast_value(
         }
         return normalize_missing_string_value(ctx, value, expr);
     }
+    let source_type = ctx.builder.value_php_type(value.value);
+    // php-src's CData cast handler supports string and bool only; int/float casts go through
+    // PHP's generic object conversion (warning + 1). Box the CData so `Op::Cast` reaches the
+    // mixed conversion helpers, which implement that warning and PHP's `__toString` dispatch.
+    let value = if matches!(source_type.codegen_repr(), PhpType::Object(name)
+        if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData"))
+        && matches!(target, CastType::Int | CastType::Float | CastType::String)
+    {
+        let boxed = ctx.emit_owned_value(
+            Op::MixedBox,
+            vec![value.value],
+            None,
+            PhpType::Mixed,
+            Op::MixedBox.default_effects(),
+            Some(expr.span),
+        );
+        if ctx.value_is_owning_temporary(value) {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(expr.span));
+        }
+        boxed
+    } else {
+        value
+    };
+    let source_type = ctx.builder.value_php_type(value.value);
     let php_type = cast_php_type(target, &source_type);
+    let effects = match target {
+        CastType::String => Op::string_cast_effects(&source_type) | Effects::php_conversion(),
+        CastType::Bool => Effects::php_conversion(),
+        _ => Op::Cast.default_effects(),
+    };
     let result = ctx.emit_value(
         Op::Cast,
         vec![value.value],
         Some(Immediate::CastTarget(value_ir_type(&php_type))),
         php_type,
-        if matches!(target, CastType::String | CastType::Bool) {
-            crate::ir::Effects::php_conversion()
-        } else { Op::Cast.default_effects() },
+        effects,
         Some(expr.span),
     );
     if matches!(target, CastType::String) {

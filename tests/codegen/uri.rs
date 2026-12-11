@@ -1080,6 +1080,7 @@ echo "not reached\n";
     assert!(
         output
             .stderr
+            .trim_start_matches('\n')
             .starts_with("Fatal error: Allowed memory size of 8388608 bytes exhausted "),
         "stderr: {}",
         output.stderr
@@ -1125,7 +1126,6 @@ echo "ok\n";
     let run = run_binary(&dir.join("main"), &dir);
     let stdout = String::from_utf8_lossy(&run.stdout);
     let stderr = String::from_utf8_lossy(&run.stderr);
-    fs::remove_dir_all(&dir).unwrap();
     assert_eq!(
         stdout,
         "https://example.com/a/b|https://example.com/a/b|https://example.com/x/199\nok\n",

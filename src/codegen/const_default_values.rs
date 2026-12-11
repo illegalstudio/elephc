@@ -264,6 +264,164 @@ pub(in crate::codegen) fn resolved_literal_default(value: ConstDefaultValue) -> 
     }
 }
 
+/// Folds `Enum::Case->value` / `Enum::Case->name` leaves in a default into their literals.
+///
+/// Static property initializers and reflection metadata consume literal defaults directly, so
+/// the projections must be materialized before those paths run. Other expressions keep their
+/// structure for the regular resolver and lowering. Only `ScopedConstantAccess` receivers are
+/// folded; a dynamic property read is left untouched and declines literal materialization.
+/// Returns the enum case reads performed by the folded path, in evaluation order, so callers
+/// can materialize the same singletons php-src lazily creates.
+pub(in crate::codegen) fn fold_enum_case_property_accesses(
+    expr: &mut Expr,
+    context: &ConstDefaultContext<'_>,
+) -> Vec<(String, String)> {
+    let mut reads = Vec::new();
+    fold_enum_case_property_accesses_at(expr, context, 0, &mut reads);
+    reads
+}
+
+/// Recurses through default constant-expression operands, bounded like the constant resolver.
+fn fold_enum_case_property_accesses_at(
+    expr: &mut Expr,
+    context: &ConstDefaultContext<'_>,
+    depth: usize,
+    reads: &mut Vec<(String, String)>,
+) {
+    if depth > MAX_CONST_DEFAULT_DEPTH {
+        return;
+    }
+    match &mut expr.kind {
+        ExprKind::PropertyAccess { object, property }
+        | ExprKind::NullsafePropertyAccess { object, property } => {
+            fold_enum_case_property_accesses_at(object, context, depth + 1, reads);
+            if let Some((literal, read)) = enum_case_property_literal(context, &object.kind, property) {
+                if !reads.contains(&read) {
+                    reads.push(read);
+                }
+                expr.kind = literal;
+            }
+        }
+        ExprKind::ArrayLiteral(values) => {
+            for value in values {
+                fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ArrayLiteralAssoc(entries) => {
+            for (key, value) in entries {
+                fold_enum_case_property_accesses_at(key, context, depth + 1, reads);
+                fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ArrayLiteralMixed(entries) => {
+            for entry in entries {
+                for value in entry.exprs_mut() {
+                    fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+                }
+            }
+        }
+        ExprKind::BinaryOp { left, op, right } => {
+            fold_enum_case_property_accesses_at(left, context, depth + 1, reads);
+            // `&&`, `||`, and `??` skip their right operand when the left one decides.
+            let skip_right = matches!(*op, BinOp::And | BinOp::Or | BinOp::NullCoalesce)
+                && resolve_const_default(left, context).is_some_and(|resolved| match *op {
+                    BinOp::And => const_default_truthy(&resolved) == Some(false),
+                    BinOp::Or => const_default_truthy(&resolved) == Some(true),
+                    BinOp::NullCoalesce => !const_default_is_null(&resolved),
+                    _ => false,
+                });
+            if !skip_right {
+                fold_enum_case_property_accesses_at(right, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ArrayAccess { array, index } => {
+            fold_enum_case_property_accesses_at(array, context, depth + 1, reads);
+            fold_enum_case_property_accesses_at(index, context, depth + 1, reads);
+        }
+        ExprKind::NullCoalesce { value, default } => {
+            fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            let skip_default = resolve_const_default(value, context)
+                .is_some_and(|resolved| !const_default_is_null(&resolved));
+            if !skip_default {
+                fold_enum_case_property_accesses_at(default, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ShortTernary { value, default } => {
+            fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            let skip_default = resolve_const_default(value, context)
+                .and_then(|resolved| const_default_truthy(&resolved))
+                .unwrap_or(false);
+            if !skip_default {
+                fold_enum_case_property_accesses_at(default, context, depth + 1, reads);
+            }
+        }
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            fold_enum_case_property_accesses_at(condition, context, depth + 1, reads);
+            match resolve_const_default(condition, context)
+                .and_then(|resolved| const_default_truthy(&resolved))
+            {
+                Some(true) => {
+                    fold_enum_case_property_accesses_at(then_expr, context, depth + 1, reads);
+                }
+                Some(false) => {
+                    fold_enum_case_property_accesses_at(else_expr, context, depth + 1, reads);
+                }
+                // A non-constant condition cannot select a branch at compile time; fold both
+                // so the literal materializers still see every projection.
+                None => {
+                    fold_enum_case_property_accesses_at(then_expr, context, depth + 1, reads);
+                    fold_enum_case_property_accesses_at(else_expr, context, depth + 1, reads);
+                }
+            }
+        }
+        ExprKind::Match { subject, arms, default } => {
+            fold_enum_case_property_accesses_at(subject, context, depth + 1, reads);
+            for (conditions, result) in arms {
+                for condition in conditions {
+                    fold_enum_case_property_accesses_at(condition, context, depth + 1, reads);
+                }
+                fold_enum_case_property_accesses_at(result, context, depth + 1, reads);
+            }
+            if let Some(default) = default {
+                fold_enum_case_property_accesses_at(default, context, depth + 1, reads);
+            }
+        }
+        ExprKind::Negate(inner) | ExprKind::Not(inner) | ExprKind::BitNot(inner)
+        | ExprKind::Spread(inner) | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::NamedArg { value: inner, .. } => {
+            fold_enum_case_property_accesses_at(inner, context, depth + 1, reads);
+        }
+        _ => {}
+    }
+}
+
+/// Returns the literal a `Enum::Case->value`/`->name` projection denotes and the case it reads.
+fn enum_case_property_literal(
+    context: &ConstDefaultContext<'_>,
+    object: &ExprKind,
+    property: &str,
+) -> Option<(ExprKind, (String, String))> {
+    let ExprKind::ScopedConstantAccess { receiver, name: case_name } = object else {
+        return None;
+    };
+    let class_name = resolve_static_receiver_name(context, receiver)?;
+    let (enum_name, info) = context
+        .module
+        .enum_infos
+        .iter()
+        .find(|(candidate, _)| php_symbol_key(candidate) == php_symbol_key(&class_name))?;
+    let case = info.cases.iter().find(|case| case.name == *case_name)?;
+    let literal = match property {
+        "name" => ExprKind::StringLiteral(case.name.clone()),
+        "value" => match case.value.as_ref()? {
+            crate::types::EnumCaseValue::Int(value) => ExprKind::IntLiteral(*value),
+            crate::types::EnumCaseValue::Str(value) => ExprKind::StringLiteral(value.clone()),
+        },
+        _ => return None,
+    };
+    Some((literal, (enum_name.clone(), case.name.clone())))
+}
+
 /// Resolves one PHP default expression while preserving the constant recursion limit.
 pub(in crate::codegen) fn resolve_const_default_at(
     expr: &Expr,
@@ -736,7 +894,7 @@ pub(in crate::codegen) fn resolve_static_receiver_name(
         // A generic receiver is rewritten to its instantiated name before the checker runs, so
         // reaching one here means a template body that is walked and then stripped — it has no
         // constant to resolve.
-        StaticReceiver::Generic(_) => None,
+        StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
         StaticReceiver::Parent => {
             let current = context.current_class?;
             resolve_const_default_class(context.module, current)

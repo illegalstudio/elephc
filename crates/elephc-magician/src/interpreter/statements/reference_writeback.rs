@@ -145,10 +145,12 @@ pub(super) fn alias_duplicate_method_ref_args(
 }
 
 /// Returns true when two evaluated arguments target the same caller-side variable.
-pub(super) fn same_method_ref_target(
-    left: &EvalReferenceTarget, right: &EvalReferenceTarget,
-) -> bool {
+pub(super) fn same_method_ref_target(left: &EvalReferenceTarget, right: &EvalReferenceTarget) -> bool {
     match (left, right) {
+        (EvalReferenceTarget::PersistentArrayElement { array_target, key }, other)
+        | (other, EvalReferenceTarget::PersistentArrayElement { array_target, key }) => {
+            same_persistent_array_ref_target(array_target, key, other)
+        },
         (
             EvalReferenceTarget::Variable {
                 scope: left_scope,
@@ -180,7 +182,8 @@ pub(super) fn same_method_ref_target(
                 array_target: right_target,
                 index: right_index,
             },
-        ) => left_index == right_index && same_method_ref_target(left_target, right_target),
+        ) => left_index == right_index
+            && same_method_ref_target(left_target, right_target),
         (
             EvalReferenceTarget::ObjectProperty {
                 object: left_object,
@@ -231,6 +234,25 @@ pub(super) fn same_method_ref_target(
     }
 }
 
+/// Compares value-key aliases with persistent or temporary element targets.
+fn same_persistent_array_ref_target(
+    parent: &EvalReferenceTarget,
+    key: &EvalArrayReferenceKey,
+    other: &EvalReferenceTarget,
+) -> bool {
+    match other {
+        EvalReferenceTarget::PersistentArrayElement { array_target, key: other_key }
+        | EvalReferenceTarget::NestedArrayElement { array_target, index: other_key } => {
+            key == other_key && same_method_ref_target(parent, array_target)
+        }
+        EvalReferenceTarget::ArrayElement { scope, array_name, index } => {
+            let array_target = EvalReferenceTarget::Variable { scope: *scope, name: array_name.clone() };
+            key == index && same_method_ref_target(parent, &array_target)
+        }
+        _ => false,
+    }
+}
+
 /// Writes completed by-reference method parameter values back to their caller-side variables.
 pub(in crate::interpreter) fn write_back_method_ref_args(
     params: &[String],
@@ -258,7 +280,8 @@ pub(in crate::interpreter) fn write_back_live_reference_binding(
 ) -> Result<(), EvalStatus> {
     let Some(entry) = scope.entry(name).filter(|entry|
         entry.flags().is_visible() && entry.flags().by_ref) else { return Ok(()); };
-    if !scope.reference_target(name).is_some_and(|target| same_method_ref_target(target, original)) {
+    let Some(target) = scope.reference_target(name) else { return Ok(()); };
+    if !same_method_ref_target(target, original) {
         return Ok(());
     }
     write_back_method_ref_target(original, entry.cell(), context, values)
@@ -358,6 +381,12 @@ pub(in crate::interpreter) fn write_back_method_ref_target(
         } => super::super::reference_keys::with_key(index, context, values, |index, context, values| {
             write_back_method_nested_array_element_ref_target(array_target, index, value, context, values)
         }),
+        EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
+            let index = materialize_array_reference_key(key, values)?;
+            with_eval_value_lease(index, context, values, |index, context, values| {
+                write_back_method_nested_array_element_ref_target(array_target, index, value, context, values)
+            })
+        },
         EvalReferenceTarget::ObjectProperty {
             object,
             property,

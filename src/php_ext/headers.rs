@@ -6,8 +6,9 @@
 //! - `crate::php_ext::install` before building an extension.
 //!
 //! Key details:
-//! - Nothing comes from php-src. `elephc_zend_abi.h` is generated at build
-//!   time from the elephc-zend crate's Rust source (see Elephc's `build.rs`),
+//! - Nothing comes from php-src. `elephc_zend_abi.h` is generated from the
+//!   elephc-zend crate's Rust source and committed under `shared/zend/`, where
+//!   `tests/shared_snapshot_tests.rs` keeps it equal to what elephc-zend generates;
 //!   `zend_macros.h` holds the macros extensions expand, and every header name
 //!   an extension includes (`php.h`, `zend_API.h`, `ext/standard/info.h`...) is
 //!   a one-line file including both.
@@ -23,11 +24,11 @@ use sha2::{Digest, Sha256};
 use crate::native_deps::NativeError;
 
 /// The ABI's types, constants and prototypes, generated from Rust.
-const ABI_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/elephc_zend_abi.h"));
+const ABI_HEADER: &str = include_str!("../../shared/zend/elephc_zend_abi.h");
 /// The macros extensions expand.
-const MACROS_HEADER: &str = include_str!("../../crates/elephc-zend/include/zend_macros.h");
+const MACROS_HEADER: &str = include_str!("../../shared/zend/include/zend_macros.h");
 /// The header names extensions include.
-const HEADER_NAMES: &str = include_str!("../../crates/elephc-zend/include/headers.list");
+const HEADER_NAMES: &str = include_str!("../../shared/zend/include/headers.list");
 
 const UMBRELLA: &str = "/* elephc_zend.h — the PHP extension ABI as Elephc provides it. */\n\
 #ifndef ELEPHC_ZEND_H\n#define ELEPHC_ZEND_H\n#include \"elephc_zend_abi.h\"\n#include \"zend_macros.h\"\n#endif\n";

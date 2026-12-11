@@ -131,6 +131,34 @@ fn test_runtime_can_gate_addcslashes_helper() {
     }
 }
 
+/// Verifies the native UTF-8 case helpers are emitted only for programs that map case
+/// without the mbstring bridge.
+#[test]
+fn test_runtime_can_gate_mb_case_helpers() {
+    for target in [
+        Target::new(Platform::MacOS, Arch::AArch64),
+        Target::new(Platform::Linux, Arch::X86_64),
+    ] {
+        let mut omitted = Emitter::new(target);
+        emit_runtime(&mut omitted, RuntimeFeatures::none());
+        let omitted = omitted.output();
+        assert!(!omitted.contains("__rt_mb_case_utf8:"), "{target:?}");
+        assert!(!omitted.contains("__rt_mb_stripos_utf8:"), "{target:?}");
+
+        let mut included = Emitter::new(target);
+        emit_runtime(
+            &mut included,
+            RuntimeFeatures {
+                mb_case: true,
+                ..RuntimeFeatures::none()
+            },
+        );
+        let included = included.output();
+        assert!(included.contains("__rt_mb_case_utf8:"), "{target:?}");
+        assert!(included.contains("__rt_mb_stripos_utf8:"), "{target:?}");
+    }
+}
+
 /// Verifies the shared mbstring helper is omitted when neither AOT nor eval requires it.
 #[test]
 fn test_runtime_can_gate_mbstring_helpers() {
@@ -738,4 +766,56 @@ fn helper_body<'a>(asm: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing helper {name}"));
     let rest = &asm[start + marker.len()..];
     rest.find(".globl ").map_or(rest, |end| &rest[..end])
+}
+
+/// Every runtime routine that allocates and throws an exception reserves the whole Throwable
+/// payload and initializes its metadata word, which creation then replaces with a trace cell.
+#[test]
+fn runtime_raise_sites_initialize_the_whole_throwable_payload() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let mut emitter = Emitter::new(Target::parse(name).unwrap());
+        emit_runtime(&mut emitter, RuntimeFeatures::all());
+        let asm = emitter.output();
+        let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+        let is_call = |line: &str, symbol: &str| {
+            ["bl ", "call ", "b ", "jmp "].iter().any(|call| {
+                line.strip_prefix(call).and_then(|rest| rest.split_whitespace().next())
+                    .is_some_and(|target| target.trim_start_matches('_') == symbol)
+            })
+        };
+        let mut sites = 0;
+        let mut faults: Vec<String> = Vec::new();
+        let mut allocation = None;
+        for (index, line) in lines.iter().enumerate() {
+            if is_call(line, "rt_heap_alloc") {
+                allocation = Some(index);
+            } else if line.starts_with("ret") {
+                allocation = None;
+            } else if is_call(line, "rt_throw_current") {
+                let Some(start) = allocation.take() else { continue };
+                let site = &lines[start.saturating_sub(4)..=index];
+                if !site.iter().any(|line| line.contains("_exc_value")) { continue; }
+                // Class -3 marks the forced unwind of a coroutine, which PHP code never receives.
+                let unwinds_coroutine = site.iter().any(|line| {
+                    let code = ["//", ";", " # "].iter().fold(*line, |code, mark| code.split(mark).next().unwrap_or(code));
+                    let code = code.trim_end();
+                    code.ends_with(", #-3") || code.ends_with("[rax], -3")
+                });
+                if unwinds_coroutine { continue; }
+                sites += 1;
+                let text = site.join("\n");
+                let size = site[..4].iter().any(|line| {
+                    ["mov x0, #56", "mov rax, 56", "mov eax, 56"].iter().any(|size| line.starts_with(size))
+                });
+                if !size { faults.push(format!("{name}: a thrown object is smaller than a Throwable:\n{text}")); }
+                let word = site.iter().any(|line| {
+                    (line.starts_with("str ") && line.contains(", #32]"))
+                        || (line.starts_with("mov QWORD PTR") && line.contains("+ 32],"))
+                });
+                if !word { faults.push(format!("{name}: the metadata word stays uninitialized:\n{text}")); }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n\n"));
+        assert!(sites > 20, "{name}: only {sites} raise sites were recognized");
+    }
 }

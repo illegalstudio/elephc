@@ -303,6 +303,15 @@ pub(crate) fn lower_http_response_code(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `flush()` to `__rt_flush`, which takes no arguments and returns nothing. What
+/// flushing means (freezing the response headers, sending them under `--web`) lives in
+/// the runtime routine.
+pub(crate) fn lower_flush(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::ensure_arg_count(inst, "flush", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_flush");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `header($line[, $replace[, $code]])` to `__rt_header`, materializing the
 /// four C-ABI integer arguments: arg0=line ptr, arg1=line len, arg2=`$replace`
 /// (default true), arg3=`$response_code` (default 0). `$replace`/`$code` are staged
@@ -494,12 +503,26 @@ fn emit_load_scratch_to_reg(ctx: &mut FunctionContext<'_>, reg: &str, offset: us
     }
 }
 
+/// php-src's verbatim `ValueError` wording for `sleep()` with a negative `$seconds`.
+const SLEEP_NEGATIVE_SECONDS_MESSAGE: &str =
+    "sleep(): Argument #1 ($seconds) must be greater than or equal to 0";
+
+/// php-src's verbatim `ValueError` wording for `usleep()` with a negative `$microseconds`.
+const USLEEP_NEGATIVE_MICROSECONDS_MESSAGE: &str =
+    "usleep(): Argument #1 ($microseconds) must be greater than or equal to 0";
+
 /// Lowers `sleep(seconds)` through the target's C library symbol.
 pub(crate) fn lower_sleep(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_unary_blocking_c_call(ctx, inst, "sleep", "sleep seconds")
+    lower_unary_blocking_c_call(
+        ctx,
+        inst,
+        "sleep",
+        "sleep seconds",
+        SLEEP_NEGATIVE_SECONDS_MESSAGE,
+    )
 }
 
 /// Lowers `strtotime(datetime[, baseTimestamp])` through the shared parser runtime helper.
@@ -687,6 +710,47 @@ pub(crate) fn lower_time(
     store_if_result(ctx, inst)
 }
 
+/// The warning php-src raises from `dl()` when `enable_dl` is off.
+const DL_DISABLED_WARNING: &str = "Warning: dl(): Dynamically loaded extensions aren't enabled\n";
+
+/// Lowers `dl($extension_filename)`: a compiled program has no extension to load, so it
+/// answers as php-src does with `enable_dl` off, a warning and `false`. The argument is
+/// already evaluated; its value is not consulted.
+pub(crate) fn lower_dl(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::ensure_arg_count(inst, "dl", 1)?;
+    let (label, len) = ctx.data.add_string(DL_DISABLED_WARNING.as_bytes());
+    let (pointer, length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_symbol_address(ctx.emitter, pointer, &label);
+    abi::emit_load_int_immediate(ctx.emitter, length, len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `error_get_last()` onto `__rt_error_get_last`, which returns a fresh `Mixed` cell.
+pub(crate) fn lower_error_get_last(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "error_get_last", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_error_get_last");
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `error_clear_last()` onto `__rt_error_clear_last`, which frees the recorded error.
+pub(crate) fn lower_error_clear_last(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "error_clear_last", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `getmypid()` through the target's C library `getpid()`.
 ///
 /// `getpid()` returns a 32-bit `pid_t`, and neither ABI defines the upper half of the 64-bit
@@ -715,7 +779,13 @@ pub(crate) fn lower_usleep(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_unary_blocking_c_call(ctx, inst, "usleep", "usleep microseconds")
+    lower_unary_blocking_c_call(
+        ctx,
+        inst,
+        "usleep",
+        "usleep microseconds",
+        USLEEP_NEGATIVE_MICROSECONDS_MESSAGE,
+    )
 }
 
 /// Lowers one weak-mode float `exit()` status.
@@ -771,11 +841,11 @@ fn lower_weak_float_exit(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_symbol_address(ctx.emitter, ptr_reg, &nan_label);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, nan_len as i64);
     abi::emit_write_stdout(ctx.emitter, &PhpType::Str);                         // write NAN without a newline
-    abi::emit_exit(ctx.emitter, 0);                                             // PHP's string exit always succeeds
+    emit_exit_zero(ctx);                                                        // PHP's string exit always succeeds
     ctx.emitter.label(&print);
     abi::emit_call_label(ctx.emitter, "__rt_ftoa_repr");                    // format finite out-of-range values and infinities
     abi::emit_write_stdout(ctx.emitter, &PhpType::Str);                         // write the formatted status without a newline
-    abi::emit_exit(ctx.emitter, 0);                                             // PHP's string exit always succeeds
+    emit_exit_zero(ctx);                                                        // PHP's string exit always succeeds
     ctx.emitter.label(&dynamic);
     emit_dynamic_exit(ctx);
     Ok(())
@@ -805,7 +875,7 @@ fn lower_tagged_scalar_exit(ctx: &mut FunctionContext<'_>, strict_php: bool) -> 
         emit_exit_strict_status_error(ctx, "null");
     } else {
         emit_null_exit_deprecation(ctx);
-        abi::emit_exit(ctx.emitter, 0);
+        emit_exit_zero(ctx);
     }
     Ok(())
 }
@@ -872,12 +942,12 @@ fn lower_mixed_exit(ctx: &mut FunctionContext<'_>, status: ValueId, strict_php: 
         emit_exit_strict_status_error(ctx, "null");
     } else {
         emit_null_exit_deprecation(ctx);
-        abi::emit_exit(ctx.emitter, 0);
+        emit_exit_zero(ctx);
     }
     ctx.emitter.label(&string_case);
     move_unboxed_string_to_result(ctx);
     abi::emit_write_stdout(ctx.emitter, &PhpType::Str);
-    abi::emit_exit(ctx.emitter, 0);
+    emit_exit_zero(ctx);
     ctx.emitter.label(&float_case);
     if strict_php {
         emit_exit_strict_status_error(ctx, "float");
@@ -932,7 +1002,7 @@ fn lower_mixed_exit(ctx: &mut FunctionContext<'_>, status: ValueId, strict_php: 
                 )?;
             }
         }
-        abi::emit_exit(ctx.emitter, 0);
+        emit_exit_zero(ctx);
     }
     ctx.emitter.label(&other_case);
     super::super::exceptions::emit_type_error(
@@ -985,13 +1055,14 @@ fn emit_exit_strict_status_error(ctx: &mut FunctionContext<'_>, actual: &str) {
 pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "exit", 0, 1)?;
     let Some(status) = inst.operands.first().copied() else {
-        if ctx.shared.instrument.is_on() {
-            // Shutdown output handlers are PHP calls and must finish inside the
-            // still-open exact stack before the termination hook closes it.
+        if ctx.shared.instrument.is_on() && !ctx.module.web {
+            // Shutdown functions and output handlers are PHP calls and must finish
+            // inside the still-open exact stack before the termination hook closes it.
+            abi::emit_shutdown_functions_call(ctx.emitter, false);
             abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
             crate::codegen::frame::emit_instr_terminate(ctx);
         }
-        abi::emit_exit(ctx.emitter, 0);
+        emit_exit_zero(ctx);
         return Ok(());
     };
     let status_ty = ctx.value_php_type(status)?.codegen_repr();
@@ -1000,7 +1071,7 @@ pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
         PhpType::Str => {
             ctx.load_value_to_result(status)?;
             abi::emit_write_stdout(ctx.emitter, &PhpType::Str);
-            abi::emit_exit(ctx.emitter, 0);
+            emit_exit_zero(ctx);
         }
         PhpType::Int | PhpType::Bool | PhpType::False => {
             ctx.load_value_to_result(status)?;
@@ -1012,7 +1083,7 @@ pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
         }
         PhpType::Void => {
             emit_null_exit_deprecation(ctx);
-            abi::emit_exit(ctx.emitter, 0);
+            emit_exit_zero(ctx);
         }
         PhpType::TaggedScalar => {
             ctx.load_value_to_result(status)?;
@@ -1062,7 +1133,7 @@ pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
                         )?;
                     }
                 }
-                abi::emit_exit(ctx.emitter, 0);
+                emit_exit_zero(ctx);
             }
         }
         other => {
@@ -1147,15 +1218,15 @@ fn emit_getenv_named_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     store_if_result(ctx, inst)
 }
 
-/// Emits `__rt_getenv_all` and boxes the returned hash as a Mixed associative array.
+/// Keeps the owned hash for a typed snapshot and boxes it for a runtime-selected result.
 fn emit_getenv_all_result(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_getenv_all");
-    // A raw hash pointer is not yet a PHP value: it has to be boxed as a
-    // Mixed cell, exactly as `getdate` and `stat` do with theirs.
-    emit_box_hash_pointer_as_assoc_mixed(ctx);
+    if !matches!(inst.result_php_type, PhpType::AssocArray { .. }) {
+        emit_box_hash_pointer_as_assoc_mixed(ctx);
+    }
     store_if_result(ctx, inst)
 }
 
@@ -1266,12 +1337,71 @@ fn emit_empty_string_result(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
 }
 
+/// Ends the program with status zero: the exit a string, null or object status takes after it
+/// has printed what it prints.
+pub(in crate::codegen) fn emit_exit_zero(ctx: &mut FunctionContext<'_>) {
+    if ctx.module.web {
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        emit_dynamic_exit(ctx);
+    } else {
+        abi::emit_exit(ctx.emitter, 0);
+    }
+}
+
+/// Raises the request-ending unwind of a `--web` handler's `exit()`/`die()`.
+///
+/// php ends the request, not the server: output so far is sent, destructors run, and the next
+/// request is served. The status is in the integer result register. A handler chain that has a
+/// catch-all (every request body does) receives an `Error` the throw helper aims at the oldest
+/// handler, past every user `catch` and `finally` (php runs neither on exit), after the bridge
+/// is told an exit is in flight. With no handler to land in (the master's preload, a bootstrap
+/// outside the catch-all) this falls through to the process exit the caller emits next, with
+/// the status back in the result register.
+fn emit_web_exit_unwind(ctx: &mut FunctionContext<'_>) {
+    let fallback = ctx.next_label("web_exit_no_handler");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x19, x0");                             // keep the exit status in a callee-saved register across the checks
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            ctx.emitter.instruction(&format!("cbz x9, {fallback}"));            // no handler to land in: exit the process as before
+            ctx.emitter.instruction("mov x0, x19");                             // the bridge is told the exit status
+            ctx.emitter.bl_c("elephc_web_exit_begin");
+            ctx.emitter.instruction(&format!("cbz x0, {fallback}"));            // a forked child is not the request: it exits as a process
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rbx, rax");                            // keep the exit status in a callee-saved register across the checks
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            ctx.emitter.instruction("test r10, r10");                           // is any exception handler active?
+            ctx.emitter.instruction(&format!("jz {fallback}"));                 // no handler to land in: exit the process as before
+            ctx.emitter.instruction("mov rdi, rbx");                            // the bridge is told the exit status
+            ctx.emitter.instruction("and rsp, -16");                            // realign the stack for the bridge call (this path never returns)
+            ctx.emitter.bl_c("elephc_web_exit_begin");
+            ctx.emitter.instruction("test rax, rax");                           // did the bridge accept the request-ending unwind?
+            ctx.emitter.instruction(&format!("jz {fallback}"));                 // a forked child is not the request: it exits as a process
+        }
+    }
+    super::super::exceptions::emit_error(ctx, "exit");
+    ctx.emitter.label(&fallback);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, x19");                             // hand the status back to the process exit sequence
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rbx");                            // hand the status back to the process exit sequence
+        }
+    }
+}
+
 /// Emits a process-exit sequence using the already-loaded integer result register.
 fn emit_dynamic_exit(ctx: &mut FunctionContext<'_>) {
+    if ctx.module.web {
+        emit_web_exit_unwind(ctx);
+    }
     abi::emit_cdylib_exit_escape(ctx.emitter);
     match (ctx.emitter.target.platform, ctx.emitter.target.arch) {
         (Platform::MacOS, Arch::AArch64) | (Platform::Linux, Arch::AArch64) => {
             ctx.emitter.instruction("mov x19, x0");                             // stash the exit code in a callee-saved register (this path never returns)
+            abi::emit_shutdown_functions_call(ctx.emitter, false);
             ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain still-active output buffers to stdout before terminating
             if ctx.emitter.exit_hook.is_some() {
                 ctx.emitter.instruction("mov x0, x19");                         // the exit hook is told the exit status
@@ -1284,6 +1414,7 @@ fn emit_dynamic_exit(ctx: &mut FunctionContext<'_>) {
         (Platform::Linux, Arch::X86_64) => {
             ctx.emitter.instruction("mov rbx, rax");                            // stash the exit code in a callee-saved register (this path never returns)
             ctx.emitter.instruction("and rsp, -16");                            // realign the stack for the flush call (this path never returns)
+            abi::emit_shutdown_functions_call(ctx.emitter, false);
             ctx.emitter.instruction("call __rt_ob_flush_all");                  // drain still-active output buffers to stdout before terminating
             if ctx.emitter.exit_hook.is_some() {
                 ctx.emitter.instruction("mov rdi, rbx");                        // the exit hook is told the exit status
@@ -1366,6 +1497,7 @@ fn lower_putenv_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("ldrb w4, [x1, x3]");                               // inspect one argument byte without changing the string result registers
     ctx.emitter.instruction("cmp w4, #61");                                     // ASCII '=' selects libc putenv()
     ctx.emitter.instruction(&format!("b.eq {}", set_variable));                 // preserve the assignment string for libc putenv()
+    ctx.emitter.instruction(&format!("cbz w4, {}", unset_variable));            // php's strchr() stops at a NUL byte, so the rest cannot hold the separator
     ctx.emitter.instruction("add x3, x3, #1");                                  // advance to the next argument byte
     ctx.emitter.instruction(&format!("b {}", scan_loop));                       // continue scanning for the assignment separator
     ctx.emitter.label(&unset_variable);
@@ -1411,6 +1543,8 @@ fn lower_putenv_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("mov r8b, BYTE PTR [rax + rcx]");                   // inspect one argument byte without changing the string result registers
     ctx.emitter.instruction("cmp r8b, 61");                                     // ASCII '=' selects libc putenv()
     ctx.emitter.instruction(&format!("je {}", set_variable));                   // preserve the assignment string for libc putenv()
+    ctx.emitter.instruction("test r8b, r8b");                                   // php's strchr() stops at a NUL byte, so the rest cannot hold the separator
+    ctx.emitter.instruction(&format!("jz {}", unset_variable));                 // an embedded NUL ends the name: follow PHP's unset form
     ctx.emitter.instruction("add rcx, 1");                                      // advance to the next argument byte
     ctx.emitter.instruction(&format!("jmp {}", scan_loop));                     // continue scanning for the assignment separator
     ctx.emitter.label(&unset_variable);
@@ -1449,32 +1583,51 @@ fn lower_putenv_x86_64(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Lowers a one-argument blocking libc call that receives an integer duration.
+///
+/// C `sleep()`/`usleep()` take UNSIGNED parameters, so a negative PHP duration would wrap
+/// around to billions of seconds and hang the compiled binary. Reference PHP raises a
+/// catchable `ValueError` instead, so the sign is screened in the generated code: the
+/// duration can be a runtime value (from `getenv()`/`$argv`), which is why the check is
+/// emitted as a runtime guard rather than folded at compile time. The guard reads the
+/// duration straight from the first integer argument register — exactly where the C call
+/// will read it — and branches over the throw when the value is non-negative, leaving the
+/// register untouched on that path.
 fn lower_unary_blocking_c_call(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     name: &str,
     context: &str,
+    negative_duration_message: &str,
 ) -> Result<()> {
     super::ensure_arg_count(inst, name, 1)?;
     let duration = expect_operand(inst, 0)?;
     require_integer_like(load_value_to_first_int_arg(ctx, duration)?, context)?;
+    let duration_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    super::super::exceptions::emit_value_error_unless(
+        ctx,
+        super::super::exceptions::ValueGuard::SignedAtLeast(duration_reg, 0),
+        negative_duration_message,
+    );
     ctx.emitter.bl_c(name);
     store_if_result(ctx, inst)
 }
 
-/// Loads a `date()` timestamp or the `-1` current-time sentinel into the integer result register.
+/// Loads a `date()` timestamp into the integer result register, reading the clock when it is
+/// omitted or `null`.
+///
+/// The runtime formatters take a real timestamp and have no "current time" sentinel: `-1` is the
+/// valid timestamp 1969-12-31 23:59:59 and must format as such, so "now" is resolved here.
 fn load_date_timestamp(
     ctx: &mut FunctionContext<'_>,
     timestamp: Option<ValueId>,
 ) -> Result<()> {
-    let result_reg = abi::int_result_reg(ctx.emitter);
     let Some(timestamp) = timestamp else {
-        abi::emit_load_int_immediate(ctx.emitter, result_reg, -1);
+        abi::emit_call_label(ctx.emitter, "__rt_time");
         return Ok(());
     };
     match ctx.value_php_type(timestamp)?.codegen_repr() {
         PhpType::Void | PhpType::Never => {
-            abi::emit_load_int_immediate(ctx.emitter, result_reg, -1);
+            abi::emit_call_label(ctx.emitter, "__rt_time");
             Ok(())
         }
         PhpType::Int | PhpType::Bool => {

@@ -243,6 +243,29 @@ probe($argc > 1000 ? 1.0 : -0.0);
     assert_eq!(out, "A");
 }
 
+/// Verifies `html_entity_decode()` keeps each quote reference its own flags suppress while
+/// still decoding the remaining numeric references in the same literal.
+///
+/// php -r 'echo html_entity_decode("n&#34;q&#39;t", ENT_COMPAT);' prints `n"q&#39;t`; declining the
+/// whole literal used to leave the entire input to a runtime path that does not decode numeric
+/// references.
+#[test]
+fn test_fold_html_entity_quote_flags_keep_only_suppressed_references() {
+    let out = compile_and_run(
+        r#"<?php
+echo html_entity_decode('n&#34;q&#39;t', ENT_QUOTES | ENT_NOQUOTES), "\n";
+echo html_entity_decode('n&#34;q&#39;t', ENT_NOQUOTES), "\n";
+echo html_entity_decode('n&#34;q&#39;t', ENT_COMPAT), "\n";
+echo html_entity_decode('n&#60;q&#34;t', ENT_NOQUOTES), "\n";
+echo html_entity_decode('n&#60;q&#34;t', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "n\"q't\nn&#34;q&#39;t\nn\"q&#39;t\nn<q&#34;t\nn<q\"t\n"
+    );
+}
+
 /// Verifies `(float)` and `(int)` casts of literal strings use PHP's numeric grammar.
 ///
 /// PHP has no `INF`/`NAN`/hexadecimal numeric-string forms, so `(float) "INF"` is `0`; the fold

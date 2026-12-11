@@ -8,6 +8,7 @@
 //! Key details:
 //! - Builtin names must flow through the catalog so case-insensitive lookup and namespace fallback stay coherent.
 
+pub(crate) mod arg_type_checks;
 pub(crate) mod arrays;
 mod callables;
 pub(crate) use callables::callback_dummy_arg_for_type;
@@ -17,6 +18,10 @@ pub(crate) mod catalog;
 pub(crate) mod io;
 mod language_constructs;
 pub(crate) mod spl;
+
+pub(crate) use arg_type_checks::{
+    is_non_numeric_string_literal, reject_hooked_arg_type, reject_hooked_array_args_at_string_params,
+};
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
@@ -33,10 +38,11 @@ pub(crate) use catalog::{
 #[cfg(test)]
 pub(crate) use catalog::is_php_visible_builtin_function;
 pub(crate) use callables::{
-    array_element_type, array_filter_callback_arg_types, array_key_type,
+    array_element_type, array_filter_callback_arg_types, array_key_type, hash_view_of_exact_array,
     callback_supports_complex_descriptor_env, check_array_callback_builtin_call,
     check_array_walk_callback_builtin_call,
-    check_call_user_func, check_call_user_func_array, check_function_exists,
+    check_call_user_func, check_call_user_func_array, check_forward_static_call,
+    check_forward_static_call_array, check_function_exists,
     check_preg_replace_callback_first_class_call,
     contextual_callback_arg_positions,
     runtime_callable_array_type,
@@ -149,6 +155,13 @@ impl Checker {
         // eagerly inferred by argument normalization. Their handlers inspect the
         // raw operands directly.
         let builtin_key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
+        if self.target.is_ios() && crate::sysv_prelude::is_host_function(&builtin_key)
+            && !self.has_function_decl_folded(name)
+        {
+            return Err(CompileError::new(span, &format!(
+                "{name}() is host-only and unavailable on {}", self.target
+            )));
+        }
         // The declaration lookup scans every declared function, so it runs last: almost every
         // builtin is available on the target, which settles the condition without it.
         if crate::builtins::registry::lookup(name).is_some()
@@ -165,9 +178,16 @@ impl Checker {
         if catalog::php_only_hidden_builtin(&builtin_key) {
             return Ok(None);
         }
+        // A compiler-only builtin named in PHP source is no builtin at all: fall through to
+        // the undefined-function diagnostic (`Checker::can_name_function_at`).
+        if span.is_from_source() && catalog::compiler_only_builtin(&builtin_key) {
+            return Ok(None);
+        }
         let is_lazy_construct = matches!(builtin_key.as_str(), "isset" | "unset");
         // CUF accepts named variadic entries, then checks them against the callback.
         // Its own callback parameter must still obey duplicate and ordering rules.
+        // `forward_static_call()` shares its callback handling but not this: php-src refuses
+        // its unknown named parameters, which the builtin planner reports.
         let forwards_callback_names = builtin_key == "call_user_func";
         let normalized_args;
         let mut builtin_arg_plan = None;
@@ -310,6 +330,14 @@ impl Checker {
                     {
                         self.promote_live_property_reference_argument(arg, env)?;
                     }
+                    if matches!(
+                        def.spec.semantics.lowering,
+                        crate::builtins::semantics::BuiltinLowering::Runtime(
+                            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::ArrayUnshift)
+                        )
+                    ) {
+                        self.promote_array_property_reference_slot(arg, env, true)?;
+                    }
                     // A mixed reference can replace a guarded value and require a wider cell.
                     // Publish the same storage transition as an ordinary mixed-reference call.
                     if boxed_callable_expected.is_some() || (def.params.get(index).is_some_and(|(_, ty)| *ty == PhpType::Mixed)
@@ -330,6 +358,7 @@ impl Checker {
                         self.require_boxed_by_ref_storage(
                             &output, &actual, arg, env, can_widen_local, false,
                             &format!("Builtin '{}'", name),
+                            false,
                         )?;
                         self.record_boxed_reference_output(arg, &output, &actual, span, env, false)?;
                     }
@@ -386,6 +415,29 @@ impl Checker {
             ) {
                 let mut arg_types = Vec::with_capacity(args.len());
                 for (index, arg) in args.iter().enumerate() {
+                    // A never-declared variable at a by-reference parameter is created by the
+                    // binding; reading it here would report `Undefined variable` before the
+                    // callee can write it. Registry builtins whose pass-by-reference surface is
+                    // provided by a synthetic prelude declaration (the Intl object entry points)
+                    // hit this path instead of the shared user-call validator.
+                    let undefined_by_ref = def.ref_params.get(index).copied().unwrap_or(false)
+                        && !matches!(
+                            builtin_arg_plan
+                                .as_ref()
+                                .and_then(|plan| plan.regular_args.get(index)),
+                            Some(crate::types::call_args::PlannedRegularArg::Default(_))
+                        )
+                        && matches!(&arg.kind, ExprKind::Variable(name) if !env.contains_key(name));
+                    if undefined_by_ref {
+                        let expected = def
+                            .params
+                            .get(index)
+                            .map(|(_, ty)| ty.clone())
+                            .unwrap_or(PhpType::Mixed);
+                        self.record_undefined_by_ref_argument(arg, &expected, span);
+                        arg_types.push(expected);
+                        continue;
+                    }
                     let ty = self.infer_type(arg, env)?;
                     if let Some(expected) = crate::builtins::input_contracts::parameter_type(def, index) {
                         self.require_noncoercive_value_type(&expected, &ty, source_mode, arg.span, name)?;
@@ -515,7 +567,7 @@ impl Checker {
 /// Some of these builtins accept `array|string` in php-src (`str_replace`, `substr_replace`,
 /// `preg_replace`) where elephc's contract narrows the parameter to `string`. For those this is the
 /// honest refusal of a form elephc does not implement, instead of a wrong answer.
-fn reject_array_at_string_param(
+pub(super) fn reject_array_at_string_param(
     name: &str,
     params: &[(String, PhpType)],
     variadic: bool,

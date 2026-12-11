@@ -12,14 +12,14 @@
 //!   `--ini` supplied: exactly what an `[ini]` entry must become.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads and processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "{}_{}_{:?}_{}",
@@ -29,7 +29,7 @@ fn make_test_dir(prefix: &str) -> PathBuf {
         id
     ));
     fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -166,7 +166,6 @@ fn manifest_memory_limit_below_the_startup_floor_is_refused() {
         String::from_utf8_lossy(&run.stdout),
         "memory_limit='128M'\n"
     );
-    fs::remove_dir_all(&root).unwrap();
 }
 
 /// The manifest `memory_limit` participates in arena sizing: it may grow the default heap,
@@ -185,7 +184,6 @@ fn manifest_memory_limit_respects_an_explicit_heap_size() {
         stderr.contains("--ini memory_limit=256M exceeds --heap-size=67108864"),
         "{stderr}"
     );
-    fs::remove_dir_all(&root).unwrap();
 }
 
 /// An `--ini` on the command line wins over the manifest's value for the same directive.

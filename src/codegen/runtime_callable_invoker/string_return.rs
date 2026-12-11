@@ -18,12 +18,24 @@ pub(in crate::codegen) fn method_returns_owned_string(
     method_key: &str,
     is_static: bool,
 ) -> bool {
+    compiled_class_method(module, impl_class, method_key, is_static).is_some_and(function_returns_owned_string)
+}
+
+/// Finds the compiled PHP method behind `impl_class`'s `method_key`, which publishes the return
+/// ownership marker on every return path; `None` for an implementation the module does not
+/// compile.
+pub(in crate::codegen) fn compiled_class_method<'a>(
+    module: &'a crate::ir::Module,
+    impl_class: &str,
+    method_key: &str,
+    is_static: bool,
+) -> Option<&'a Function> {
     module.class_methods.iter().find(|function| {
         function.flags.is_static == is_static
             && function.name.rsplit_once("::").is_some_and(|(class, method)| {
                 class == impl_class && crate::names::php_symbol_key(method) == method_key
             })
-    }).is_some_and(function_returns_owned_string)
+    })
 }
 
 /// Recognizes functions whose returning paths all explicitly persist or acquire their string.

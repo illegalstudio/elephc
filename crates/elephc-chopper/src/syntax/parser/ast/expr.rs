@@ -72,6 +72,19 @@ impl ArrayEntry {
         }
     }
 
+    /// Returns whether this entry stores its value as a reference cell shared with a variable.
+    pub fn is_reference(&self) -> bool {
+        matches!(self, Self::Reference(_) | Self::KeyReference(_, _))
+    }
+
+    /// Returns the value expression of a reference entry, if it is one.
+    pub fn reference_value(&self) -> Option<&Expr> {
+        match self {
+            Self::Reference(value) | Self::KeyReference(_, value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Rebuilds this entry with `rewrite` applied to each expression, keeping the entry's shape.
     ///
     /// The rewriting passes (constant folding, pruning, magic-constant substitution) replace an
@@ -397,6 +410,13 @@ pub enum StaticReceiver {
     Self_,
     Static,
     Parent,
+    /// `$class::$property` — a static member read through a runtime class-name expression.
+    ///
+    /// Constant folding rewrites a static-property receiver to `Named` when the class
+    /// expression is a string literal. The type checker rejects the forms that stay `Dynamic`
+    /// (a non-literal static-property receiver and every class-constant receiver) before EIR
+    /// lowering; `eval()` runs the PHP form through Magician's own parser.
+    Dynamic(Box<Expr>),
 }
 
 impl StaticReceiver {

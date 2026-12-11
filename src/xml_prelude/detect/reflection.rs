@@ -58,7 +58,7 @@ impl Detector {
     /// into every PDO program. A variable may hold an XML class name at run time (the
     /// stream-url fixtures do), so those keep the conservative fallback.
     pub(super) fn stream_wrapper_refs_xml(&self, name: &Name, args: &[Expr]) -> bool {
-        if php_symbol_key(name.as_str()) != "stream_wrapper_register" { return false; }
+        if !matches!(php_symbol_key(name.as_str()).as_str(), "stream_wrapper_register" | "stream_register_wrapper") { return false; }
         args.get(1).is_some_and(|target| match &target.kind {
             ExprKind::StringLiteral(value) => super::class_string_is_xml(value),
             ExprKind::ClassConstant { receiver } => super::receiver_refs_xml(receiver),

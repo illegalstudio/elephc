@@ -1,195 +1,180 @@
 //! Purpose:
-//! Emits the `__rt_tempnam`, `__rt_tempnam_dir` runtime helper assembly for tempnam.
-//! Keeps PHP filesystem/resource behavior, libc calls, and target-specific ABI variants in one focused emitter.
+//! Emits the native runtime helper for creating a temporary file.
 //!
 //! Called from:
-//! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::io`.
+//! - `crate::codegen_support::runtime::emitters::emit_runtime()` via the I/O emitter.
 //!
 //! Key details:
-//! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
+//! - Resolve the directory before creation and return the path written by mkstemp.
+//! - Keep the mutable template in the call frame until it can be persisted.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::abi;
+use super::super::arrays::value_error;
+use super::super::data::{TEMPNAM_DIRECTORY_ERROR, TEMPNAM_FALLBACK_NOTICE, TEMPNAM_PREFIX_ERROR};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
+const DIRECTORY_PTR: usize = 0;
+const DIRECTORY_LEN: usize = 8;
+const INPUT_PREFIX_PTR: usize = 16;
+const INPUT_PREFIX_LEN: usize = 24;
+const TRYING_SYSTEM_DIR: usize = 32;
+const PREFIX: usize = 48;
+const TEMPLATE: usize = PREFIX + 64;
+// Room for realpath's 4096 bytes, a slash, 63 prefix bytes, and the mkstemp suffix.
+const FRAME: usize = TEMPLATE + 4096 + 80 + 16;
 
-/// Emits the `__rt_tempnam` runtime helper for creating a unique temporary filename.
-///
-/// Uses libc `mkstemp` to create and immediately close a temp file — only the path is
-/// returned, not an open descriptor. The returned string is heap-allocated and persisted.
-///
-/// Input (ARM64): x1/x2=dir string ptr/len, x3/x4=prefix string ptr/len
-/// Output (ARM64): x1=temp filename ptr, x2=temp filename len
+/// Creates and closes a unique file in the resolved directory, returning its owned path.
 pub fn emit_tempnam(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_tempnam_linux_x86_64(emitter);
-        return;
-    }
+    let arm = emitter.target.arch == Arch::AArch64;
+    let (ptr, len) = abi::string_result_regs(emitter);
+    let (prefix_ptr, prefix_len) = if arm { ("x3", "x4") } else { ("rdi", "rsi") };
+    let result = abi::int_result_reg(emitter);
+    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
+    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
+    let arg2 = abi::int_arg_reg_name(emitter.target, 2);
 
     emitter.blank();
+    emitter.raw("    .p2align 2");
     emitter.comment("--- runtime: tempnam ---");
     emitter.label_global("__rt_tempnam");
+    abi::emit_frame_prologue(emitter, FRAME);
 
-    // -- set up stack frame --
-    emitter.instruction("sub sp, sp, #64");                                     // allocate 64 bytes on the stack
-    emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #48");                                    // establish new frame pointer
+    // -- Reject embedded null bytes before any filesystem call can truncate the path. --
+    abi::emit_store_to_sp(emitter, ptr, DIRECTORY_PTR);
+    abi::emit_store_to_sp(emitter, len, DIRECTORY_LEN);
+    abi::emit_store_to_sp(emitter, prefix_ptr, INPUT_PREFIX_PTR);
+    abi::emit_store_to_sp(emitter, prefix_len, INPUT_PREFIX_LEN);
+    emit_tempnam_argument_guard(emitter, DIRECTORY_PTR, DIRECTORY_LEN, "directory");
+    emit_tempnam_argument_guard(emitter, INPUT_PREFIX_PTR, INPUT_PREFIX_LEN, "prefix");
 
-    // -- save inputs --
-    emitter.instruction("stp x1, x2, [sp, #0]");                                // save dir ptr and len
-    emitter.instruction("stp x3, x4, [sp, #16]");                               // save prefix ptr and len
+    // -- Normalize the prefix to a filename component and preserve it across retries. --
+    abi::emit_load_temporary_stack_slot(emitter, ptr, INPUT_PREFIX_PTR);
+    abi::emit_load_temporary_stack_slot(emitter, len, INPUT_PREFIX_LEN);
+    abi::emit_load_int_immediate(emitter, prefix_len, 0);
+    abi::emit_call_label(emitter, "__rt_basename");
+    if arm {
+        emitter.instruction("mov x9, #63");                                     // PHP keeps up to 63 bytes of the basename
+        emitter.instruction("cmp x2, x9");                                      // compare the basename length with the limit
+        emitter.instruction("csel x2, x2, x9, ls");                             // keep the shorter length
+    } else {
+        emitter.instruction("mov r10d, 63");                                    // PHP keeps up to 63 bytes of the basename
+        emitter.instruction("cmp rdx, r10");                                    // compare the basename length with the limit
+        emitter.instruction("cmova rdx, r10");                                  // keep the shorter length
+    }
+    abi::emit_reg_move(emitter, arg1, ptr);
+    abi::emit_reg_move(emitter, arg2, len);
+    abi::emit_temporary_stack_address(emitter, arg0, PREFIX);
+    if arm {
+        emitter.instruction("strb wzr, [x0, x2]");                              // terminate the bounded prefix in frame storage
+    } else {
+        emitter.instruction("mov BYTE PTR [rdi + rdx], 0");                     // terminate the bounded prefix in frame storage
+    }
+    abi::emit_branch_if_zero_wide(emitter, arg2, "__rt_tempnam_prefix_ready");
+    emitter.bl_c("memcpy");
 
-    // -- build template path: dir + "/" + prefix + "XXXXXX" in _cstr_buf --
-    abi::emit_symbol_address(emitter, "x9", "_cstr_buf");                       // load page address of cstr buffer
-    emitter.instruction("mov x10, x9");                                         // save buffer start
+    emitter.label("__rt_tempnam_prefix_ready");
+    abi::emit_load_temporary_stack_slot(emitter, len, DIRECTORY_LEN);
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_store_to_sp(emitter, result, TRYING_SYSTEM_DIR);
+    abi::emit_branch_if_zero_wide(emitter, len, "__rt_tempnam_system");
+    abi::emit_load_temporary_stack_slot(emitter, ptr, DIRECTORY_PTR);
+    abi::emit_call_label(emitter, "__rt_cstr");
+    abi::emit_reg_move(emitter, arg0, result);
 
-    // -- copy dir bytes --
-    emitter.instruction("ldp x1, x2, [sp, #0]");                                // reload dir ptr and len
-    emitter.label("__rt_tempnam_dir");
-    emitter.instruction("cbz x2, __rt_tempnam_slash");                          // if no bytes remain, add slash
-    emitter.instruction("ldrb w11, [x1], #1");                                  // load byte from dir, advance ptr
-    emitter.instruction("strb w11, [x9], #1");                                  // store byte to buffer, advance ptr
-    emitter.instruction("sub x2, x2, #1");                                      // decrement counter
-    emitter.instruction("b __rt_tempnam_dir");                                  // continue copying
+    // -- Resolve the directory before constructing the template in the same frame buffer. --
+    emitter.label("__rt_tempnam_try");
+    abi::emit_temporary_stack_address(emitter, arg1, TEMPLATE);
+    emitter.bl_c("realpath");
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_tempnam_retry");
+    if arm {
+        emitter.instruction("ldrb w9, [x0, #1]");                               // only the canonical root is already slash-terminated
+        emitter.instruction("cbz w9, __rt_tempnam_append_prefix");              // reuse the root's slash
+    } else {
+        emitter.instruction("cmp BYTE PTR [rax + 1], 0");                       // only the canonical root is already slash-terminated
+        emitter.instruction("je __rt_tempnam_append_prefix");                   // reuse the root's slash
+    }
+    abi::emit_reg_move(emitter, arg0, result);
+    abi::emit_symbol_address(emitter, arg1, "_rt_tempnam_slash");
+    emitter.bl_c("strcat");
 
-    // -- append '/' separator --
-    emitter.label("__rt_tempnam_slash");
-    emitter.instruction("mov w11, #0x2F");                                      // '/' character
-    emitter.instruction("strb w11, [x9], #1");                                  // append slash to buffer
+    emitter.label("__rt_tempnam_append_prefix");
+    abi::emit_temporary_stack_address(emitter, arg1, PREFIX);
+    abi::emit_temporary_stack_address(emitter, arg0, TEMPLATE);
+    emitter.bl_c("strcat");
+    abi::emit_reg_move(emitter, arg0, result);
+    abi::emit_symbol_address(emitter, arg1, "_rt_tempnam_suffix");
+    emitter.bl_c("strcat");
 
-    // -- copy prefix bytes --
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload prefix ptr and len
-    emitter.label("__rt_tempnam_pfx");
-    emitter.instruction("cbz x2, __rt_tempnam_xx");                             // if no bytes remain, add XXXXXX
-    emitter.instruction("ldrb w11, [x1], #1");                                  // load byte from prefix, advance ptr
-    emitter.instruction("strb w11, [x9], #1");                                  // store byte to buffer, advance ptr
-    emitter.instruction("sub x2, x2, #1");                                      // decrement counter
-    emitter.instruction("b __rt_tempnam_pfx");                                  // continue copying
+    // -- Create with mkstemp and close the descriptor before returning the path. --
+    abi::emit_reg_move(emitter, arg0, result);
+    emitter.bl_c("mkstemp");
+    if arm {
+        emitter.instruction("tbnz w0, #31, __rt_tempnam_retry");                // a negative C int means no file was created
+    } else {
+        emitter.instruction("test eax, eax");                                   // test the signed C int descriptor
+        emitter.instruction("js __rt_tempnam_retry");                           // a negative C int means no file was created
+    }
+    abi::emit_reg_move(emitter, arg0, result);
+    emitter.bl_c("close");
+    abi::emit_temporary_stack_address(emitter, arg0, TEMPLATE);
+    emitter.bl_c("strlen");
+    abi::emit_reg_move(emitter, len, result);
+    abi::emit_temporary_stack_address(emitter, ptr, TEMPLATE);
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    abi::emit_jump(emitter, "__rt_tempnam_done");
 
-    // -- append "XXXXXX" template suffix --
-    emitter.label("__rt_tempnam_xx");
-    emitter.instruction("mov w11, #0x58");                                      // 'X' character
-    emitter.instruction("strb w11, [x9], #1");                                  // append X #1
-    emitter.instruction("strb w11, [x9], #1");                                  // append X #2
-    emitter.instruction("strb w11, [x9], #1");                                  // append X #3
-    emitter.instruction("strb w11, [x9], #1");                                  // append X #4
-    emitter.instruction("strb w11, [x9], #1");                                  // append X #5
-    emitter.instruction("strb w11, [x9], #1");                                  // append X #6
-    emitter.instruction("strb wzr, [x9]");                                      // null-terminate the template
+    // -- Retry once in Elephc's system temporary directory. --
+    emitter.label("__rt_tempnam_retry");
+    abi::emit_load_temporary_stack_slot(emitter, result, TRYING_SYSTEM_DIR);
+    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_tempnam_fail");
+    let (notice_ptr, notice_len) = if arm { (ptr, len) } else { (arg0, arg1) };
+    abi::emit_symbol_address(emitter, notice_ptr, "_rt_tempnam_notice");
+    abi::emit_load_int_immediate(emitter, notice_len, TEMPNAM_FALLBACK_NOTICE.len() as i64);
+    abi::emit_call_label(emitter, "__rt_diag_warning");
 
-    // -- call mkstemp to create the temp file (modifies XXXXXX in-place) --
-    emitter.instruction("str x10, [sp, #32]");                                  // save buffer start (clobbered by mkstemp)
-    emitter.instruction("mov x0, x10");                                         // pass template buffer to mkstemp
-    emitter.bl_c("mkstemp");                                         // mkstemp(template), x0=fd
+    emitter.label("__rt_tempnam_system");
+    abi::emit_load_int_immediate(emitter, result, 1);
+    abi::emit_store_to_sp(emitter, result, TRYING_SYSTEM_DIR);
+    abi::emit_symbol_address(emitter, arg0, "_rt_tempnam_system_dir");
+    abi::emit_jump(emitter, "__rt_tempnam_try");
 
-    // -- close the temp file (we only need the name) --
-    emitter.syscall(6);
+    emitter.label("__rt_tempnam_fail");
+    abi::emit_load_int_immediate(emitter, ptr, 0);
+    abi::emit_load_int_immediate(emitter, len, 0);
+    emitter.label("__rt_tempnam_done");
+    abi::emit_frame_restore(emitter, FRAME);
+    abi::emit_return(emitter);
 
-    // -- calculate length of resulting path --
-    emitter.instruction("ldr x1, [sp, #32]");                                   // reload buffer start (was clobbered by mkstemp)
-    emitter.instruction("mov x2, #0");                                          // initialize length counter
-    emitter.label("__rt_tempnam_len");
-    emitter.instruction("ldrb w11, [x1, x2]");                                  // load byte at current position
-    emitter.instruction("cbz w11, __rt_tempnam_copy");                          // if null, done counting
-    emitter.instruction("add x2, x2, #1");                                      // increment length
-    emitter.instruction("b __rt_tempnam_len");                                  // continue scanning
-
-    // -- copy result to concat_buf for safe return --
-    emitter.label("__rt_tempnam_copy");
-    emitter.instruction("bl __rt_str_persist");                                 // copy to heap, x1=new ptr, x2=len
-
-    // -- restore frame and return --
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // deallocate stack frame
-    emitter.instruction("ret");                                                 // return to caller
+    emit_tempnam_argument_error(emitter, "directory", TEMPNAM_DIRECTORY_ERROR);
+    emit_tempnam_argument_error(emitter, "prefix", TEMPNAM_PREFIX_ERROR);
 }
 
-/// x86_64-specific implementation of `__rt_tempnam`.
-///
-/// Builds a mkstemp template from dir + "/" + prefix + "XXXXXX", allocates a mutable owned
-/// buffer, calls mkstemp to rewrite the Xs in-place, closes the file descriptor, and returns
-/// the path as a heap-allocated persisted string via rax/rdx.
-///
-/// On mkstemp failure, frees the allocated buffer and returns an empty string (rax=0, rdx=0).
-fn emit_tempnam_linux_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: tempnam ---");
-    emitter.label_global("__rt_tempnam");
+/// Checks the complete PHP string before passing its bytes to a C path API.
+fn emit_tempnam_argument_guard(emitter: &mut Emitter, ptr_slot: usize, len_slot: usize, name: &str) {
+    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
+    let arg1 = abi::int_arg_reg_name(emitter.target, 1);
+    let arg2 = abi::int_arg_reg_name(emitter.target, 2);
+    let valid = format!("__rt_tempnam_valid_{name}");
+    let invalid = format!("__rt_tempnam_invalid_{name}");
+    abi::emit_load_temporary_stack_slot(emitter, arg2, len_slot);
+    abi::emit_branch_if_zero_wide(emitter, arg2, &valid);
+    abi::emit_load_temporary_stack_slot(emitter, arg0, ptr_slot);
+    abi::emit_load_int_immediate(emitter, arg1, 0);
+    emitter.bl_c("memchr");
+    abi::emit_branch_if_int_result_nonzero(emitter, &invalid);
+    emitter.label(&valid);
+}
 
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer while tempnam() uses path-component and template spill slots
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the preserved lengths, C strings, template pointer, and file descriptor
-    emitter.instruction("sub rsp, 64");                                         // reserve aligned spill slots for the directory/prefix lengths, C strings, template pointer, and mkstemp() fd
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdx");                        // preserve the elephc directory string length across C-string conversion and template construction
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the elephc prefix string length across C-string conversion and template construction
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // preserve the elephc prefix string pointer across the directory C-string conversion helper call
-    emitter.instruction("call __rt_cstr");                                      // convert the elephc directory string in rax/rdx into a null-terminated C path in rax
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the C directory path pointer across the prefix conversion and template-construction loop
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the elephc prefix string pointer into the primary x86_64 string argument register
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload the elephc prefix string length into the primary x86_64 string length register
-    emitter.instruction("call __rt_cstr2");                                     // convert the elephc prefix string into the secondary null-terminated C string buffer
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the C prefix string pointer across template construction and mkstemp()
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the directory string length before sizing the mutable mkstemp() template buffer
-    emitter.instruction("add rax, QWORD PTR [rbp - 16]");                       // include the prefix string length in the mutable mkstemp() template buffer size
-    emitter.instruction("add rax, 8");                                          // include '/', the six X template bytes, and the trailing null terminator in the mutable buffer size
-    emitter.instruction("call __rt_heap_alloc");                                // allocate a mutable owned buffer for the mkstemp() template path
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(1))); // materialize the owned-string heap kind word with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the template buffer as a persisted elephc string in the uniform heap header
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the mutable template buffer pointer across the mkstemp() and close() calls
-    emitter.instruction("mov r8, rax");                                         // keep a running destination cursor while copying the directory and prefix components into the template
-    emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the C directory path pointer before copying its bytes into the template
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // reload the directory string length before copying the directory bytes into the template
-    emitter.label("__rt_tempnam_dir_copy_x86");
-    emitter.instruction("test rcx, rcx");                                       // stop copying once every directory byte has been materialized into the mutable template buffer
-    emitter.instruction("jz __rt_tempnam_dir_done_x86");                        // continue into the slash separator once the directory component has been fully copied
-    emitter.instruction("mov r10b, BYTE PTR [r9]");                             // load the next byte from the C directory path while constructing the mutable template
-    emitter.instruction("mov BYTE PTR [r8], r10b");                             // store the copied directory byte into the mutable mkstemp() template buffer
-    emitter.instruction("add r9, 1");                                           // advance the C directory path cursor after copying one directory byte
-    emitter.instruction("add r8, 1");                                           // advance the mutable template cursor after copying one directory byte
-    emitter.instruction("sub rcx, 1");                                          // decrement the number of remaining directory bytes left to copy
-    emitter.instruction("jmp __rt_tempnam_dir_copy_x86");                       // continue copying until the directory component is fully materialized
-    emitter.label("__rt_tempnam_dir_done_x86");
-    emitter.instruction("mov BYTE PTR [r8], 0x2F");                             // append the '/' separator between the directory component and the prefix component
-    emitter.instruction("add r8, 1");                                           // advance the mutable template cursor past the inserted directory separator
-    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the C prefix string pointer before copying its bytes into the mutable template
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the prefix string length before copying the prefix bytes into the template
-    emitter.label("__rt_tempnam_prefix_copy_x86");
-    emitter.instruction("test rcx, rcx");                                       // stop copying once every prefix byte has been materialized into the mutable template buffer
-    emitter.instruction("jz __rt_tempnam_xs_x86");                              // continue into the XXXXXX suffix once the prefix component has been fully copied
-    emitter.instruction("mov r10b, BYTE PTR [r9]");                             // load the next byte from the C prefix string while constructing the mutable template
-    emitter.instruction("mov BYTE PTR [r8], r10b");                             // store the copied prefix byte into the mutable mkstemp() template buffer
-    emitter.instruction("add r9, 1");                                           // advance the C prefix cursor after copying one prefix byte
-    emitter.instruction("add r8, 1");                                           // advance the mutable template cursor after copying one prefix byte
-    emitter.instruction("sub rcx, 1");                                          // decrement the number of remaining prefix bytes left to copy
-    emitter.instruction("jmp __rt_tempnam_prefix_copy_x86");                    // continue copying until the prefix component is fully materialized
-    emitter.label("__rt_tempnam_xs_x86");
-    emitter.instruction("mov BYTE PTR [r8], 0x58");                             // append template X #1 into the mutable mkstemp() buffer
-    emitter.instruction("mov BYTE PTR [r8 + 1], 0x58");                         // append template X #2 into the mutable mkstemp() buffer
-    emitter.instruction("mov BYTE PTR [r8 + 2], 0x58");                         // append template X #3 into the mutable mkstemp() buffer
-    emitter.instruction("mov BYTE PTR [r8 + 3], 0x58");                         // append template X #4 into the mutable mkstemp() buffer
-    emitter.instruction("mov BYTE PTR [r8 + 4], 0x58");                         // append template X #5 into the mutable mkstemp() buffer
-    emitter.instruction("mov BYTE PTR [r8 + 5], 0x58");                         // append template X #6 into the mutable mkstemp() buffer
-    emitter.instruction("mov BYTE PTR [r8 + 6], 0");                            // append the trailing null terminator required by libc mkstemp()
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // pass the mutable template buffer to libc mkstemp(), which rewrites the trailing XXXXXX in place
-    emitter.instruction("call mkstemp");                                        // create a unique temp file and rewrite the mutable template buffer into the final temp path
-    emitter.instruction("cmp eax, 0");                                          // detect a negative C int fd before trying to close it
-    emitter.instruction("jl __rt_tempnam_fail_x86");                            // release the allocated template buffer and return the empty string when mkstemp() fails
-    emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
-    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // preserve the returned file descriptor so the temp file can be closed before returning the path
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // reload the mkstemp() file descriptor before closing the newly created temp file
-    emitter.instruction("call close");                                          // close the temp file immediately because tempnam() returns only the path, not an open descriptor
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the owned mutable template buffer, now rewritten into the final temp path, in the x86_64 string result register
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 8]");                        // rebuild the temp path length from the original directory string length
-    emitter.instruction("add rdx, QWORD PTR [rbp - 16]");                       // include the original prefix string length in the returned temp path length
-    emitter.instruction("add rdx, 7");                                          // include the inserted '/' plus the six rewritten mkstemp() suffix characters in the returned temp path length
-    emitter.instruction("add rsp, 64");                                         // release the temporary tempnam() spill slots before returning
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the owned temp path string
-    emitter.instruction("ret");                                                 // return the owned temp path string in the canonical x86_64 string result registers
-
-    emitter.label("__rt_tempnam_fail_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the allocated template buffer pointer so the failed mkstemp() path can release it safely
-    emitter.instruction("call __rt_heap_free");                                 // release the allocated template buffer when libc mkstemp() fails to create a temp file
-    emitter.instruction("xor eax, eax");                                        // return an empty string pointer when mkstemp() fails
-    emitter.instruction("xor edx, edx");                                        // return an empty string length when mkstemp() fails
-    emitter.instruction("add rsp, 64");                                         // release the temporary tempnam() spill slots on the failure path
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the empty string
-    emitter.instruction("ret");                                                 // return the empty string result for the failed tempnam() helper
+/// Leaves the tempnam frame and throws PHP's ValueError for the invalid argument.
+fn emit_tempnam_argument_error(emitter: &mut Emitter, name: &str, message: &str) {
+    let message_symbol = format!("_rt_tempnam_error_{name}");
+    emitter.label(&format!("__rt_tempnam_invalid_{name}"));
+    abi::emit_frame_restore(emitter, FRAME);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            value_error::emit_throw_value_error_aarch64(emitter, &message_symbol, message.len())
+        }
+        Arch::X86_64 => {
+            value_error::emit_throw_value_error_x86_64(emitter, &message_symbol, message.len())
+        }
+    }
 }

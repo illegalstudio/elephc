@@ -41,6 +41,7 @@ mod literal_defaults;
 mod literal_method_index;
 mod local_analysis;
 mod local_binding_state;
+pub(crate) use local_analysis::ReferenceArgumentStorage;
 mod mbstring_configuration;
 mod null_local_proof;
 pub(crate) mod lower_inst;
@@ -82,7 +83,7 @@ pub(crate) use crate::codegen_support::{
 };
 pub(crate) use crate::codegen_support::{
     autoload_rule_count, compile_php_version, declared_class_names,
-    declared_interface_names, declared_trait_names, linked_extensions,
+    declared_interface_names, declared_trait_names, linked_extensions, linked_stream_readers,
     emit_array_value_type_stamp, emit_box_current_owned_value_as_mixed,
     emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, emit_callback_wrapper,
     emit_extern_callback_trampoline, emit_fiber_wrapper,
@@ -97,8 +98,8 @@ pub use crate::codegen_support::{
 };
 pub use crate::codegen_support::{
     prepare_declared_name_order, set_autoload_rule_count, set_compile_profile,
-    set_compile_target, set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
-    set_opcache_manifest_len,
+    set_compile_target, set_ini_overrides, set_linked_extensions, set_linked_stream_readers,
+    set_opcache_api_restricted, set_opcache_manifest_len, LinkedStreamReaders,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -357,6 +358,9 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     web: bool,
     web_isolation: WebIsolation,
 ) -> Result<GeneratedUserAsm> {
+    // Function emission and the metadata tables ask for the referenced-class set many times;
+    // it depends only on `module`, so it is computed once for the whole generation.
+    let _class_names = ClassNameScope::enter(module);
     let mut emitter = match emit {
         Emit::Cdylib | Emit::Phpext => Emitter::new_cdylib(module.target),
         // A staticlib joins the executable path: it is linked once into the host
@@ -523,10 +527,15 @@ fn finalize_user_asm(
     }
     let runtime_interfaces = runtime_referenced_interfaces(module, &allowed_class_names);
     let runtime_classes = runtime_class_infos(module);
+    // Source adapters are emitted for EVERY class whose method body is emitted (the
+    // `runtime_classes` trim keeps exactly those), not only for the runtime-referenced
+    // classes: a direct call site (`emit_direct_resolved_method_call`, the callback
+    // targets, the shared Mixed ladders) names the adapter of any class with an emitted
+    // body, and the vtable tables merely add more references to the same symbols.
     crate::codegen_support::source_method_adapters::emit_source_method_adapters(
         &mut emitter,
         &runtime_classes,
-        Some(&allowed_class_names),
+        None,
     )
     .map_err(CodegenIrError::invalid_module)?;
     crate::codegen::interface_wrappers::emit_interface_return_wrappers(

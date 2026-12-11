@@ -125,6 +125,11 @@ pub(super) fn lower_class_constant(ctx: &mut LoweringContext<'_, '_>, receiver: 
         StaticReceiver::Static => receiver_name(receiver),
         _ => static_receiver_class_name(ctx, receiver).unwrap_or_else(|| receiver_name(receiver)),
     };
+    // An instantiation of a PHPDoc template is named as its template was written, and its
+    // `self::class` is that plain string, exactly as the literal `'Box'` would be.
+    if let Some(php_name) = ctx.classes.get(&name).and_then(|info| info.php_name.clone()) {
+        return lower_string_literal(ctx, &php_name, expr);
+    }
     let data = ctx.intern_class_name(&name);
     ctx.emit_value(
         Op::ConstClassName,
@@ -667,62 +672,90 @@ pub(super) fn lower_scoped_constant_fallback(ctx: &mut LoweringContext<'_, '_>, 
 pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, args: &[Expr], expr: &Expr) -> LoweredValue {
     if matches!(receiver, StaticReceiver::Static) {
         let fallback_class = ctx.current_class.clone().unwrap_or_else(|| receiver_name(receiver));
-        let class_name = lower_class_constant(ctx, receiver, expr);
+        // The called class's compiled name, not the `static::class` PHP name: an instantiation
+        // of a PHPDoc template shares that name with every other instantiation.
+        let data = ctx.intern_class_name(crate::ir::LATE_STATIC_IDENTITY_CLASS);
+        let class_name = ctx.emit_value(
+            Op::ConstClassName,
+            Vec::new(),
+            Some(Immediate::Data(data)),
+            PhpType::Str,
+            Op::ConstClassName.default_effects(),
+            Some(expr.span),
+        );
         crate::ir_lower::property_default_errors::for_dynamic_class(ctx, class_name, expr.span);
         if let Some(value) = super::object_construction::lower_planned_collector_new(
             ctx, class_name, &fallback_class, args, expr,
         ) {
             return value;
         }
-        for (arg_index, arg) in args.iter().enumerate() {
-            let place = match &arg.kind {
-                ExprKind::NamedArg { value, .. } => value.as_ref(),
-                _ => arg,
-            };
-            let ExprKind::Variable(local_name) = &place.kind else {
-                continue;
-            };
-            if !matches!(ctx.local_type(local_name).codegen_repr(), PhpType::Object(_)) {
-                continue;
-            }
-            let needs_boxed_reference = ctx.classes.keys().any(|candidate| {
-                if !class_extends_class(ctx, candidate, &fallback_class) {
-                    return false;
-                }
-                let name = Name::from(candidate.clone());
-                let Some(signature) = constructor_signature(ctx, &name) else {
-                    return false;
-                };
-                let param_index = match &arg.kind {
-                    ExprKind::NamedArg { name, .. } =>
-                        signature.params.iter().position(|(param, _)| param == name),
-                    _ => Some(arg_index),
-                };
-                param_index.is_some_and(|index| {
-                    signature.ref_params.get(index).copied().unwrap_or(false)
-                        && signature.params.get(index)
-                            .is_some_and(|(_, ty)| ty.codegen_repr() == PhpType::Mixed)
-                })
-            });
-            if needs_boxed_reference {
-                ctx.promote_local_mixed_ref_cell(local_name, Some(place.span));
-            }
+        if let Some(value) = super::object_construction::lower_planned_guarded_static_new(
+            ctx, class_name, &fallback_class, args, expr,
+        ) {
+            return value;
         }
-        let mut operands = vec![class_name.value];
-        operands.extend(lower_args(ctx, args));
-        let metadata = format!("{}|{}", fallback_class, fallback_class);
-        let data = ctx.intern_class_name(&metadata);
-        return ctx.emit_value(
-            Op::DynamicObjectNew,
-            operands,
-            Some(Immediate::Data(data)),
-            PhpType::Object(fallback_class),
-            Op::DynamicObjectNew.default_effects(),
-            Some(expr.span),
-        );
+        return lower_late_static_new(ctx, class_name, &fallback_class, args, expr);
     }
     let name = static_receiver_class_name(ctx, receiver).unwrap_or_else(|| receiver_name(receiver));
     lower_new_object(ctx, &Name::from(name), args, expr)
+}
+
+/// Emits the late-bound `new static(...)`, which selects only `fallback_class` and its
+/// descendants at run time.
+pub(super) fn lower_late_static_new(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+    fallback_class: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> LoweredValue {
+    for (arg_index, arg) in args.iter().enumerate() {
+        let place = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        };
+        let ExprKind::Variable(local_name) = &place.kind else {
+            continue;
+        };
+        if !matches!(ctx.local_type(local_name).codegen_repr(), PhpType::Object(_)) {
+            continue;
+        }
+        let needs_boxed_reference = ctx.classes.keys().any(|candidate| {
+            if !class_extends_class(ctx, candidate, fallback_class) {
+                return false;
+            }
+            let name = Name::from(candidate.clone());
+            let Some(signature) = constructor_signature(ctx, &name) else {
+                return false;
+            };
+            let param_index = match &arg.kind {
+                ExprKind::NamedArg { name, .. } =>
+                    signature.params.iter().position(|(param, _)| param == name),
+                _ => Some(arg_index),
+            };
+            param_index.is_some_and(|index| {
+                signature.ref_params.get(index).copied().unwrap_or(false)
+                    && signature.params.get(index)
+                        .is_some_and(|(_, ty)| ty.codegen_repr() == PhpType::Mixed)
+            })
+        });
+        if needs_boxed_reference {
+            ctx.promote_local_mixed_ref_cell(local_name, Some(place.span));
+        }
+    }
+    let mut operands = vec![class_name.value];
+    operands.extend(lower_args(ctx, args));
+    ctx.record_late_bound_constructor_bindings(Some(fallback_class), args, &operands[1..]);
+    let metadata = format!("{fallback_class}|{fallback_class}");
+    let data = ctx.intern_class_name(&metadata);
+    ctx.emit_value(
+        Op::DynamicObjectNew,
+        operands,
+        Some(Immediate::Data(data)),
+        PhpType::Object(fallback_class.to_string()),
+        Op::DynamicObjectNew.default_effects(),
+        Some(expr.span),
+    )
 }
 
 /// Lowers a residual magic constant.

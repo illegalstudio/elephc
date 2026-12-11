@@ -1,6 +1,6 @@
 //! Purpose:
 //! End-to-end codegen coverage for the ext/posix builtins served by the PCNTL bridge:
-//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_get_last_error`,
+//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
 //! `posix_errno` and `posix_strerror`, natively and inside `eval()`.
 //!
 //! Called from:
@@ -171,6 +171,35 @@ fn test_posix_geteuid_and_getpgrp_report_process_identity() {
         pcntl_waitpid($child, $status);"#,
     );
     assert_eq!(out, "euid|pgrp|leader");
+}
+
+/// Reads the process id through direct, case-insensitive and eval calls, including after fork.
+///
+/// The child is compared with the parent PID captured before `pcntl_fork()`, and the parent
+/// checks that PID against `pcntl_fork()`'s return value. Comparing the child only with
+/// `getmypid()` would miss a stale cached id, because both calls share one runtime operation.
+#[test]
+fn test_posix_getpid_matches_current_process_after_fork() {
+    let out = compile_and_run(
+        r#"<?php
+        $parent_pid = posix_getpid();
+        echo \PoSiX_GeTpId() === getmypid() ? 'parent' : 'parent-mismatch';
+        echo '|', eval('return posix_getpid();') === getmypid() ? 'eval' : 'eval-mismatch';
+        echo '|', function_exists('posix_getpid') && call_user_func('posix_getpid') === getmypid() ? 'callable' : 'missing';
+        $path = tempnam(sys_get_temp_dir(), 'posix');
+        $child = pcntl_fork();
+        if ($child === 0) {
+            $child_pid = posix_getpid();
+            file_put_contents($path, (string) $child_pid);
+            echo '|', $child_pid !== $parent_pid ? 'child' : 'child-mismatch';
+            exit(0);
+        }
+        pcntl_waitpid($child, $status);
+        $reported = (int) file_get_contents($path);
+        unlink($path);
+        echo '|', $reported === $child && $reported !== $parent_pid ? 'fork-pid' : 'fork-pid-mismatch';"#,
+    );
+    assert_eq!(out, "parent|eval|callable|child|fork-pid");
 }
 
 /// Returns libc's error text for known and unknown errno values.

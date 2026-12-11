@@ -22,10 +22,10 @@
 //!   `array_values` copies a reference entry as its value, so a `mixed` hash, the only one
 //!   that can hold references, is rewritten only for a callee known to bind nothing by
 //!   reference. Another callee binds the hash by key (issue #2577).
-//! - `array_diff`, `array_intersect`, and `array_pad` (non-integer values) run on the value
-//!   list. The checker types their result as the int-keyed hash, so the packed result is
-//!   copied into a hash under keys `0..n-1`. The keys of the kept entries are renumbered, as
-//!   they were when the receiver stayed a packed list.
+//! - `array_pad` (non-integer values) runs on the value list. The checker types its result as
+//!   the int-keyed hash, so the packed result is copied into a hash under keys `0..n-1`.
+//!   `array_diff` and `array_intersect` no longer take this path: they run on hashes and keep
+//!   each survivor's original key.
 //! - `array_merge` renumbers integer keys itself, so an int-keyed hash operand is exactly its
 //!   value list and the packed merge result is the PHP result.
 
@@ -41,11 +41,16 @@ const VALUE_LIST_ARGUMENTS: &[(&str, usize, bool)] = &[
     ("vprintf", 1, true),
     ("vsprintf", 1, true),
     ("call_user_func_array", 1, false),
+    ("forward_static_call_array", 1, false),
 ];
 
 /// Builtins whose result the checker types as their int-keyed hash argument, while their
 /// runtime only builds a packed list.
-const VALUE_LIST_RESULTS: &[&str] = &["array_diff", "array_intersect"];
+///
+/// `array_diff` and `array_intersect` left this list: they run on hashes (`lower_two_hash_arg_builtin`
+/// converts a packed operand itself) and return the key-preserving hash the checker declared, so
+/// treating their result as a packed list converted a hash a second time and leaked the first.
+const VALUE_LIST_RESULTS: &[&str] = &[];
 
 /// Builtins that renumber every integer key, so an int-keyed hash operand is exactly its
 /// values. Adapted only when every operand then shares one element layout.
@@ -161,7 +166,9 @@ fn value_list_arguments(
         return None;
     }
     let callee = args.first();
-    if canonical == "call_user_func_array" && !values_keep_bindings(ctx, &local_type, callee) {
+    if crate::builtins::call_user_func_equivalent(&canonical) == "call_user_func_array"
+        && !values_keep_bindings(ctx, &local_type, callee)
+    {
         return None;
     }
     let mut rewritten = args.to_vec();

@@ -206,6 +206,7 @@ fn emit_finish(e: &mut Emitter) {
     abi::emit_jump(e, "__rt_gc_finish_candidate_loop");
     e.label("__rt_gc_finish_candidates_done");
     abi::emit_store_zero_to_symbol(e, "_gc_candidates_nodes_count", 0);
+    abi::emit_call_label(e, "__rt_gc_mark_stack_release");
     abi::emit_frame_restore(e, 32);
     abi::emit_return(e);
 }

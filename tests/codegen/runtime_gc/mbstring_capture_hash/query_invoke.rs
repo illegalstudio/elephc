@@ -175,7 +175,6 @@ fn run(source: &str, expected: &str, defines: &[&str], observe: bool) {
     assert!(output.success, "{}: {}\n{}", directory.display(), output.stdout, output.stderr);
     assert_eq!(output.stdout, expected, "{}", directory.display());
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {}", directory.display(), output.stderr);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// Returns only the native status for the intentionally incomplete host test without exiting PHP.

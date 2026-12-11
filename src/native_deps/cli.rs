@@ -51,6 +51,7 @@ pub fn native_help() -> String {
         "  elephc native list [--target TARGET] [--manifest-path FILE]\n",
         "  elephc native doctor [--target TARGET] [--manifest-path FILE]\n",
         "  elephc native prune [--target TARGET]\n",
+        "  elephc native help\n",
     ).to_string()
 }
 
@@ -74,11 +75,11 @@ pub fn parse_native_args(args: &[String]) -> Result<NativeParseOutcome, NativeEr
     let Some(verb) = args.first().map(String::as_str) else {
         return Err(usage("missing native command"));
     };
-    if verb == "--help" {
+    if matches!(verb, "-h" | "--help" | "help") {
         return Ok(NativeParseOutcome::Help(native_help()));
     }
     let verb_help = native_verb_help(verb).ok_or_else(|| usage(&format!("unknown native command '{verb}'")))?;
-    if args.iter().skip(1).any(|arg| arg == "--help") {
+    if args.iter().skip(1).any(|arg| matches!(arg.as_str(), "-h" | "--help")) {
         return Ok(NativeParseOutcome::Help(verb_help));
     }
 
@@ -270,9 +271,9 @@ mod tests {
         assert!(matches!(parse_native_args(&args(&["--help"])), Ok(NativeParseOutcome::Help(_))));
         let help = parse_native_args(&args(&["install", "--help"])).unwrap();
         assert!(matches!(help, NativeParseOutcome::Help(text) if text.contains("native install") && !text.contains("native add")));
-        assert!(parse_native_args(&args(&["help"])).is_err());
-        assert!(parse_native_args(&args(&["-h"])).is_err());
-        assert!(parse_native_args(&args(&["install", "-h"])).is_err());
+        assert!(matches!(parse_native_args(&args(&["help"])), Ok(NativeParseOutcome::Help(_))));
+        assert!(matches!(parse_native_args(&args(&["-h"])), Ok(NativeParseOutcome::Help(_))));
+        assert!(matches!(parse_native_args(&args(&["install", "-h"])), Ok(NativeParseOutcome::Help(_))));
         assert!(parse_native_args(&args(&["nonsense", "--help"])).is_err());
         let bare = parse_native_args(&[]).unwrap_err().to_string();
         assert!(bare.contains("missing native command"));
@@ -285,5 +286,37 @@ mod tests {
         assert!(parse_native_args(&args(&["prune", "--manifest-path", "elephc.toml"])).is_err());
         assert!(parse_native_args(&args(&["install", "--offline", "--offline"])).is_err());
         assert!(parse_native_args(&args(&["install", "--target", "linux-x86_64", "--target", "linux-x86_64"])).is_err());
+    }
+
+    /// Shared options keep their values and reject missing ones.
+    #[test]
+    fn shared_options_are_parsed_and_validated() {
+        let NativeParseOutcome::Command(NativeCommand::Add { package, version, options }) =
+            parse_native_args(&args(&[
+                "add",
+                "pcre2@10.47",
+                "--target",
+                "linux-x86_64",
+                "--manifest-path",
+                "e.toml",
+                "--offline",
+            ]))
+            .unwrap()
+        else {
+            panic!("expected add");
+        };
+        assert_eq!(package, "pcre2");
+        assert_eq!(version.as_deref(), Some("10.47"));
+        assert!(options.offline);
+        assert_eq!(options.manifest_path, Some(PathBuf::from("e.toml")));
+        assert!(options.target.is_some());
+
+        for tokens in [
+            vec!["add", "pcre2", "--target"],
+            vec!["install", "--manifest-path"],
+            vec!["remove", "pcre2", "--manifest-path"],
+        ] {
+            assert!(parse_native_args(&args(&tokens)).is_err(), "{tokens:?}");
+        }
     }
 }

@@ -16,6 +16,9 @@ pub(super) fn lower_first_class_callable_new(ctx: &mut FunctionContext<'_>, inst
     if emit_static_late_bound_first_class_callable(ctx, &target)? {
         return store_callable_descriptor(ctx, inst);
     }
+    if emit_forwarded_static_callable(ctx, inst, &target)? {
+        return store_callable_descriptor(ctx, inst);
+    }
     if emit_instance_method_first_class_callable(ctx, inst, &target)? {
         return store_callable_descriptor(ctx, inst);
     }
@@ -169,10 +172,58 @@ pub(super) fn emit_static_late_bound_first_class_callable(
 
     let receiver = resolve_static_method_receiver(ctx, receiver_label)?;
     let called_class_id = resolve_static_called_class_arg(ctx, receiver_label, &receiver)?;
+    emit_called_class_static_method_descriptor(
+        ctx, target, "static", &receiver, method_name, &called_class_id, true,
+    )?;
+    Ok(true)
+}
+
+/// Emits the descriptor `forward_static_call*()` invokes for a static method callback
+/// (`@forward@Class::method`, see `ir_lower::expr::forward_static_calls`).
+///
+/// The callback's class resolves the method exactly as `call_user_func()` would, so the
+/// descriptor binds that implementation without a called-class vtable lookup; its only
+/// operand is the called class the method sees as `static`.
+fn emit_forwarded_static_callable(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    target: &str,
+) -> Result<bool> {
+    let Some(forwarded) = target.strip_prefix("@forward@") else {
+        return Ok(false);
+    };
+    let (receiver, method_name) = forwarded.rsplit_once("::").ok_or_else(|| {
+        CodegenIrError::invalid_module(format!("forwarded static callable '{}' has no method", target))
+    })?;
+    let called_class = inst.operands.first().copied().ok_or_else(|| {
+        CodegenIrError::invalid_module(format!(
+            "forwarded static callable '{}' has no called-class operand",
+            target
+        ))
+    })?;
+    emit_called_class_static_method_descriptor(
+        ctx, forwarded, receiver, receiver, method_name, &CalledClassIdArg::Value(called_class), false,
+    )?;
+    Ok(true)
+}
+
+/// Emits a runtime static-method descriptor whose capture is the called class `static` means.
+///
+/// `late_bound` selects the method by called class through the static vtable (`static::m(...)`);
+/// otherwise `receiver`'s own implementation runs with the captured called class.
+fn emit_called_class_static_method_descriptor(
+    ctx: &mut FunctionContext<'_>,
+    target: &str,
+    receiver_label: &str,
+    receiver: &str,
+    method_name: &str,
+    called_class_id: &CalledClassIdArg,
+    late_bound: bool,
+) -> Result<()> {
     let receiver_info = ctx
         .module
         .class_infos
-        .get(receiver.as_str())
+        .get(receiver)
         .ok_or_else(|| {
             CodegenIrError::unsupported(format!(
                 "late-bound first-class callable '{}' on unknown class '{}'",
@@ -184,8 +235,12 @@ pub(super) fn emit_static_late_bound_first_class_callable(
         .static_method_impl_classes
         .get(&method_key)
         .cloned()
-        .unwrap_or_else(|| receiver.clone());
-    let dynamic_slot = receiver_info.static_vtable_slots.get(&method_key).copied();
+        .unwrap_or_else(|| receiver.to_string());
+    let dynamic_slot = if late_bound {
+        receiver_info.static_vtable_slots.get(&method_key).copied()
+    } else {
+        None
+    };
     let sig = ctx
         .module
         .class_infos
@@ -224,14 +279,14 @@ pub(super) fn emit_static_late_bound_first_class_callable(
         &[],
         callable_descriptor::CallableDescriptorInvocation::method(
             callable_descriptor::CallableDescriptorShape::StaticMethod,
-            Some("static".to_string()),
+            Some(receiver_label.to_string()),
             method_key.clone(),
         ),
         Some(&invoker_label),
     );
-    emit_runtime_descriptor_with_called_class_capture(ctx, &descriptor_label, &called_class_id)?;
-    crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter); // `static::m(...)` is a Closure and consumes an object handle
-    Ok(true)
+    emit_runtime_descriptor_with_called_class_capture(ctx, &descriptor_label, called_class_id)?;
+    crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter); // the descriptor consumes an object handle; implicit callables release it in store_callable_descriptor()
+    Ok(())
 }
 
 /// Emits a runtime descriptor for receiver-bound `object::method` first-class callables.

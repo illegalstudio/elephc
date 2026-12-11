@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
+/// Set once this process has requested the FFI `php-src-fixtures` staticlib build.
+static FFI_FIXTURE_BRIDGE_BUILT: OnceLock<()> = OnceLock::new();
+
 /// Reports whether codegen fixtures should build the official CUBRID CCI profile.
 fn pdo_cubrid_enabled() -> bool {
     cfg!(feature = "pdo-cubrid") || std::env::var_os("ELEPHC_PDO_CUBRID").is_some()
@@ -77,6 +80,11 @@ struct TestBridgeStaticlib {
 
 /// Lists bridge staticlibs that codegen fixtures may link through `extra_link_libs`.
 const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
+    TestBridgeStaticlib {
+        lib_name: "elephc_sysv",
+        package: "elephc-sysv",
+        php_extensions: &["sysvmsg", "sysvsem", "sysvshm"],
+    },
     TestBridgeStaticlib {
         lib_name: "elephc_tidy",
         package: "elephc-tidy",
@@ -165,6 +173,11 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["pcntl", "posix"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_proc",
+        package: "elephc-proc",
+        php_extensions: &[],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_phar",
         package: "elephc-phar",
         php_extensions: &["Phar"],
@@ -210,9 +223,24 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["ftp"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_readline",
+        package: "elephc-readline",
+        php_extensions: &["readline"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_xml",
         package: "elephc-xml",
         php_extensions: &["xml", "xmlwriter", "SimpleXML"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_intl",
+        package: "elephc-intl",
+        php_extensions: &["intl"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_ffi",
+        package: "elephc-ffi",
+        php_extensions: &["ffi"],
     },
 ];
 
@@ -261,30 +289,27 @@ impl std::ops::Deref for TestLinkRequirements {
     }
 }
 
-/// Assemble `asm` to `obj_path` by piping the source through `as`'s stdin so
-/// no intermediate `.s` file is created.
+/// Which assembler the harness uses, from `ELEPHC_TEST_ASM`: unset is the in-tree assembler
+/// with the system assembler as fallback (what the CLI does), `system` forces `as`, and `both`
+/// assembles every listing twice and fails when the two objects differ.
+pub(crate) fn test_asm_mode() -> elephc::asm_driver::AsmMode {
+    static MODE: OnceLock<elephc::asm_driver::AsmMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        elephc::asm_driver::AsmMode::parse(std::env::var("ELEPHC_TEST_ASM").ok().as_deref())
+    })
+}
+
+/// Assemble `asm` to `obj_path` through the library entry the CLI uses: in process on macOS
+/// AArch64 (falling back to `as` for a listing outside the in-tree subset), `as` through its
+/// stdin everywhere else, so no intermediate `.s` file is created.
 pub(crate) fn assemble_from_stdin(asm: &str, obj_path: &Path) {
     let _phase = fixture_phase_timing("assemble");
     if let Some(phase) = &_phase { phase.assembly_input(asm); }
-    let mut cmd = Command::new(assembler_cmd());
-    if target().platform == Platform::MacOS {
-        cmd.args(["-arch", target().darwin_arch_name()]);
-    }
-    cmd.arg("-o").arg(obj_path).arg("-");
-    cmd.stdin(Stdio::piped());
-    let mut child = cmd.spawn().expect("failed to spawn assembler");
-    let written = child
-        .stdin
-        .as_mut()
-        .expect("assembler stdin missing")
-        .write_all(asm.as_bytes());
-    if let Err(error) = written {
+    let _cpu_token = super::machine_slots::acquire();
+    if let Err(error) = elephc::asm_driver::assemble_text(target(), asm, obj_path, test_asm_mode()) {
         super::diagnostics::preserve_assembler_failure(asm);
-        panic!("failed to feed assembler: {error}");
+        panic!("{error}");
     }
-    let status = child.wait().expect("failed to wait for assembler");
-    if !status.success() { super::diagnostics::preserve_assembler_failure(asm); }
-    assert!(status.success(), "assembler failed");
 }
 
 /// Returns the directory every test process shares for assembled runtime objects.
@@ -306,6 +331,16 @@ fn runtime_cache_dir() -> std::path::PathBuf {
     .clone()
 }
 
+/// File-name tag of the active assembler mode: empty for the default in-tree assembler,
+/// `_sys` for the system assembler, `_both` for the verify-both mode.
+pub(crate) fn asm_mode_tag() -> &'static str {
+    match test_asm_mode() {
+        elephc::asm_driver::AsmMode::Auto => "",
+        elephc::asm_driver::AsmMode::System => "_sys",
+        elephc::asm_driver::AsmMode::Verify => "_both",
+    }
+}
+
 /// Returns a runtime object assembled from `runtime_asm`, reusing the on-disk copy when
 /// another process (or an earlier run on this machine) already assembled it.
 ///
@@ -319,7 +354,11 @@ fn disk_cached_runtime_obj(runtime_asm: &str) -> std::path::PathBuf {
     static TEMP_ID: AtomicU64 = AtomicU64::new(0);
     let hash = runtime_asm_hash(runtime_asm);
     let dir = runtime_cache_dir();
-    let obj_path = dir.join(format!("runtime_{}_{hash:016x}.o", target().as_str()));
+    // The assembler mode is part of the name: an object `as` wrote must not stand in for one
+    // the in-tree assembler is asked to write (or `both` is asked to verify), or the switch
+    // would silently stop covering the runtime object.
+    let mode_tag = asm_mode_tag();
+    let obj_path = dir.join(format!("runtime_{}_{hash:016x}{mode_tag}.o", target().as_str()));
     if fs::metadata(&obj_path).map(|meta| meta.len() > 0).unwrap_or(false) {
         return obj_path;
     }
@@ -362,13 +401,53 @@ pub(crate) fn get_runtime_obj() -> &'static Path {
     })
 }
 
+/// In-process memo of runtime objects by request identity, in front of the on-disk aliases.
+static BY_IDENTITY: OnceLock<Mutex<std::collections::HashMap<String, std::path::PathBuf>>> =
+    OnceLock::new();
+
+/// Forgets the in-process identity memo so a test can exercise the on-disk alias path, the one
+/// a fresh process (nextest runs one per test) takes.
+#[cfg(test)]
+pub(crate) fn forget_identity_memo_for_tests() {
+    if let Some(memo) = BY_IDENTITY.get() {
+        memo.lock().expect("runtime identity cache poisoned").clear();
+    }
+}
+
 /// Returns a cached runtime object assembled from the exact runtime assembly string.
 ///
 /// The in-process map answers repeated requests without hashing the file system; the
 /// shared on-disk cache behind it answers them across processes, which is what nextest's
 /// process-per-test model needs for the cache to pay off at all.
-pub(crate) fn runtime_obj_for_asm(runtime_asm: &str) -> std::path::PathBuf {
+///
+/// A [`RuntimeAsm`] request is resolved through its build-identity alias first, so a hit never
+/// generates the assembly text at all; plain strings (and an alias miss) fall back to the
+/// content hash of the generated text, then record the alias for the next process.
+pub(crate) fn runtime_obj_for_asm<S: RuntimeSource + ?Sized>(runtime: &S) -> std::path::PathBuf {
     let _phase = fixture_phase_timing("runtime-obj");
+    if let Some(identity) = runtime.identity() {
+        let memo = BY_IDENTITY.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let mut memo = memo.lock().expect("runtime identity cache poisoned");
+        if let Some(path) = memo.get(&identity) {
+            return path.clone();
+        }
+        let alias = runtime_alias_path(&identity);
+        let obj_path = match read_runtime_alias(&alias) {
+            Some(obj_path) => obj_path,
+            None => {
+                let obj_path = content_cached_runtime_obj(runtime.asm());
+                write_runtime_alias(&alias, &obj_path);
+                obj_path
+            }
+        };
+        memo.insert(identity, obj_path.clone());
+        return obj_path;
+    }
+    content_cached_runtime_obj(runtime.asm())
+}
+
+/// Resolves runtime assembly text to an object through the content-hash caches.
+fn content_cached_runtime_obj(runtime_asm: &str) -> std::path::PathBuf {
     let hash = runtime_asm_hash(runtime_asm);
     let cache = RUNTIME_OBJS_BY_ASM.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
     let mut cache = cache.lock().expect("runtime asm cache poisoned");
@@ -378,6 +457,39 @@ pub(crate) fn runtime_obj_for_asm(runtime_asm: &str) -> std::path::PathBuf {
     let obj_path = disk_cached_runtime_obj(runtime_asm);
     cache.insert(hash, obj_path.clone());
     obj_path
+}
+
+/// Returns the alias file that maps a runtime request identity to its content-named object.
+pub(crate) fn runtime_alias_path(identity: &str) -> std::path::PathBuf {
+    // The assembler mode is part of the alias name, like it is part of the object name: an
+    // alias written under one mode must never resolve to another mode's object.
+    runtime_cache_dir().join(format!("alias_{}_{identity}{}", target().as_str(), asm_mode_tag()))
+}
+
+/// Reads an alias and returns the object it names when that object still exists and is non-empty.
+fn read_runtime_alias(alias: &Path) -> Option<std::path::PathBuf> {
+    let name = fs::read_to_string(alias).ok()?;
+    let name = name.trim();
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let obj_path = runtime_cache_dir().join(name);
+    fs::metadata(&obj_path).ok().filter(|meta| meta.len() > 0)?;
+    Some(obj_path)
+}
+
+/// Publishes an alias atomically; failing to write one only costs the next process a generation.
+fn write_runtime_alias(alias: &Path, obj_path: &Path) {
+    static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+    let Some(name) = obj_path.file_name().and_then(|name| name.to_str()) else { return };
+    let temp = alias.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        TEMP_ID.fetch_add(1, Ordering::SeqCst)
+    ));
+    if fs::write(&temp, name).is_err() || fs::rename(&temp, alias).is_err() {
+        let _ = fs::remove_file(&temp);
+    }
 }
 
 /// Computes a stable FNV-1a hash for runtime assembly cache keys.
@@ -440,6 +552,34 @@ mod runtime_cache_tests {
         }
         assert_eq!(get_runtime_obj(), runtime_obj_for_asm(&base).as_path());
         assert_eq!(assemble_custom_runtime(16_777_216), other);
+    }
+
+    /// The harness assembles through the library's in-tree assembler on macOS AArch64 (the
+    /// counter moves) and never on any other target (the counter stays zero), unless
+    /// `ELEPHC_TEST_ASM=system` forces the system assembler.
+    #[test]
+    fn the_harness_takes_the_in_tree_assembler_only_where_it_applies() {
+        let dir = std::env::temp_dir().join(format!("elephc_harness_asm_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let object = dir.join("probe.o");
+        let listing = if target().arch == Arch::AArch64 {
+            ".globl _probe\n.p2align 2\n_probe:\n    mov x0, #1\n    ret\n"
+        } else {
+            ".globl probe\nprobe:\n    ret\n"
+        };
+        let before = elephc::asm_driver::counters();
+        assemble_from_stdin(listing, &object);
+        let after = elephc::asm_driver::counters();
+        assert!(fs::metadata(&object).unwrap().len() > 0);
+        let expected = elephc::asm_driver::applies_to(target())
+            && test_asm_mode() != elephc::asm_driver::AsmMode::System;
+        if expected {
+            assert!(after.in_tree > before.in_tree, "the in-tree assembler was not taken");
+        } else {
+            assert_eq!(after.in_tree, before.in_tree);
+            assert_eq!(after.in_tree, 0, "the in-tree assembler ran on a target it does not cover");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -540,6 +680,9 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             }
             continue;
         }
+        if bridge_confirmed_in_process(&archive_path) {
+            continue;
+        }
         let requires_libpq_profile = bridge.lib_name == "elephc_pdo"
             && std::env::var_os("ELEPHC_PDO_LIBPQ").is_some()
             && LIBPQ_BRIDGE_BUILT.get().is_none();
@@ -561,19 +704,36 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
         let requires_cubrid_profile = bridge.lib_name == "elephc_pdo"
             && pdo_cubrid_enabled()
             && CUBRID_BRIDGE_BUILT.get().is_none();
+        // The FFI corpus expects the php-src test-extension symbols (`bug79096`,
+        // `bug_gh9090`, …). They live behind `php-src-fixtures`, so this harness always asks
+        // cargo for that feature profile; an already-fresh archive is a no-op build.
+        let requires_ffi_fixture_profile = bridge.lib_name == "elephc_ffi"
+            && FFI_FIXTURE_BRIDGE_BUILT.get().is_none()
+            && (std::env::var_os("ELEPHC_TEST_PREBUILT_BRIDGES").is_none()
+                || !archive_path.exists());
         if !requires_libpq_profile
             && !requires_dblib_profile
             && !requires_firebird_profile
             && !requires_odbc_profile
             && !requires_oci_profile
             && !requires_cubrid_profile
-            && !bridge_staticlib_needs_build(&archive_path, bridge.package)
+            && !requires_ffi_fixture_profile
+            && (std::env::var_os("ELEPHC_TEST_PREBUILT_BRIDGES").is_some()
+                || !bridge_staticlib_needs_build(&archive_path, bridge.package))
         {
+            confirm_bridge_in_process(&archive_path);
             continue;
         }
 
+        let (release_build, build_target_dir) = bridge_build_target(bridge_staticlib_dir);
         let mut command = Command::new("cargo");
         command.args(["build", "-p", bridge.package]);
+        if release_build {
+            command.arg("--release");
+        }
+        if let Some(target_dir) = &build_target_dir {
+            command.env("CARGO_TARGET_DIR", target_dir);
+        }
         if bridge.lib_name == "elephc_pdo" {
             let mut features = Vec::new();
             if std::env::var_os("ELEPHC_PDO_LIBPQ").is_some() {
@@ -606,6 +766,8 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             if !features.is_empty() {
                 command.args(["--features", &features.join(",")]);
             }
+        } else if bridge.package == "elephc-ffi" {
+            command.args(["--features", "php-src-fixtures"]);
         }
         let status = command
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -625,8 +787,15 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
         // rewriting the shared archive between this build and this check. Wait for the
         // other writer to finish; a second build repairs a genuinely stale artifact.
         if !wait_for_bridge_archive(&archive_path) {
-            let retry = Command::new("cargo")
-                .args(["build", "-p", bridge.package])
+            let mut retry_command = Command::new("cargo");
+            retry_command.args(["build", "-p", bridge.package]);
+            if release_build {
+                retry_command.arg("--release");
+            }
+            if let Some(target_dir) = &build_target_dir {
+                retry_command.env("CARGO_TARGET_DIR", target_dir);
+            }
+            let retry = retry_command
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .status();
             if retry.is_ok_and(|status| status.success()) {
@@ -639,6 +808,8 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             bridge.package,
             archive_path.display()
         );
+        mark_bridge_confirmed(&archive_path);
+        confirm_bridge_in_process(&archive_path);
         if requires_libpq_profile {
             let _ = LIBPQ_BRIDGE_BUILT.set(());
         }
@@ -650,6 +821,13 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
         }
         if requires_odbc_profile {
             let _ = ODBC_BRIDGE_BUILT.set(());
+        }
+        if requires_ffi_fixture_profile {
+            let _ = FFI_FIXTURE_BRIDGE_BUILT.set(());
+            // Tell the linker this process deliberately wants the fixture archive; without
+            // this, its stale-archive guard would rebuild the clean profile during the first
+            // FFI test compile.
+            std::env::set_var("ELEPHC_FFI_FIXTURES", "1");
         }
         if requires_oci_profile {
             let _ = OCI_BRIDGE_BUILT.set(());
@@ -881,7 +1059,67 @@ fn bridge_staticlib_needs_build(archive_path: &Path, package: &str) -> bool {
     if prebuilt_bridge_staticlibs_are_trusted() {
         return false;
     }
-    elephc::bridge_sources::local_inputs_newer_than(Path::new(env!("CARGO_MANIFEST_DIR")), package, archive_mtime)
+    // Cargo may judge the archive fresh while the harness's wider input scan (README edits,
+    // generated files inside a crate directory) still finds something newer, in which case the
+    // archive's own mtime never advances. The marker records "cargo confirmed this archive at
+    // time T", so such inputs trigger one confirming build instead of one per test process.
+    let confirmed_at = bridge_freshness_marker(archive_path)
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .map_or(archive_mtime, |marker| marker.max(archive_mtime));
+    elephc::bridge_sources::local_inputs_newer_than(Path::new(env!("CARGO_MANIFEST_DIR")), package, confirmed_at)
+}
+
+/// Returns the marker file recording when cargo last confirmed `archive_path` as current.
+fn bridge_freshness_marker(archive_path: &Path) -> std::path::PathBuf {
+    let mut name = archive_path.file_name().unwrap_or_default().to_os_string();
+    name.push(".elephc-test-fresh");
+    archive_path.with_file_name(name)
+}
+
+/// Records that cargo just confirmed the archive; failing to write the marker only costs a
+/// repeated confirmation, never correctness.
+fn mark_bridge_confirmed(archive_path: &Path) {
+    let _ = fs::write(bridge_freshness_marker(archive_path), b"");
+}
+
+/// Archives this process already confirmed current, so a process spawns cargo at most once per
+/// archive however many fixtures link it.
+static CONFIRMED_BRIDGES: OnceLock<Mutex<std::collections::HashSet<std::path::PathBuf>>> =
+    OnceLock::new();
+
+/// Returns whether this process already confirmed `archive_path`.
+fn bridge_confirmed_in_process(archive_path: &Path) -> bool {
+    CONFIRMED_BRIDGES
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(archive_path)
+}
+
+/// Remembers that this process confirmed `archive_path`.
+fn confirm_bridge_in_process(archive_path: &Path) {
+    CONFIRMED_BRIDGES
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(archive_path.to_path_buf());
+}
+
+/// Returns the cargo arguments and target directory that rebuild archives in `bridge_staticlib_dir`.
+///
+/// The directory the harness links from must be the one cargo writes to, so the spawned build is
+/// pointed at the parent of the profile directory the archives are read from.
+fn bridge_build_target(bridge_staticlib_dir: &Path) -> (bool, Option<std::path::PathBuf>) {
+    let release = bridge_staticlib_dir.file_name().is_some_and(|name| name == "release");
+    let is_profile_dir = release
+        || bridge_staticlib_dir.file_name().is_some_and(|name| name == "debug");
+    let target_dir = if is_profile_dir {
+        bridge_staticlib_dir.parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
+    (release, target_dir)
 }
 
 /// Returns whether this test process should trust existing bridge archives without mtime checks.
@@ -914,14 +1152,18 @@ fn bridge_staticlib_dir_for(
         return std::path::PathBuf::from(target_dir).join("debug");
     }
 
-    if trust_prebuilt {
-        if let Some(executable_dir) = current_exe.and_then(Path::parent) {
-            let debug_dir = if executable_dir.ends_with("deps") {
-                executable_dir.parent().unwrap_or(executable_dir)
-            } else {
-                executable_dir
-            };
-            return debug_dir.to_path_buf();
+    // Where cargo actually put this test executable is where it puts the bridge archives of
+    // the same profile. A target directory chosen through `build.target-dir` or `--target-dir`
+    // never reaches the environment, so deriving the directory from the workspace instead left
+    // the harness looking at an archive cargo never rebuilt: it then judged the archive stale
+    // in every process and spawned `cargo build` each time without converging.
+    if let Some(executable_dir) = current_exe.and_then(Path::parent) {
+        if executable_dir.ends_with("deps") {
+            if let Some(profile_dir) = executable_dir.parent() {
+                return profile_dir.to_path_buf();
+            }
+        } else if trust_prebuilt {
+            return executable_dir.to_path_buf();
         }
     }
 
@@ -1232,17 +1474,63 @@ mod bridge_staticlib_dir_tests {
         assert_eq!(resolved, Path::new("/shared/target/debug"));
     }
 
-    /// Verifies ordinary local tests continue to use the workspace debug directory.
+    /// Verifies a test executable outside any cargo `deps` directory falls back to the workspace
+    /// debug directory.
     #[test]
-    fn local_tests_use_workspace_target_debug_directory() {
+    fn executables_outside_a_deps_directory_use_workspace_target_debug_directory() {
         let resolved = bridge_staticlib_dir_for(
             None,
-            Some(Path::new("/workspace/target/debug/deps/codegen_tests_core-hash")),
+            Some(Path::new("/somewhere/else/codegen_tests_core-hash")),
             Path::new("/workspace/elephc"),
             false,
         );
 
         assert_eq!(resolved, Path::new("/workspace/elephc/target/debug"));
+    }
+
+    /// Verifies a target directory chosen outside the environment (`build.target-dir`,
+    /// `--target-dir`) is read from where cargo put the executable, which is also where it
+    /// rebuilds the archives.
+    #[test]
+    fn local_tests_follow_the_executables_profile_directory() {
+        let resolved = bridge_staticlib_dir_for(
+            None,
+            Some(Path::new("/cache/targets/elephc/debug/deps/codegen_tests_core-hash")),
+            Path::new("/workspace/elephc"),
+            false,
+        );
+
+        assert_eq!(resolved, Path::new("/cache/targets/elephc/debug"));
+        assert_eq!(
+            bridge_build_target(&resolved),
+            (false, Some(std::path::PathBuf::from("/cache/targets/elephc")))
+        );
+        assert_eq!(
+            bridge_build_target(Path::new("/t/release")),
+            (true, Some(std::path::PathBuf::from("/t")))
+        );
+        assert_eq!(bridge_build_target(Path::new("/odd/layout")), (false, None));
+    }
+
+    /// Verifies a confirming build is remembered next to the archive and per process, so inputs
+    /// cargo does not track cannot make every later check look stale.
+    #[test]
+    fn bridge_confirmation_is_recorded_on_disk_and_in_process() {
+        let dir = std::env::temp_dir().join(format!(
+            "elephc_bridge_marker_{}_{}",
+            std::process::id(),
+            TEST_ID.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("libelephc_marker_probe.a");
+        fs::write(&archive, b"archive").unwrap();
+        assert!(!bridge_freshness_marker(&archive).exists());
+        assert!(!bridge_confirmed_in_process(&archive));
+        mark_bridge_confirmed(&archive);
+        confirm_bridge_in_process(&archive);
+        assert!(bridge_freshness_marker(&archive).is_file());
+        assert!(bridge_confirmed_in_process(&archive));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -1272,6 +1560,7 @@ pub(crate) fn link_binary(
     extra_frameworks: &[String],
 ) {
     let _phase = fixture_phase_timing("link");
+    let _cpu_token = super::machine_slots::acquire();
     let plan = test_link_plan(requirements, extra_link_paths, extra_frameworks);
     let actual_link_libs = named_libraries(&plan);
 
@@ -1306,9 +1595,12 @@ pub(crate) fn link_binary(
 
     match target().platform {
         Platform::MacOS => {
-            let mut ld_cmd = Command::new("ld");
+            // One link attempt with a given SDK root and output; the flat libSystem stub (shared
+            // with the CLI through `elephc::libsystem`) is tried first where the plan allows it.
+            let build = |sdk_root: &std::ffi::OsStr, out_path: &Path| {
+            let mut ld_cmd = Command::new(macos_linker());
             ld_cmd.args(["-arch", target().darwin_arch_name(), "-e", "_main", "-dead_strip", "-o"]);
-            ld_cmd.arg(bin_path);
+            ld_cmd.arg(out_path);
             ld_cmd.arg(obj_path);
             ld_cmd.arg(runtime_obj);
             // Link FreeTDS with the other native dependencies before libSystem.
@@ -1329,7 +1621,7 @@ pub(crate) fn link_binary(
                 ld_cmd.arg("-lodbc");
             }
             ld_cmd.args(["-lSystem", "-syslibroot"]);
-            ld_cmd.arg(get_sdk_path());
+            ld_cmd.arg(sdk_root);
             ld_cmd.args([
                 "-platform_version",
                 "macos",
@@ -1351,7 +1643,24 @@ pub(crate) fn link_binary(
                 ld_cmd.args(["-framework", "CoreFoundation"]);
                 ld_cmd.args(["-framework", "SystemConfiguration"]);
             }
-            let ld_out = ld_cmd.output().expect("failed to run linker");
+            ld_cmd.output()
+            };
+            let eligible = elephc::libsystem::plan_allows_stub(&final_plan)
+                && !needs_libpq
+                && !needs_dblib
+                && !needs_odbc
+                && !actual_link_libs.iter().any(|lib| *lib == "elephc_pdo")
+                && target().apple_variant == elephc::codegen::platform::AppleVariant::MacOS
+                && target().arch == elephc::codegen::platform::Arch::AArch64;
+            let ld_out = elephc::libsystem::link_with_stub(
+                elephc::libsystem::StubMode::from_env(),
+                eligible,
+                get_sdk_path(),
+                get_sdk_version(),
+                bin_path,
+                &build,
+            )
+            .unwrap_or_else(|message| panic!("{message}"));
             assert!(
                 ld_out.status.success(),
                 "linker failed:\n{}",
@@ -1511,6 +1820,20 @@ fn test_link_plan(
     if named.contains("elephc_fileinfo") {
         if let Some(archives) = super::fileinfo_native::archives() {
             for archive in archives { plan.push(LinkItem::managed_archive(archive, "libmagic")); }
+        }
+    }
+    // Intl is the same shape: the Rust bridge reaches ICU through the managed shim and the
+    // three ICU static archives, then the target C++ runtime. The harness reads the durable
+    // cache structurally because it has no project manifest to resolve against.
+    if named.contains("elephc_intl") {
+        if let Some(archives) = super::intl_native::archives() {
+            for archive in archives { plan.push(LinkItem::managed_archive(archive, "icu")); }
+            for library in super::intl_native::system_libraries() {
+                plan.push(LinkItem::NamedLibrary {
+                    name: (*library).to_string(),
+                    origin: elephc::link_plan::LinkOrigin::Runtime,
+                });
+            }
         }
     }
     if named.contains("elephc_xml") && !xml_pushed {
@@ -2038,6 +2361,9 @@ fn run_command_with_capture(mut cmd: Command, merged_log: Option<&Path>) -> Outp
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
     }
+    // The compiled program is CPU work of this test: hold a token while it runs. Fixtures
+    // that sleep or wait on the network do so inside the binary, within its own deadline.
+    let _cpu_token = super::machine_slots::acquire();
     let mut child = cmd.spawn()
         .unwrap_or_else(|err| panic!("failed to run compiled binary {label}: {err}"));
     let stdout_reader = child.stdout.take().map(|mut pipe| std::thread::spawn(move || {
@@ -2254,6 +2580,14 @@ pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (Stri
                 end = stdout[fatal..]
                     .find('\n')
                     .map_or(stdout.len(), |offset| fatal + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        } else if stdout[start..].starts_with("Fatal error: Allowed memory size of ") {
+            // The memory-exhausted fatal is one report as well: the message line, `Stack trace:`
+            // and every frame up to the closing `#<n> {main}` line belong on the diagnostic stream.
+            if let Some(relative) = stdout[start..].find(" {main}\n") {
+                end = start + relative + " {main}\n".len();
             } else {
                 end = stdout.len();
             }

@@ -18,6 +18,9 @@ pub(super) fn lower_union_object_prop_get(
     class_name: &str,
     property: &str,
 ) -> Result<()> {
+    if super::known_property_reads::class_routes_to_magic_get(ctx, class_name, property) {
+        return lower_union_magic_get(ctx, inst, object, class_name, property);
+    }
     if ctx.module.class_infos.get(class_name).is_some_and(|info| info.visible_property(property).is_none()) {
         return lower_mixed_prop_get(ctx, inst, object, property);
     }
@@ -45,6 +48,69 @@ pub(super) fn lower_union_object_prop_get(
     if let Some(read_done) = read_done {
         ctx.emitter.label(&read_done);
     }
+    ctx.emitter.label(&done_label);
+    store_if_result(ctx, inst)
+}
+
+/// Lowers a single-object union receiver whose property is answered by `__get`.
+///
+/// The union arm unboxes through the shared Mixed helper, so the accessor receives the
+/// unboxed object pointer rather than the boxed cell the declared-slot reads expect.
+fn lower_union_magic_get(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    class_name: &str,
+    property: &str,
+) -> Result<()> {
+    let object_label = ctx.next_label("union_magic_object");
+    let done_label = ctx.next_label("union_magic_done");
+    ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_branch_if_mixed_unboxed_object(ctx, &object_label);
+    emit_dynamic_property_miss_result(ctx, inst);
+    abi::emit_jump(ctx.emitter, &done_label);
+
+    ctx.emitter.label(&object_label);
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    move_mixed_unboxed_object_payload(ctx, base_reg);
+    super::known_property_reads::lower_magic_get_prop_from_reg(
+        ctx, inst, class_name, property, base_reg,
+    )?;
+    ctx.emitter.label(&done_label);
+    // The miss arm produced a boxed null in the result register; the success arm stored its
+    // call result directly. Publish the merge value so the miss path is observable.
+    store_if_result(ctx, inst)
+}
+
+/// Lowers a nullable receiver whose property is answered by `__get`.
+fn lower_nullable_magic_get(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    class_name: &str,
+    property: &str,
+) -> Result<()> {
+    let null_label = ctx.next_label("nullable_magic_null");
+    let done_label = ctx.next_label("nullable_magic_done");
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    emit_nullable_receiver_object_payload(ctx, object, &null_label, base_reg)?;
+    super::known_property_reads::lower_magic_get_prop_from_reg(
+        ctx, inst, class_name, property, base_reg,
+    )?;
+    abi::emit_jump(ctx.emitter, &done_label);
+
+    ctx.emitter.label(&null_label);
+    emit_property_on_null_warning(ctx, inst, property);
+    // Nullable property results arrive as `TaggedScalar` (`int|null`), `Mixed`/`Union`, or a
+    // pointer/string form. `miss_reads_as_null = false` only changes the bare-`Float` arm, which a
+    // nullable result does not use; every other arm materializes PHP null for its result type.
+    super::super::arrays::emit_array_get_null_fallback(
+        ctx,
+        &inst.result_php_type.codegen_repr(),
+        false,
+    );
+
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -909,6 +975,9 @@ pub(super) fn lower_nullable_prop_get_with_warning(
     class_name: &str,
     property: &str,
 ) -> Result<()> {
+    if super::known_property_reads::class_routes_to_magic_get(ctx, class_name, property) {
+        return lower_nullable_magic_get(ctx, inst, object, class_name, property);
+    }
     let slot = resolve_property_slot_for_class(ctx, class_name, property, inst)?;
     let null_label = ctx.next_label("nullable_prop_warning_null");
     let done_label = ctx.next_label("nullable_prop_warning_done");
@@ -929,15 +998,30 @@ pub(super) fn lower_nullable_prop_get_with_warning(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    emit_property_on_null_warning(ctx, property);
-    emit_boxed_null(ctx);
+    emit_property_on_null_warning(ctx, inst, property);
+    // Nullable property results arrive as `TaggedScalar` (`int|null`), `Mixed`/`Union`, or a
+    // pointer/string form. `miss_reads_as_null = false` only changes the bare-`Float` arm, which a
+    // nullable result does not use; every other arm materializes PHP null for its result type.
+    super::super::arrays::emit_array_get_null_fallback(
+        ctx,
+        &inst.result_php_type.codegen_repr(),
+        false,
+    );
 
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
 
-/// Emits PHP's warning for reading a property from null.
-pub(super) fn emit_property_on_null_warning(ctx: &mut FunctionContext<'_>, property: &str) {
+/// Emits PHP's warning for reading a property from null, located at the read itself.
+///
+/// The published diagnostic line otherwise still names the last call site, so a read inside a
+/// function would report the caller's line.
+pub(super) fn emit_property_on_null_warning(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    property: &str,
+) {
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     let message = format!(
         "Warning: Attempt to read property \"{}\" on null\n",
         property

@@ -21,3 +21,4 @@ mod reference_constraint_catches;
 mod comparator_catches;
 mod numeric_local_catches;
 mod scalar_guard_catches;
+mod visibility_catches;

@@ -37,8 +37,8 @@ function repeat(string $label, int $count): string {
 - Arguments are bound to declared scalar parameters using PHP's default (coercive) rules where elephc can reproduce them exactly — `takesString(42)` passes `"42"`, `takesInt(5.0)` passes `5`. Conversions PHP decides at run time with a `Deprecated:` notice or a `TypeError` are compile errors instead. A file that opens with `declare(strict_types=1)` switches to PHP's strict binding, where only an exact type match and the `int`→`float` widening are accepted; see [Types → Parameter type coercion](./types.md#parameter-type-coercion) and [Types → Strict types](./types.md#strict-types) for the full tables
 - A `callable` parameter keeps the value it receives (a function or `"Class::method"` name, a callable array, an invokable object or a Closure) and checks on entry that it is callable; see [Types → Callable strings](./types.md#callable-strings)
 - Variadic parameters may carry a type hint (`function f(int ...$xs)`), including on methods, closures, and arrow functions; every argument collected into the variadic is checked against the declared element type, just like a regular typed parameter. An untyped variadic accepts heterogeneous arguments.
-- Non-`void` declared return types must return a value on every reachable path; `throw`, `exit()`/`die()`, and infinite loops count as non-returning paths
-- Bare `return;` is valid only for `void` returns; use `return null;` for nullable return types
+- A declared non-`void` return type whose body reaches its end raises PHP's catchable `TypeError` at that point (`f(): Return value must be of type T, none returned`); a `never` body uses `f(): never-returning function must not implicitly return`. `throw`, `exit()`/`die()`, and infinite loops never reach that implicit end. An inferred (undeclared) return that falls through returns `null`, as in PHP.
+- Bare `return;` is valid only for `void` returns; use `return null;` for nullable return types. A bare `return;` in a value-returning function remains a compile-time fatal diagnostic.
 - Named arguments are supported for known-signature calls: user-defined functions, methods, closures, built-ins, and extern functions
 - Callable variables and `callable` parameters whose concrete target is known only through a runtime descriptor can also use named arguments, named-after-spread calls, and positional prefixes before indexed spreads; descriptor metadata applies parameter names, defaults, variadics, and by-reference flags at invocation time
 - Argument expressions are evaluated in PHP source order, then codegen normalizes the resulting values into ABI parameter order
@@ -481,6 +481,30 @@ $b = 2;
 echo $a; // 2
 ```
 
+A parameter with a scalar, `?int` or written `array<...>` type addresses the variable's raw
+storage, so the variable must keep that storage in the whole function. Passing a variable that
+another statement of the same scope boxes is rejected at compile time
+(``$x cannot bind to the `int` by-reference parameter $a``), whichever statement comes first.
+A variable is boxed when an array element (`[&$x]`, `$a[0] = &$x`), a closure (`use (&$x)`) or a
+`global` statement references it, or when it can change type (`$x++` can overflow to a float; for
+`string` and `float` variables, also `$x = null` and an `unset($x)` in a loop or branch).
+A direct call to a function that only reads its `string` parameter, before running any other code,
+still accepts such a variable as its last argument.
+Declare the parameter `mixed &$a`, declare a written array type as plain `array`, or pass a
+converted copy:
+
+```php
+<?php
+function increment(int &$n): void { $n++; }
+
+$x = 5;
+$row = [&$x];
+$copy = (int) $x;
+increment($copy);
+$x = $copy;
+echo $row[0]; // 6
+```
+
 An **object property** can also be passed directly to a by-reference parameter of a user
 method or constructor when the parameter and the property are both object-typed:
 
@@ -527,6 +551,13 @@ A local passed to a **nullable typed** by-reference parameter (`?array &$items`,
 `?Item &$item`, `?float &$f`) takes the parameter's boxed storage, like PHP: the callee may
 store `null`, an array of any shape, or any object the parameter admits, and the local holds it
 after the call. A local that only ever holds `null` gets the same boxed storage.
+
+An `int` local binds to a `?int &$v` parameter too: the callee reads its value and may write
+an `int` or `null` back, and the local reads as `?int` after the call. A local holding an
+array or an object is rejected at compile time, where PHP throws `TypeError`. Four shapes PHP
+accepts are rejected at compile time as well: a `bool` local (PHP converts it at the bind), a
+`foreach` key, a local read earlier in the same loop as the call, and
+`call_user_func_array('f', [&$a])`.
 
 A local declared with an explicit type (`array<Item> $items = ...`, `Item $item = ...`,
 `float $f = ...`) keeps its declared storage instead: the parameter's boxed cell is written
@@ -930,6 +961,11 @@ Both the compile-time rejection and the run-time `Error` are compiler subset lim
 PHP restrictions on reference returns: PHP's references are untyped and have no equivalent
 condition.
 
+`$x = &$this->prop` inside a closure is decided the same way, because `Closure::bind` can
+replace `$this`: the alias uses the storage of the class the closure is written in, and
+rebinding the closure to a class whose slot differs raises that same `Error` when the
+reference is taken.
+
 Runtime-selected callable reference arguments must also match the selected parameter's
 physical storage. Fresh local arguments use boxed storage so an untyped reference can change
 their value type. A selected inline `?int` reference parameter cannot alias that box and raises
@@ -980,7 +1016,26 @@ echo join_with("-", "a", "b", "c"); // a-b-c
 A type hint on the variadic constrains its elements: `function sum(int ...$nums)`
 collects integers into `$nums`, and every argument passed to the variadic is checked
 against the declared element type, so passing an argument of the wrong type is
-rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments.
+rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments, and each one
+keeps its own type:
+
+```php
+<?php
+function describe(...$values) {
+    foreach ($values as $value) {
+        echo gettype($value), " ";
+    }
+}
+describe("two", 1.5, null); // string double NULL
+```
+
+A closure or arrow function converts the elements of an `int`, `float`, `string` or `bool`
+variadic (nullable or not) on entry, whatever route the call took: `function (float ...$r)`
+called with `1` collects `1.0`, and an element PHP cannot convert throws a `TypeError`. The
+check follows the `strict_types` mode of the file that declares the closure, not the caller's.
+
+Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
+collector. A closure's collector then behaves as an ordinary PHP `array` in its body.
 
 ## Argument introspection
 
@@ -1020,8 +1075,11 @@ with a diagnostic naming the reason, when:
 - the function already declares its own variadic parameter — read that parameter instead;
 - the method overrides a parent method or implements an interface method — the inherited
   signature has no slot for the collected arguments;
-- the call is dynamic (`func_num_args(...)`, `$f = "func_num_args"; $f()`), which PHP also
-  rejects with "Cannot call func_num_args() dynamically".
+- the call is dynamic (`func_num_args(...)`, `$f = "func_num_args"; $f()`,
+  `forward_static_call('func_num_args')` in a class), which PHP also rejects with "Cannot call
+  func_num_args() dynamically", or with its `ArgumentCountError` when the number of arguments
+  does not fit. Only the literal `call_user_func()` and `call_user_func_array()` forms are
+  direct calls, in PHP as in elephc.
 
 Surplus *positional* arguments are only accepted by functions that use one of these three
 constructs; every other function keeps elephc's compile-time arity check. Surplus *named*
@@ -1061,6 +1119,39 @@ show(...$args);                   // 10:20:0
 
 $args = ["b" => 20];
 show(...$args, a: 10);            // 10:20:0
+```
+
+Functions, methods, static methods and constructors (`new C(...$args)`,
+`new static(...$args)`) with fixed by-value parameters share this mapping when
+`$args` is a declared `array` whose elements are only known at run time: each
+element is converted or checked against its own parameter, omitted optional
+parameters take their defaults, surplus positional elements are ignored, and an
+array that is too short throws `ArgumentCountError`. When an override runs, that
+error names the method of the receiver's declared class, where PHP names the
+override.
+
+```php
+<?php
+class Point {
+    public function __construct(public int $x, public int $y = 0) {}
+}
+
+function point(array $args): Point {
+    return new Point(...$args);
+}
+
+echo point(["y" => 2, "x" => "1"])->x;    // 1
+```
+
+Variadic builtins that take one value per argument, such as `var_dump()`,
+`debug_zval_dump()`, `sprintf()`, `printf()` and `fprintf()`, receive each unpacked
+element separately:
+
+```php
+<?php
+$row = ["Ada", 36];
+printf("%s is %d\n", ...$row);    // Ada is 36
+var_dump(...$row);                // string(3) "Ada", then int(36)
 ```
 
 The same mapping applies when the call TARGET is only known at run time — a class

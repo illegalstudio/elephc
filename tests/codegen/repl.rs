@@ -31,7 +31,7 @@ fn repl_cli_command(directory: &Path) -> Command {
 }
 
 /// One isolated project and all cache artifacts produced by its REPL sessions.
-struct Fixture(PathBuf);
+struct Fixture(crate::support::TestDir);
 
 impl Fixture {
     /// Ensures the actual Magician staticlib exists before starting a compiler subprocess.
@@ -62,11 +62,6 @@ impl Fixture {
             host.is_file().then_some(host)
         }).collect()
     }
-}
-
-impl Drop for Fixture {
-    /// Removes this fixture's exact owned directory on both success and unwinding.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
 /// Asserts success while retaining both output streams in any failing diagnostic.

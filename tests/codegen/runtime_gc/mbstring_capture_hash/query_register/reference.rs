@@ -102,7 +102,6 @@ fn run_reference(source: &str, expected: &str, remove: bool) {
     assert!(output.success, "{}: {}\n{}", directory.display(), output.stdout, output.stderr);
     assert_eq!(output.stdout, expected, "{}", directory.display());
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {}", directory.display(), output.stderr);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// Adapts the caller's child slot to a borrowed writer and forwards all seven registration arguments.

@@ -17,8 +17,7 @@ fn compile_and_run_expect_runtime_error(source: &str) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, _runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
@@ -30,8 +29,6 @@ fn compile_and_run_expect_runtime_error(source: &str) -> String {
         &default_link_paths(),
         &[],
     );
-
-    let _ = fs::remove_dir_all(&dir);
     stderr
 }
 
@@ -477,7 +474,6 @@ echo call_user_func($cb, "Ada");
         "call_user_func closure descriptors should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies `call_user_func()` can invoke callable descriptors loaded from arrays.
@@ -502,7 +498,6 @@ echo call_user_func($callbacks[0], "Ada");
         "call_user_func array element descriptors should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies descriptor invokers pass runtime by-reference arguments by value for callable params.
@@ -540,7 +535,6 @@ run($cb);
         "call_user_func callable params should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies descriptor invokers dereference variable markers for by-value parameters.
@@ -828,7 +822,6 @@ echo call_user_func_array($callback, $args);
         "static method array callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies `call_user_func()` static method callable arrays use descriptor invokers.
@@ -855,7 +848,6 @@ echo call_user_func($callback, "a");
         "call_user_func static method array callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies runtime-selected static method callable arrays use descriptor invokers.
@@ -890,7 +882,6 @@ echo "|" . count($args) . ":" . $args[0] . ":" . $args["right"];
         "runtime-selected static method array callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies inline runtime-selected static method callable arrays use descriptor invokers.
@@ -922,7 +913,6 @@ echo call_user_func([$class, $method], "a");
         "inline runtime-selected static method array callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies static-method positional+spread descriptor calls preserve by-reference variables.
@@ -952,7 +942,6 @@ echo $value;
         "static method array callbacks with positional+spread by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies `call_user_func()` invokable objects use descriptor invokers.
@@ -978,7 +967,6 @@ echo call_user_func(new Twice(), 9);
         "invokable object callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies `call_user_func()` invokable object spread args still use descriptor invokers.
@@ -1005,7 +993,6 @@ echo call_user_func(new Wrap(), ...$args);
         "invokable object callbacks with spread args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies invokable object positional+spread args stay on descriptor invokers.
@@ -1033,7 +1020,6 @@ echo call_user_func(new Wrap(), "hi", ...$first, ...$second);
         "invokable object callbacks with positional+spread args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies instance-method callable arrays use descriptor invokers for direct calls.
@@ -1060,7 +1046,6 @@ echo call_user_func([$formatter, "join"], "a");
         "instance method array callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies runtime-selected instance method callable arrays use descriptor invokers.
@@ -1093,7 +1078,6 @@ echo call_user_func($callback, "a");
         "runtime-selected instance method array callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies inline runtime-selected instance method callable arrays use descriptor invokers.
@@ -1125,7 +1109,6 @@ echo call_user_func_array([$formatter, $method], ["left" => "a", "right" => "r"]
         "inline runtime-selected instance method array callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies instance-method callable arrays keep spread args on the descriptor invoker path.
@@ -1153,7 +1136,6 @@ echo call_user_func([$formatter, "join"], ...$args);
         "instance method array callbacks with spread args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies instance-method callable arrays keep positional+spread args on descriptor invokers.
@@ -1181,7 +1163,6 @@ echo call_user_func([$formatter, "join"], "a", ...$args);
         "instance method array callbacks with positional+spread args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies receiver-bound positional+spread descriptor calls preserve by-reference variables.
@@ -1217,7 +1198,6 @@ echo $value;
         "instance method array callbacks with positional+spread by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies instance-method callable arrays use descriptor invokers for literal named args.
@@ -1244,7 +1224,6 @@ echo call_user_func_array([$formatter, "join"], ["value" => 7, "prefix" => "id"]
         "instance method array callbacks with literal named args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies instance-method callable arrays use descriptor invokers for dynamic indexed args.
@@ -1273,7 +1252,6 @@ echo "|" . count($args) . ":" . $args[0];
         "instance method array callbacks with dynamic indexed args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies invokable objects use descriptor invokers for dynamic indexed argument arrays.
@@ -1301,7 +1279,6 @@ echo call_user_func_array($callback, $args);
         "invokable object callbacks with dynamic indexed args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies receiver-bound callable arrays use descriptor invokers for dynamic associative args.
@@ -1330,7 +1307,6 @@ echo "|" . count($args) . ":" . $args[0] . ":" . $args["right"];
         "instance method array callbacks with dynamic assoc args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies invokable objects use descriptor invokers for dynamic associative argument hashes.
@@ -1358,7 +1334,6 @@ echo call_user_func_array($callback, $args);
         "invokable object callbacks with dynamic assoc args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies receiver-bound callable arrays use descriptor invokers for opaque mixed args.
@@ -1396,7 +1371,6 @@ echo call_user_func_array([$formatter, "join"], choose_args(true));
         "instance method array callbacks with runtime-opaque args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies invokable objects use descriptor invokers for opaque mixed argument containers.
@@ -1435,7 +1409,6 @@ echo "|" . count($assoc) . ":" . $assoc["suffix"];
         "invokable object callbacks with runtime-opaque args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies that call user func array dynamic args for callable without known signature.
@@ -1527,8 +1500,6 @@ echo call_user_func_array($cb, $args);
         &[],
     );
     assert_eq!(out, "220");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that call user func array unknown signature dynamic string args overflow stack.
@@ -1646,7 +1617,6 @@ echo call_user_func_array($callback, $assoc);
         "descriptor invoker should branch on boxed argument container tags:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies dynamic string descriptor invokers normalize runtime-opaque mixed argument containers.
@@ -1679,7 +1649,6 @@ echo call_user_func_array($callback, passthrough(["name" => "Ada", "extra" => "x
         "dynamic string callbacks with runtime-opaque args should normalize through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies branch-selected captured callables route through `call_user_func_array()` descriptor invokers.
@@ -1714,7 +1683,6 @@ echo call_user_func_array($use_left ? $left->add(...) : $right->add(...), []);
         "call_user_func_array branch-selected captured callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies descriptor invokers pass by-reference literal args by value for branch callbacks.
@@ -1784,7 +1752,6 @@ echo call_user_func_array(make_returned_fcc_array_callback(), ["Ada"]);
         "returned callable descriptors should route through call_user_func_array() invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies callback runtimes preserve descriptor receivers from returned method FCC expressions.
@@ -1823,7 +1790,6 @@ echo $out[0];
         "array_map returned callable expressions should route through descriptor callback envs:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies callback runtimes preserve descriptor receivers from runtime callable variables.
@@ -1863,7 +1829,6 @@ echo $out[0];
         "array_map runtime callable variables should route through descriptor callback envs:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies callable-array variables use descriptor callback environments in array_map.
@@ -1898,7 +1863,6 @@ echo $out[0];
         "array_map callable-array variables should route through descriptor callback envs:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies that capture-free closure descriptors expose the uniform array invoker.
@@ -1922,7 +1886,6 @@ echo call_user_func_array($callbacks[0], $args);
         "capture-free closure dispatch should emit a descriptor invoker:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies captured closure descriptors expose invokers with runtime capture slots.
@@ -1949,7 +1912,6 @@ echo call_user_func_array($callbacks[0], ["Bob"]);
         "captured closure dispatch should emit a descriptor invoker:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies by-reference captures survive descriptor invoker dispatch.
@@ -2292,7 +2254,6 @@ echo $args[0];
         "descriptor-backed dynamic by-ref args should route through the descriptor invoker:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 // -- v0.8 constants --
@@ -2518,6 +2479,31 @@ echo ":", getenv()["ELEPHC_EQUALS_PROBE"] ?? "missing";
     assert_eq!(out, "array:present:many:a=b=c");
 }
 
+/// Verifies that an environment snapshot can cross array and nullable array boundaries.
+#[test]
+fn test_getenv_typed_environment_returns() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function all(): array { return getenv(); }
+function nativeEnvironment(?string $root): ?array {
+    if ($root === null) { return null; }
+    $env = getenv();
+    $env["ELEPHC_ENV_ROOT"] = $root;
+    return $env;
+}
+function root(?array $env): string {
+    return $env === null ? "none" : ($env["ELEPHC_ENV_ROOT"] ?? "missing");
+}
+putenv("ELEPHC_ENV_ROOT=original");
+echo is_string(all()["ELEPHC_ENV_ROOT"] ?? null) ? "array:" : "other:";
+$edited = nativeEnvironment("/opt/ivory");
+echo root(nativeEnvironment(null)), ",", root($edited), ":", root(all());
+"#,
+    );
+    assert_eq!(out, "array:none,/opt/ivory:original");
+}
+
 /// Verifies a null name, including the named-only `local_only` form, is the whole environment.
 ///
 /// PHP's signature is `getenv(?string $name = null, bool $local_only = false)`. Selecting
@@ -2527,15 +2513,19 @@ echo ":", getenv()["ELEPHC_EQUALS_PROBE"] ?? "missing";
 fn test_getenv_null_name_is_the_whole_environment() {
     let out = compile_and_run(
         r#"<?php
+function nullName(): array { return getenv(null); }
+function localOnly(): array { return getenv(local_only: true); }
 putenv("ELEPHC_NULL_ENV_PROBE=present");
 echo is_array(getenv(null)) ? "n" : "x";
 echo is_array(getenv(null, true)) ? "nt" : "x";
 echo is_array(getenv(local_only: true)) ? "lo" : "x";
 echo ":", getenv(null)["ELEPHC_NULL_ENV_PROBE"] ?? "missing";
+echo ":", nullName()["ELEPHC_NULL_ENV_PROBE"] ?? "missing";
+echo ":", localOnly()["ELEPHC_NULL_ENV_PROBE"] ?? "missing";
 echo ":", getenv("ELEPHC_NULL_ENV_PROBE", true);
 "#,
     );
-    assert_eq!(out, "nntlo:present:present");
+    assert_eq!(out, "nntlo:present:present:present:present");
 }
 
 /// Verifies runtime nullable names survive direct, named, spread, and callable argument lowering.
@@ -2604,6 +2594,20 @@ echo ":", count($_GET) + count($_POST) + count($_COOKIE) + count($_FILES);
         output.stdout,
         "env-filled:server-has-more:not-in-env:not-in-server:seen:argv:argc:root::int-time:0"
     );
+}
+
+/// CLI environment superglobals can be replaced even though their initial snapshot is typed.
+#[test]
+fn test_getenv_seeded_superglobals_allow_reassignment() {
+    let output = compile_and_run_capture_with_ini(
+        r#"<?php
+$_SERVER = 5;
+$_ENV = "replaced";
+echo $_SERVER, ":", $_ENV;
+"#,
+        &[("variables_order".to_string(), "GPCSE".to_string())],
+    );
+    assert_eq!(output.stdout, "5:replaced");
 }
 
 /// Verifies `getenv` releases an owned temporary used as the variable name.

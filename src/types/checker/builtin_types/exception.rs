@@ -228,7 +228,7 @@ pub(super) fn builtin_exception_get_line_method() -> ClassMethod {
 }
 
 /// Returns a synthetic `ClassMethod` for `Exception::getTrace()`.
-/// Body returns an empty array; Throwable trace getters currently expose no frames.
+/// Body returns an empty array: the recorded trace is text, with no array of frames behind it.
 pub(super) fn builtin_exception_get_trace_method() -> ClassMethod {
     concrete_throwable_method(
         "getTrace",
@@ -241,7 +241,7 @@ pub(super) fn builtin_exception_get_trace_method() -> ClassMethod {
 }
 
 /// Returns a synthetic `ClassMethod` for `Exception::getTraceAsString()`.
-/// Body returns an empty string; Throwable trace getters currently expose no frames.
+/// The body is only a typed placeholder: codegen answers the call from the recorded trace.
 pub(super) fn builtin_exception_get_trace_as_string_method() -> ClassMethod {
     concrete_throwable_method(
         "getTraceAsString",
@@ -264,7 +264,8 @@ pub(super) fn builtin_exception_get_previous_method() -> ClassMethod {
 }
 
 /// Returns a synthetic `ClassMethod` for `Exception::__toString()`.
-/// Body returns `$this->message` cast to `string`.
+/// The body is only a typed placeholder: `ir_lower::throwable_to_string` replaces it with the
+/// operation that renders PHP's full text.
 pub(super) fn builtin_exception_to_string_method() -> ClassMethod {
     concrete_throwable_method(
         "__toString",

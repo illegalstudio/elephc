@@ -1942,8 +1942,6 @@ fn test_eval_aot_fragment_ignores_a_colliding_outer_decision() {
         fragment.contains("mixed_box"),
         "an unboxed fragment local must be boxed at the eval return: {fragment}"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Returns the body of the single eval-AOT fragment function in an `--emit-ir` dump.

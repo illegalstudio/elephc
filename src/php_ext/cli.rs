@@ -50,6 +50,7 @@ pub fn php_ext_help() -> String {
         "  elephc extension install [--target TARGET] [--offline] [--manifest-path FILE]\n",
         "  elephc extension remove <name> [--manifest-path FILE]\n",
         "  elephc extension list [--target TARGET] [--manifest-path FILE]\n",
+        "  elephc extension help\n",
         "\n",
         "Hosts real PHP extensions (PECL, PIE, or your own) in compiled programs: each is built\n",
         "from source against Elephc's Zend engine and its functions become callable PHP functions.\n",
@@ -193,5 +194,70 @@ mod tests {
     fn help_is_not_an_error() {
         assert!(matches!(parse(&["--help"]).unwrap(), PhpExtParseOutcome::Help(_)));
         assert!(matches!(parse(&["add", "-h"]).unwrap(), PhpExtParseOutcome::Help(_)));
+    }
+
+    /// Every verb parses its shared options.
+    #[test]
+    fn parses_every_verb_and_shared_options() {
+        let PhpExtParseOutcome::Command(PhpExtCommand::Install { options }) =
+            parse(&["install", "--target", "linux-x86_64", "--offline", "--manifest-path", "e.toml"]).unwrap()
+        else {
+            panic!("expected install");
+        };
+        assert!(options.offline);
+        assert_eq!(options.target, Some(Target::parse("linux-x86_64").unwrap()));
+        assert_eq!(options.manifest_path, Some(PathBuf::from("e.toml")));
+
+        let PhpExtParseOutcome::Command(PhpExtCommand::Remove { name, options }) =
+            parse(&["remove", "apcu", "--manifest-path", "e.toml"]).unwrap()
+        else {
+            panic!("expected remove");
+        };
+        assert_eq!(name, "apcu");
+        assert_eq!(options.manifest_path, Some(PathBuf::from("e.toml")));
+
+        let PhpExtParseOutcome::Command(PhpExtCommand::List { options }) =
+            parse(&["list", "--target", "linux-x86_64"]).unwrap()
+        else {
+            panic!("expected list");
+        };
+        assert!(options.target.is_some());
+    }
+
+    /// `add` accepts a PIE package and an unversioned PECL name.
+    #[test]
+    fn parses_pie_and_unversioned_specs() {
+        let PhpExtParseOutcome::Command(PhpExtCommand::Add { spec, .. }) =
+            parse(&["add", "vendor/pkg@1.2.3"]).unwrap()
+        else {
+            panic!("expected add");
+        };
+        assert_eq!(
+            spec,
+            AddSpec::Pie { package: "vendor/pkg".into(), version: Some("1.2.3".into()) }
+        );
+        let PhpExtParseOutcome::Command(PhpExtCommand::Add { spec, .. }) =
+            parse(&["add", "apcu"]).unwrap()
+        else {
+            panic!("expected add");
+        };
+        assert_eq!(spec, AddSpec::Pecl { name: "apcu".into(), version: None });
+    }
+
+    /// Missing values and verb-specific flags are rejected.
+    #[test]
+    fn rejects_missing_values_and_wrong_verbs() {
+        for args in [
+            vec!["add", "apcu", "--target"],
+            vec!["add", "apcu", "--manifest-path"],
+            vec!["add", "apcu", "--path"],
+            vec!["install", "--target"],
+            vec!["remove", "apcu", "--target"],
+            vec!["list", "--manifest-path"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+        assert!(parse(&["install", "--path", "x"]).is_err());
+        assert!(parse(&["add", "apcu@1.2", "--path", "x"]).is_err());
     }
 }

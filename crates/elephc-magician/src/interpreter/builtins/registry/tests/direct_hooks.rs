@@ -20,7 +20,16 @@ fn source_argument_bindings_are_explicit_and_have_direct_hooks() {
     source_arguments.sort_unstable();
     assert_eq!(
         source_arguments,
-        ["buffer_free", "call_user_func", "call_user_func_array", "clone", "get_defined_vars", "implode"]
+        [
+            "buffer_free",
+            "call_user_func",
+            "call_user_func_array",
+            "clone",
+            "forward_static_call",
+            "forward_static_call_array",
+            "get_defined_vars",
+            "implode",
+        ]
     );
     for name in source_arguments {
         assert!(

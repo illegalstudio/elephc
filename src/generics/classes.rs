@@ -69,6 +69,33 @@ pub(super) struct Template {
     pub(super) declared_name: String,
 }
 
+impl Template {
+    /// The type arguments a BARE mention of this template reads as.
+    ///
+    /// Each parameter at the native hint a PHPDoc parameter took over (what php-src enforces at
+    /// the members, and the only argument the hint's own obligation is sure to accept), or its
+    /// bound, or its default, or `mixed` when it has none of them.
+    pub(super) fn bare_arguments(&self) -> Vec<TypeExpr> {
+        self.type_params
+            .iter()
+            .map(|param| {
+                param
+                    .native_hint
+                    .as_ref()
+                    .map(|hint| hint.ty.clone())
+                    .or_else(|| param.bound.clone())
+                    .or_else(|| param.default.clone())
+                    .unwrap_or_else(|| TypeExpr::Named(Name::unqualified("mixed")))
+            })
+            .collect()
+    }
+
+    /// Whether every type parameter comes from a PHPDoc `@template`, which php-src ignores.
+    pub(super) fn is_docblock_only(&self) -> bool {
+        !self.type_params.is_empty() && self.type_params.iter().all(|param| param.from_docblock)
+    }
+}
+
 /// Every generic class, interface and trait a program declares, lifted out of it.
 ///
 /// Held SEPARATELY from the program, and collected once, because the templates are stripped
@@ -452,6 +479,9 @@ struct Instantiate<'a> {
     /// [`marker_interface`]), and that bare name must stay the marker rather than be read as
     /// one more instantiation of the template.
     in_heritage: bool,
+    /// The declared type of each parameter default the walk is inside, innermost last, as this
+    /// pass already rewrote it (`None` for an untyped parameter).
+    param_defaults: Vec<Option<TypeExpr>>,
 }
 
 impl Instantiate<'_> {
@@ -510,22 +540,7 @@ impl Instantiate<'_> {
             }
             TypeExpr::Named(name) if self.templates.contains_key(&template_key(name.as_str())) => {
                 let template = &self.templates[&template_key(name.as_str())];
-                let arguments: Vec<TypeExpr> = template
-                    .type_params
-                    .iter()
-                    .map(|param| {
-                        // A PHPDoc parameter that took over a native hint reads as that hint:
-                        // it is what php-src enforces at the members, and the only argument the
-                        // hint's own obligation is sure to accept (`mixed` is not an `object`).
-                        param
-                            .native_hint
-                            .as_ref()
-                            .map(|hint| hint.ty.clone())
-                            .or_else(|| param.bound.clone())
-                            .or_else(|| param.default.clone())
-                            .unwrap_or_else(|| TypeExpr::Named(Name::unqualified("mixed")))
-                    })
-                    .collect();
+                let arguments = template.bare_arguments();
                 let rendered = arguments
                     .iter()
                     .map(crate::generics::describe_type)
@@ -720,6 +735,81 @@ impl Instantiate<'_> {
         self.requests.borrow_mut().push((key, bindings));
         Some(instantiated)
     }
+
+    /// Resolves `new Box(...)` written in a parameter default to an instantiation, or `None`
+    /// outside a default or when `class_name` names no class template.
+    ///
+    /// No checker site describes such a construction. The checker validates a default against
+    /// the declared type from its syntax alone, and infers the construction only at a call that
+    /// omits the argument, in the CALLER's scope. So the default kept naming the stripped
+    /// template: a method parameter reported `expects Box<mixed>, got Box`, and a function
+    /// parameter asked for the instantiation again every round until the fixpoint gave up
+    /// (issue #2680).
+    ///
+    /// The construction takes the instantiation of the same template that the declared type
+    /// names, so the default always fits its parameter. Otherwise it takes the instantiation a
+    /// bare mention reads as, which for a PHPDoc template is the class php-src declares.
+    fn param_default_construction(&self, class_name: &Name, span: Span) -> Option<String> {
+        if self.in_template > 0 {
+            return None;
+        }
+        let declared = self.param_defaults.last()?;
+        let template = self.templates.get(&template_key(class_name.as_str()))?;
+        if !matches!(template.declaration.kind, StmtKind::ClassDecl { .. }) {
+            return None;
+        }
+        if let Some(declared) = declared {
+            let mut named = Vec::new();
+            collect_instantiations_of(declared, &template.declared_name, &mut named);
+            named.sort();
+            named.dedup();
+            if let [single] = named.as_slice() {
+                return Some(single.clone());
+            }
+        }
+        let arguments = template.bare_arguments();
+        if !template.is_docblock_only() {
+            let rendered = arguments
+                .iter()
+                .map(crate::generics::describe_type)
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.warnings.borrow_mut().push(crate::errors::CompileWarning::new(
+                span,
+                &format!(
+                    "'new {}' in a parameter default constructs '{}<{}>'; write the type \
+                     arguments to construct another instantiation",
+                    class_name.as_str(),
+                    template.declared_name,
+                    rendered
+                ),
+            ));
+        }
+        self.request(class_name, &arguments, span)
+    }
+}
+
+/// Collects the instantiations of the template declared as `declared_name` that `ty` names in
+/// an object position: itself, or a member of a nullable, union or intersection type.
+fn collect_instantiations_of(ty: &TypeExpr, declared_name: &str, found: &mut Vec<String>) {
+    match ty {
+        TypeExpr::Named(name) => {
+            let is_instantiation = name
+                .as_str()
+                .strip_prefix(declared_name)
+                .is_some_and(|rest| rest.starts_with('<'));
+            if is_instantiation {
+                found.push(name.as_str().to_string());
+            }
+        }
+        TypeExpr::Nullable(inner) => collect_instantiations_of(inner, declared_name, found),
+        TypeExpr::Union(members) | TypeExpr::Intersection(members) => {
+            for member in members {
+                collect_instantiations_of(member, declared_name, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl Pass for Instantiate<'_> {
@@ -742,6 +832,27 @@ impl Pass for Instantiate<'_> {
             Some(instantiated) => Name::unqualified(instantiated),
             None => class_name,
         }
+    }
+
+    /// Uses the checker's class for this construction, or the one a parameter default needs.
+    fn transform_constructed_class(&self, class_name: Name, span: Span) -> Name {
+        if let Some(instantiated) = self.site_scope.resolve(self.new_names, span) {
+            return Name::unqualified(instantiated);
+        }
+        match self.param_default_construction(&class_name, span) {
+            Some(instantiated) => Name::unqualified(&instantiated),
+            None => class_name,
+        }
+    }
+
+    /// Records the declared type a construction in this parameter default has to fit.
+    fn enter_param_default(&mut self, declared: Option<&TypeExpr>) {
+        self.param_defaults.push(declared.cloned());
+    }
+
+    /// Leaves the innermost parameter default.
+    fn leave_param_default(&mut self) {
+        self.param_defaults.pop();
     }
 
     /// Tracks the enclosing class and defers template-scoped mentions.
@@ -884,6 +995,7 @@ pub fn instantiate(
             site_scope: Default::default(),
             enclosing_classes: Vec::new(),
             in_heritage: false,
+            param_defaults: Vec::new(),
         };
         let walked = walk_program(program, &mut pass);
         let mut errors = pass.errors.into_inner();

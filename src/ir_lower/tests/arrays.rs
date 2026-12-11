@@ -664,11 +664,20 @@ echo count($items);
         );
         let function = module.functions.iter().find(|f| f.name == "removeComputedArrayOffset").unwrap();
         let remove = function.instructions.iter().position(|inst| inst.op == Op::OffsetUnset).unwrap();
+        // Other owners (notably the array receiver) can be pushed after the key expression, so
+        // select the concrete-string owner that is actually retired after the removal.
         let (push, slot) = function.instructions[..remove].iter().enumerate().rev().find_map(|(index, inst)| {
             let Some(Immediate::LocalSlot(slot)) = inst.immediate else { return None };
-            (inst.op == Op::PushCallOperandOwner
-                && function.locals[slot.as_raw() as usize].php_type == PhpType::Str)
-                .then_some((index, slot))
+            if inst.op != Op::PushCallOperandOwner
+                || function.locals[slot.as_raw() as usize].php_type != PhpType::Str
+            {
+                return None;
+            }
+            let retired = function.instructions[remove + 1..].iter().any(|after| {
+                after.op == Op::PopCallOperandOwner
+                    && after.immediate == Some(Immediate::LocalSlot(slot))
+            });
+            retired.then_some((index, slot))
         }).expect("computed key needs a scoped concrete-string root");
         let pop = function.instructions[remove + 1..].iter().position(|inst| {
             inst.op == Op::PopCallOperandOwner

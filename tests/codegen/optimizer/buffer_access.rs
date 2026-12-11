@@ -141,7 +141,6 @@ fn function_ir(source: &str, optimized: bool, name: &str) -> String {
     let header = format!("  function {name}(");
     let body = text.split_once(&header).expect("named function").1;
     let function = body.split("\n  function ").next().expect("function body").to_string();
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     function
 }
 
@@ -173,7 +172,6 @@ fn function_assembly(source: &str, target: &str, name: &str) -> String {
             .find(&format!("@endfn name={name}"))
             .expect("function end marker");
     let function = assembly[start..end].to_string();
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     function
 }
 
@@ -242,7 +240,6 @@ fn run_variant(source: &str, optimized: bool) -> String {
     let run = run_binary(&dir.join("main"), &dir);
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let stdout = String::from_utf8(run.stdout).expect("program stdout is UTF-8");
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     stdout
 }
 
@@ -307,7 +304,6 @@ fn run_variant_output(source: &str, optimized: bool) -> std::process::Output {
     let compile = command.arg(&php_path).output().expect("compile PHP fixture");
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     let run = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     run
 }
 
@@ -722,7 +718,6 @@ fn test_buffer_loops_example_hoists_resolution() {
         let dir = make_cli_test_dir("elephc_buffer_loops_php_model");
         let path = dir.join("model.php"); fs::write(&path, model).unwrap();
         let php = Command::new("php").arg("-n").arg(&path).output().unwrap();
-        fs::remove_dir_all(dir).unwrap();
         assert!(php.status.success(), "{}", String::from_utf8_lossy(&php.stderr));
         assert_eq!(php.stdout, expected.as_bytes());
     }

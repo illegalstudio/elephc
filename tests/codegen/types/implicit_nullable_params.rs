@@ -159,7 +159,6 @@ fn test_implicitly_nullable_param_in_included_file_reports_once() {
     let main = dir.join("main.php");
     fs::write(&main, "<?php\ninclude \"lib.php\";\nvar_dump(f());\n").unwrap();
     let output = elephc_cli_command(&dir).arg("--check").arg(&main).output().unwrap();
-    let _ = fs::remove_dir_all(&dir);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{}", stderr);
     let deprecations: Vec<&str> =
@@ -277,7 +276,6 @@ fn test_implicitly_nullable_param_deprecation_from_autoload_precedes_check_error
     )
     .unwrap();
     let output = elephc_cli_command(&dir).arg("--check").arg(&main).output().unwrap();
-    let _ = fs::remove_dir_all(&dir);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success(), "{}", stderr);
     let deprecation = stderr.find("App\\K::m(): Implicitly marking parameter $x");

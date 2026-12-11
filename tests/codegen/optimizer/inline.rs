@@ -22,8 +22,7 @@ fn compile_run_with_ir_opt(src: &str, ir_opt_on: bool) -> String {
     let id = id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_inline_ac2_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_inline_ac2_{}_{:?}_{}", pid, tid, id)));
     let php_path: PathBuf = dir.join("t.php");
     fs::write(&php_path, src).unwrap();
     let _bin_path: PathBuf = dir.join("t");
@@ -96,12 +95,11 @@ fn test_inline_emits_no_call_for_typed_scalar_helper() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!(
         "elephc_inline_struct_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
+    )));
     let php_path: PathBuf = dir.join("t.php");
     fs::write(
         &php_path,
@@ -322,12 +320,11 @@ echo calc($argc);
 
     // Structural proof that the later round actually inlined `calc` (which is 48
     // non-nop instructions before folding, well over the threshold).
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!(
         "elephc_inline_fp_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
+    )));
     let php_path: PathBuf = dir.join("t.php");
     fs::write(&php_path, src).unwrap();
     let elephc = elephc_cli_bin();
@@ -383,12 +380,11 @@ fn test_inline_emits_no_call_for_string_helper() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!(
         "elephc_inline_str_struct_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
+    )));
     let php_path: PathBuf = dir.join("t.php");
     fs::write(
         &php_path,
@@ -441,8 +437,7 @@ fn test_inline_small_function_via_include_triggers_variant_path() {
     let id = id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_inline_fvc_e2e_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_inline_fvc_e2e_{}_{:?}_{}", pid, tid, id)));
 
     let main_path: PathBuf = dir.join("main.php");
     let lib_path: PathBuf = dir.join("lib.php");

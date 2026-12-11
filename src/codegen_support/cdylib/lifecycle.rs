@@ -38,6 +38,7 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
         emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_OK as i64);
         if lifecycle == "elephc_init" {
             crate::codegen::stack_guard::emit_stack_limit_init_call(emitter);
+            crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
             // `--with-apm`: the counters, and the I/O slots that charge a
             // call's queries to it. Once, however often the host calls this.
             if let Some(apm) = apm {

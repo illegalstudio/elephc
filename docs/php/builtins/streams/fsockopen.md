@@ -6,7 +6,7 @@ description: "Open Internet or Unix domain socket connection."
 ## fsockopen()
 
 ```php
-function fsockopen(string $hostname, int $port, int &$error_code = null, string &$error_message = null, float $timeout = null): resource|false
+function fsockopen(string $hostname, int $port, int &$error_code = null, string &$error_message = null, float $timeout = null): mixed
 ```
 
 Open Internet or Unix domain socket connection.
@@ -18,7 +18,7 @@ Open Internet or Unix domain socket connection.
 - `$error_message` (`string`), passed by reference, default `null`, optional
 - `$timeout` (`float`), default `null`, optional
 
-**Returns**: `resource|false`
+**Returns**: `mixed`
 
 ## Availability
 

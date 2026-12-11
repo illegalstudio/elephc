@@ -202,7 +202,6 @@ fn function_ir(source: &str, optimized: bool, name: &str) -> String {
     let header = format!("  function {name}(");
     let body = text.split_once(&header).expect("named function").1;
     let function = body.split("\n  function ").next().expect("function body").to_string();
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     function
 }
 
@@ -218,7 +217,6 @@ fn run_variant(source: &str, optimized: bool) -> std::process::Output {
     let compile = command.arg(&php_path).output().expect("compile PHP fixture");
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     let run = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     run
 }
 

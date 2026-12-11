@@ -20,6 +20,7 @@
 
 use crate::net::{POLL_READABLE, POLL_WRITABLE};
 use crate::session::{Session, FTP_BUFSIZE, IN_USE_WARNING, TYPE_ASCII};
+use elephc_memory_contract::Charge;
 
 /// PHP's `FTP_FAILED`.
 pub(crate) const FTP_FAILED: i64 = 0;
@@ -353,6 +354,14 @@ impl Session {
             return None;
         }
         let mut listing = Vec::new();
+        // php-src buffers a listing in a temp stream bounded by `memory_limit`, so the
+        // accumulating listing is charged against it as it grows (a compiled program dies
+        // with PHP's memory fatal past the limit); a host that returns refuses with the
+        // warning below. The charge is released when this call returns.
+        let Some(mut charge) = Charge::new(0) else {
+            self.data_close();
+            return None;
+        };
         let mut buffer = [0u8; FTP_BUFSIZE];
         loop {
             let received = self.data_recv(&mut buffer);
@@ -363,9 +372,19 @@ impl Session {
                 self.data_close();
                 return None;
             }
+            if !charge.grow(received as usize) {
+                self.warn(b"FTP listing is too large");
+                self.data_close();
+                return None;
+            }
             listing.extend_from_slice(&buffer[..received as usize]);
         }
         self.data_close();
+        // Splitting the listing into lines copies it once more.
+        if !charge.grow(listing.len()) {
+            self.warn(b"FTP listing is too large");
+            return None;
+        }
         let mut lines = Vec::new();
         let mut current: Vec<u8> = Vec::new();
         let mut lastch = 0u8;

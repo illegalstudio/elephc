@@ -77,7 +77,6 @@ echo "done\n";
         let patched = install_store_shim(&assembly);
         let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
             &libraries, &default_link_paths(), &[]);
-        let _ = std::fs::remove_dir_all(directory);
         assert!(output.success, "{}\n{}", output.stdout, output.stderr);
         let expected = "destroy\nstatus:0\ncaptured\ndestroy\ncaught:capture cleanup\ncaptured\n".repeat(count * 2);
         assert_eq!(output.stdout, format!("{expected}done\n"));
@@ -146,7 +145,6 @@ echo "done\n";
         replace_function(&patched, "capture_test_take_snapshot", &take));
     let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
         &libraries, &default_link_paths(), &[]);
-    let _ = std::fs::remove_dir_all(directory);
     assert!(output.success, "{}\n{}", output.stdout, output.stderr);
     let mut expected = String::new();
     for _ in 0..8 {

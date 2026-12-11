@@ -819,6 +819,322 @@ var_dump(is_array($GLOBALS), $GLOBALS["n"]);
     );
 }
 
+/// A top-level `$GLOBALS['name']` write creates or updates the same local PHP's global
+/// `$name` addresses, including a name the checker never saw as a local.
+#[test]
+fn globals_array_writes_top_level_values() {
+    let out = compile_and_run(
+        r#"<?php
+$GLOBALS["new_global"] = 41;
+echo $GLOBALS["new_global"] + 1, "|";
+$existing = 1;
+$GLOBALS["existing"] = 2;
+echo $existing;
+"#,
+    );
+    assert_eq!(out, "42|2");
+}
+
+/// A read through `$GLOBALS` never creates the key it looks up, so the top-level projection
+/// must not expose a phantom null entry to `array_key_exists` after a missing read.
+#[test]
+fn globals_array_read_does_not_create_phantom_entry() {
+    let out = compile_and_run(
+        r#"<?php
+$before = array_key_exists("phantom", $GLOBALS);
+$value = $GLOBALS["phantom"] ?? null;
+$after = array_key_exists("phantom", $GLOBALS);
+var_dump($before, $value, $after);
+"#,
+    );
+    assert_eq!(out, "bool(false)
+NULL
+bool(false)
+");
+}
+
+/// Program globals live in compile-time-named symbols, so a runtime `$GLOBALS` key cannot
+/// address one. Lowering refuses every dynamic read, write, unset and nested-write form instead
+/// of silently touching a detached `$GLOBALS` projection.
+#[test]
+fn globals_array_dynamic_key_is_a_compile_error() {
+    for source in [
+        r#"<?php $key = "x" . $argv[1]; $GLOBALS[$key] = 1;"#,
+        r#"<?php $key = "x" . $argv[1]; echo $GLOBALS[$key];"#,
+        r#"<?php $key = "x" . $argv[1]; unset($GLOBALS[$key]);"#,
+        r#"<?php $key = "x" . $argv[1]; $GLOBALS[$key][0] = 1;"#,
+    ] {
+        let result = std::panic::catch_unwind(|| compile_and_run(source));
+        let message = match result {
+            Err(payload) => payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|value| value.to_string()))
+                .unwrap_or_default(),
+            Ok(output) => panic!("expected a compile error for {source:?}, got {output:?}"),
+        };
+        assert!(
+            message.contains("Dynamic $GLOBALS keys are not supported"),
+            "got: {message}"
+        );
+    }
+}
+
+/// Nested element writes, appends, compound updates and unset through `$GLOBALS['name']`
+/// mutate the global array in place instead of a detached projection.
+#[test]
+fn globals_array_nested_writes_and_unset_mutate_program_storage() {
+    let out = compile_and_run(
+        r#"<?php
+$GLOBALS["a"] = [0, [1]];
+$GLOBALS["a"][0] = 2;
+$GLOBALS["a"][1][0] = 3;
+$GLOBALS["a"][] = 4;
+$GLOBALS["a"][0] += 5;
+unset($GLOBALS["a"][1]);
+var_dump($GLOBALS["a"]);
+function f() {
+    $GLOBALS["b"] = [0];
+    $GLOBALS["b"][0] = 7;
+    $GLOBALS["b"][] = 8;
+    unset($GLOBALS["b"][0]);
+}
+f();
+var_dump($GLOBALS["b"]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(2) {\n  [0]=>\n  int(7)\n  [2]=>\n  int(4)\n}\narray(1) {\n  [1]=>\n  int(8)\n}\n"
+    );
+}
+
+/// `$GLOBALS` keys are PHP variable names, not source identifiers: hyphenated, digit-leading,
+/// non-ASCII and empty names must round-trip through program-global storage, including across
+/// function scopes.
+#[test]
+fn globals_array_non_identifier_keys_round_trip() {
+    let out = compile_and_run(
+        r#"<?php
+$GLOBALS["a-b"] = 1;
+$GLOBALS["1x"] = 2;
+$GLOBALS["café"] = 3;
+$GLOBALS["a-b"] += 4;
+var_dump($GLOBALS["a-b"], $GLOBALS["1x"], $GLOBALS["café"]);
+function set_weird_globals() {
+    $GLOBALS["a-b"] = 10;
+    $GLOBALS["1x"] = 20;
+}
+function read_weird_globals() {
+    return $GLOBALS["a-b"] + $GLOBALS["1x"];
+}
+set_weird_globals();
+var_dump(read_weird_globals());
+$GLOBALS[""] = 7;
+var_dump($GLOBALS[""]);
+"#,
+    );
+    assert_eq!(out, "int(5)
+int(2)
+int(3)
+int(30)
+int(7)
+");
+}
+
+/// A `$GLOBALS` projection only lists program globals that have actually been defined.
+/// A function-scope creation appears after the function runs, and a function-scope projection
+/// sees it too; neither side exposes a phantom null entry beforehand.
+#[test]
+fn globals_array_projection_tracks_written_markers() {
+    let out = compile_and_run(
+        r#"<?php
+function write_ghost() { $GLOBALS["ghost"] = 5; }
+function read_ghost() {
+    return (isset($GLOBALS["ghost"]) ? "y" : "n") . ":" . ($GLOBALS["ghost"] ?? "none");
+}
+echo (array_key_exists("ghost", $GLOBALS) ? "y" : "n"),
+     (isset($GLOBALS["ghost"]) ? "y" : "n"), "\n";
+echo read_ghost(), "\n";
+write_ghost();
+echo (array_key_exists("ghost", $GLOBALS) ? "y" : "n"),
+     (isset($GLOBALS["ghost"]) ? "y" : "n"), "\n";
+echo read_ghost(), "\n";
+"#,
+    );
+    assert_eq!(out, "nn\nn:none\nyy\ny:5\n");
+}
+
+/// `unset()` removes the program-global binding on both the plain-variable and `$GLOBALS`
+/// spellings, and a reference binding creates the key before its first write.
+#[test]
+fn globals_array_unset_removes_binding_and_reference_binding_creates_it() {
+    let out = compile_and_run(
+        r#"<?php
+function probe_x() { return $GLOBALS["x"] ?? null; }
+$x = 1;
+echo (array_key_exists("x", $GLOBALS) ? "y" : "n"), "\n";
+unset($x);
+echo (array_key_exists("x", $GLOBALS) ? "y" : "n"),
+     (isset($GLOBALS["x"]) ? "y" : "n"), ":",
+     ($GLOBALS["x"] ?? "none"), "\n";
+$GLOBALS["u"] = 1;
+unset($GLOBALS["u"]);
+echo (array_key_exists("u", $GLOBALS) ? "y" : "n"),
+     (isset($GLOBALS["u"]) ? "y" : "n"), "\n";
+$r =& $GLOBALS["created"];
+echo (array_key_exists("created", $GLOBALS) ? "y" : "n"), "\n";
+$GLOBALS["null_value"] = null;
+echo (array_key_exists("null_value", $GLOBALS) ? "y" : "n"),
+     (isset($GLOBALS["null_value"]) ? "y" : "n"), "\n";
+"#,
+    );
+    assert_eq!(out, "y\nnn:none\nnn\ny\nyn\n");
+}
+
+/// `global $x` creates the symbol-table entry, and the process entry point marks `argc`/`argv`
+/// so a function-scope `$GLOBALS` projection can reach them.
+#[test]
+fn globals_array_global_declaration_and_process_globals_are_defined() {
+    let out = compile_and_run(
+        r#"<?php
+function f() {
+    global $y;
+    return (array_key_exists("y", $GLOBALS) ? "y" : "n")
+        . ":" . ($GLOBALS["y"] === null ? "null" : "?")
+        . ":" . $GLOBALS["argc"];
+}
+echo f(), "\n";
+"#,
+    );
+    assert_eq!(out, "y:null:1\n");
+}
+
+/// A direct read of a never-defined program global emits PHP's `Undefined global variable`
+/// warning once; `isset()` and `??` stay silent.
+#[test]
+fn globals_array_undefined_global_warns_once() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function read_nope() { return $GLOBALS["nope"]; }
+var_dump(read_nope());
+var_dump(isset($GLOBALS["nope"]));
+var_dump($GLOBALS["nope"] ?? "none");
+"#,
+    );
+    assert!(out.success, "stderr={}", out.stderr);
+    assert_eq!(out.stdout, "NULL\nbool(false)\nstring(4) \"none\"\n");
+    assert_eq!(
+        out.stderr.matches("Warning: Undefined global variable $nope").count(),
+        1,
+        "{}",
+        out.stderr
+    );
+}
+
+/// A function-scope `$GLOBALS['name']` read or write addresses the same program storage as
+/// the top-level variable, including a name created only by the function.
+#[test]
+fn globals_array_function_scope_shares_program_storage() {
+    let out = compile_and_run(
+        r#"<?php
+$x = 1;
+$y = "hello";
+function read_globals() {
+    echo $GLOBALS["x"], "|", $GLOBALS["y"], "\n";
+}
+function write_globals() {
+    $GLOBALS["x"] = 5;
+    $GLOBALS["y"] = "world";
+    $GLOBALS["new"] = 7;
+    $result = ($GLOBALS["expr"] = 9);
+    echo "r=", $result, "\n";
+}
+function local_shadow() {
+    $x = 100;
+    echo "local=", $x, " global=", $GLOBALS["x"], "\n";
+    $GLOBALS["x"] = 6;
+    echo "local=", $x, " global=", $GLOBALS["x"], "\n";
+}
+read_globals();
+write_globals();
+echo $x, "|", $y, "|", $GLOBALS["new"], "|", $GLOBALS["expr"], "\n";
+local_shadow();
+echo $x, "|", $GLOBALS["x"], "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "1|hello\nr=9\n5|world|7|9\nlocal=100 global=5\nlocal=100 global=6\n6|6\n"
+    );
+}
+
+/// A local bound with `$local =& $GLOBALS['name']` aliases program storage in both the main
+/// frame and a function, including a global created by the alias itself.
+#[test]
+fn globals_array_reference_aliases_program_storage() {
+    let out = compile_and_run(
+        r#"<?php
+$g = 5;
+function alias_globals() {
+    $r =& $GLOBALS["g"];
+    $r = 7;
+    $n =& $GLOBALS["new"];
+    $n = 9;
+}
+alias_globals();
+var_dump($g, $GLOBALS["g"], $GLOBALS["new"]);
+$local =& $GLOBALS["g"];
+$local = 8;
+var_dump($g, $GLOBALS["g"]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(7)\nint(7)\nint(9)\nint(8)\nint(8)\n"
+    );
+}
+
+/// Repeated function-scope `$GLOBALS` writes replace the previous program-global owner
+/// without leaking it, including arrays, strings and objects.
+#[test]
+fn globals_array_function_scope_stores_release_replaced_values() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$x = [1];
+function replace_globals() {
+    $GLOBALS["x"] = [2, 3];
+    $GLOBALS["x"] = "done";
+    $GLOBALS["obj"] = new stdClass();
+    $GLOBALS["obj"] = null;
+}
+replace_globals();
+replace_globals();
+echo $GLOBALS["x"];
+"#,
+    );
+    assert!(out.success, "stderr={}", out.stderr);
+    assert_eq!(out.stdout, "done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A function-scope write through `$GLOBALS['name']->property` mutates the shared object and
+/// its later top-level read sees the same instance.
+#[test]
+fn globals_array_function_scope_writes_object_properties() {
+    let out = compile_and_run(
+        r#"<?php
+$obj = new stdClass();
+function update_globals_object() {
+    $GLOBALS["obj"]->p = "hi";
+}
+update_globals_object();
+echo $GLOBALS["obj"]->p, "|", $obj->p, "\n";
+"#,
+    );
+    assert_eq!(out, "hi|hi\n");
+}
+
 /// A read before the variable's first store warns and yields null, even though the checker
 /// learned the name from a later assignment in the same scope.
 #[test]

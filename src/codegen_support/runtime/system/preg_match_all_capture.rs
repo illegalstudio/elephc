@@ -16,7 +16,8 @@
 //!   `PREG_SET_ORDER` fills `$matches[match][group]`. `PREG_OFFSET_CAPTURE`
 //!   boxes each cell as `[value, offset]`. `PREG_UNMATCHED_AS_NULL` uses Mixed
 //!   null (offset `-1` with offset capture) instead of an empty string.
-//! - Numbered groups only. Unsupported extra flag bits, or both order bits at
+//! - Numbered groups only, plus PHP's `MARK` entry for the single-match row of
+//!   `preg_match()`. Unsupported extra flag bits, or both order bits at
 //!   once, return count `0` and `[]`. A successful compile with zero matches
 //!   still materializes `nmatch` empty PATTERN_ORDER rows.
 
@@ -400,7 +401,7 @@ fn emit_preg_match_all_capture_append_match_arm64(
     emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save the next group index
     emitter.instruction("b __rt_pma_cap_append_set_loop");                      // continue filling the SET_ORDER row
     emitter.label("__rt_pma_cap_append_set_row");
-    window::emit_first_only_row_result(emitter, preg_flags_off, outer_off, row_off);
+    window::emit_first_only_row_result(emitter, window_slots.handle_off, preg_flags_off, outer_off, row_off);
     emitter.instruction("mov x0, #4");                                          // runtime value tag 4 = indexed array
     emitter.instruction(&format!("ldr x1, [sp, #{}]", row_off));                // load the SET_ORDER row for boxing
     emitter.instruction("mov x2, xzr");                                         // indexed-array payload has no high word
@@ -920,7 +921,7 @@ fn emit_preg_match_all_capture_append_match_linux_x86_64(
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", group_idx_off)); // save the next group index
     emitter.instruction("jmp __rt_pma_cap_append_set_loop_linux_x86_64");       // continue filling the SET_ORDER row
     emitter.label("__rt_pma_cap_append_set_row_linux_x86_64");
-    window::emit_first_only_row_result(emitter, preg_flags_off, outer_off, row_off);
+    window::emit_first_only_row_result(emitter, window_slots.handle_off, preg_flags_off, outer_off, row_off);
     emitter.instruction("mov rax, 4");                                          // runtime value tag 4 = indexed array
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", row_off));    // load the SET_ORDER row for boxing
     emitter.instruction("xor esi, esi");                                        // indexed-array payload has no high word

@@ -1,5 +1,5 @@
 //! Purpose:
-//! File reads, PHAR bridge publication, hashing, and readline lowering.
+//! File reads, PHAR bridge publication, and hashing.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::builtins::io`.
@@ -101,8 +101,9 @@ fn emit_file_get_contents_bytes(
     let literal_cannot_be_a_wrapper = path_literal
         .as_deref()
         .is_some_and(|literal| !literal.contains("://"));
-    if path_literal.is_none() {
-        publish_dynamic_phar_function_pointers(ctx);
+    match path_literal.as_deref() {
+        Some(literal) => publish_literal_stream_decoders(ctx, literal),
+        None => publish_dynamic_phar_function_pointers(ctx),
     }
     load_string_to_result(ctx, path, "file_get_contents filename")?;
     abi::emit_call_label(
@@ -132,6 +133,8 @@ fn path_is_user_wrapper(path: &str) -> bool {
 /// `StrConcat` graph starts at a literal. An unknown value stops the proof, so a
 /// dynamic `$url` still reaches the reader without a context.
 fn static_string_prefix(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
+    // The registry wraps a path operand in a `StrNulGuard`; the prefix lives in what it guards.
+    let value = crate::codegen::lower_inst::str_nul_guard::str_nul_guard_source(ctx, value);
     if let Some(literal) = optional_const_string_operand(ctx, value)? {
         return Ok(Some(literal));
     }
@@ -366,33 +369,72 @@ impl FileReadRange {
     }
 }
 
-/// Publishes bridge/decompressor entry points into runtime slots used by
-/// dynamic `phar://` reads.
-pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
-    const ENTRIES: &[(&str, &str)] = &[
-        ("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"),
-        ("inflateInit2_", "_phar_zlib_inflate_init2_fn"),
-        ("inflate", "_phar_zlib_inflate_fn"),
-        ("inflateEnd", "_phar_zlib_inflate_end_fn"),
-        ("BZ2_bzBuffToBuffDecompress", "_phar_bz2_decompress_fn"),
-    ];
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            for (c_name, slot) in ENTRIES {
-                let extern_sym = ctx.emitter.target.extern_symbol(c_name);
-                abi::emit_extern_symbol_address(ctx.emitter, "x9", &extern_sym);
-                abi::emit_symbol_address(ctx.emitter, "x10", slot);
-                ctx.emitter.instruction("str x9, [x10]");                       // publish the decompressor entry into its runtime slot
-            }
-        }
-        Arch::X86_64 => {
-            for (c_name, slot) in ENTRIES {
-                let extern_sym = ctx.emitter.target.extern_symbol(c_name);
-                abi::emit_extern_symbol_address(ctx.emitter, "r9", &extern_sym);
-                abi::emit_store_reg_to_symbol(ctx.emitter, "r9", slot, 0);     // publish the decompressor entry into its runtime slot
-            }
-        }
+/// elephc-phar entry points a run-time `phar://` read goes through, with their runtime slots:
+/// the reader, and the `url_stat` an include-style open asks about a candidate that did not read.
+const PHAR_READ_ENTRIES: &[(&str, &str)] = &[
+    ("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"),
+    ("elephc_phar_url_stat", "_elephc_phar_url_stat_fn"),
+];
+
+/// libz entry points the run-time stream layer decodes `compress.zlib://` and `zlib.inflate`
+/// through, with their runtime slots.
+const ZLIB_DECODER_ENTRIES: &[(&str, &str)] = &[
+    ("inflateInit2_", "_zlib_inflate_init2_fn"),
+    ("inflate", "_zlib_inflate_fn"),
+    ("inflateEnd", "_zlib_inflate_end_fn"),
+];
+
+/// libbz2 entry points the run-time stream layer decodes `compress.bzip2://` and
+/// `bzip2.decompress` through, with their runtime slots.
+const BZ2_DECODER_ENTRIES: &[(&str, &str)] = &[
+    ("BZ2_bzDecompressInit", "_bz2_decompress_init_fn"),
+    ("BZ2_bzDecompress", "_bz2_decompress_fn"),
+    ("BZ2_bzDecompressEnd", "_bz2_decompress_end_fn"),
+];
+
+/// Publishes the phar bridge and the decoder entry points into the runtime slots a dynamic
+/// path reads through (`phar://`, `compress.*://`, `php://filter`), the ones this compilation
+/// links. A direct call with such a path links all three through its requirements; a dynamic
+/// callable wrapper is lowered whether or not the program links them, and an unpublished slot
+/// makes that read fail closed.
+pub(in crate::codegen::lower_inst::builtins) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
+    let linked = crate::codegen::linked_stream_readers();
+    let mut entries = Vec::new();
+    if linked.phar {
+        entries.extend_from_slice(PHAR_READ_ENTRIES);
     }
+    if linked.zlib {
+        entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
+    }
+    if linked.bz2 {
+        entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    }
+    publish_phar_bridge_entries(ctx, &entries);
+}
+
+/// Publishes the decoder and phar entry points a literal stream URL reads through; the
+/// builtin's link requirements (`literal_stream_url_needs`) link the same libraries, and the
+/// program prologue publishes the TLS bridge whenever a requirement links it.
+pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
+    publish_stream_url_needs(ctx, crate::builtins::stream_urls::literal_stream_url_needs(url));
+}
+
+/// Publishes the decoder and phar entry points `needs` names into their runtime slots.
+pub(in crate::codegen::lower_inst::builtins) fn publish_stream_url_needs(
+    ctx: &mut FunctionContext<'_>,
+    needs: crate::builtins::stream_urls::LiteralStreamUrlNeeds,
+) {
+    let mut entries = Vec::new();
+    if needs.zlib {
+        entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
+    }
+    if needs.bz2 {
+        entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    }
+    if needs.phar {
+        entries.extend_from_slice(PHAR_READ_ENTRIES);
+    }
+    publish_phar_bridge_entries(ctx, &entries);
 }
 
 /// Publishes a list of elephc-phar bridge entry points into runtime slots.
@@ -474,6 +516,18 @@ pub(super) fn publish_phar_list_entries_function_pointer(ctx: &mut FunctionConte
         "elephc_phar_list_entries",
         "_elephc_phar_list_entries_fn",
     )];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
+/// Publishes the `Phar::offsetExists()` entry lookup bridge.
+pub(super) fn publish_phar_has_entry_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[("elephc_phar_has_entry", "_elephc_phar_has_entry_fn")];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
+/// Publishes the bridge behind the `Phar`/`PharData` ArrayAccess methods and `delete()`.
+pub(super) fn publish_phar_entry_op_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[("elephc_phar_entry_op", "_elephc_phar_entry_op_fn")];
     publish_phar_bridge_entries(ctx, ENTRIES);
 }
 
@@ -623,39 +677,6 @@ pub(crate) fn lower_readfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     load_string_to_result(ctx, path, "readfile")?;
     emit_readfile_wrapper_dispatch(ctx);
     box_readfile_result(ctx);
-    store_if_result(ctx, inst)
-}
-
-/// Lowers `readline(prompt?)` by optionally writing a prompt and reading stdin.
-pub(crate) fn lower_readline(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count_between(inst, "readline", 0, 1)?;
-    if inst.operands.len() == 1 {
-        let prompt = expect_operand(inst, 0)?;
-        load_string_to_result(ctx, prompt, "readline prompt")?;
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("bl __rt_vd_write");                    // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rsi, rax");                        // pass the prompt pointer as write()'s buffer argument
-                ctx.emitter.instruction("mov rdi, 1");                          // pass stdout as the destination fd for the readline prompt
-                ctx.emitter.instruction("call write");                          // write the prompt before blocking on stdin
-            }
-        }
-    }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #0");                              // pass stdin fd 0 to the shared line-reader helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("xor edi, edi");                            // pass stdin fd 0 to the shared line-reader helper
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_fgets");
-    // `__rt_fgets` keeps the newline and answers zero bytes at EOF; `readline`
-    // strips the newline and answers `false`. Both halves are in one helper
-    // because the ORDER between them is the whole correctness argument.
-    super::super::io::box_readline_result(ctx, "readline");
     store_if_result(ctx, inst)
 }
 

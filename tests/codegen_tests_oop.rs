@@ -32,6 +32,7 @@ mod codegen {
     mod generics_named_spreads;
     mod generics_docblock_methods;
     mod generics_docblock_enums;
+    mod generics_docblock_identity;
     mod namespaces;
     mod case_insensitive_symbols;
     mod symbol_catalog;

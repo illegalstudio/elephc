@@ -80,6 +80,9 @@ pub struct Function {
     pub lexical_class: Option<String>,
     /// Normalized expression evaluated by this native callable-default helper, if any.
     pub callable_default: Option<crate::parser::ast::Expr>,
+    /// Scalar (or nullable scalar) a closure declares for each variadic element. Its callers
+    /// fill `array<mixed>` storage unconverted, so the body converts the elements on entry.
+    pub closure_variadic_element: Option<PhpType>,
     pub flags: FunctionFlags,
     /// PHP-visible label of a closure (`{closure:<context>:<line>}`), when it differs from `name`.
     ///
@@ -160,6 +163,7 @@ impl Function {
             attribute_args: Vec::new(),
             lexical_class: None,
             callable_default: None,
+            closure_variadic_element: None,
             source_defaults: Vec::new(),
             flags: FunctionFlags::default(),
             display_name: None,
@@ -320,6 +324,8 @@ pub struct FunctionFlags {
     pub is_internal: bool,
     /// Generated implementation statements invoke a public builtin contract for caller values.
     pub is_builtin_contract_wrapper: bool,
+    /// Eval reports the wrapped builtin deprecation before argument binding.
+    pub suppress_builtin_deprecation: bool,
     pub is_main: bool,
     pub is_method: bool,
     pub is_closure: bool,
@@ -330,12 +336,18 @@ pub struct FunctionFlags {
     pub is_static: bool,
     /// `true` when the function/closure returns by reference (`function &f()` / `fn &()`).
     pub by_ref_return: bool,
+    /// The source declared PHP's standalone `null` return type. Its EIR body storage is Mixed
+    /// so a fallthrough can throw, but diagnostics still spell the type as `null`.
+    pub is_null_return: bool,
     /// `true` for compiler-generated bodies that have no user-written PHP source:
     /// property-default init thunks and builtin class methods (Reflection, SPL,
     /// DateTime) lowered into the module. Consumed by source-map emission.
     pub is_synthetic: bool,
     /// Native C-ABI property declaration callback with a context and original boxed RHS.
     pub is_native_reference_validator: bool,
+    /// The body reads its by-value variadic collector as PHP's exact `array`: the raw
+    /// `array<mixed>` argument, which may hold a hash, is boxed into the local on entry.
+    pub boxes_variadic_collector: bool,
     /// Eager generator guard borrows arguments before the constructor captures their bindings.
     pub is_eager_parameter_validator: bool,
     /// Runtime binding presence is distinct from frame storage for eval and scope enumeration.

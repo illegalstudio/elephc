@@ -284,21 +284,13 @@ fn assemble_runtime_object(
 
     // Shared with the user object's assembly: both must carry the same Mach-O
     // platform, or ld rejects whichever one disagrees.
-    let mut assembler = crate::linker::assembler_command(target);
-    assembler.arg("-o").arg(&temp_obj_path).arg(&temp_asm_path);
-    let assembler_status = assembler.status().map_err(|err| {
-        format!(
-            "failed to run runtime assembler '{}' for '{}': {}",
-            target.assembler_cmd(),
-            temp_obj_path.display(),
-            err
-        )
-    })?;
+    // In process on macOS AArch64, with the system assembler as the fallback.
+    let assembled = crate::linker::assemble_runtime_file(target, &temp_asm_path, &temp_obj_path);
     let _ = fs::remove_file(&temp_asm_path);
-    if !assembler_status.success() {
+    if let Err(error) = assembled {
         let _ = fs::remove_file(&temp_obj_path);
         return Err(format!(
-            "runtime assembler failed while building '{}'",
+            "runtime assembler failed while building '{}': {error}",
             cache_path.display()
         ));
     }
@@ -331,18 +323,34 @@ fn runtime_integrity_path(cache_path: &std::path::Path) -> PathBuf {
     ))
 }
 
-/// Returns the directory holding prepared runtime objects: `ELEPHC_RUNTIME_CACHE_DIR` when it
-/// is set and non-empty, else [`runtime_cache_dir`].
+/// Returns the directory holding prepared runtime objects: the library compilation's own
+/// directory when it chose one, else `ELEPHC_RUNTIME_CACHE_DIR` when it is set and non-empty,
+/// else [`runtime_cache_dir`].
 ///
 /// The override moves only the runtime objects, which are keyed by everything that shapes them
 /// and safe to share between concurrent compilers; REPL hosts and `elephc test` outputs stay
 /// under the cache root. Test suites that isolate `XDG_CACHE_HOME` per test use it to share
 /// one runtime object per shape instead of regenerating it on every compile.
 fn runtime_object_cache_dir() -> PathBuf {
+    if let Some(dir) = OBJECT_DIR_OVERRIDE.with(|dir| dir.borrow().clone()) {
+        return dir;
+    }
     match env::var_os("ELEPHC_RUNTIME_CACHE_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => runtime_cache_dir(),
     }
+}
+
+thread_local! {
+    /// The runtime-object directory a library compilation chose on this thread, ahead of
+    /// `ELEPHC_RUNTIME_CACHE_DIR` and the user cache.
+    static OBJECT_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Installs (or clears, with `None`) the runtime-object directory of the compilation on this
+/// thread. The command line never sets one.
+pub(crate) fn set_object_dir_override(dir: Option<PathBuf>) {
+    OBJECT_DIR_OVERRIDE.with(|slot| *slot.borrow_mut() = dir);
 }
 
 /// Returns a runtime-object cache directory this process may write, or a temporary one.
@@ -353,11 +361,26 @@ fn runtime_object_cache_dir() -> PathBuf {
 /// directory, which keeps the per-user ownership the hardening requires without silently
 /// trusting the rejected directory.
 fn usable_runtime_object_cache_dir() -> Result<PathBuf, String> {
-    let requested = runtime_object_cache_dir();
+    let (requested, fallback) = runtime_object_cache_candidates();
+    usable_cache_dir_in(requested, fallback)
+}
+
+/// Returns the requested runtime-object cache directory and the per-user temporary fallback, in
+/// the order [`usable_cache_dir_in`] tries them. Shared with the libSystem stub cache.
+pub(crate) fn runtime_object_cache_candidates() -> (PathBuf, PathBuf) {
+    (runtime_object_cache_dir(), env::temp_dir().join(temporary_runtime_cache_dir_name()))
+}
+
+/// Decides which of `requested` and the per-user `fallback` directory is safe to trust.
+///
+/// `requested` wins when it accepts files and is owned by the effective user (restricted to
+/// `0700` as a side effect); otherwise `fallback` gets the same treatment, and an error is
+/// returned when neither is usable. Taking both paths as parameters keeps the decision testable
+/// without touching process environment variables.
+pub(crate) fn usable_cache_dir_in(requested: PathBuf, fallback: PathBuf) -> Result<PathBuf, String> {
     if directory_accepts_files(&requested) && harden_runtime_cache_dir(&requested).is_ok() {
         return Ok(requested);
     }
-    let fallback = env::temp_dir().join(temporary_runtime_cache_dir_name());
     if !directory_accepts_files(&fallback) {
         return Err(format!(
             "failed to create runtime cache '{}': the directory does not accept files",

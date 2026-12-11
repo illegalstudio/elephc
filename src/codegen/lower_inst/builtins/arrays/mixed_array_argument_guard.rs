@@ -40,7 +40,7 @@ const NON_ARRAY_TAG_TYPE_NAMES: [(u64, &str); 6] = [
 ///
 /// `argument` is the php-src parameter label, e.g. `#1 ($array)` or `#2 ($array)`, because the
 /// same runtime check serves `array_map()`'s second parameter and the edge helpers' first.
-pub(super) fn emit_mixed_array_argument_guard(
+pub(crate) fn emit_mixed_array_argument_guard(
     ctx: &mut FunctionContext<'_>,
     function: &str,
     argument: &str,

@@ -14,6 +14,7 @@ use crate::codegen::{
     abi, emit_array_value_type_stamp, emit_box_current_owned_value_as_mixed,
     emit_box_current_value_as_mixed, Result,
 };
+use crate::codegen_support::runtime::{VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE};
 use crate::ir::Immediate;
 use crate::ir::Instruction;
 use crate::ir::Op;
@@ -129,7 +130,12 @@ pub(super) fn prepare_deferred_call_site(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    publish_call_site(ctx, inst)
+    // The deferred branch runs on a cold path that rejoins the hot path: a site cached by the hot
+    // path must not suppress this publication, and nothing published here is valid after the join.
+    ctx.alloc_site_line = None;
+    let result = publish_call_site(ctx, inst);
+    ctx.alloc_site_line = None;
+    result
 }
 
 /// Publishes the diagnostic and backtrace metadata for one instruction.
@@ -140,14 +146,30 @@ fn publish_call_site(
     // Local retirement cannot emit its own PHP warning. A nested destructor publishes its
     // source location from its own frame, so eagerly updating diagnostics here only burdens
     // scalar Mixed rebinds whose fast path cannot invoke PHP code.
+    // The int boundary conversions publish their own site on the string branch that can warn,
+    // which keeps the hot int path free of it.
     let warns_at_call_site = inst.effects.contains(crate::ir::Effects::MAY_WARN)
-        && !matches!(inst.op, Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot);
+        && !matches!(
+            inst.op,
+            Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot
+                | Op::EnumBackingStringToInt | Op::EnumBackingMixedToInt | Op::ReturnBoundaryMixedToInt
+        );
     // Injected prelude code is an internal function's body: php-src reports its notices at
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
     let compiler_generated = inst.span.is_some_and(|span| !span.is_from_source());
-    if (instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site) && !compiler_generated {
-        publish_span_site(ctx, inst.span);
+    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site {
+        // The callee (or the warning handler) publishes its own sites over this one.
+        ctx.alloc_site_line = None;
+        if !compiler_generated {
+            publish_span_site(ctx, inst.span);
+        }
+    } else if allocates_outside_a_call(inst) {
+        if !compiler_generated {
+            publish_allocation_site(ctx, inst);
+        }
+    } else if !preserves_published_site(inst) {
+        ctx.alloc_site_line = None;
     }
     if !ctx.backtrace_enabled || !instruction_may_enter_php_frame(ctx, inst) {
         return Ok(());
@@ -161,6 +183,72 @@ fn publish_call_site(
     // function-level frame reader (`[24]`); a call site must never overwrite either word, or every
     // frame would report the line of its own next call instead of the line it was called from.
     Ok(())
+}
+
+/// Returns whether an instruction can grow the heap or the concat buffer without being a call.
+///
+/// A concatenation, an interpolation, a scalar-to-string conversion or an array append is not a
+/// PHP call, yet it can exhaust `memory_limit`; the memory-exhausted fatal reads the last
+/// published diagnostic site, so these operations publish theirs like a call does. The set is an
+/// explicit list, not "any allocation effect": checked integer arithmetic and local-slot releases
+/// carry those bits too (some carry every bit), cannot raise the fatal, and are hot. `$s++` on a
+/// string lives on the cold generic path of an increment and grows a value by one byte, so it is
+/// left out as well.
+fn allocates_outside_a_call(inst: &Instruction) -> bool {
+    matches!(
+        inst.op,
+        Op::StrConcat
+            | Op::StrInterpolate
+            | Op::StrAppend
+            | Op::IToStr
+            | Op::ArrayPush
+            | Op::HashAppend
+            | Op::MixedArrayAppend
+    )
+}
+
+/// Returns whether an instruction cannot run PHP code, so a site published before it stays live.
+///
+/// Anything that can refcount-release a value (a destructor), throw, warn or print may enter a
+/// frame that publishes its own site, so only plain local/heap traffic and allocation qualify.
+fn preserves_published_site(inst: &Instruction) -> bool {
+    use crate::ir::Effects;
+    let may_run_php = Effects::REFCOUNT_OP
+        .union(Effects::MAY_THROW)
+        .union(Effects::MAY_WARN)
+        .union(Effects::MAY_FATAL)
+        .union(Effects::OUTPUT)
+        .union(Effects::WRITES_GLOBAL)
+        .union(Effects::WRITES_PROCESS)
+        .union(Effects::BLOCKING_IO)
+        .union(Effects::NETWORK_IO)
+        .union(Effects::MAY_DEOPT);
+    !inst.effects.intersects(may_run_php)
+}
+
+/// Publishes the site of an allocating non-call instruction, once per line within a basic block.
+///
+/// A module whose spans all belong to the entry file (no `include`, no eval bridge that writes
+/// the file slot) stores the line alone: the file slot already names the entry file, or is empty
+/// and read as the entry file. Other modules publish file and line together, like a call site.
+/// An instruction without a source line publishes nothing rather than claiming line 0.
+fn publish_allocation_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    let Some(line) = inst.span.map(|span| span.line).filter(|line| *line > 0) else {
+        return;
+    };
+    if ctx.alloc_site_line == Some(line) {
+        return;
+    }
+    let single_file = ctx.module.source_paths.len() <= 1
+        && !ctx.module.required_runtime_features.eval_bridge;
+    if single_file {
+        let scratch = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(line));
+        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
+    } else {
+        publish_span_site(ctx, inst.span);
+    }
+    ctx.alloc_site_line = Some(line);
 }
 
 /// Reads the file published by the nearest real PHP call site into the string result registers.
@@ -254,7 +342,7 @@ fn instruction_may_enter_php_frame(ctx: &FunctionContext<'_>, inst: &Instruction
             | Op::SplRuntimeCall
             | Op::FiberRuntimeCall
             | Op::CoreBuiltin
-    )
+    ) || inst.op == Op::Cast && inst.effects.contains(crate::ir::Effects::MAY_THROW)
 }
 
 /// Builds the PHP backtrace array visible at the current AOT call site.
@@ -1067,6 +1155,9 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
     );
 
     let done = ctx.next_label("debug_print_backtrace_args_done");
+    // Named arguments a variadic collected are listed even when fewer positional ones arrived.
+    let fixed_done = ctx.next_label("debug_print_backtrace_fixed_args_done");
+    let uncollected = ctx.next_label("debug_print_backtrace_uncollected_args");
     let signature = ctx.function.signature.clone();
     let source_variadic = signature
         .as_ref()
@@ -1088,7 +1179,7 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
         })
         .unwrap_or_default();
     for (name, _) in parameters {
-        emit_printed_actual_count_guard(ctx, 0, &done);
+        emit_printed_actual_count_guard(ctx, 0, &fixed_done);
         emit_printed_argument_separator(ctx, 0);
         let Some(slot) = ctx.local_slot_by_name(&name) else {
             continue;
@@ -1114,21 +1205,13 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
         }
         increment_printed_argument_count(ctx, 0);
     }
-    if ctx.local_slot_by_name(crate::func_args::HIDDEN_ARGS_PARAM).is_none() {
-        if let Some(variadic_slot) = source_variadic
-            .as_deref()
-            .and_then(|name| ctx.local_slot_by_name(name))
-        {
-            // Without a hidden collector the declared `...$rest` array still holds every surplus
-            // argument, and PHP lists them one by one after the fixed parameters.
-            if let PhpType::Array(element_ty) = ctx.local_php_type(variadic_slot)? {
-                let sensitive = source_variadic
-                    .as_ref()
-                    .is_some_and(|name| super::backtrace_sensitive::is_sensitive(ctx, name));
-                ctx.load_local_to_result(variadic_slot)?;
-                emit_printed_argument_array_range(ctx, 0, &element_ty, &done, sensitive)?;
-            }
-        }
+    ctx.emitter.label(&fixed_done);
+    let collects_every_argument =
+        ctx.local_slot_by_name(crate::func_args::HIDDEN_ARGS_PARAM).is_some();
+    if !collects_every_argument {
+        // The declared `...$rest` array still holds every surplus argument, and PHP lists them
+        // one by one after the fixed parameters.
+        emit_printed_variadic(ctx, source_variadic.as_deref(), false)?;
     }
     if let Some(hidden_args) = ctx.local_slot_by_name(crate::func_args::HIDDEN_ARGS_PARAM) {
         let hidden_ty = ctx.local_php_type(hidden_args)?;
@@ -1141,6 +1224,8 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
             }
         };
         ctx.load_local_to_result(hidden_args)?;
+        // A parameter guard throws before the body collects its arguments: nothing is stored yet.
+        emit_branch_if_zero(ctx, abi::int_result_reg(ctx.emitter), &uncollected);
         let starts_with_count = ctx
             .local_slot_by_name(crate::func_args::HIDDEN_ARGC_PARAM)
             .is_some()
@@ -1156,7 +1241,64 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
         )?;
     }
     ctx.emitter.label(&done);
+    if collects_every_argument {
+        emit_printed_variadic(ctx, source_variadic.as_deref(), true)?;
+        abi::emit_jump(ctx.emitter, &skip);
+        ctx.emitter.label(&uncollected);
+        emit_printed_variadic(ctx, source_variadic.as_deref(), false)?;
+    }
     ctx.emitter.label(&skip);
+    Ok(())
+}
+
+/// Prints the arguments held by the declared variadic parameter `name`, if the function has one.
+///
+/// The array is packed or a hash depending on the call, so the runtime formatter walks it.
+/// `named_only` skips the positional entries a hidden collector already listed.
+fn emit_printed_variadic(
+    ctx: &mut FunctionContext<'_>,
+    name: Option<&str>,
+    named_only: bool,
+) -> Result<()> {
+    let Some((name, slot)) = name.and_then(|name| Some((name, ctx.local_slot_by_name(name)?)))
+    else {
+        return Ok(());
+    };
+    let mut flags = 0;
+    let scalar_tag = match ctx.local_php_type(slot)? {
+        PhpType::Array(element) => match element.codegen_repr() {
+            inline @ (PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Void
+            | PhpType::Resource(_)) => i64::from(crate::codegen::runtime_value_tag(&inline)),
+            _ => 0,
+        },
+        // An `iterable` slot holds the bare heap pointer of either collection shape.
+        PhpType::AssocArray { .. } | PhpType::Iterable => 0,
+        PhpType::Mixed | PhpType::Union(_) => {
+            flags |= VARIADIC_BOXED;
+            0
+        }
+        _ => return Ok(()),
+    };
+    if super::backtrace_sensitive::is_sensitive(ctx, name) {
+        flags |= VARIADIC_SENSITIVE;
+    }
+    if named_only {
+        flags |= VARIADIC_NAMED_ONLY;
+    }
+    ctx.load_local_to_result(slot)?;
+    let target = ctx.emitter.target;
+    let array_reg = abi::int_arg_reg_name(target, 0);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_reg_move(ctx.emitter, array_reg, result_reg);
+    abi::emit_load_temporary_stack_slot(
+        ctx.emitter,
+        abi::int_arg_reg_name(target, 1),
+        CALLBACK_PRINT_ARG_COUNT_OFFSET,
+    );
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), scalar_tag);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 3), flags);
+    abi::emit_call_label(ctx.emitter, "__rt_backtrace_print_variadic");
+    abi::emit_store_to_sp(ctx.emitter, result_reg, CALLBACK_PRINT_ARG_COUNT_OFFSET);
     Ok(())
 }
 

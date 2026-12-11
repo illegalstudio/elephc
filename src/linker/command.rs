@@ -9,9 +9,9 @@
 //! - Rendering is pure and unit-testable; SDK and Homebrew probes are injected as data.
 //! - Whole-archive flags are scoped to exactly one archive and item order is preserved.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::{self, Command};
+use std::process::Command;
 
 use crate::codegen::platform::{AppleVariant, Platform, Target};
 use crate::codegen::Emit;
@@ -69,6 +69,24 @@ impl RenderedCommand {
         command
     }
 
+    /// Replaces the program with a resolved absolute path to the same tool, keeping every argument.
+    pub(super) fn use_program(&mut self, program: impl Into<OsString>) {
+        self.program = program.into();
+    }
+
+    /// Returns a copy with the value after `-syslibroot` and after `-o` replaced.
+    pub(super) fn with_syslibroot_and_output(&self, root: &OsStr, output: &Path) -> RenderedCommand {
+        let mut copy = self.clone();
+        for index in 0..copy.args.len().saturating_sub(1) {
+            if copy.args[index] == "-syslibroot" {
+                copy.args[index + 1] = root.to_owned();
+            } else if copy.args[index] == "-o" {
+                copy.args[index + 1] = output.as_os_str().to_owned();
+            }
+        }
+        copy
+    }
+
     /// Returns arguments as lossy strings for focused renderer tests.
     #[cfg(test)]
     fn arguments_lossy(&self) -> Vec<String> {
@@ -103,31 +121,141 @@ pub(super) fn render_link_command(
     }
 }
 
-/// Executes a rendered linker command and exits on failure.
-pub(super) fn execute_link_command(rendered: RenderedCommand) {
+/// Executes a rendered linker command, returning the failure diagnostic instead of exiting.
+pub(super) fn execute_link_command(rendered: RenderedCommand) -> Result<(), String> {
     let mut command = rendered.into_command();
-    run_tool("Linker", &mut command);
+    run_tool("Linker", &mut command)
 }
 
 /// Returns real linker output to a fixture that owns its cleanup and failure reporting.
 #[cfg(test)]
-pub(super) fn capture_link_command(rendered: RenderedCommand) -> process::Output {
+pub(super) fn capture_link_command(rendered: RenderedCommand) -> std::process::Output {
     rendered.into_command().output().expect("run staged native fixture linker")
 }
 
-/// Executes a prepared external tool and exits with a concise failure diagnostic.
-pub(super) fn run_tool(name: &str, command: &mut Command) {
-    match command.status() {
-        Ok(status) if status.success() => {}
-        Ok(status) => {
-            eprintln!("{name} failed with exit code {status}");
-            process::exit(1);
-        }
-        Err(error) => {
-            eprintln!("Failed to run {name}: {error}");
-            process::exit(1);
-        }
+/// Executes a macOS link, through the flat libSystem stub where it applies (see
+/// `libsystem_stub`), and returns the failure diagnostic like [`execute_link_command`].
+///
+/// A failed stub link is retried against the real SDK, whose output is what gets reported.
+pub(super) fn execute_macos_link(
+    rendered: RenderedCommand,
+    sdk_path: &str,
+    sdk_version: &str,
+    eligible: bool,
+    bin: &Path,
+) -> Result<(), String> {
+    let run = |root: &OsStr, out: &Path| {
+        rendered.with_syslibroot_and_output(root, out).into_command().output()
+    };
+    let output = super::libsystem_stub::link_with_stub(
+        super::libsystem_stub::StubMode::from_env(),
+        eligible,
+        sdk_path,
+        sdk_version,
+        bin,
+        &run,
+    )
+    .map_err(|message| format!("Failed to run Linker: {message}"))?;
+    finish_captured_tool("Linker", output.status, &output.stdout, &output.stderr)
+}
+
+/// Reports the output a finished tool left in `stdout` and `stderr` as [`run_tool`] does: on
+/// the terminal's stderr from the command line, or kept while the library API collects output
+/// (appended to the failure message, or a warning line when the tool succeeded).
+fn finish_captured_tool(
+    name: &str,
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<(), String> {
+    let failure = || format!("{name} failed with exit code {status}");
+    if !crate::errors::sink::is_collecting() {
+        let mut sink = std::io::stderr();
+        let _ = std::io::Write::write_all(&mut sink, stdout);
+        let _ = std::io::Write::write_all(&mut sink, stderr);
+        return if status.success() { Ok(()) } else { Err(failure()) };
     }
+    let mut text = String::from_utf8_lossy(stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(stderr));
+    let tool_output = text.trim_end();
+    if status.success() {
+        if !tool_output.is_empty() {
+            crate::errors::sink::emit_line(
+                crate::errors::sink::LineSeverity::Warning,
+                tool_output.to_string(),
+            );
+        }
+        Ok(())
+    } else {
+        Err(with_tool_output(failure(), tool_output))
+    }
+}
+
+/// Executes a prepared external tool and returns a concise failure diagnostic.
+///
+/// Tool output is captured and forwarded to stderr: stdout belongs to the compiled program
+/// (especially under `elephc run`), so a driver or linker note must never be written there.
+/// While the library API collects output, the tool's text is kept instead: appended to the
+/// failure message, or reported as a warning line when the tool succeeded.
+pub(super) fn run_tool(name: &str, command: &mut Command) -> Result<(), String> {
+    let collecting = crate::errors::sink::is_collecting();
+    let mut captured = Vec::new();
+    let status = if collecting {
+        execute_tool(command, &mut captured)
+    } else {
+        execute_tool(command, &mut std::io::stderr())
+    };
+    let tool_output = String::from_utf8_lossy(&captured).trim_end().to_string();
+    match status {
+        Ok(status) if status.success() => {
+            if !tool_output.is_empty() {
+                crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, tool_output);
+            }
+            Ok(())
+        }
+        Ok(status) => Err(with_tool_output(
+            format!("{name} failed with exit code {status}"),
+            &tool_output,
+        )),
+        Err(error) => Err(format!("Failed to run {name}: {error}")),
+    }
+}
+
+/// Appends a tool's captured output to its failure message, when there is any.
+fn with_tool_output(message: String, tool_output: &str) -> String {
+    if tool_output.is_empty() {
+        message
+    } else {
+        format!("{tool_output}\n{message}")
+    }
+}
+
+/// Runs `command` and returns its exit status, with its output captured into the returned
+/// text while the library API collects output, or inherited by the terminal otherwise.
+pub(crate) fn status_capturing_when_collecting(
+    command: &mut Command,
+) -> std::io::Result<(std::process::ExitStatus, String)> {
+    if crate::errors::sink::is_collecting() {
+        let output = command.output()?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        Ok((output.status, text.trim_end().to_string()))
+    } else {
+        Ok((command.status()?, String::new()))
+    }
+}
+
+/// Runs one tool, copying its stdout and stderr into `sink` in that order.
+fn execute_tool(
+    command: &mut Command,
+    sink: &mut dyn std::io::Write,
+) -> std::io::Result<std::process::ExitStatus> {
+    let output = command.output()?;
+    // The tool's status is authoritative: a closed sink (EPIPE on stderr, for example)
+    // must not turn a successful assemble/link into a reported execution failure.
+    let _ = sink.write_all(&output.stdout);
+    let _ = sink.write_all(&output.stderr);
+    Ok(output.status)
 }
 
 /// Returns the minimum-OS version recorded in `-platform_version`.
@@ -457,6 +585,58 @@ mod tests {
         .arguments_lossy()
     }
 
+    /// A program that needs no bridge links exactly two objects and libSystem: no archive, no
+    /// forced load, no search path, and swapping in a resolved linker path keeps every argument.
+    #[test]
+    fn macos_link_without_bridges_has_no_archive_and_keeps_args_under_a_resolved_linker() {
+        let mut rendered = render_link_command(
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Emit::Executable,
+            paths(),
+            &LinkPlan::new(),
+            false,
+            Some(MacSdk { path: "/SDK", version: "15.0" }),
+            &[],
+        );
+        assert_eq!(rendered.program, OsString::from("ld"));
+        let before = rendered.arguments_lossy();
+        assert!(!before.iter().any(|arg| arg == "-force_load" || arg.ends_with(".a")));
+        assert!(!before.iter().any(|arg| arg.starts_with("-L")));
+        assert_eq!(before.last().map(String::as_str), Some("-lSystem"));
+        rendered.use_program("/Library/Developer/CommandLineTools/usr/bin/ld");
+        assert_eq!(rendered.arguments_lossy(), before);
+        assert_eq!(
+            rendered.program,
+            OsString::from("/Library/Developer/CommandLineTools/usr/bin/ld")
+        );
+    }
+
+    /// The link line with the stub differs from the real-SDK line only in the SDK root (and the
+    /// output path when verifying); every other argument, including `-lSystem`, is unchanged.
+    #[test]
+    fn stub_link_line_differs_only_in_syslibroot_and_output() {
+        let rendered = render_link_command(
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Emit::Executable,
+            paths(),
+            &LinkPlan::new(),
+            false,
+            Some(MacSdk { path: "/SDK", version: "15.0" }),
+            &[],
+        );
+        let real = rendered.arguments_lossy();
+        let stub = rendered
+            .with_syslibroot_and_output(OsStr::new("/cache/stub"), Path::new("/tmp/probe/out"))
+            .arguments_lossy();
+        assert_eq!(real.len(), stub.len());
+        let changed: Vec<_> = real.iter().zip(&stub).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        let position = stub.iter().position(|arg| arg == "-syslibroot").unwrap();
+        assert_eq!(stub[position + 1], "/cache/stub");
+        assert_eq!(real[position + 1], "/SDK");
+        assert_eq!(stub.last().map(String::as_str), Some("-lSystem"));
+    }
+
     /// Verifies iOS device and simulator links carry distinct platform tokens
     /// while sharing the compiler's fixed deployment floor.
     #[test]
@@ -722,5 +902,39 @@ mod tests {
     #[test]
     fn renderer_fixture_paths_are_stable() {
         assert_eq!(PathBuf::from("out"), paths().bin);
+    }
+
+    /// External tool output is forwarded to the caller's sink, never to stdout.
+    #[cfg(unix)]
+    #[test]
+    fn tool_stdout_is_forwarded_with_its_stderr() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf out; printf err >&2"]);
+        let mut sink = Vec::new();
+        let status = execute_tool(&mut command, &mut sink).expect("tool must run");
+        assert!(status.success());
+        assert_eq!(sink, b"outerr");
+    }
+
+    /// A closed output sink must not turn a successful tool into a failed one.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_sink_keeps_the_tool_status() {
+        struct FailingSink;
+        impl std::io::Write for FailingSink {
+            /// Refuses every write, like a closed pipe.
+            fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            }
+            /// Has nothing buffered to flush.
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 0"]);
+        let status = execute_tool(&mut command, &mut FailingSink).expect("tool must run");
+        assert!(status.success());
     }
 }

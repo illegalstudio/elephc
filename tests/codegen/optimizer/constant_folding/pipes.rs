@@ -35,7 +35,6 @@ fn test_constant_folding_pipe_strlen_eliminates_runtime_call() {
         assemble_and_run(&user_asm, get_runtime_obj(), &dir, &libs, &default_link_paths(), &[]),
         "5"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `strtoupper` on a literal ASCII string is folded via pipe.
@@ -241,7 +240,6 @@ fn test_inline_pipe_arrow_closure_arithmetic() {
         assemble_and_run(&user_asm, get_runtime_obj(), &dir, &libs, &default_link_paths(), &[]),
         "11"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a plain (non-arrow) closure with a single return statement is

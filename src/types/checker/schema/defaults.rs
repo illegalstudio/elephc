@@ -219,6 +219,7 @@ fn normalize_default_tree(default: &mut Option<Expr>, owner_class: &str, parent_
                 "written_class_receiver leaves no generic receiver behind"
             ),
             StaticReceiver::Named(_) => None,
+            StaticReceiver::Dynamic(_) => None,
             StaticReceiver::Self_ => Some(owner_class),
             StaticReceiver::Static => None,
             StaticReceiver::Parent => parent_class,
@@ -386,7 +387,7 @@ fn validate_deferred_default(
     validate_object_default(checker, expected_ty, default, context, errors);
 }
 
-/// Checks one deferred default when both its declared and syntactic types are objects.
+/// Checks one deferred object default against a declared object type, or a union naming one.
 fn validate_object_default(
     checker: &Checker,
     expected_ty: &PhpType,
@@ -395,7 +396,7 @@ fn validate_object_default(
     errors: &mut Vec<CompileError>,
 ) {
     let default_ty = infer_expr_type_syntactic(default, checker.semantic_profile);
-    if !matches!(expected_ty, PhpType::Object(_)) || !matches!(default_ty, PhpType::Object(_)) {
+    if !Checker::object_default_needs_schemas(expected_ty, &default_ty) {
         return;
     }
     if let Err(error) =
