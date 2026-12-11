@@ -214,9 +214,8 @@ fn eval_callable_display_name(
             .unwrap_or_else(|| String::from("Array")));
     }
     let string = values.cast_string(value)?;
-    let bytes = values.string_bytes(string);
-    values.release(string)?;
-    String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)
+    let bytes = read_and_release_eval_cell(string, values, RuntimeValueOps::string_bytes)?;
+    String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
 }
 
 /// Builds PHP's `$callable_name` output for a syntactically valid callable array.

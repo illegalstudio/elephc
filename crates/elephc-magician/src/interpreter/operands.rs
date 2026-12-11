@@ -199,6 +199,15 @@ pub(in crate::interpreter) fn consume_eval_truthiness<V: RuntimeValueOps>(
     with_consumed_runtime_cell(value, values, V::truthy, V::release)
 }
 
+/// Reads a temporary through a native owner frame, preserving cleanup-first error precedence.
+pub(in crate::interpreter) fn read_and_release_eval_cell<R, V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    values: &mut V,
+    read: impl FnOnce(&mut V, RuntimeCellHandle) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    with_consumed_runtime_cell(value, values, |values, value| Ok(read(values, value)), V::release)?
+}
+
 /// Lends an eval result to a read and retires it with the interpreter's destructor policy.
 pub(in crate::interpreter) fn with_consumed_eval_cell<R, V: RuntimeValueOps>(
     value: RuntimeCellHandle,
