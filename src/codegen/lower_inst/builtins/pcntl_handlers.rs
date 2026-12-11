@@ -621,34 +621,13 @@ fn emit_replace_handler_table_entry(ctx: &mut FunctionContext<'_>) {
             }
         },
         |emitter, displaced| {
-            displaced.emit_load(emitter, 0, abi::int_result_reg(emitter));
-            match emitter.target.arch {
-                Arch::AArch64 => {
-                    emitter.instruction("cmp x0, #2");                          // only callable rows own a descriptor
-                    emitter.instruction(&format!("b.ne {skip_descriptor}"));    // skip descriptor cleanup for non-callable rows
-                }
-                Arch::X86_64 => {
-                    emitter.instruction("cmp rax, 2");                          // only callable rows own a descriptor
-                    emitter.instruction(&format!("jne {skip_descriptor}"));     // skip descriptor cleanup for non-callable rows
-                }
-            }
-            displaced.emit_load(emitter, 1, abi::int_result_reg(emitter));
-            abi::emit_unary_cleanup_preserving_exception(
+            elephc_memoir::pcntl_handlers::emit_retire_displaced(
                 emitter,
-                "__rt_callable_descriptor_release",
-                abi::int_result_reg(emitter),
+                &displaced,
+                elephc_memoir::cleanup::NativeOwnerRelease::Boxed,
+                &skip_descriptor,
+                &skip_value,
             );
-            emitter.label(&skip_descriptor);
-            displaced.emit_load(emitter, 2, abi::int_result_reg(emitter));
-            match emitter.target.arch {
-                Arch::AArch64 => emitter.instruction(&format!("cbz x0, {skip_value}")), // untouched signals own no boxed value
-                Arch::X86_64 => {
-                    emitter.instruction("test rax, rax");                       // untouched signals own no boxed value
-                    emitter.instruction(&format!("jz {skip_value}"));           // skip release for an empty boxed-value slot
-                }
-            }
-            abi::emit_decref_preserving_exception(emitter, &PhpType::Mixed);
-            emitter.label(&skip_value);
         },
     );
     let exception = abi::int_result_reg(ctx.emitter);
