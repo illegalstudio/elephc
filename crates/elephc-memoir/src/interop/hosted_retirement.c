@@ -1,4 +1,9 @@
-/* Retires native hosted activation storage independently of Zend destructor reentry. */
+/* Owns native hosted activation storage independently of Zend destructor reentry. */
+static ep_call *ep_call_new(void)
+{
+    return calloc(1, sizeof(ep_call));
+}
+
 /* Also safe after a fatal has abandoned Zend frames and their request-owned values. */
 static void ep_call_free_storage(ep_call *call)
 {
@@ -19,6 +24,35 @@ static void ep_retired_host_exceptions_abandon(ep_retired_host_exception *retire
         free(retired);
         retired = next;
     }
+}
+
+/* Reserve every node before changing exception ownership, or abandon the incomplete batch. */
+static bool ep_reserve_host_retirement(ep_retired_host_exception **out, size_t count)
+{
+    ep_retired_host_exception *reserved = NULL;
+    for (size_t i = 0; i < count; i++) {
+        ep_retired_host_exception *node = calloc(1, sizeof(*node));
+        if (!node) {
+            ep_retired_host_exceptions_abandon(reserved);
+            return false;
+        }
+        node->next = reserved;
+        reserved = node;
+    }
+    *out = reserved;
+    return true;
+}
+
+/* Consume one reserved node and detach the old slot without invoking its Zend destructor. */
+static void ep_retire_host_exception(ep_retired_host_exception **reserved,
+    ep_retired_host_exception **retired, zval *slot)
+{
+    ep_retired_host_exception *node = *reserved;
+    *reserved = node->next;
+    node->exception = *slot;
+    node->next = *retired;
+    *retired = node;
+    ZVAL_UNDEF(slot);
 }
 
 /* Fatal teardown cannot invoke parked request-owned Zend destructors either. */
