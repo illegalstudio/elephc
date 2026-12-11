@@ -25,6 +25,72 @@ pub struct Context<'a> {
     pub visitor: &'a str,
 }
 
+/// A caller-owned temporary value followed by its unwind activation record.
+#[derive(Clone, Copy)]
+pub struct StackOperandOwner(usize);
+
+impl StackOperandOwner {
+    const VALUE_BYTES: usize = 16;
+
+    /// Full aligned size of the value slot and its unwind activation.
+    pub const BYTES: usize = Self::VALUE_BYTES + RECORD_BYTES;
+
+    /// Selects the temporary slot from the current stack base.
+    pub const fn new(offset: usize) -> Self {
+        Self(offset)
+    }
+
+    /// Stores the result and publishes its unwind record.
+    pub fn emit_publish_result(self, emitter: &mut impl crate::Emitter) {
+        let address = emitter.tertiary_scratch_reg();
+        emitter.emit_temporary_stack_address(address, self.0);
+        emitter.emit_store_to_address(emitter.int_result_reg(), address, 0);
+        self.emit_link_at(emitter, address);
+    }
+
+    /// Links the unwind record for a value already published in the slot.
+    pub fn emit_link(self, emitter: &mut impl crate::Emitter) {
+        let address = emitter.tertiary_scratch_reg();
+        emitter.emit_temporary_stack_address(address, self.0);
+        self.emit_link_at(emitter, address);
+    }
+
+    /// Detaches this exact record and returns its owned value in the integer result register.
+    pub fn emit_take(self, emitter: &mut impl crate::Emitter) {
+        let record = emitter.secondary_scratch_reg();
+        emitter.comment("detach temporary call operand owner");
+        emitter.emit_temporary_stack_address(record, self.0 + Self::VALUE_BYTES);
+        unlink_record(emitter, crate::exception_state::CALL_FRAME_CHAIN.symbol());
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.0);
+    }
+
+    /// Publishes an initialized owner slot in the ordinary call-operand chain.
+    fn emit_link_at(self, emitter: &mut impl crate::Emitter, address: &str) {
+        publish_stack(
+            emitter,
+            address,
+            self.0 + Self::VALUE_BYTES,
+            Context {
+                head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
+                cleanup: "__rt_cleanup_call_operand_owner",
+                visitor: "__rt_gc_operand_frame_owners",
+            },
+        );
+    }
+}
+
+/// Keeps the owner alive when the result uses the exact same native address.
+pub fn emit_branch_if_operand_aliases_result(
+    emitter: &mut impl crate::Emitter,
+    operand: &str,
+    result: &str,
+    keep: &str,
+) {
+    emitter.instruction(&format!("cmp {operand}, {result}"));                   // compare the current owner with the saved call result
+    let branch = if emitter.arch() == Arch::AArch64 { "b.eq" } else { "je" };
+    emitter.instruction(&format!("{branch} {keep}"));                           // keep the owner when its lease moved to the result
+}
+
 /// Publishes the shared owner-slot layout with an explicit cleanup discipline.
 pub fn publish_stack<E: AssemblyEmitter + TargetAbi>(
     emitter: &mut E, owner_address: &str, record_offset: usize, context: Context<'_>,
