@@ -39,6 +39,27 @@ impl fmt::Display for InvokerSourceShape {
 /// Representation of a caller slot storing an inline nullable integer.
 pub const INVOKER_ARG_TAGGED_SCALAR_SOURCE: InvokerSourceShape = InvokerSourceShape::TAGGED_SCALAR;
 
+/// Branches before publication so inline nullable-integer references only receive int or null.
+pub fn emit_tagged_scalar_ref_assignment_guard(
+    emitter: &mut impl Emitter, tag: &str, valid: &str, invalid: &str,
+) {
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::INT); // integer payloads fit the existing nullable-integer slot
+            emitter.instruction(&format!("b.eq {valid}"));                      // publish the replacement only after validating its actual PHP tag
+            crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::NULL); // null uses the same two-word scalar storage
+            emitter.instruction(&format!("b.eq {valid}"));                      // preserve the distinction between null and integer zero
+        }
+        crate::Arch::X86_64 => {
+            crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::INT); // integer payloads fit the existing nullable-integer slot
+            emitter.instruction(&format!("je {valid}"));                        // publish the replacement only after validating its actual PHP tag
+            crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::NULL); // null uses the same two-word scalar storage
+            emitter.instruction(&format!("je {valid}"));                        // preserve the distinction between null and integer zero
+        }
+    }
+    emitter.emit_jump(invalid);
+}
+
 /// Loads one invoker marker source shape into a native integer register.
 pub fn emit_load_source_shape(
     emitter: &mut impl TargetAbi,
