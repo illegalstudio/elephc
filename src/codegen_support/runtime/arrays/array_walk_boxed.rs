@@ -13,9 +13,8 @@
 //! - A hidden ABI argument is framed and forwarded unchanged through recursive callback visits.
 //! - Opaque descriptor kinds fail closed because their reference escapes cannot be audited.
 
-use elephc_memoir::values::mixed_boxing;
-use elephc_memoir::{callables::argument_storage::{self, CallbackOwners}, exception_state};
-use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
+use elephc_memoir::values::array_walk_owners::{self, EntrySlots, VisitorArguments};
+use elephc_memoir::{callables::argument_storage::CallbackOwners, exception_state};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::codegen_support::{
     abi, callable_descriptor, emit::Emitter, platform::Arch,
@@ -83,9 +82,9 @@ fn emit_entry(emitter: &mut Emitter) {
     install_boundary(emitter);
     reject_opaque_callback(emitter);
 
-    abi::load_at_offset(emitter, result, BORROWED_SOURCE);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::store_at_offset(emitter, result, SOURCE);
+    array_walk_owners::emit_acquire_source(
+        emitter, FrameOffset::new(BORROWED_SOURCE), FrameOffset::new(SOURCE),
+    );
     for (index, offset) in [CALLBACK, SOURCE, MODE].into_iter().enumerate() {
         abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
     }
@@ -188,28 +187,16 @@ fn emit_visitor(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, key_hi, VISIT_KEY_HI);
     abi::store_at_offset(emitter, entry, VISIT_ENTRY);
 
-    let scratch = scratch_reg(emitter);
-    abi::load_at_offset(emitter, scratch, VISIT_ENTRY);
-    load_indirect(emitter, result, scratch);
-    abi::store_at_offset(emitter, result, VISIT_OLD_CELL);
-    abi::emit_call_label(emitter, "__rt_mixed_clone");
-    abi::store_at_offset(emitter, result, VISIT_CELL_VALUE);
-    abi::load_at_offset(emitter, scratch, VISIT_ENTRY);
-    store_indirect(emitter, scratch, result);
-    abi::load_at_offset(emitter, result, VISIT_OLD_CELL);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
+    let entry = EntrySlots {
+        address: FrameOffset::new(VISIT_ENTRY),
+        displaced: FrameOffset::new(VISIT_OLD_CELL),
+        current: FrameOffset::new(VISIT_CELL_VALUE),
+    };
+    entry.emit_clone_and_replace(emitter);
 
     abi::load_at_offset(emitter, result, VISIT_MODE);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_walk_boxed_visit_invoke");
-    abi::load_at_offset(emitter, result, VISIT_CELL_VALUE);
-    load_indirect(emitter, scratch, result);
-    ins(emitter, "sub x9, x9, #4", "sub r10, 4");
-    ins(emitter, "cmp x9, #1", "cmp r10, 1");
-    ins(
-        emitter,
-        "b.hi __rt_array_walk_boxed_visit_invoke",
-        "ja __rt_array_walk_boxed_visit_invoke",
-    );
+    entry.emit_branch_unless_array(emitter, "__rt_array_walk_boxed_visit_invoke");
     for (index, offset) in [
         VISIT_CALLBACK,
         VISIT_CELL_VALUE,
@@ -226,7 +213,11 @@ fn emit_visitor(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_array_walk_boxed_visit_loop");
 
     emitter.label("__rt_array_walk_boxed_visit_invoke");
-    prepare_arguments(emitter);
+    VisitorArguments {
+        owner_record: FrameOffset::new(VISIT_ARGUMENT_OWNER),
+        entry: FrameOffset::new(VISIT_ENTRY),
+        key: [FrameOffset::new(VISIT_KEY_LO), FrameOffset::new(VISIT_KEY_HI)],
+    }.emit_prepare(emitter);
     let record = scratch_reg(emitter);
     abi::load_at_offset(emitter, record, VISIT_ARGUMENT_OWNER);
     CallbackOwners::emit_take_arguments(emitter, record);
@@ -260,7 +251,7 @@ fn reject_opaque_callback(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     let kind = scratch_reg(emitter);
     abi::load_at_offset(emitter, result, CALLBACK);
-    load_indirect(emitter, kind, result);
+    array_walk_owners::emit_load_visit_word(emitter, kind, result, 0);
     // An implicit callable records its PHP origin above the 8-bit kind.
     ins(
         emitter,
@@ -310,74 +301,6 @@ fn restore_entry_borrow_head(emitter: &mut Emitter) {
     unmanaged_borrows::emit_restore_head(emitter, scratch_reg(emitter), FrameOffset::new(BORROW_HEAD));
 }
 
-/// Builds owned `(value-ref, key)` callback arguments under the outer unwind owner slot.
-fn prepare_arguments(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let arg0 = abi::int_arg_reg_name(emitter.target, 0);
-    abi::emit_load_int_immediate(emitter, arg0, 2);
-    argument_storage::emit_allocate_mixed_array(emitter);
-    store_argument_owner(emitter, result);
-
-    elephc_memoir::emit_load_value_tag(emitter, result, INVOKER_ARG_REF_CELL_TAG);
-    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, VISIT_ENTRY);
-    elephc_memoir::emit_load_value_tag(
-        emitter,
-        mixed_boxing::payload_registers(emitter).high,
-        elephc_memoir::ValueTag::MIXED,
-    );
-    mixed_boxing::emit_prepared(emitter);
-    store_argument_element(emitter, result, 0);
-
-    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, VISIT_KEY_LO);
-    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).high, VISIT_KEY_HI);
-    ins(emitter, "cmp x2, #0", "cmp rsi, 0");
-    elephc_memoir::emit_select_value_tag(
-        emitter,
-        result,
-        abi::secondary_scratch_reg(emitter),
-        elephc_memoir::ValueTag::STRING,
-        elephc_memoir::ValueTag::INT,
-        "ge",
-        "ge",
-    );
-    elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
-    ins(
-        emitter,
-        "b.eq __rt_array_walk_boxed_string_key",
-        "je __rt_array_walk_boxed_string_key",
-    );
-    abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
-    emitter.label("__rt_array_walk_boxed_string_key");
-    mixed_boxing::emit_prepared(emitter);
-    store_argument_element(emitter, result, 1);
-    load_argument_owner(emitter, result);
-    argument_storage::emit_box_owned_container(emitter, result, result, elephc_memoir::ValueTag::INDEXED_ARRAY, |emitter| {
-        abi::emit_call_label(emitter, "__rt_decref_any");
-    });
-    store_argument_owner(emitter, result);
-}
-
-/// Stores the current raw array or boxed Mixed argument owner in the outer boundary slot.
-fn store_argument_owner(emitter: &mut Emitter, owner: &str) {
-    let slot = scratch_reg(emitter);
-    abi::load_at_offset(emitter, slot, VISIT_ARGUMENT_OWNER);
-    store_indirect_at(emitter, slot, CallbackOwners::ARGUMENTS, owner);
-}
-
-/// Loads the current callback argument owner through the outer boundary slot.
-fn load_argument_owner(emitter: &mut Emitter, destination: &str) {
-    let slot = scratch_reg(emitter);
-    abi::load_at_offset(emitter, slot, VISIT_ARGUMENT_OWNER);
-    load_indirect_at(emitter, destination, slot, CallbackOwners::ARGUMENTS);
-}
-
-/// Transfers one fresh Mixed cell into the fixed-capacity callback argument array.
-fn store_argument_element(emitter: &mut Emitter, cell: &str, index: usize) {
-    let array = scratch_reg(emitter);
-    load_argument_owner(emitter, array);
-    CallbackOwners::emit_store_element(emitter, array, cell, index);
-}
-
 /// Installs a native handler before acquiring the source root or invoking callbacks.
 fn install_boundary(emitter: &mut Emitter) {
     CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_install_with_previous(
@@ -409,36 +332,6 @@ fn scratch_reg(emitter: &Emitter) -> &'static str {
     } else {
         "r10"
     }
-}
-
-/// Loads one pointer-sized word through an address register.
-fn load_indirect(emitter: &mut Emitter, destination: &str, address: &str) {
-    load_indirect_at(emitter, destination, address, 0);
-}
-
-/// Loads one pointer-sized word through an address register plus a byte offset.
-fn load_indirect_at(emitter: &mut Emitter, destination: &str, address: &str, offset: usize) {
-    let instruction = if emitter.target.arch == Arch::AArch64 {
-        format!("ldr {destination}, [{address}, #{offset}]")
-    } else {
-        format!("mov {destination}, QWORD PTR [{address} + {offset}]")
-    };
-    emitter.instruction(&instruction);                                          // load the current boxed cell or its runtime tag
-}
-
-/// Stores one pointer-sized word through an address register.
-fn store_indirect(emitter: &mut Emitter, address: &str, source: &str) {
-    store_indirect_at(emitter, address, 0, source);
-}
-
-/// Stores one pointer-sized word through an address register plus a byte offset.
-fn store_indirect_at(emitter: &mut Emitter, address: &str, offset: usize, source: &str) {
-    let instruction = if emitter.target.arch == Arch::AArch64 {
-        format!("str {source}, [{address}, #{offset}]")
-    } else {
-        format!("mov QWORD PTR [{address} + {offset}], {source}")
-    };
-    emitter.instruction(&instruction);                                          // publish a transferred owner before another operation can throw
 }
 
 /// Emits equivalent visitor control flow for either supported architecture.

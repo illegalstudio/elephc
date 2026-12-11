@@ -141,14 +141,8 @@ static void ep_objects_sweep(void)
         lease = next;
     }
     ep_object_request *request = EP_GLOBAL(objects);
-    if (!request->native.count) {
-        free(request->native.entries);
-        memset(&request->native, 0, sizeof(request->native));
-    }
-    if (!request->wrappers.count) {
-        free(request->wrappers.entries);
-        memset(&request->wrappers, 0, sizeof(request->wrappers));
-    }
+    ep_object_index_discard_empty(&request->native);
+    ep_object_index_discard_empty(&request->wrappers);
 }
 
 /* Pop and free each node before user WeakMap/destructor callbacks can reenter or bailout. */
@@ -197,8 +191,8 @@ static void ep_objects_abandon(ep_object_request *request)
         free(value);
         value = next;
     }
-    free(request->native.entries);
-    free(request->wrappers.entries);
+    ep_object_index_destroy(&request->native);
+    ep_object_index_destroy(&request->wrappers);
     free(request);
 }
 

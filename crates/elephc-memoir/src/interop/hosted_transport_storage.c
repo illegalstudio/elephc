@@ -1,7 +1,9 @@
 /* Allocates native adapter transport values outside Zend bailout frames. */
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct ep_allocation {
     struct ep_allocation *next;
@@ -59,3 +61,45 @@ static void ep_transport_drop_charged(ep_allocation **slot, size_t *charged,
     *group_bytes = 0;
 }
 #endif
+
+/* Output bytes remain valid while a host callback can reenter the native module. */
+typedef struct {
+    char *bytes;
+    size_t length;
+    size_t capacity;
+    char *warning_owner;
+} ep_host_output;
+
+/* A failed resize preserves the published buffer and its length. */
+static bool ep_host_output_capture(ep_host_output *output, const char *bytes, size_t length)
+{
+    if (length > output->capacity) {
+        char *replacement = realloc(output->bytes, length);
+        if (!replacement) { return false; }
+        output->bytes = replacement;
+        output->capacity = length;
+    }
+    memcpy(output->bytes, bytes, length);
+    output->length = length;
+    return true;
+}
+
+/* Owns the native warning bytes if Zend abandons the parked activation. */
+static void ep_host_output_park_warning(ep_host_output *output, char *bytes)
+{
+    output->warning_owner = bytes;
+}
+
+/* Gives the warning bytes back to native cleanup when execution resumes. */
+static void ep_host_output_resume_warning(ep_host_output *output)
+{
+    output->warning_owner = NULL;
+}
+
+/* Retires any warning owner before the transport buffer. */
+static void ep_host_output_release(ep_host_output *output)
+{
+    free(output->warning_owner);
+    free(output->bytes);
+    *output = (ep_host_output){0};
+}
