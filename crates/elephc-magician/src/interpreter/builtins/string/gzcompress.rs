@@ -46,11 +46,10 @@ pub(in crate::interpreter) fn eval_builtin_gzip_named(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated_args = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated_args.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_gzip_named_result(name, &evaluated_args, values)
+    let operands = args.iter().collect::<Vec<_>>();
+    with_eval_operands(&operands, context, scope, values, |operands, _, _, values| {
+        eval_gzip_named_result(name, operands, values)
+    })
 }
 
 /// Dispatches one materialized gzip/zlib builtin call.

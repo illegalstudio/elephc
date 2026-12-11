@@ -2426,6 +2426,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "with_mutable_owner_frame", "visit_mutable::<T>", "retire_owner_batch",
             "RuntimeOwnerReplacement::new(source)", "owner.finish_optional(result,",
             "pub unsafe fn attach_object_children<", "crate::object_owners::replace(identity, staged.take_all())",
+            "pub unsafe fn with_evaluated_runtime_operands<", "finish(state, result, operands)",
         ),
     },
     "crates/elephc-memoir/src/runtime_owners.rs": {
@@ -2634,10 +2635,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("with_consumed_eval_cell(name, context, values,",),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/call_user_func.rs": {
-        "required": ("RuntimeOwnerSlot", "callback.borrowed()"),
+        "required": (
+            "with_eval_callback_operand(", "with_eval_prefixed_operands(",
+            "callback.borrowed()", "callback.take_optional()",
+        ),
+        "production_forbidden": ("let mut operands = vec!",),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/call_user_func_array.rs": {
-        "required": ("RuntimeOwnerSlot", "callback.borrowed()"),
+        "required": ("with_eval_callback_operand(", "callback.borrowed()"),
+        "production_forbidden": ("RuntimeOwnerSlot::new(",),
     },
     "crates/elephc-magician/src/interpreter/builtins/raw_memory/buffer_free.rs": {
         "required": ("RuntimeOwnerSlot", "finish_eval_argument_values("),
@@ -2755,7 +2761,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerSlot",
             "owners.finish(",
             "finish_eval_owner_batch(",
-            "with_runtime_operand_slots(",
+            "with_evaluated_runtime_operands(",
             "with_runtime_operand_owners(",
             "ReleaseOrder::Reverse",
             "context.resource_context_mut(id)",
@@ -2768,6 +2774,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "receiver_owners.into_iter().map(RuntimeOwnerSlot::new)",
             "receiver_owners.iter().map(RuntimeOwnerSlot::take)",
             "const INLINE_OPERANDS",
+            "fn eval_operand_prefix<",
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/native_debug.rs": {
@@ -5775,6 +5782,16 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
     """Reject ownership algorithms that must remain behind Memoir's semantic API."""
     findings = []
     production_source = without_cfg_test_items(source)
+    if (location.startswith("crates/elephc-magician/src/interpreter/builtins/string/")
+            and "eval_expr" in production_source):
+        tokens = rust_tokens(production_source)
+        for token, following in zip(tokens, tokens[1:]):
+            if token.text == "eval_expr" and following.text == "(":
+                findings.append(Finding(
+                    "string-operand-ownership",
+                    f"{location}:{token.line}",
+                    "evaluate eager string operands through Memoir's scoped owner transaction",
+                ))
     if "ThrowableField::" in production_source:
         findings.append(Finding(
             "throwable-field-layout",

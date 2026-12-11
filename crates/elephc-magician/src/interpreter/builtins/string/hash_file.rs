@@ -25,11 +25,10 @@ pub(in crate::interpreter) fn eval_builtin_hash_file(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated_args = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated_args.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_hash_file_result(&evaluated_args, context, values)
+    let operands = args.iter().collect::<Vec<_>>();
+    with_eval_operands(&operands, context, scope, values, |operands, context, _, values| {
+        eval_hash_file_result(operands, context, values)
+    })
 }
 
 /// Applies PHP `hash_file($algo, $filename, $binary = false, $options = [])` to already

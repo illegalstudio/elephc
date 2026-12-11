@@ -30,13 +30,14 @@ pub(in crate::interpreter) fn eval_builtin_parse_url(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [url] => {
-            let url = eval_expr(url, context, scope, values)?;
-            eval_parse_url_result(url, None, context, values)
+            with_eval_operands(&[url], context, scope, values, |operands, context, _, values| {
+                eval_parse_url_result(operands[0], None, context, values)
+            })
         }
         [url, component] => {
-            let url = eval_expr(url, context, scope, values)?;
-            let component = eval_expr(component, context, scope, values)?;
-            eval_parse_url_result(url, Some(component), context, values)
+            with_eval_operands(&[url, component], context, scope, values, |operands, context, _, values| {
+                eval_parse_url_result(operands[0], Some(operands[1]), context, values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

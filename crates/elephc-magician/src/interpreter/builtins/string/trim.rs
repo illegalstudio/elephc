@@ -47,13 +47,14 @@ pub(in crate::interpreter) fn eval_builtin_trim_like_named(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value] => {
-            let value = eval_expr(value, context, scope, values)?;
-            eval_trim_like_named_result(name, value, None, values)
+            with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+                eval_trim_like_named_result(name, operands[0], None, values)
+            })
         }
         [value, mask] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let mask = eval_expr(mask, context, scope, values)?;
-            eval_trim_like_named_result(name, value, Some(mask), values)
+            with_eval_operands(&[value, mask], context, scope, values, |operands, _, _, values| {
+                eval_trim_like_named_result(name, operands[0], Some(operands[1]), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

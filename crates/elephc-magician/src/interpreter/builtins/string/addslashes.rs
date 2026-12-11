@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_addslashes(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_addslashes_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_addslashes_result(operands[0], values)
+    })
 }
 
 /// Escapes NUL, quotes, and backslashes using PHP `addslashes()` byte semantics.

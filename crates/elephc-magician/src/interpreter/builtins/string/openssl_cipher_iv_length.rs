@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_openssl_cipher_iv_length(
     let [cipher] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let cipher = eval_expr(cipher, context, scope, values)?;
-    eval_openssl_cipher_iv_length_values_result(&[cipher], values)
+    with_eval_operands(&[cipher], context, scope, values, |operands, _, _, values| {
+        eval_openssl_cipher_iv_length_values_result(&[operands[0]], values)
+    })
 }
 
 /// Returns the bridge-reported IV length for one evaluated cipher name.

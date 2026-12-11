@@ -40,29 +40,41 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func(
             _ => unreachable!("literal func-args callback was canonicalized"),
         };
     }
-    let callback = RuntimeOwnerSlot::new(eval_owned_expr(&args[0], context, scope, values)?);
-    let callback_name = with_runtime_owners(&callback, || {
-        eval_owned_argument_callback_name(callback.borrowed(), context, Some(scope), values)
-    })?;
-    if let Some(name) = callback_name {
-        if eval_builtin_uses_owned_arguments(&name) {
+    with_eval_callback_operand(&args[0], context, scope, values, |name, callback, context, scope, values| {
+        if let Some(name) = name {
             let arguments = args[1..].iter().cloned().map(EvalCallArg::positional).collect::<Vec<_>>();
-            let result = with_runtime_owners(&callback, ||
-                eval_builtin_call_by_value(&name, &arguments, context, scope, values));
-            return finish_eval_argument_values(result, [callback.take()], context, values);
+            return with_runtime_owners(callback, || {
+                eval_builtin_call_by_value(name, &arguments, context, scope, values)
+            });
         }
+        with_eval_prefixed_operands(Some(callback.take()), args[1..].iter(), context, scope, values,
+            |operands, context, scope, values| {
+                let borrowed = operands.iter().copied().map(RuntimeCellHandle::borrowed).collect();
+                eval_call_user_func_with_values_from_scope(borrowed, Some(scope), context, values)
+            },
+        )
+    })
+}
+
+/// Keeps the callback lease through the preflight probe and retires it unless dispatch transfers it.
+pub(super) fn with_eval_callback_operand<V: RuntimeValueOps>(
+    callback: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    dispatch: impl FnOnce(
+        Option<&str>, &RuntimeOwnerSlot, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
+    ) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let callback = RuntimeOwnerSlot::new(eval_owned_expr(callback, context, scope, values)?);
+    let name = with_runtime_owners(&callback, || {
+        eval_owned_argument_callback_name(callback.borrowed(), context, Some(scope), values)
+    });
+    let result = name.and_then(|name| dispatch(name.as_deref(), &callback, context, scope, values));
+    match callback.take_optional() {
+        Some(callback) => finish_eval_argument_values(result, [callback], context, values),
+        None => result,
     }
-    let mut operands = vec![callback.take()];
-    for argument in &args[1..] {
-        match with_runtime_owners(&operands, || eval_owned_expr(argument, context, scope, values)) {
-            Ok(value) => operands.push(value),
-            Err(status) => return finish_eval_argument_values(Err(status), operands, context, values),
-        }
-    }
-    let borrowed = operands.iter().copied().map(RuntimeCellHandle::borrowed).collect();
-    let result = with_runtime_owners(&operands, ||
-        eval_call_user_func_with_values_from_scope(borrowed, Some(scope), context, values));
-    finish_eval_argument_values(result, operands, context, values)
 }
 
 /// Dispatches `call_user_func` after its callback and arguments are already evaluated.

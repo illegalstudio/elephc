@@ -10,12 +10,13 @@
 
 use super::*;
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_consumed_runtime_cell,
+    RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, host_owner_frame_hooks, with_consumed_runtime_cell,
     with_replaced_runtime_cell, with_runtime_owners,
 };
 
+use elephc_memoir::runtime_owner_frame::with_evaluated_runtime_operands;
 use elephc_memoir::runtime_owners::{
-    release_staged_cells, with_runtime_operand_owners, with_runtime_operand_slots,
+    release_staged_cells, with_runtime_operand_owners,
 };
 
 /// Routes a pinned resource into its origin and reports exceptions to the caller.
@@ -402,43 +403,32 @@ pub(in crate::interpreter) fn with_eval_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_runtime_operand_slots(args.len(), |slots| {
-        let (prepared, operands) = eval_operand_prefix(args, slots, context, scope, values);
-        let result = prepared.and_then(|()| {
-            if operands.is_empty() {
-                consume(operands, context, scope, values)
-            } else {
-                with_runtime_owners(&operands, || consume(operands, context, scope, values))
-            }
-        });
-        finish_eval_argument_values(result, operands.iter().copied(), context, values)
-    })
+    with_eval_prefixed_operands(None, args.iter().copied(), context, scope, values, consume)
 }
 
-/// Evaluates operands in source order while publishing the successfully evaluated prefix.
-fn eval_operand_prefix<'a>(
-    args: &[&EvalExpr],
-    slots: &'a mut [RuntimeCellHandle],
+/// Runs a consumer of source operands with an optional transferred callback owner first.
+pub(in crate::interpreter) fn with_eval_prefixed_operands<'a, V: RuntimeValueOps>(
+    leading: Option<RuntimeCellHandle>,
+    args: impl ExactSizeIterator<Item = &'a EvalExpr>,
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> (Result<(), EvalStatus>, &'a [RuntimeCellHandle]) {
-    let mut initialized = 0;
-    let prepared = (|| {
-        for arg in args {
-            let value = if initialized == 0 {
-                eval_owned_expr(arg, context, scope, values)?
-            } else {
-                with_runtime_owners(&&slots[..initialized], || {
-                    eval_owned_expr(arg, context, scope, values)
-                })?
-            };
-            slots[initialized] = value;
-            initialized += 1;
-        }
-        Ok(())
-    })();
-    (prepared, &slots[..initialized])
+    values: &mut V,
+    consume: impl FnOnce(
+        &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
+    ) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    // The host hooks visit only while eval is suspended. The shared finish adapter consumes
+    // each initialized operand, including a transferred leading owner on a partial failure.
+    unsafe {
+        with_evaluated_runtime_operands(
+            args, leading, host_owner_frame_hooks(), &mut (context, scope, values),
+            |(context, scope, values), arg| eval_owned_expr(arg, context, scope, *values),
+            |(context, scope, values), args| consume(args, context, scope, *values),
+            |(context, _, values), result, args| {
+                finish_eval_argument_values(result, args.iter().copied(), context, *values)
+            },
+        )
+    }
 }
 
 /// Keeps operands alive through a statement and releases every lease on success or failure.
@@ -451,22 +441,25 @@ pub(in crate::interpreter) fn with_eval_void_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<(), EvalStatus>,
 ) -> Result<(), EvalStatus> {
-    with_runtime_operand_slots(args.len(), |slots| {
-        let (prepared, operands) = eval_operand_prefix(args, slots, context, scope, values);
-        if operands.is_empty() {
-            return prepared.and_then(|()| consume(operands, context, scope, values));
-        }
-        let result = prepared.and_then(|()| {
-            with_runtime_owners(&operands, || consume(operands, context, scope, values))
-        });
-        with_runtime_operand_owners(operands.iter().copied(), |owners| {
-            with_runtime_owners(&owners, || {
-                release_staged_cells(result, owners.iter().map(RuntimeOwnerSlot::take), |cell| {
-                    eval_release_value(context, values, cell)
+    // The host hooks visit only while eval is suspended. Statement cleanup consumes the
+    // initialized prefix even if a later operand could not be evaluated.
+    unsafe {
+        with_evaluated_runtime_operands(
+            args.iter().copied(), None, host_owner_frame_hooks(), &mut (context, scope, values),
+            |(context, scope, values), arg| eval_owned_expr(arg, context, scope, *values),
+            |(context, scope, values), args| consume(args, context, scope, *values),
+            |(context, _, values), result, args| {
+                if args.is_empty() { return result; }
+                with_runtime_operand_owners(args.iter().copied(), |owners| {
+                    with_runtime_owners(&owners, || {
+                        release_staged_cells(result, owners.iter().map(RuntimeOwnerSlot::take), |cell| {
+                            eval_release_value(context, *values, cell)
+                        })
+                    })
                 })
-            })
-        })
-    })
+            },
+        )
+    }
 }
 
 /// Gives a statement consumer one owned lease for a materialized value and releases it on every exit.

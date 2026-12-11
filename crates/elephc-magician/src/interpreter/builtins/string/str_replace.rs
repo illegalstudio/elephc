@@ -27,10 +27,12 @@ pub(in crate::interpreter) fn eval_builtin_str_replace(
     let [search, replace, subject] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let search = eval_expr(search, context, scope, values)?;
-    let replace = eval_expr(replace, context, scope, values)?;
-    let subject = eval_expr(subject, context, scope, values)?;
-    eval_str_replace_result(name, search, replace, subject, values)
+    with_eval_operands(&[search, replace, subject], context, scope, values, |operands, _, _, values| {
+        let search = operands[0];
+        let replace = operands[1];
+        let subject = operands[2];
+        eval_str_replace_result(name, search, replace, subject, values)
+    })
 }
 
 /// Replaces every non-overlapping occurrence of a byte-string needle in a subject.
