@@ -45,8 +45,9 @@ pub(in crate::interpreter) fn eval_builtin_url_encode_named(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_url_encode_named_result(name, value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_url_encode_named_result(name, operands[0], values)
+    })
 }
 
 /// Percent-encodes one PHP string using query-style or RFC 3986 URL rules.

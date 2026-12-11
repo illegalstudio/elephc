@@ -24,12 +24,13 @@ pub(in crate::interpreter) fn eval_builtin_openssl_get_cipher_methods(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let aliases = match args {
-        [] => Vec::new(),
-        [aliases] => vec![eval_expr(aliases, context, scope, values)?],
-        _ => return Err(EvalStatus::RuntimeFatal),
-    };
-    eval_openssl_get_cipher_methods_values_result(&aliases, values)
+    match args {
+        [] => eval_openssl_get_cipher_methods_values_result(&[], values),
+        [aliases] => with_eval_operands(&[aliases], context, scope, values, |operands, _, _, values| {
+            eval_openssl_get_cipher_methods_values_result(operands, values)
+        }),
+        _ => Err(EvalStatus::RuntimeFatal),
+    }
 }
 
 /// Builds the indexed cipher-method array from the bridge's packed inventory.

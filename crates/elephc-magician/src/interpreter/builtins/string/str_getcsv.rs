@@ -29,11 +29,10 @@ pub(in crate::interpreter) fn eval_builtin_str_getcsv(
     if !(1..=4).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let mut evaluated = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_str_getcsv_values_result(&evaluated, context, values)
+    let operands = args.iter().collect::<Vec<_>>();
+    with_eval_operands(&operands, context, scope, values, |operands, context, _, values| {
+        eval_str_getcsv_values_result(operands, context, values)
+    })
 }
 
 /// Applies PHP `str_getcsv()` to already-evaluated arguments.

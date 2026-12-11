@@ -31,19 +31,22 @@ pub(in crate::interpreter) fn eval_builtin_str_word_count(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [subject] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            eval_str_word_count_result(subject, None, None, context, values)
+            with_eval_operands(&[subject], context, scope, values, |operands, context, _, values| {
+                eval_str_word_count_result(operands[0], None, None, context, values)
+            })
         }
         [subject, format] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let format = eval_expr(format, context, scope, values)?;
-            eval_str_word_count_result(subject, Some(format), None, context, values)
+            with_eval_operands(&[subject, format], context, scope, values, |operands, context, _, values| {
+                eval_str_word_count_result(operands[0], Some(operands[1]), None, context, values)
+            })
         }
         [subject, format, characters] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let format = eval_expr(format, context, scope, values)?;
-            let characters = eval_expr(characters, context, scope, values)?;
-            eval_str_word_count_result(subject, Some(format), Some(characters), context, values)
+            with_eval_operands(&[subject, format, characters], context, scope, values, |operands, context, _, values| {
+                let subject = operands[0];
+                let format = operands[1];
+                let characters = operands[2];
+                eval_str_word_count_result(subject, Some(format), Some(characters), context, values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

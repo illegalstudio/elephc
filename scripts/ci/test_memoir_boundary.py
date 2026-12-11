@@ -45,6 +45,21 @@ MEMOIR = ROOT / "crates/elephc-memoir"
 MAGICIAN = ROOT / "crates/elephc-magician"
 
 
+class EagerStringOperandTests(unittest.TestCase):
+    """Keep evaluated string arguments under the owner transaction."""
+
+    def test_direct_evaluation_is_rejected(self):
+        source = "let operand = eval_expr(expression, context, scope, values)?;"
+        location = "crates/elephc-magician/src/interpreter/builtins/string/trim.rs"
+        findings = audit_semantic_memory_transactions(location, source)
+        self.assertEqual([finding.code for finding in findings], ["string-operand-ownership"])
+
+    def test_scoped_evaluation_and_comments_are_permitted(self):
+        source = "// eval_expr(example) would leave the operand unowned.\nwith_eval_operands(...);"
+        location = "crates/elephc-magician/src/interpreter/builtins/string/trim.rs"
+        self.assertEqual(audit_semantic_memory_transactions(location, source), [])
+
+
 class ThrowableStorageTests(unittest.TestCase):
     """Keep compact Throwable construction and projection on Memoir's semantic operations."""
 

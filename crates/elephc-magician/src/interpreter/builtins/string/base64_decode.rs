@@ -29,14 +29,17 @@ pub(in crate::interpreter) fn eval_builtin_base64_decode(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value] => {
-            let value = eval_expr(value, context, scope, values)?;
-            eval_base64_decode_result(value, false, values)
+            with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+                eval_base64_decode_result(operands[0], false, values)
+            })
         }
         [value, strict] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let strict = eval_expr(strict, context, scope, values)?;
-            let strict = values.truthy(strict)?;
-            eval_base64_decode_result(value, strict, values)
+            with_eval_operands(&[value, strict], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let strict = operands[1];
+                let strict = values.truthy(strict)?;
+                eval_base64_decode_result(value, strict, values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

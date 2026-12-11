@@ -32,8 +32,9 @@ pub(in crate::interpreter) fn eval_builtin_ctype_named(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_ctype_named_result(name, value, context, values)
+    with_eval_operands(&[value], context, scope, values, |operands, context, _, values| {
+        eval_ctype_named_result(name, operands[0], context, values)
+    })
 }
 
 /// Returns the PHP boolean result for one named `ctype_*` check.
