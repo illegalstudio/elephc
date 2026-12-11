@@ -854,113 +854,24 @@ fn emit_ref_writeback_tag_guard(
     ctx.emitter.label(&ok);
 }
 
-/// Produces an OWNED `array<element>` for the writeback from the unboxed array payload in the
-/// result register. An array whose slots already have the element layout (its header
-/// `value_type` equals the element's tag) is retained as it is; an empty one with another
-/// layout is replaced by a fresh empty array of the element layout. An array whose slots are
-/// boxed Mixed cells — what a callee builds from Mixed values — is converted by
-/// `__rt_array_unbox_slots`, which fails when an element has another kind. An `array<mixed>`
-/// local instead widens raw typed slots into boxed cells with `__rt_array_to_mixed`. Every
-/// other layout fatals: the typed slot cannot describe it.
+/// Acquires an owned array with the element layout required by the typed local.
 fn emit_typed_array_ref_writeback_payload(ctx: &mut FunctionContext<'_>, element: &PhpType) {
+    use elephc_memoir::values::array_writeback::{self, WritebackLabels};
+
     let keep = ctx.next_label("ref_writeback_keep_array");
     let done = ctx.next_label("ref_writeback_array_done");
     let converted = ctx.next_label("ref_writeback_array_converted");
-    let boxed_tag = crate::codegen_support::runtime_value_tag(&PhpType::Mixed);
-    let element_tag = crate::codegen_support::container_value_tag(element);
-    let convertible = *element != PhpType::Mixed;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
-            ctx.emitter.instruction(&format!("cbz x9, {}_empty", converted));   // an empty array only needs the element layout
-            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
-            elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x9", "x9");
-            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x9", element_tag); // do the slots already have the element layout?
-            ctx.emitter.instruction(&format!("b.eq {}", keep));                 // yes: the typed contract is exact
-            if convertible {
-                elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x9", boxed_tag); // are the slots boxed Mixed cells?
-                ctx.emitter.instruction(&format!("b.ne {}_fail", converted));   // any other layout cannot be converted
-                elephc_memoir::emit_load_array_value_type(ctx.emitter, "x1", element_tag); // pass the element tag the typed local expects
-                ctx.emitter.instruction("bl __rt_array_unbox_slots");           // build an owned raw-slot copy of the array
-                ctx.emitter.instruction(&format!("cbnz x0, {}", converted));    // a non-null copy means every element matched
-            } else {
-                ctx.emitter.instruction(&format!("b {}_widen", converted));     // raw typed slots widen into boxed Mixed cells
-            }
-        }
-        Arch::X86_64 => {
-            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
-            ctx.emitter.instruction("test r10, r10");                           // is the written-back array empty?
-            ctx.emitter.instruction(&format!("je {}_empty", converted));        // an empty array only needs the element layout
-            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r10", "rax");
-            elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r10", "r10");
-            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r10", element_tag); // do the slots already have the element layout?
-            ctx.emitter.instruction(&format!("je {}", keep));                   // yes: the typed contract is exact
-            if convertible {
-                elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r10", boxed_tag); // are the slots boxed Mixed cells?
-                ctx.emitter.instruction(&format!("jne {}_fail", converted));    // any other layout cannot be converted
-                elephc_memoir::emit_load_array_value_type(ctx.emitter, "rdi", element_tag);
-                ctx.emitter.instruction("call __rt_array_unbox_slots");         // build an owned raw-slot copy of the array
-                ctx.emitter.instruction("test rax, rax");                       // a non-null copy means every element matched
-                ctx.emitter.instruction(&format!("jne {}", converted));         // keep the converted owned copy
-            } else {
-                abi::emit_jump(ctx.emitter, &format!("{}_widen", converted));
-            }
-        }
-    }
-    if !convertible {
-        // An `array<mixed>` local holds boxed slots: a callee that left raw typed slots (an
-        // array of objects, ints, strings) is widened into an owned boxed copy. The helper
-        // consumes one owner, so the borrowed cell payload is retained first.
-        ctx.emitter.label(&format!("{}_widen", converted));
-        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
-                elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rdi, rax");                        // pass the retained array to the widening helper
-                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rax");
-                elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "rsi", "rsi");
-            }
-        }
-        abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
-        abi::emit_jump(ctx.emitter, &converted);
-    }
-    ctx.emitter.label(&format!("{}_fail", converted));
-    super::objects::emit_fatal_message(
+    array_writeback::emit_owned_indexed_array(
         ctx,
-        b"Fatal error: a by-reference argument was replaced by an array whose elements its typed variable cannot hold\n",
+        |ctx| ctx.emitter,
+        crate::codegen_support::container_value_tag(element),
+        *element != PhpType::Mixed,
+        WritebackLabels { keep: &keep, done: &done, converted: &converted },
+        |ctx| super::objects::emit_fatal_message(
+            ctx,
+            b"Fatal error: a by-reference argument was replaced by an array whose elements its typed variable cannot hold\n",
+        ),
     );
-    ctx.emitter.label(&keep);
-    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(element.clone())));
-    abi::emit_jump(ctx.emitter, &done);
-    // An empty array holds no element to check, but its header still says how the slots it
-    // grows are laid out: one with another layout (a callee's emptied `array<mixed>`) is
-    // replaced by a fresh empty array of the element layout, which `__rt_array_unbox_slots`
-    // builds without reading a slot when the source is empty.
-    ctx.emitter.label(&format!("{}_empty", converted));
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
-            elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x9", "x9");
-            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x9", element_tag); // is it already laid out for the element type?
-            ctx.emitter.instruction(&format!("b.eq {}", keep));                 // yes: keep it
-            elephc_memoir::emit_load_array_value_type(ctx.emitter, "x1", element_tag); // pass the element tag the typed local expects
-            ctx.emitter.instruction("bl __rt_array_unbox_slots");               // build a fresh owned empty array of that layout
-        }
-        Arch::X86_64 => {
-            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r10", "rax");
-            elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r10", "r10");
-            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r10", element_tag); // is it already laid out for the element type?
-            ctx.emitter.instruction(&format!("je {}", keep));                   // yes: keep it
-            elephc_memoir::emit_load_array_value_type(ctx.emitter, "rdi", element_tag);
-            ctx.emitter.instruction("call __rt_array_unbox_slots");             // build a fresh owned empty array of that layout
-        }
-    }
-    abi::emit_jump(ctx.emitter, &converted);
-    ctx.emitter.label(&converted);
-    ctx.emitter.label(&done);
 }
 
 /// Builds an OWNED `array<element>` from the borrowed indexed array in the result register.

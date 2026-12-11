@@ -2042,8 +2042,22 @@ MIGRATED_SOURCE_CONTRACTS = {
             ".emit_release(",
             "reference_cells::emit_writeback_to_local(",
             "reference_cells::emit_retire_stacked_lease_if_live(",
+            "array_writeback::emit_owned_indexed_array(",
         ),
-        "production_forbidden": ('"__rt_reference_cell_new"', '"__rt_reference_cell_release"'),
+        "production_forbidden": (
+            '"__rt_reference_cell_new"',
+            '"__rt_reference_cell_release"',
+            '"__rt_array_unbox_slots"',
+            '"__rt_array_to_mixed"',
+        ),
+    },
+    "src/codegen/lower_inst/call_cleanup.rs": {
+        "required": (
+            "StackOperandOwner::BYTES",
+            ".emit_publish_result(",
+            ".emit_take(",
+            "owner_records::emit_branch_if_operand_aliases_result(",
+        ),
     },
     "src/codegen/runtime_callable_invoker/reference_args.rs": {
         "required": ("reference_cells::emit_allocate_managed(", "reference_cells::emit_retire_box_under_pushed_cell("),
