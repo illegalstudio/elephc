@@ -11,7 +11,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from run_test_shard import SetupStall, artifact_dirs, check_native_reuse, execute, native_cache_root, run
+from run_test_shard import (
+    SetupStall, artifact_dirs, check_native_reuse, execute, fingerprint_environment_lines,
+    native_cache_root, run)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -132,7 +134,13 @@ class NativeArtifactReuse(unittest.TestCase):
         with patch("run_test_shard.execute"), patch("run_test_shard.shutil.which", return_value="/t"), \
              patch("builtins.print") as printed, tempfile.TemporaryDirectory(dir=ROOT) as root:
             run("codegen", "linux-x86_64", "1", "4", root, env)
-        self.assertIn("PATH=/guard:/bin\nTMPDIR=/t\nTMP=\nTEMP=", [call[0][0] for call in printed.call_args_list])
+        self.assertIn("PATH=/guard:/bin\nSYSTEMROOT=", [call[0][0] for call in printed.call_args_list])
+
+    def test_fingerprint_lines_omit_temp_directories(self):
+        """Image-specific temporary directories must not appear in the compared environment."""
+        env = {"PATH": "/bin", "TMPDIR": "/var/folders/h1", "TMP": "/t", "TEMP": "/t"}
+        self.assertEqual(fingerprint_environment_lines(env), "PATH=/bin\nSYSTEMROOT=")
+        self.assertNotIn("TMPDIR", fingerprint_environment_lines(env))
 
     def test_restored_and_rebuilt_artifact_fails_naming_the_package(self):
         self.artifact("gmp", "b")

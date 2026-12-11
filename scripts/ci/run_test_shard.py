@@ -219,24 +219,36 @@ def rebuilt_packages(before, after):
 
 
 def fingerprint_environment_lines(env):
-    """Format the environment values the native toolchain fingerprint hashes, one per line."""
-    return "\n".join(f"{name}={env.get(name, '')}" for name in ("PATH", "TMPDIR", "TMP", "TEMP"))
+    """Format the environment values the native toolchain fingerprint hashes, one per line.
+
+    Temporary directories are not included. They vary per GitHub-hosted macOS image
+    and do not change the retained static archives (native_deps::toolchain).
+    """
+    return "\n".join(f"{name}={env.get(name, '')}" for name in ("PATH", "SYSTEMROOT"))
 
 
 def check_native_reuse(before, after, env):
-    """Fail when restored native artifacts were rebuilt under another toolchain fingerprint."""
+    """Fail when restored native artifacts were rebuilt under another toolchain fingerprint.
+
+    A compiler or Apple SDK change is a different Actions cache key
+    (native_toolchain_stamp.py), so this job would not have restored the other
+    toolchain's artifacts. A second fingerprint under the same key means PATH or
+    SYSTEMROOT diverged from the producer.
+    """
     rebuilt = rebuilt_packages(before, after)
     if rebuilt:
         values = fingerprint_environment_lines(env)
         raise ValueError(
             f"Managed native packages restored from the cache were rebuilt in this shard: "
             f"{', '.join(rebuilt)}. The producer's toolchain fingerprint differs from the "
-            f"shard's, so the restored artifacts cannot be used. The fingerprint covers PATH, "
-            f"TMPDIR, TMP and TEMP; compare the producer's environment (ci-build-host.yml, "
-            f"the steps before 'Materialize managed native ...') with the shard's, including "
-            f"the directory added by forbid-consumer-builds and, on macOS, the install-action "
-            f"directory published by the producer's cargo-nextest step "
-            f"(see test-shard-attempt).\nShard environment:\n{values}")
+            f"shard's, so the restored artifacts cannot be used. The fingerprint covers the "
+            f"C compiler, archiver, ranlib, Apple SDK, PATH and SYSTEMROOT. Temporary "
+            f"directories are not included, and the cache key stamps the compiler and SDK, "
+            f"so this failure means PATH or SYSTEMROOT diverged. Compare the producer's "
+            f"environment (ci-build-host.yml, the steps before 'Materialize managed native "
+            f"...') with the shard's, including the directory added by forbid-consumer-builds "
+            f"and, on macOS, the install-action directory published by the producer's "
+            f"cargo-nextest step (see test-shard-attempt).\nShard environment:\n{values}")
     cold = sorted({parts[0] for parts in after - before})
     if cold:
         print(f"Managed native packages without a cached artifact were built in this shard: {', '.join(cold)}")

@@ -422,9 +422,13 @@ and answers `true` for values below `-128` only on `ctype_graph` and
 
 Byte classification is delegated to libc's `is*` predicates under the active
 `LC_CTYPE`, and `setlocale()` is a real libc call. Non-ASCII behavior therefore
-matches the host locale exactly, including `de_DE`'s Latin-1 class table.
-`preg_*` installs PCRE2 character tables built with `pcre2_maketables()` for the
-same locale instead of forcing `C.UTF-8`. `LC_COLLATE` is a real libc category
+matches the host locale exactly, including `de_DE`'s Latin-1 class table. Like the
+PHP CLI, a compiled program starts with `LC_CTYPE=C.UTF-8`, or `C` where the C
+library has no such locale; every other category starts as `C`. glibc classifies
+single bytes identically under both, while Darwin's `C.UTF-8` maps Latin-1, exactly
+as PHP sees it there. `preg_*` keeps PCRE2's built-in ASCII tables under `C` and
+`C.UTF-8`, as php-src does, and builds tables with `pcre2_maketables()` once
+`setlocale()` selects any other `LC_CTYPE`. `LC_COLLATE` is a real libc category
 too, so `ksort()`/`krsort()` with `SORT_LOCALE_STRING` collate under the locale
 `setlocale()` selected; see [arrays](./arrays.md#sorting-an-associative-array).
 

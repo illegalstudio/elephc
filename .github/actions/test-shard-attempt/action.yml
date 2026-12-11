@@ -44,7 +44,8 @@ runs:
       # GITHUB_PATH entries in front, so this step must stay BEFORE forbid-consumer-builds
       # to give the producer's order: guard directory, install-action directory, the rest.
       # The directory does not exist on a shard runner; a missing PATH entry is skipped by
-      # every lookup, and only its text matters to the fingerprint.
+      # every lookup, and only its text matters to the fingerprint. Temporary directories
+      # are not part of the fingerprint, so the image-specific TMPDIR needs no alignment.
       if: inputs.family == 'codegen' && runner.os == 'macOS'
       shell: bash
       run: echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"

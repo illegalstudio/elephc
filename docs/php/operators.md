@@ -57,8 +57,9 @@ operand is a constant string (`"hi" + 1` is a compile error). See
 runtime-value case.
 
 This coercion is scoped to the arithmetic operators above. Unary negation (`-"5"`) and the
-bitwise operators (`"6" << 1`, `&`, `|`, `^`) still require a numeric or integer operand and
-reject `string` at compile time.
+bitwise operators with one string and one number (`"6" << 1`, `"6" & 3`) still require a numeric
+or integer operand and reject `string` at compile time. `&`, `|` and `^` on two strings, and `~`
+on one, apply byte by byte as in PHP ([Bitwise](#bitwise)).
 
 ### Relational comparison between two strings
 
@@ -197,10 +198,10 @@ a different order are therefore not strictly equal.
 
 | Operator | Example | Notes |
 |---|---|---|
-| `&` | `$a & $b` | Bitwise AND |
-| `\|` | `$a \| $b` | Bitwise OR |
-| `^` | `$a ^ $b` | Bitwise XOR |
-| `~` | `~$a` | Bitwise NOT |
+| `&` | `$a & $b` | Bitwise AND. On two strings, byte by byte over the shorter one's length. |
+| `\|` | `$a \| $b` | Bitwise OR. On two strings, byte by byte over the longer one's length, the shorter padded with NUL bytes. |
+| `^` | `$a ^ $b` | Bitwise XOR. On two strings, byte by byte over the shorter one's length. |
+| `~` | `~$a` | Bitwise NOT. On a string, every byte flipped. |
 | `<<` | `$a << $b` | Left shift. A shift count of 64 or more yields `0`; a negative count raises a catchable `ArithmeticError` ("Bit shift by negative number"). |
 | `>>` | `$a >> $b` | Arithmetic right shift. A shift count of 64 or more yields `0` for a non-negative value and `-1` for a negative one; a negative count raises a catchable `ArithmeticError`. |
 

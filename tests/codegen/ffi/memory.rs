@@ -57,19 +57,21 @@ free($buf);
 
 /// Verifies that `memset` accepts an arithmetic expression as the count argument.
 ///
-/// Fixture: malloc(4) buffer, active=1, memset($buf, 65, $active + 1) writes byte 65
-/// to 2 bytes. Assertions: first byte=65, second=65, third=0 (unwritten).
+/// Fixture: zeroed calloc(4, 1) buffer, active=1, memset($buf, 65, $active + 1) writes
+/// byte 65 to 2 bytes. Assertions: first byte=65, second=65, third=0 (unwritten). The
+/// buffer comes from calloc because malloc may hand back a reused chunk whose bytes are
+/// not zero.
 #[test]
 fn test_ffi_memset_accepts_arithmetic_count_argument() {
     let out = compile_and_run(
         r#"<?php
 extern "System" {
-    function malloc(int $size): ptr;
+    function calloc(int $count, int $size): ptr;
     function free(ptr $p): void;
     function memset(ptr $dest, int $byte, int $count): ptr;
 }
 
-$buf = malloc(4);
+$buf = calloc(4, 1);
 $active = 1;
 memset($buf, 65, $active + 1);
 echo ptr_read8($buf) . "," . ptr_read8(ptr_offset($buf, 1)) . "," . ptr_read8(ptr_offset($buf, 2));
