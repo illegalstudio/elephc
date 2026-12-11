@@ -356,6 +356,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Strstr,
     /// Dispatches `stristr(...)`.
     Stristr,
+    /// Dispatches `strpbrk(...)`.
+    Strpbrk,
     /// Dispatches `substr(...)`.
     Substr,
     /// Dispatches `substr_replace(...)`.
@@ -643,6 +645,7 @@ impl EvalDirectHook {
             Self::Strtr => eval_builtin_strtr(args, context, scope, values),
             Self::Strstr => eval_builtin_strstr(args, context, scope, values),
             Self::Stristr => eval_builtin_stristr(args, context, scope, values),
+            Self::Strpbrk => eval_builtin_strpbrk(args, context, scope, values),
             Self::Substr => eval_builtin_substr(args, context, scope, values),
             Self::SubstrReplace => eval_builtin_substr_replace(args, context, scope, values),
             Self::Symbols => eval_builtin_symbols_call(name, args, context, scope, values),

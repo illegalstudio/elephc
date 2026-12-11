@@ -206,6 +206,7 @@ pub mod strripos;
 pub mod strrpos;
 pub mod strspn;
 pub mod strstr;
+pub mod strpbrk;
 pub mod strtok;
 pub mod strtolower;
 pub mod strtoupper;

@@ -954,6 +954,7 @@ pub enum RuntimeFnId {
     Metaphone,
     Strtr,
     Strstr,
+    Strpbrk,
     /// Allocation-free `strlen(strstr(...))` observed only through the string length.
     StrstrLen,
     Substr,
@@ -1834,7 +1835,7 @@ impl RuntimeFnId {
             // `range()` zero/negative/oversized `$step`, `round()` unknown rounding mode,
             // `strncmp()`/`strncasecmp()` negative compare length,
             // `strpos()`/`strrpos()`/`stripos()`/`strripos()` `$offset` outside the haystack,
-            // `substr_count()` empty needle or out-of-subject offset/length,
+            // `strpbrk()` empty character set, `substr_count()` empty needle or out-of-subject offset/length,
             // `wordwrap()` empty break or zero cutting width, `min()`/`max()` over an
             // empty array, `parse_url()` unknown `$component` identifier), so they must not
             // be treated
@@ -1854,6 +1855,7 @@ impl RuntimeFnId {
             | RuntimeFnId::StrPad
             | RuntimeFnId::StrRepeat
             | RuntimeFnId::StrSplit
+            | RuntimeFnId::Strpbrk
             | RuntimeFnId::StrWordCount
             | RuntimeFnId::Strncasecmp
             | RuntimeFnId::Strncmp
@@ -3565,6 +3567,7 @@ impl RuntimeFnId {
                 // block per iteration for `strstr($h, $cond ? "a" : "b")` in a loop.
                 | RuntimeFnId::Strstr
                 | RuntimeFnId::Stristr
+                | RuntimeFnId::Strpbrk
                 // `strrchr()` shares that lowering, so its boxed result is a fresh copy too.
                 | RuntimeFnId::Strrchr
                 | RuntimeFnId::ConvertUudecode
@@ -4360,6 +4363,7 @@ impl RuntimeFnId {
             RuntimeFnId::Strtr => "strtr",
             RuntimeFnId::Strstr => "strstr",
             RuntimeFnId::Stristr => "stristr",
+            RuntimeFnId::Strpbrk => "strpbrk",
             RuntimeFnId::StrstrLen => "strstr_len",
             RuntimeFnId::ChunkSplitLen => "chunk_split_len",
             RuntimeFnId::Bin2HexLen => "bin2hex_len",

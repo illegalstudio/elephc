@@ -43,11 +43,10 @@
 //! - NEGATIVE CONTROL for the `wider_type` change this regression came from:
 //!   `unhinted_function_returning_null_still_infers_nullable` pins that an unhinted function that
 //!   can return null STILL yields `NULL` (not `""`). Fixing BUG 1 must not undo that.
-//! - NOT-IMPLEMENTED PIN: `strstr`'s remaining PHP sibling (`strpbrk`) does not
-//!   exist in elephc at all, so it never shared BUG 2 — it is a hard compile error, not
-//!   silently wrong values. `strstr_siblings_are_rejected_rather_than_silently_wrong` pins
-//!   that, so whoever adds one has to come here and give it the `string|false` treatment.
-//!   `strrchr` and its alias `strchr` got it: `strrchr_and_strchr_return_string_or_false`.
+//! - FORMER NOT-IMPLEMENTED PIN: `strstr`'s last two PHP siblings (`stristr`, `strpbrk`) used
+//!   to be hard compile errors pinned here. Both now exist and got the `string|false`
+//!   treatment: `stristr_and_strpbrk_return_string_or_false`.
+//!   `strrchr` and its alias `strchr` got it too: `strrchr_and_strchr_return_string_or_false`.
 //! - Compile-failure assertions filter stderr through `elephc_diagnostics` because the system
 //!   linker (GNU `ld` on Linux) emits warnings macOS does not.
 
@@ -598,24 +597,26 @@ fn strrchr_and_strchr_return_string_or_false() {
     );
 }
 
-/// NOT-IMPLEMENTED PIN: `strpbrk()` never shared BUG 2 because elephc
-/// does not implement it — it is a hard "Undefined function" compile error rather
-/// than a silently wrong value.
+/// `stristr()` and `strpbrk()`, the last two `strstr` siblings, return `false` on a miss and
+/// the matching part of the subject on a hit, and the `!== false` guard discriminates.
 ///
-/// Reference PHP 8.5.6: `strpbrk("hello","zq")` returns `bool(false)`, exactly like `strstr`.
-/// Whoever implements it must give it the same `string|false` treatment — this test failing is
-/// the reminder to come back here.
+/// This replaces the not-implemented pin that used to sit here: both functions landed and
+/// share the boxed `string|false` result of `strstr()`. Reference PHP 8.6.0 prints the rows
+/// asserted below.
 #[test]
-fn strstr_siblings_are_rejected_rather_than_silently_wrong() {
-    let dir = make_test_dir("strstr_siblings");
-    for sibling in ["strpbrk"] {
-        let src = format!("<?php var_dump({sibling}(\"hello\", \"z\"));");
-        let diagnostics = compile_expecting_failure(&dir, &src, sibling);
-        assert!(
-            diagnostics.contains(&format!("Undefined function: {sibling}")),
-            "{sibling} no longer reports as undefined — implement it as string|false and pin it here instead: {diagnostics}"
-        );
-    }
+fn stristr_and_strpbrk_return_string_or_false() {
+    let dir = make_test_dir("stristr_strpbrk");
+    let src = "<?php \
+        var_dump(stristr(\"hello\", \"ZZZ\"), strpbrk(\"hello\", \"zq\")); \
+        var_dump(stristr(\"Hello World\", \"WORLD\"), stristr(\"Hello World\", \"WORLD\", true)); \
+        var_dump(strpbrk(\"This is a test\", \"st\")); \
+        echo stristr(\"hello\", \"z\") !== false ? \"T\" : \"F\", strpbrk(\"hello\", \"l\") !== false ? \"T\" : \"F\", \"\\n\";";
+    let bin = compile(&dir, src, "stristr_strpbrk");
+    assert_eq!(
+        run_binary(&bin),
+        "bool(false)\nbool(false)\nstring(5) \"World\"\nstring(6) \"Hello \"\n\
+         string(11) \"s is a test\"\nFT\n"
+    );
 }
 
 // ---------------------------------------------------------------------------

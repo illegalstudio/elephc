@@ -705,12 +705,17 @@ pub(crate) fn lower_str_repeat(ctx: &mut FunctionContext<'_>, inst: &Instruction
 
 /// Lowers `strstr(haystack, needle)` by searching and returning the matching suffix.
 pub(crate) fn lower_strstr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_strstr_mode(ctx, inst, "__rt_strpos", true, false)
+    lower_strstr_mode(ctx, inst, "__rt_strpos", true, false, false)
+}
+
+/// Returns the suffix beginning at the first byte from `$characters`.
+pub(crate) fn lower_strpbrk(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_strstr_mode(ctx, inst, "__rt_strpbrk_pos", true, false, true)
 }
 
 /// Lowers `stristr()` by finding an ASCII case-insensitive match in the original haystack.
 pub(crate) fn lower_stristr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_strstr_mode(ctx, inst, "__rt_stripos", true, false)
+    lower_strstr_mode(ctx, inst, "__rt_stripos", true, false, false)
 }
 
 /// Lowers `strrchr(haystack, needle, before_needle)` through the `strstr()` reconstruction.
@@ -719,7 +724,7 @@ pub(crate) fn lower_stristr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 /// needle's first byte, so the suffix/prefix selection and the `string|false` boxing are
 /// exactly the ones `strstr()` uses.
 pub(crate) fn lower_strrchr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_strstr_mode(ctx, inst, "__rt_strrchr_pos", true, false)
+    lower_strstr_mode(ctx, inst, "__rt_strrchr_pos", true, false, false)
 }
 
 /// Loads the `?int $length` operand at `index`, or `i64::MAX` when it is omitted or null.
@@ -878,7 +883,7 @@ pub(super) fn lower_strstr_no_store(
     inst: &Instruction,
     runtime_label: &str,
 ) -> Result<()> {
-    lower_strstr_mode(ctx, inst, runtime_label, false, true)
+    lower_strstr_mode(ctx, inst, runtime_label, false, true, false)
 }
 
 /// Shared `strstr()`-family search and substring reconstruction.
@@ -888,6 +893,7 @@ fn lower_strstr_mode(
     runtime_label: &str,
     store: bool,
     owned_string_box: bool,
+    require_characters: bool,
 ) -> Result<()> {
     if inst.operands.len() < 2 || inst.operands.len() > 3 {
         return Err(CodegenIrError::invalid_module(format!(
@@ -905,6 +911,18 @@ fn lower_strstr_mode(
             "strstr result must be Mixed (string|false), got {:?}",
             inst.result_php_type
         )));
+    }
+    if require_characters {
+        let (pointer, length) = match ctx.emitter.target.arch {
+            Arch::AArch64 => ("x1", "x2"),
+            Arch::X86_64 => ("rax", "rdx"),
+        };
+        load_string_arg_to_regs(ctx, inst, 1, "strpbrk", pointer, length)?;
+        super::super::exceptions::emit_value_error_unless(
+            ctx,
+            super::super::exceptions::ValueGuard::NotEqualToImmediate(length, 0),
+            "strpbrk(): Argument #2 ($characters) must be a non-empty string",
+        );
     }
     let labels = StrstrLabels {
         prefix: ctx.next_label("strstr_prefix"),
