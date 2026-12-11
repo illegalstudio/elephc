@@ -94,9 +94,56 @@ impl WeakIdentityOwners {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests {
     use super::*;
     use crate::runtime_owners::RuntimeCell;
+
+    /// Failed child acquisition keeps the previous registry entry and retires the staged batch.
+    #[test]
+    fn object_child_attachment_rolls_back_before_replacing_the_registry_entry() {
+        let identity = 0x6f62_6a65_6374_0002;
+        let old = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let first = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
+        let second = RuntimeCellHandle::from_raw(24usize as *mut RuntimeCell);
+        assert!(matches!(replace(identity, RuntimeOwnerBatch::new([old])), Ok(None)));
+
+        let mut retired = Vec::new();
+        // This test uses fabricated cell identities and does not install native activation hooks.
+        let result = unsafe {
+            crate::runtime_owner_frame::attach_object_children(
+                identity, &[first, second], None, &mut retired,
+                |_, cell| if cell == second { Err("retain failed") } else { Ok(cell) },
+                |retired, batch| {
+                    assert_eq!(child(identity, 0), Some(old.borrowed()));
+                    retired.extend(batch);
+                    Err("release failed")
+                },
+                "publication failed",
+            )
+        };
+        assert_eq!(result, Err("release failed"));
+        assert_eq!(retired, [first]);
+
+        retired.clear();
+        // This test uses fabricated cell identities and does not install native activation hooks.
+        let result = unsafe {
+            crate::runtime_owner_frame::attach_object_children(
+                identity, &[first, second], None, &mut retired,
+                |_, cell| Ok(cell),
+                |retired, batch| {
+                    assert_eq!(child(identity, 0), Some(first.borrowed()));
+                    assert_eq!(child(identity, 1), Some(second.borrowed()));
+                    retired.extend(batch);
+                    Ok(())
+                },
+                "publication failed",
+            )
+        };
+        assert_eq!(result, Ok(()));
+        assert_eq!(retired, [old]);
+        assert_eq!(take(identity).expect("replacement owners").iter().collect::<Vec<_>>(), [first, second]);
+    }
 
     /// Typed registry replacement keeps raw addresses internal and transfers each batch once.
     #[test]
