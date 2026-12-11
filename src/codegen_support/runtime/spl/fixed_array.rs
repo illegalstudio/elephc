@@ -167,7 +167,7 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
     );
     packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x11");
     emitter.instruction("cbz x0, __rt_spl_fixed_offset_get_null_loaded");       // unset slots read as null
-    elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
+    packed_slots::emit_retain_loaded_slot(emitter);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release offset frame
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -557,7 +557,7 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
             emitter.instruction("b __rt_spl_fixed_copy_hash_store_box");        // skip existing-box retain path
             emitter.label("__rt_spl_fixed_copy_hash_retain_mixed");
             emitter.instruction(&format!("ldr {result}, [sp, #56]"));           // load existing boxed Mixed value
-            elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
+            packed_slots::emit_retain_loaded_slot(emitter);
             emitter.label("__rt_spl_fixed_copy_hash_store_box");
         },
         |emitter, result| {
@@ -707,7 +707,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
     packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r11");
     emitter.instruction("test rax, rax");                                       // is the slot unset?
     emitter.instruction("jz __rt_spl_fixed_offset_get_null_loaded");            // unset slots read as null
-    elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
+    packed_slots::emit_retain_loaded_slot(emitter);
     emitter.instruction("add rsp, 48");                                         // release offset frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -1096,7 +1096,7 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
             emitter.instruction("jmp __rt_spl_fixed_copy_hash_store_box_x86");  // skip existing-box retain path
             emitter.label("__rt_spl_fixed_copy_hash_retain_mixed_x86");
             emitter.instruction(&format!("mov {result}, QWORD PTR [rbp - 64]")); // load existing boxed Mixed value
-            elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
+            packed_slots::emit_retain_loaded_slot(emitter);
             emitter.label("__rt_spl_fixed_copy_hash_store_box_x86");
         },
         |emitter, result| {

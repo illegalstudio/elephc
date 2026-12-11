@@ -4277,9 +4277,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "spl_storage::emit_dll_reset_storage(",
             "spl_storage::emit_dll_destructive_step(",
+            "spl_storage::emit_release_rejected_argument(",
+            "packed_slots::emit_load_retained_slot(",
             "packed_slots::emit_load_indexed_word(",
         ),
-        "forbidden": ("__rt_spl_dll_unserialize_clear_loop", "emit_packed_payload("),
+        "forbidden": (
+            "__rt_spl_dll_unserialize_clear_loop", "emit_packed_payload(",
+            'instruction("bl __rt_incref")', 'instruction("call __rt_incref")',
+            'instruction("bl __rt_decref_mixed")', 'instruction("call __rt_decref_mixed")',
+        ),
     },
     **{
         f"src/codegen_support/runtime/pdo/pdo_call_{adapter}.rs": {

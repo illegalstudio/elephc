@@ -231,8 +231,7 @@ fn emit_insert_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #64");                                     // release insertion state
     emitter.instruction("ret");                                                 // return void
     emitter.label("__rt_spl_dll_insert_range_throw");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload rejected Mixed value before throwing
-    emitter.instruction("bl __rt_decref_mixed");                                // release the rejected insertion value
+    spl_storage::emit_release_rejected_argument(emitter);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before throwing
     emitter.instruction("add sp, sp, #64");                                     // release insertion state before throwing
     emit_throw_exception_aarch64(
@@ -276,8 +275,7 @@ fn emit_peek_index_aarch64(emitter: &mut Emitter, null_label: &str, last: bool) 
     } else {
         emitter.instruction("mov x10, #0");                                     // choose the first occupied index
     }
-    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x11");
-    emitter.instruction("bl __rt_incref");                                      // retain the Mixed cell for the caller while storage keeps its owner
+    packed_slots::emit_load_retained_slot(emitter, "x9", "x10", "x11");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release frame
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -852,8 +850,7 @@ fn emit_current_aarch64(emitter: &mut Emitter) {
     spl_storage::emit_load_dll_field(emitter, "x11", "x0", spl_storage::DllField::IteratorIndex);
     emitter.instruction("cmp x11, x10");                                        // is the iterator index inside storage?
     emitter.instruction("b.hs __rt_spl_dll_current_null");                      // invalid current() returns null
-    packed_slots::emit_load_indexed_word(emitter, "x9", "x11", "x0", "x12");
-    emitter.instruction("bl __rt_incref");                                      // retain current Mixed cell for the caller
+    packed_slots::emit_load_retained_slot(emitter, "x9", "x11", "x12");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release frame
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -920,8 +917,7 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
         "__rt_spl_dll_offset_get_range_throw",
         "__rt_spl_dll_offset_get_index_ready",
     );
-    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x11");
-    emitter.instruction("bl __rt_incref");                                      // retain selected Mixed cell for caller
+    packed_slots::emit_load_retained_slot(emitter, "x9", "x10", "x11");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release offset helper frame
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -1034,15 +1030,13 @@ fn emit_offset_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_spl_dll_push");                                // append value using shared push helper
     emitter.instruction("b __rt_spl_dll_offset_set_done");                      // finish offsetSet after append
     emitter.label("__rt_spl_dll_offset_set_type_throw");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload rejected owned Mixed value
-    emitter.instruction("bl __rt_decref_mixed");                                // release rejected value before throwing
+    spl_storage::emit_release_rejected_argument(emitter);
     emitter.instruction("ldr x2, [sp, #32]");                                   // the rejected offset's type-name row
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer before throwing
     emitter.instruction("add sp, sp, #112");                                    // release offset-set frame before throwing
     emit_dll_offset_type_throw_aarch64(emitter, "set");
     emitter.label("__rt_spl_dll_offset_set_range_throw");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload owned Mixed value rejected by invalid offset
-    emitter.instruction("bl __rt_decref_mixed");                                // release rejected value to avoid leaking argument ownership
+    spl_storage::emit_release_rejected_argument(emitter);
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer before throwing
     emitter.instruction("add sp, sp, #112");                                    // release offset-set frame before throwing
     emit_throw_exception_aarch64(
@@ -1274,8 +1268,7 @@ fn emit_insert_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return void
     emitter.label("__rt_spl_dll_insert_range_throw");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload rejected Mixed value before throwing
-    emitter.instruction("call __rt_decref_mixed");                              // release the rejected insertion value
+    spl_storage::emit_release_rejected_argument(emitter);
     emitter.instruction("add rsp, 48");                                         // release insertion state before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
     emit_throw_exception_x86_64(
@@ -1316,8 +1309,7 @@ fn emit_peek_index_x86_64(emitter: &mut Emitter, null_label: &str, last: bool) {
     } else {
         emitter.instruction("xor r10, r10");                                    // choose first occupied index
     }
-    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r11");
-    emitter.instruction("call __rt_incref");                                    // retain Mixed cell for caller while storage keeps owner
+    packed_slots::emit_load_retained_slot(emitter, "r9", "r10", "r11");
     emitter.instruction("ret");                                                 // return retained Mixed cell
     emitter.label(null_label);
     emit_throw_exception_x86_64(
@@ -1897,8 +1889,7 @@ fn emit_current_x86_64(emitter: &mut Emitter) {
     spl_storage::emit_load_dll_field(emitter, "r11", "rdi", spl_storage::DllField::IteratorIndex);
     emitter.instruction("cmp r11, r10");                                        // is iterator index inside storage?
     emitter.instruction("jae __rt_spl_dll_current_null");                       // invalid current returns null
-    packed_slots::emit_load_indexed_word(emitter, "r9", "r11", "rax", "r12");
-    emitter.instruction("call __rt_incref");                                    // retain current Mixed cell for caller
+    packed_slots::emit_load_retained_slot(emitter, "r9", "r11", "r12");
     emitter.instruction("ret");                                                 // return retained Mixed cell
     emitter.label("__rt_spl_dll_current_null");
     elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
@@ -1961,8 +1952,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
         "__rt_spl_dll_offset_get_range_throw",
         "__rt_spl_dll_offset_get_index_ready",
     );
-    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r11");
-    emitter.instruction("call __rt_incref");                                    // retain selected Mixed cell for caller
+    packed_slots::emit_load_retained_slot(emitter, "r9", "r10", "r11");
     emitter.instruction("add rsp, 48");                                         // release offset helper frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -2080,15 +2070,13 @@ fn emit_offset_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_spl_dll_push");                              // append value using shared push helper
     emitter.instruction("jmp __rt_spl_dll_offset_set_done");                    // finish offsetSet after append
     emitter.label("__rt_spl_dll_offset_set_type_throw");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload rejected owned Mixed value
-    emitter.instruction("call __rt_decref_mixed");                              // release rejected value before throwing
+    spl_storage::emit_release_rejected_argument(emitter);
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the rejected offset's type-name row
     emitter.instruction("add rsp, 96");                                         // release offsetSet frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
     emit_dll_offset_type_throw_x86_64(emitter, "set");
     emitter.label("__rt_spl_dll_offset_set_range_throw");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload owned Mixed value rejected by invalid offset
-    emitter.instruction("call __rt_decref_mixed");                              // release rejected value to avoid leaking argument ownership
+    spl_storage::emit_release_rejected_argument(emitter);
     emitter.instruction("add rsp, 96");                                         // release offsetSet frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
     emit_throw_exception_x86_64(
