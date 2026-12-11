@@ -23,6 +23,7 @@ pub(crate) mod dynamic_new;
 mod emitted_classes;
 pub(crate) mod curl;
 pub(crate) mod emit;
+pub(crate) mod fd_tables;
 pub(crate) mod hash_crypto;
 pub(crate) mod iconv_bridge;
 pub(crate) mod interface_wrappers;
@@ -58,7 +59,10 @@ pub use compilation_context::{
     set_autoload_rule_count, set_compile_profile, set_compile_target, set_ini_overrides,
     set_linked_extensions, set_opcache_api_restricted, set_opcache_manifest_len,
 };
-pub(crate) use compilation_context::startup_memory_limit_value;
+pub(crate) use compilation_context::{
+    assertion_startup_diagnostics, startup_assertion_texts, startup_assertion_values,
+    ASSERT_DIRECTIVES, startup_include_path, startup_max_execution_time, startup_memory_limit_value, startup_time_limit_seconds,
+};
 pub(crate) use declaration_order::{
     declared_class_names, declared_interface_names, declared_trait_names,
 };
@@ -76,6 +80,7 @@ pub use driver_support::{
 use emitted_classes::collect_emitted_class_names;
 pub(crate) use prescan::{collect_constants, stmt_declares_scanned_constant};
 pub use runtime_features::{LinkRequirement, RuntimeFeatures};
+pub(crate) use runtime_features::is_phar_bridge_backed_class_name;
 pub use runtime_features::{
     force_runtime_features_for_flag, link_requirements_for_runtime_features,
     runtime_features_for_program_and_classes,

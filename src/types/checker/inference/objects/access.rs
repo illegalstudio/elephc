@@ -195,6 +195,15 @@ impl Checker {
         crate::semantics::mixed::member_receiver(self.semantic_profile, self.semantic_source_mode,
             &self.mixed_selection_receiver_view(object, &obj_ty), self.null_probe_operations.contains(&expr.span), true, expr.span)?;
         self.record_member_receiver_type(expr.span, &obj_ty);
+        if let PhpType::Object(class_name) = &obj_ty {
+            if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+                && property == "cdata"
+            {
+                // Scalar CData yields the PHP scalar payload; aggregate/pointer CData yields
+                // a CData view, so the static result is dynamically tagged.
+                return Ok(PhpType::Mixed);
+            }
+        }
         if matches!(obj_ty, PhpType::Mixed) {
             return Ok(PhpType::Mixed);
         }
@@ -235,6 +244,9 @@ impl Checker {
         self.record_member_receiver_type(expr.span, &obj_ty);
         if nullsafe && matches!(obj_ty, PhpType::Void) {
             return Ok(PhpType::Void);
+        }
+        if matches!(&obj_ty, PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")) {
+            return Ok(PhpType::Object("FFI\\CData".to_string()));
         }
 
         let property_ty = self.infer_type(property, env)?;
@@ -597,6 +609,10 @@ impl Checker {
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
             StaticReceiver::Named(class_name) => Ok(class_name.as_str().to_string()),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                expr.span,
+                "Dynamic class access is not supported for a static property",
+            )),
             StaticReceiver::Self_ => self.current_class.as_ref().cloned().ok_or_else(|| {
                 CompileError::new(expr.span, "Cannot use self:: outside class method scope")
             }),

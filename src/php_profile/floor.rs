@@ -70,7 +70,19 @@ const NEW_FUNCTIONS: &[NewFunction] = &[
         profile: PhpVersion::Php83,
     },
     NewFunction {
+        name: "str_increment",
+        profile: PhpVersion::Php83,
+    },
+    NewFunction {
+        name: "str_decrement",
+        profile: PhpVersion::Php83,
+    },
+    NewFunction {
         name: "array_find",
+        profile: PhpVersion::Php84,
+    },
+    NewFunction {
+        name: "array_find_key",
         profile: PhpVersion::Php84,
     },
     NewFunction {

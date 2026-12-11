@@ -22,6 +22,13 @@ pub(super) fn datetime_backing_properties() -> Vec<ClassProperty> {
         // Sub-second component (0..999999) preserved across operations; surfaced by getMicrosecond()
         // and the `u`/`v` format specifiers. elephc otherwise works at libc second resolution.
         backing_property("microsecond", TypeExpr::Int, Expr::new(ExprKind::IntLiteral(0), dummy())),
+        // Internal construction marker: php throws DateObjectError when a DateTime subclass
+        // overrides __construct() without calling parent::__construct(); Intl reads the flag.
+        backing_property(
+            "__elephc_initialized",
+            TypeExpr::Bool,
+            Expr::new(ExprKind::BoolLiteral(false), dummy()),
+        ),
         // Distinguishes a fixed-offset display zone (timelib `timezone_type` 1 or 2, including an
         // abbreviation that is also a tz identifier such as `CET`) from a tz-database identifier
         // (type 3). `CET` must stay DST-aware when it comes from `date_default_timezone_set()`,
@@ -88,6 +95,9 @@ pub(super) fn datetime_interface_methods() -> Vec<ClassMethod> {
             Some(TypeExpr::Named(Name::unqualified("DateTimeZone"))),
         ),
         abstract_method("getOffset", Vec::new(), Some(TypeExpr::Int)),
+        // Internal construction probe: Intl asks whether a DateTime/DateTimeImmutable
+        // subclass actually ran its parent constructor. Both concrete classes implement it.
+        abstract_method("__elephc_is_initialized", Vec::new(), Some(TypeExpr::Bool)),
     ]
 }
 

@@ -982,6 +982,11 @@ fn test_host_process_builtins_are_refused_for_ios_targets() {
         ("shell_exec", r#"<?php shell_exec("ls");"#),
         ("popen", r#"<?php popen("ls", "r");"#),
         ("pclose", r#"<?php $handle = fopen("php://memory", "r+"); pclose($handle);"#),
+        ("proc_open", r#"<?php proc_open("ls", [], $pipes);"#),
+        ("proc_get_status", r#"<?php proc_get_status(STDIN);"#),
+        ("proc_close", r#"<?php proc_close(STDIN);"#),
+        ("proc_terminate", r#"<?php proc_terminate(STDIN);"#),
+        ("proc_nice", r#"<?php proc_nice(0);"#),
         ("pcntl_fork", r#"<?php pcntl_fork();"#),
         ("pcntl_signal", r#"<?php pcntl_signal(15, 0);"#),
         ("pcntl_exec", r#"<?php pcntl_exec("/bin/true");"#),
@@ -1361,6 +1366,76 @@ fn test_cdylib_stack_overflow_without_init_keeps_host_alive() {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
 
+    fs::remove_dir_all(&dir).ok();
+}
+
+const STDIN_PROBE_EXPORT_PHP: &str = r#"<?php
+#[Export]
+function stdin_probe(string $input): string {
+    $r = fread(STDIN, 100);
+    $s = $r . ":" . (feof(STDIN) ? "T" : "F");
+    $r = fread(STDIN, 100);
+    return $s . "|" . $r . ":" . (feof(STDIN) ? "T" : "F");
+}
+
+#[Export]
+function stdin_scalar_probe(int $n): int {
+    $r = fread(STDIN, 100);
+    return strlen($r) * 10 + (feof(STDIN) ? 1 : 0);
+}
+"#;
+
+const STDIN_PROBE_HOST_C: &str = r#"
+#include "libstdin_probe.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "lazy";
+    if (strcmp(mode, "init") == 0 && elephc_init() != ELEPHC_STATUS_OK) return 1;
+    if (strcmp(mode, "scalar") == 0) {
+        int64_t value = stdin_scalar_probe(0);
+        if (elephc_last_status() != ELEPHC_STATUS_OK) return 2;
+        printf("%lld\n", (long long)value);
+        return 0;
+    }
+    char *output = NULL;
+    size_t output_len = 0;
+    if (stdin_probe("", 0, &output, &output_len) != ELEPHC_STATUS_OK) return 3;
+    printf("%.*s\n", (int)output_len, output);
+    elephc_free(output);
+    elephc_shutdown();
+    return 0;
+}
+"#;
+
+/// Keeps `STDIN` a non-greedy php:// stream in a library: whether the host calls `elephc_init()`
+/// or reaches a string or scalar export lazily, a short `fread(STDIN, 100)` on stdin redirected
+/// from a regular file leaves `feof()` false until an empty read, as PHP 8.5's CLI does.
+#[test]
+fn test_cdylib_stdin_short_read_keeps_eof_clear_with_and_without_init() {
+    let dir = make_test_dir("elephc_cdylib_stdin_probe");
+    fs::write(dir.join("stdin_probe.php"), STDIN_PROBE_EXPORT_PHP).unwrap();
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "stdin_probe.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(output.status.success(), "stdin probe cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr));
+    let host = compile_linked_c_host(&dir, STDIN_PROBE_HOST_C, "stdin-probe-host", "stdin_probe");
+    let input = dir.join("input.txt");
+    fs::write(&input, "abc").unwrap();
+    for (mode, expected) in [("lazy", "abc:F|:T\n"), ("init", "abc:F|:T\n"), ("scalar", "30\n")] {
+        let run = Command::new(&host)
+            .arg(mode)
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .expect("failed to run the stdin probe C host");
+        assert!(run.status.success(), "{mode}: exit {:?}\nstdout:\n{}\nstderr:\n{}", run.status.code(),
+            String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{mode}");
+    }
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -1760,6 +1835,29 @@ function roundtrip(string $input): string {
     );
 }
 
+/// Rejects an export that reaches the readline bridge: its foreign calls are opaque to the
+/// termination proof, so a library never puts the host's terminal in raw mode.
+#[test]
+fn test_cdylib_export_rejects_reachable_readline() {
+    let stderr = compile_cdylib_failure(
+        "elephc_cdylib_readline_restriction",
+        r#"<?php
+function prompt(): string|false {
+    return readline("> ");
+}
+
+#[Export]
+function roundtrip(string $input): string {
+    return $input . (string) prompt();
+}
+"#,
+    );
+    assert!(
+        stderr.contains("reaches opaque invocation 'extern_call' through roundtrip -> prompt -> readline"),
+        "expected the readline call path and foreign-call restriction, got:\n{stderr}"
+    );
+}
+
 /// Traverses fixed-class constructors and rejects process termination in their bodies.
 #[test]
 fn test_cdylib_string_export_rejects_constructor_exit() {
@@ -1973,18 +2071,25 @@ function roundtrip(string $input): string {
     );
 }
 
-/// Rejects a reachable EIR `Fatal` terminator produced by an implicitly returning `never` body.
+/// Rejects a reachable EIR `Fatal` terminator produced by an unhandled match case.
+///
+/// An implicitly returning `never` body is a catchable `TypeError` now, matching PHP, so it
+/// must not be used to exercise the cdylib fatal boundary.
 #[test]
 fn test_cdylib_export_rejects_reachable_fatal_terminator() {
     let stderr = compile_cdylib_failure(
         "elephc_cdylib_fatal_terminator",
         r#"<?php
-function never_returns(): never {
+function never_returns(int $input): never {
+    $value = match ($input) {
+        1 => 1,
+    };
+    echo $value;
 }
 
 #[Export]
 function roundtrip(string $input): string {
-    never_returns();
+    never_returns(0);
 }
 "#,
     );
@@ -2447,4 +2552,21 @@ fn test_export_attribute_warns_and_is_ignored_in_executable_mode() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
 
     fs::remove_dir_all(&dir).ok();
+}
+
+/// Device and simulator targets diagnose each host IPC family before linking.
+#[test]
+fn sysv_ios_reports_host_only_calls() {
+    let dir = make_test_dir("sysv_ios");
+    for target in ["ios-arm64", "ios-sim-arm64"] {
+        for call in ["msg_get_queue(0)", "sem_get(0)", "shm_attach(0)", "ftok(__FILE__, 'x')"] {
+            std::fs::write(dir.join("ipc.php"), format!("<?php {call};")).unwrap();
+            let output = elephc_command(&dir)
+                .args(["--check", "--target", target, "ipc.php"])
+                .output().unwrap();
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success() && diagnostic.contains("host-only"), "{target} {call}: {diagnostic}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

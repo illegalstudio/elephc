@@ -14,7 +14,7 @@
 //!   the parse with the struct accumulator installed, and the two `__elephc_xml_struct_*`
 //!   helpers hand the arrays over.
 //! - The outputs are typed `mixed` (boxed arrays) after the call; see
-//!   `types::checker::inference::expr::effects::xml_struct_output_type`.
+//!   `types::checker::inference::expr::effects::prelude_output_type`.
 //! - `lazy_check: true` so the hook infers only the parser and data arguments; the
 //!   output arguments must be variables. Any variable storage works — a frame local, a
 //!   `static`, a `global`, a by-reference parameter or `use (&$v)` capture — because the

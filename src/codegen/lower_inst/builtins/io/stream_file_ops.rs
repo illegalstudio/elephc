@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Lowers `fclose(stream)` after validating and unboxing the stream handle.
 pub(crate) fn lower_fclose(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -57,10 +58,6 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jge {}", user_wrapper_label));    // dispatch synthetic handles without indexing fd tables
         }
     }
-    if ctx.module.web_application {
-        ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "cmp x0, #256" } else { "cmp rax, 256" }); // metadata tables cover only the bounded descriptor range
-        ctx.emitter.instruction(&format!("{} {native_close_label}", if ctx.emitter.target.arch == Arch::AArch64 { "b.ge" } else { "jge" })); // ordinary higher descriptors still close without indexing side tables
-    }
     emit_zlib_flush_on_close_for_current_fd(ctx);
     emit_bz2_flush_on_close_for_current_fd(ctx);
     emit_iconv_flush_on_close_for_current_fd(ctx);
@@ -72,10 +69,16 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_user_filter_close_fd");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_read_filters");
-            ctx.emitter.instruction("strb wzr, [x9, x0]");                      // clear any read filter before the descriptor can be reused
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_write_filters");
-            ctx.emitter.instruction("strb wzr, [x9, x0]");                      // clear any write filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // clear any read filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // clear any write filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // the next stream on this fd number must not inherit EOF
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "x0", "x9", "x10");
+            ctx.emitter.instruction("str xzr, [x9]");                           // nor this stream's configured chunk size
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // nor its php:// wrapper (non-greedy read) marker
             ctx.emitter.label(&native_close_label);
             ctx.emitter.syscall(6);
             ctx.emitter.instruction("cmp x0, #0");                              // test whether close() reported success
@@ -86,10 +89,16 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov x0, #1");                              // return true when the stream close succeeded
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_read_filters"); // read-filter table base
-            ctx.emitter.instruction("mov BYTE PTR [r9 + rax], 0");              // clear any read filter before the descriptor can be reused
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_write_filters"); // write-filter table base
-            ctx.emitter.instruction("mov BYTE PTR [r9 + rax], 0");              // clear any write filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear any read filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear any write filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // the next stream on this fd number must not inherit EOF
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // nor this stream's configured chunk size
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // nor its php:// wrapper (non-greedy read) marker
             ctx.emitter.label(&native_close_label);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream fd to libc close()
             ctx.emitter.instruction("call close");                              // close the requested stream descriptor
@@ -135,25 +144,28 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
 fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
     // -- retire the independently persisted connection host while preserving the descriptor --
     let fd = abi::int_result_reg(ctx.emitter);
-    let base = if ctx.emitter.target.arch == Arch::AArch64 { "x9" } else { "r9" };
+    let arm = ctx.emitter.target.arch == Arch::AArch64;
+    let (base, scratch) = if arm { ("x9", "x10") } else { ("r9", "r10") };
     abi::emit_push_reg(ctx.emitter, fd);
-    abi::emit_symbol_address(ctx.emitter, base, "_stream_connect_host");
-    ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "add x9, x9, x0, lsl #4" } else { "shl rax, 4" }); // derive the connection-host pair index
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("add r9, rax");                                 // select this descriptor's persisted host pair
-    }
+    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ConnectHost, fd, base, scratch);
     abi::emit_load_from_address(ctx.emitter, fd, base, 0);
     abi::emit_store_zero_to_address(ctx.emitter, base, 0);
     abi::emit_store_zero_to_address(ctx.emitter, base, 8);
     abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
     abi::emit_pop_reg(ctx.emitter, fd);
     // -- clear scalar state before the operating system can reuse the descriptor number --
-    for symbol in ["_stream_read_filters", "_stream_write_filters", "_eof_flags", "_stream_chunk_size"] {
-        abi::emit_symbol_address(ctx.emitter, base, symbol);
-        if symbol == "_stream_chunk_size" {
-            ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "str xzr, [x9, x0, lsl #3]" } else { "mov QWORD PTR [r9 + rax * 8], 0" }); // retire the stream's configured chunk size
+    for table in [
+        FdTable::ReadFilters,
+        FdTable::WriteFilters,
+        FdTable::EofFlags,
+        FdTable::ChunkSize,
+        FdTable::PhpWrapperFds,
+    ] {
+        fd_tables::emit_fd_slot_address(ctx.emitter, table, fd, base, scratch);
+        if table == FdTable::ChunkSize {
+            ctx.emitter.instruction(if arm { "str xzr, [x9]" } else { "mov QWORD PTR [r9], 0" }); // retire the stream's configured chunk size
         } else {
-            ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "strb wzr, [x9, x0]" } else { "mov BYTE PTR [r9 + rax], 0" }); // retire filter IDs and EOF state with this descriptor
+            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor
         }
     }
 }
@@ -358,41 +370,6 @@ pub(crate) fn lower_fgetc(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     }
     abi::emit_call_label(ctx.emitter, "__rt_fgetc");
     box_stream_string_or_false_on_empty_result(ctx, "fgetc");
-    store_if_result(ctx, inst)
-}
-
-/// Lowers `fgetcsv(stream, separator?, enclosure?)` through the CSV row runtime helper.
-pub(crate) fn lower_fgetcsv(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count_between(inst, "fgetcsv", 1, 3)?;
-    let stream = expect_operand(inst, 0)?;
-    load_stream_fd_to_result(ctx, stream, "fgetcsv")?;
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rdi, rax");                                // pass the stream fd to the x86_64 fgetcsv runtime helper
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_fgetcsv");
-    box_indexed_array_or_false_result(ctx);                                     // EOF is a null result, which PHP reports as false
-    store_if_result(ctx, inst)
-}
-
-/// Lowers `fputcsv(stream, fields, separator?, enclosure?)` for string arrays.
-pub(crate) fn lower_fputcsv(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count_between(inst, "fputcsv", 2, 4)?;
-    let stream = expect_operand(inst, 0)?;
-    let fields = expect_operand(inst, 1)?;
-    load_stream_fd_to_result(ctx, stream, "fputcsv")?;
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    require_string_array(ctx.load_value_to_result(fields)?.codegen_repr(), "fputcsv fields")?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, x0");                              // pass the string-array pointer to the fputcsv runtime helper
-            abi::emit_pop_reg(ctx.emitter, "x0");
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rsi, rax");                            // pass the string-array pointer to the fputcsv runtime helper
-            abi::emit_pop_reg(ctx.emitter, "rdi");
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_fputcsv");
     store_if_result(ctx, inst)
 }
 

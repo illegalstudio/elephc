@@ -25,7 +25,8 @@ file without the directive accepts.
 `declare(strict_types=0);` is the explicit spelling of PHP's default and changes
 nothing.
 
-The `ticks` and `encoding` directives are accepted and ignored.
+The `ticks` directive works as in PHP (see [Ticks](#ticks) below); the
+`encoding` directive is accepted and ignored.
 Directive values must be PHP literals; `strict_types` must be the first
 statement, use the statement form, and have the integer value `0` or `1`.
 
@@ -62,6 +63,55 @@ declare(ticks=1):
     echo "alternative syntax";
 enddeclare;
 ```
+
+### Ticks
+
+`declare(ticks=N)` makes the statements after it tickable: every N tickable
+statements, the program runs the functions registered with
+[`register_tick_function()`](./system-and-io.md), in registration order. The
+statement form applies to the rest of the file, also past the end of the function
+it is written in; the block form applies to its body only; `ticks=0` turns ticks
+off. Ticks follow where code is written, not where it runs: a function declared
+outside ticking code does not tick when ticking code calls it, and an included
+file or an `eval()` fragment starts with ticks off. All `ticks` values share one
+statement counter, as in PHP. A string value converts like PHP's integer
+conversion (`"2"` is 2). As in php-src, any nonzero value turns ticks on and the
+interval is that value narrowed to 32 bits, so `ticks=4294967296` ticks after
+every statement.
+
+Which statements tick follows php-src exactly: every statement except labels, `;`,
+standalone `{ }` blocks, `use` and `namespace`, and the function and class
+declarations of the file or namespace scope. `echo`, `global`, `static` and
+`unset()` lists tick once per item. A statement whose generated code already ends
+with a tick gets none of its own, which is why `if (false) { echo 1; }` ticks
+nothing and an `if` whose branch ran ticks once. Loops and `try`/`finally` always
+tick; `for` clauses never do, though a closure written in one ticks like any other.
+A repeated `declare(ticks=N);` ticks only where nothing has run yet: right after
+ticks were off, or as the first statement of a function, method or closure body.
+
+```php
+<?php
+
+function profile(string $label): void { echo "[{$label}]"; }
+
+register_tick_function('profile', 'tick');
+
+declare(ticks=2) {
+    $a = 1;
+    $b = 2;   // [tick]
+    $c = 3;
+    $d = 4;   // [tick]
+}
+```
+
+A tick also dispatches pending [PCNTL](./pcntl.md) signals before the tick
+functions run, as PHP does. Tick functions run in methods, closures, generators
+and shutdown functions. A tick function whose own statements tick does not run
+again until it returns, and an exception it throws skips the rest of the list and
+reaches the statement that ticked. The objects that only the list keeps alive, as
+a callback's receiver or an extra argument, are destructed when the script ends,
+after its own variables. `eval()` fragments reject
+`declare(ticks=N)`, and the tick functions cannot be registered from them.
 
 ## if / elseif / else
 
@@ -606,7 +656,7 @@ Supported subset:
 Divergences in the `Error` hierarchy:
 
 - **Static rejection instead of a runtime `ArgumentCountError`/`TypeError`.** elephc is an AOT compiler: a call whose arity or argument types are provably wrong is a COMPILE error, not a runtime throw. `opcache_reset(1)` fails the build with `Function 'opcache_reset' expects 0 arguments, got 1`, where PHP 8.5 would compile it and throw `ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given` when the line executes. The `catch (\ArgumentCountError $e)` clause itself compiles fine — only the statically provable error is reported earlier and more loudly. Wrap a genuinely dynamic call if you need the runtime behavior.
-- `AssertionError` can be thrown, caught, and inspected from userland, but nothing in elephc raises it: `assert()` is not a supported builtin (`Undefined function: assert`), so there is no `zend.assertions=1` path to fail.
+- `assert()` raises `AssertionError` with code `1` when an assertion fails under the default `zend.assertions=1` and `assert.exception=1`; the message is the description, or the source of the assertion. A compiled program reads no `php.ini`, so it starts from that default, as `php -n` does, and not from the `-1` of PHP's `php.ini-production`: build production binaries with `--ini zend.assertions=-1` to compile the assertions away. See [Assertions](system-and-io.md#assertions).
 - `UnhandledMatchError` can be thrown and caught from userland, but an unmatched `match` arm is still a fatal terminator rather than a constructed, catchable `UnhandledMatchError` (see the `match` section above).
 - `$a / 0` and `$a % 0` do NOT throw. `/` yields `INF` and `%` yields `0`, where PHP 8 raises `DivisionByZeroError` with `Division by zero` / `Modulo by zero`. Use `intdiv()` when you need the catchable error.
 - An UNCAUGHT throwable prints PHP's full report on stdout and exits `255`: `Fatal error: Uncaught <Class>: <message> in <file>:<line>`, `Stack trace:`, one `#<n> <file>(<line>): <call>(<args>)` line per live frame (arguments formatted as in PHP: strings quoted and cut to 15 bytes plus `...`, `Array`, `Object(<Class>)`, `NULL`, floats with `.0`), the closing `#<n> {main}` and `  thrown in <file> on line <n>`. A previous exception is printed first, each outer one after a `Next ` separator, exactly as PHP does. The file and line are the CONSTRUCTION site, as in PHP: an exception built on line 2 and thrown on line 5 reports line 2. `getFile()` and `getLine()` return the same pair; `getTrace()` and `getTraceAsString()` remain an empty array and an empty string.

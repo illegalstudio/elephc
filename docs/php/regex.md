@@ -157,6 +157,30 @@ PHP's `ValueError`; other unknown bits are ignored, as in PHP. A call that passe
 `$flags` or `$offset` stores `$matches` as `array<mixed>` instead of
 `array<string>`.
 
+When the match passes a `(*MARK:name)` verb (also written `(*:name)`),
+`preg_match()` adds PHP's `MARK` entry after the numbered groups, holding the
+name of the last mark on the matching path. This is the key routers such as
+Symfony's compiled URL matcher and Tempest read to tell which alternative of a
+combined route regex matched:
+
+```php
+<?php
+$regex = '{^(?|/user/([^/]++)(*:21)|/post/(\d+)(*:42))$}';
+if (preg_match($regex, '/post/7', $matches)) {
+    echo (int) $matches['MARK']; // 42
+}
+```
+
+`MARK` is always a plain string, also under `PREG_OFFSET_CAPTURE` and
+`PREG_UNMATCHED_AS_NULL`, and a match that passes no mark has no `MARK` key.
+Because the entry has a string key, a `preg_match()` whose pattern may report a
+mark stores `$matches` as `array<mixed>`, like a call that passes `$flags` or
+`$offset`. That is every pattern except a string literal without a backtracking
+verb (no `(*` in it), which keeps the `array<string>` form: a pattern held in a
+variable or a constant, or built at run time, always takes the `array<mixed>`
+form. `preg_match_all()` and the callback of `preg_replace_callback()` do not
+report `MARK` yet, and neither does `preg_match()` inside `eval()`.
+
 `$offset` (for both `preg_match()` and `preg_match_all()`) starts the search at
 that byte offset while anchors, `\G`, and lookbehind still see the whole
 subject. A negative offset counts back from the end and stops at the start. An

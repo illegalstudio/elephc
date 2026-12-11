@@ -531,3 +531,17 @@ foreach ([$h->big, $h->eps, $h->flat, $h->neg] as $v) { var_dump($v); }
         "Holder Object\n(\n    [big] => 1.0E+17\n    [eps] => 0.3\n    [flat] => 1.0E+15\n    [neg] => -0\n)\nfloat(1.0E+17)\nfloat(0.30000000000000004)\nfloat(1000000000000000)\nfloat(-0)\n"
     );
 }
+
+/// Verifies that negating a typed float flips the sign bit, so `-(0.0)` is `-0.0` on every
+/// target instead of the `+0.0` a `0.0 - x` subtraction produces.
+#[test]
+fn test_float_negation_keeps_the_sign_of_zero() {
+    let out = compile_and_run(
+        r#"<?php
+function negate(float $value): float { return -$value; }
+function signed(float $value, int $sign): float { return $sign === 1 ? -$value : $value; }
+var_dump(negate(0.0), negate(-0.0), negate(1.5), signed(0.0, 1), fdiv(1, negate(0.0)), negate(INF));
+"#,
+    );
+    assert_eq!(out, "float(-0)\nfloat(0)\nfloat(-1.5)\nfloat(-0)\nfloat(-INF)\nfloat(-INF)\n");
+}

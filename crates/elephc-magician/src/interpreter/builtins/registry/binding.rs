@@ -213,6 +213,7 @@ pub(in crate::interpreter) fn eval_builtin_param_names(
 pub(in crate::interpreter) fn eval_builtin_uses_owned_arguments(name: &str) -> bool {
     eval_declared_builtin_spec(name).is_some_and(|spec|
         spec.runtime_builtin.is_some_and(|id| id.is_mbstring())
-            || matches!(spec.name, "call_user_func" | "call_user_func_array" | "var_dump"
+            || matches!(spec.name, "call_user_func" | "call_user_func_array" | "forward_static_call"
+                | "forward_static_call_array" | "var_dump"
                 | "bin2hex" | "header" | "ob_start"))
 }

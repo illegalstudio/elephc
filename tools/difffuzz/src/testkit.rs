@@ -15,13 +15,17 @@
 use crate::engine::{Config, Counts, Shared};
 use crate::gen::Case;
 use crate::runner::Tools;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Counter making every fake directory unique inside the test process.
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Counter making every pending script name unique inside the test process.
+static NEXT_SCRIPT: AtomicU64 = AtomicU64::new(0);
 
 /// Returns the path of the real php, panicking when there is none: the tests need it, a skip would hide a gap.
 pub fn require_php() -> String {
@@ -108,12 +112,33 @@ impl Fake {
         self.write_exec("elephc", &el);
     }
 
-    /// Writes an executable script into the directory.
+    /// Writes an executable script into the directory from a short-lived `sh` helper.
+    ///
+    /// The test process must never hold a writable descriptor to a script path: a concurrent `fork`
+    /// in another test thread copies it into its child, and the child's `execve` of that path fails
+    /// with `ETXTBSY` until the copy closes. Renaming a locally written temporary file is not enough,
+    /// because the inherited descriptor now names the inode reachable at the script path. Keeping the
+    /// write in a helper process leaves only a pipe in the test process; the helper stages a hidden
+    /// temporary file and renames it into place, so the path is always a complete script.
     fn write_exec(&self, name: &str, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let p = self.dir.join(name);
-        std::fs::write(&p, text).expect("write fake script");
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod fake script");
+        let n = NEXT_SCRIPT.fetch_add(1, Ordering::SeqCst);
+        let tmp = self.dir.join(format!(".{name}.{n}.tmp"));
+        let mut child = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\" && mv \"$1\" \"$2\"", "sh"])
+            .arg(&tmp)
+            .arg(&p)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("start fake script writer");
+        child
+            .stdin
+            .take()
+            .expect("piped fake script writer stdin")
+            .write_all(text.as_bytes())
+            .expect("write fake script");
+        let status = child.wait().expect("wait for fake script writer");
+        assert!(status.success(), "install fake script {}: {status}", p.display());
     }
 
     /// Configuration running the engine against the fake tools: confirmation with a small minimisation budget,
@@ -186,4 +211,37 @@ pub fn totals(sh: &Shared) -> Counts {
         t.php_invalid += c.php_invalid;
     }
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Installs scripts from eight threads while every thread starts its fake `php` right away.
+    ///
+    /// A process that writes a script itself leaves a writable descriptor that another thread's
+    /// `fork` copies into its child; the child's `execve` then fails with `ETXTBSY`. Writing through
+    /// a child process keeps that descriptor out of the test process, so no start may fail. Linux
+    /// enforces this race; the suite's stress keeps eight threads and 200 rounds so CI runners with
+    /// few cores still hit it when the harness regresses.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn concurrent_installs_never_make_exec_fail_with_etxtbsy() {
+        std::thread::scope(|scope| {
+            for t in 0..8 {
+                scope.spawn(move || {
+                    let dir = TempDir::new(&format!("kit-exec-{t}"));
+                    let fake = Fake { dir: dir.0.clone(), real_php: "/bin/true".into() };
+                    fake.install(&Spec::default());
+                    for round in 0..200 {
+                        fake.install(&Spec::default());
+                        let out = Command::new(fake.dir.join("php")).output().unwrap_or_else(|e| {
+                            panic!("fake php start failed on thread {t} round {round}: {e}")
+                        });
+                        assert!(out.status.success(), "fake php failed on thread {t} round {round}: {out:?}");
+                    }
+                });
+            }
+        });
+    }
 }

@@ -138,13 +138,23 @@ pub(super) fn lower_array_assign(
     value: &Expr,
     span: Span,
 ) {
-    // `$GLOBALS['name'] = value` (and its `.=` desugaring, whose right-hand side reads the
-    // same `$GLOBALS['name']`) writes the global `$name` directly. A non-literal key is left
-    // to the ordinary array path.
+    // At top level, `$GLOBALS` projects the main frame's locals. A string-keyed write
+    // therefore creates or updates the same local PHP's global `$name` addresses.
     if array == "GLOBALS" {
         if let ExprKind::StringLiteral(name) = &index.kind {
-            lower_global_table_write(ctx, name, value, span);
-            return;
+            if ctx.in_main {
+                let value = lower_expr(ctx, value);
+                let value_type = ctx.builder.value_php_type(value.value);
+                ctx.store_local(name, value, value_type, Some(span));
+                return;
+            }
+            // A function-scope write addresses the program-global symbol directly. It must not
+            // touch a same-named ordinary local in this frame.
+            if ctx.global_write_names.contains(name) {
+                let value = lower_expr(ctx, value);
+                ctx.store_program_global(name, value, Some(span));
+                return;
+            }
         }
     }
     let update = desugared_element_update(value, span, |read| {
@@ -172,30 +182,6 @@ pub(super) fn lower_array_assign(
         _ => None,
     };
     lower_array_assign_with_update(ctx, array, index, value, span, update.is_some(), incdec);
-}
-
-/// Writes global variable `name` for a `$GLOBALS['name'] = value` statement. The name is
-/// registered as a program-global so a top-level binding of the same name uses global storage
-/// too and the alias is real in both directions.
-fn lower_global_table_write(
-    ctx: &mut LoweringContext<'_, '_>,
-    name: &str,
-    value: &Expr,
-    span: Span,
-) {
-    let stored = crate::ir_lower::expr::lower_expr(ctx, value);
-    ctx.all_global_var_names.insert(name.to_string());
-    let data = ctx.intern_global_name(name);
-    ctx.builder.emit_with_effects(
-        Op::StoreGlobal,
-        vec![stored.value],
-        Some(Immediate::GlobalName(data)),
-        IrType::Void,
-        PhpType::Void,
-        Ownership::NonHeap,
-        Op::StoreGlobal.default_effects(),
-        Some(span),
-    );
 }
 
 /// How a statement value produced by the parser's update desugaring re-reads its own target.
@@ -308,6 +294,20 @@ fn lower_array_assign_selected(
         return;
     }
     let auto_viv = super::array_write_storage::auto_vivified_array_type(ctx, array);
+    // PHP fetches the receiver for writing only after the key and the value. When either one may
+    // write the receiver, fetch it late so the write lands in the array the local holds then.
+    if auto_viv.is_none()
+        && incdec.is_none()
+        && !matches!(value.kind, ExprKind::Reference(_))
+        && super::element_write_order::element_write_operands_may_write_receiver(
+            ctx, array, &[index, value],
+        )
+    {
+        super::element_write_late_fetch::lower_array_assign_late_receiver(
+            ctx, array, index, value, span, key_already_diagnosed,
+        );
+        return;
+    }
     let array_value = match &auto_viv {
         Some(ty) => super::array_write_storage::empty_auto_vivified_container(ctx, array, ty, span),
         None => load_array_local_for_write(ctx, array, span),
@@ -577,12 +577,31 @@ fn lower_array_assign_from_value(
     // Final frame storage may make this earlier local view own a retained array.
     // Keep that lease visible while an index or checked RHS can throw before publication.
     let mut pending = [array_value];
-    let ((mut index_value, mut value_value, mut index_pins), mut receiver_pins) =
+    let ((index_value, value_value, mut index_pins), mut receiver_pins) =
         crate::ir_lower::expr::lower_with_pending_owners(ctx, &mut pending, span,
             |ctx| lower_write_key_and_value(ctx, index, value));
     let array_value = pending[0];
     receiver_pins.append(&mut index_pins);
     index_pins = receiver_pins;
+    finish_array_local_set(
+        ctx, array, array_value, index, value, index_value, value_value, index_pins, span,
+        key_already_diagnosed, auto_viv, false,
+    );
+}
+
+/// Lowers a typed element write into a fetched receiver, from already-lowered operands.
+///
+/// This is the tail of `lower_array_assign_from_value`, split out so the late-fetch path (an
+/// operand may write the receiver, see `element_write_order`) runs the same storage selection,
+/// promotion and store-back choreography. `fetched_late` says the receiver was fetched after
+/// the operands ran, so it is current and must not be re-read.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_array_local_set(
+    ctx: &mut LoweringContext<'_, '_>, array: &str, array_value: LoweredValue,
+    index: &Expr, value: &Expr, mut index_value: LoweredValue, mut value_value: LoweredValue,
+    mut index_pins: Vec<crate::ir_lower::expr::PinnedInFlightOwner>, span: Span,
+    key_already_diagnosed: bool, auto_viv: Option<PhpType>, fetched_late: bool,
+) {
     crate::ir_lower::array_key_guards::for_write(
         ctx, array_value, index_value, value_value, &index_pins, index.span,
     );
@@ -595,8 +614,9 @@ fn lower_array_assign_from_value(
     // (`$a[0] = count($a = [10, 20])`). The container captured before evaluation would
     // overwrite that assignment on store-back, so re-read the slot and auto-vivify only the
     // still-unbound case.
-    let writes_receiver = crate::ir_lower::expr::expr_writes_local(value, array)
-        || crate::ir_lower::expr::expr_writes_local(index, array);
+    let writes_receiver = !fetched_late
+        && (crate::ir_lower::expr::expr_writes_local(value, array)
+            || crate::ir_lower::expr::expr_writes_local(index, array));
     let array_value = match auto_viv {
         Some(ty) if writes_receiver => {
             super::array_write_storage::publish_current_auto_vivified_container(

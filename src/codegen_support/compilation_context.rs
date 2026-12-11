@@ -423,6 +423,61 @@ pub(crate) fn startup_memory_limit_value(value: &str) -> Option<usize> {
     startup_memory_limit_quantity(value).0
 }
 
+/// Returns the `include_path` a compiled program starts with: the last `--ini` /
+/// `elephc.toml` value, or `.` when none is configured or the last one is empty, which
+/// php-src's `OnUpdateStringUnempty` refuses so the built-in default stays.
+pub(crate) fn startup_include_path() -> String {
+    ini_overrides()
+        .into_iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("include_path"))
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| ".".to_string())
+}
+
+/// Returns the `max_execution_time` text a compiled program starts with: the last `--ini` /
+/// `elephc.toml` value as given, or `0` (no limit), the php-cli default.
+pub(crate) fn startup_max_execution_time() -> String {
+    ini_overrides()
+        .into_iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("max_execution_time"))
+        .map(|(_, value)| value)
+        .unwrap_or_else(|| "0".to_string())
+}
+
+/// Returns the seconds the startup `max_execution_time` arms, `0` for none.
+pub(crate) fn startup_time_limit_seconds() -> i64 {
+    time_limit_seconds(&startup_max_execution_time())
+}
+
+/// Reads `max_execution_time` the way php-src's `OnUpdateTimeout` and `zend_set_timeout_ex()`
+/// do: `strtol()` (leading spaces, an optional sign, then decimal digits), and a negative value
+/// or one above 999999999 arms no timer.
+pub(crate) fn time_limit_seconds(text: &str) -> i64 {
+    let bytes = text.as_bytes();
+    let mut index = bytes
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+        .unwrap_or(bytes.len());
+    let negative = bytes.get(index) == Some(&b'-');
+    if matches!(bytes.get(index), Some(b'-' | b'+')) {
+        index += 1;
+    }
+    let mut seconds: i64 = 0;
+    for byte in bytes[index..].iter().take_while(|byte| byte.is_ascii_digit()) {
+        if seconds <= crate::codegen_support::runtime::TIME_LIMIT_MAX_SECONDS {
+            seconds = seconds * 10 + i64::from(byte - b'0');
+        }
+    }
+    if negative || seconds > crate::codegen_support::runtime::TIME_LIMIT_MAX_SECONDS {
+        0
+    } else {
+        seconds
+    }
+}
+
 /// Returns the last compile-time `memory_limit` override in bytes, if one was supplied.
 pub(crate) fn memory_limit_bytes() -> Option<usize> {
     INI_OVERRIDES.with(|entries| {
@@ -517,6 +572,85 @@ fn unquote_ini_value(value: &str) -> &str {
     trimmed
 }
 
+/// The directives behind `assert()`, in the order of their runtime index: `_assert_values`,
+/// `_assert_texts` and the internal `__elephc_ini_assert_*` builtins address them by position.
+pub(crate) const ASSERT_DIRECTIVES: [&str; 6] = [
+    "zend.assertions",
+    "assert.active",
+    "assert.bail",
+    "assert.warning",
+    "assert.callback",
+    "assert.exception",
+];
+
+/// php-src's built-in value of each assertion directive; `assert.callback` has none (NULL).
+const ASSERT_DEFAULTS: [Option<&str>; 6] = [Some("1"), Some("1"), Some("0"), Some("1"), None, Some("1")];
+
+/// Returns the startup text of each assertion directive: the last `--ini` / `elephc.toml`
+/// value as php's INI scanner reads it (`off` becomes the empty string), or php-src's default,
+/// and `None` for an `assert.callback` nothing configured.
+pub(crate) fn startup_assertion_texts() -> [Option<String>; 6] {
+    assertion_texts(&ini_overrides())
+}
+
+/// Returns the startup texts the given override list configures.
+fn assertion_texts(overrides: &[(String, String)]) -> [Option<String>; 6] {
+    std::array::from_fn(|index| {
+        overrides
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(ASSERT_DIRECTIVES[index]))
+            .map(|(_, value)| crate::opcache::directives::ini_scanner_value(value).to_string())
+            .or_else(|| ASSERT_DEFAULTS[index].map(str::to_string))
+    })
+}
+
+/// Returns the startup value of each assertion directive as `_assert_values` holds it: the
+/// `zend.assertions` quantity, 0 or 1 for the four switches (`zend_ini_parse_bool()`), and 0 in
+/// the callback's slot, whose value is the text itself.
+pub(crate) fn startup_assertion_values() -> [i64; 6] {
+    assertion_values(&startup_assertion_texts())
+}
+
+/// Parses the startup texts into `_assert_values` words.
+fn assertion_values(texts: &[Option<String>; 6]) -> [i64; 6] {
+    std::array::from_fn(|index| match (index, &texts[index]) {
+        (0, Some(text)) => crate::opcache::directives::parse_ini_quantity(text).0,
+        (4, _) | (_, None) => 0,
+        (_, Some(text)) => i64::from(ini_bool(text)),
+    })
+}
+
+/// Returns the lines php prints while it registers the assertion directives at startup, for
+/// the given overrides, in its order: the quantity warning of `zend.assertions` (registered by
+/// the engine), then the deprecation of each `assert.*` directive set away from its default,
+/// in `PHP_INI_BEGIN` order. The `in Unknown on line 0` tail is dropped, as for the other
+/// startup diagnostics the compile prints (`crate::entry::emit_ini_override_warnings`).
+pub(crate) fn assertion_startup_diagnostics(overrides: &[(String, String)]) -> Vec<String> {
+    let texts = assertion_texts(overrides);
+    let values = assertion_values(&texts);
+    let mut lines = Vec::new();
+    if let Some(text) = &texts[0] {
+        if let (_, Some(body)) = crate::opcache::directives::parse_ini_quantity(text) {
+            lines.push(format!("Warning: Invalid \"zend.assertions\" setting. {body}"));
+        }
+    }
+    for index in 1..6 {
+        let deprecated = match index {
+            2 => values[index] != 0,
+            4 => texts[index].as_deref().is_some_and(|text| !text.is_empty()),
+            _ => values[index] == 0,
+        };
+        if deprecated {
+            lines.push(format!(
+                "Deprecated: PHP Startup: {} INI setting is deprecated",
+                ASSERT_DIRECTIVES[index]
+            ));
+        }
+    }
+    lines
+}
+
 /// Parses PHP's INI boolean spellings used by the overrides this compiler honours.
 fn ini_truthy(value: &str) -> bool {
     !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no" | "none")
@@ -526,6 +660,68 @@ fn ini_truthy(value: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Builds an override list from `(name, value)` pairs.
+    fn overrides(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+    }
+
+    /// The defaults are php-src's, the last override wins and the scanner spellings apply.
+    #[test]
+    fn assertion_startup_values_follow_the_ini_scanner_and_the_last_override() {
+        let texts = assertion_texts(&[]);
+        assert_eq!(assertion_values(&texts), [1, 1, 0, 1, 0, 1]);
+        assert_eq!(texts[4], None);
+        let texts = assertion_texts(&overrides(&[
+            ("zend.assertions", "-1"),
+            ("assert.active", "off"),
+            ("assert.bail", "On"),
+            ("assert.exception", "0"),
+            ("assert.exception", "yes"),
+            ("assert.callback", "handler"),
+        ]));
+        assert_eq!(texts[1].as_deref(), Some(""));
+        assert_eq!(texts[2].as_deref(), Some("1"));
+        assert_eq!(texts[4].as_deref(), Some("handler"));
+        assert_eq!(assertion_values(&texts), [-1, 0, 1, 1, 0, 1]);
+    }
+
+    /// php prints a deprecation only for a directive set away from its default, and the
+    /// quantity warning of `zend.assertions` first.
+    #[test]
+    fn assertion_startup_diagnostics_match_php_startup() {
+        assert!(assertion_startup_diagnostics(&[]).is_empty());
+        assert!(assertion_startup_diagnostics(&overrides(&[("assert.active", "1"), ("assert.bail", "0")])).is_empty());
+        assert_eq!(
+            assertion_startup_diagnostics(&overrides(&[
+                ("assert.exception", "0"),
+                ("assert.callback", "cb"),
+                ("assert.bail", "1"),
+                ("zend.assertions", "2x"),
+            ])),
+            vec![
+                "Warning: Invalid \"zend.assertions\" setting. Invalid quantity \"2x\": unknown multiplier \"x\", interpreting as \"2\" for backwards compatibility".to_string(),
+                "Deprecated: PHP Startup: assert.bail INI setting is deprecated".to_string(),
+                "Deprecated: PHP Startup: assert.callback INI setting is deprecated".to_string(),
+                "Deprecated: PHP Startup: assert.exception INI setting is deprecated".to_string(),
+            ]
+        );
+    }
+
+
+    /// Verifies `max_execution_time` reads its seconds with `strtol()` and php-src's range.
+    #[test]
+    fn time_limit_seconds_follow_strtol_and_the_armed_range() {
+        assert_eq!(time_limit_seconds("0"), 0);
+        assert_eq!(time_limit_seconds("30"), 30);
+        assert_eq!(time_limit_seconds(" 12x"), 12);
+        assert_eq!(time_limit_seconds("\t+7"), 7);
+        assert_eq!(time_limit_seconds("abc"), 0);
+        assert_eq!(time_limit_seconds(""), 0);
+        assert_eq!(time_limit_seconds("-3"), 0);
+        assert_eq!(time_limit_seconds("999999999"), 999_999_999);
+        assert_eq!(time_limit_seconds("1000000000"), 0);
+        assert_eq!(time_limit_seconds("99999999999999999999999"), 0);
+    }
 
     /// Verifies PHP's binary suffixes and the unlimited spellings.
     #[test]

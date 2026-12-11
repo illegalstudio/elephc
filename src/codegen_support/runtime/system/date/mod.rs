@@ -9,6 +9,7 @@
 //! - The public label stays __rt_date while architecture-specific emitters own register and libc details.
 
 mod arm64;
+mod decompose;
 mod linux_x86_64;
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -26,7 +27,11 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 /// Uses libc _time, _localtime/_gmtime to get struct tm components.
 /// struct tm layout: tm_sec(+0), tm_min(+4), tm_hour(+8), tm_mday(+12),
 ///                   tm_mon(+16), tm_year(+20), tm_wday(+24), tm_yday(+28), tm_isdst(+32)
+///
+/// The shared `__rt_tm_fill` timestamp decomposition (also used by `getdate()` and
+/// `localtime()`) is emitted alongside the formatter.
 pub(crate) fn emit_date(emitter: &mut Emitter) {
+    decompose::emit_tm_fill(emitter);
     if emitter.target.arch == Arch::X86_64 {
         linux_x86_64::emit_date_linux_x86_64(emitter);
         return;

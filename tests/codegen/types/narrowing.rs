@@ -897,3 +897,28 @@ echo ruled("abcd", new Rule()), ruled("a", new Rule()), ruled(false, new Rule())
     );
     assert_eq!(out, "no/no|/|invalid|/configured/fallback/fallback/explicit|ABCDshortshort\n");
 }
+
+/// Both arms assign the same object: tracking the `Void` entry must not add a null member when
+/// every path replaces it, or valid definite-assignment code would be refused (#2696).
+#[test]
+fn test_null_local_assigned_in_both_if_branches_keeps_the_object() {
+    let out = compile_and_run(
+        r#"<?php
+class BranchConn { public int $n = 0; }
+
+function f(bool $flag): int {
+    $c = null;
+    if ($flag) {
+        $c = new BranchConn();
+    } else {
+        $c = new BranchConn();
+    }
+    $c->n = 7;
+    return $c->n;
+}
+
+echo f(false), " ", f(true), "\n";
+"#,
+    );
+    assert_eq!(out, "7 7\n");
+}

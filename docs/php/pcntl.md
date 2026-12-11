@@ -139,8 +139,10 @@ pcntl_signal_dispatch();
 ```
 
 The native OS handler only enqueues a stable record. PHP callables run later at
-`pcntl_signal_dispatch()` or at an async safe point after
-`pcntl_async_signals(true)`. Dispatch has these PHP-compatible guarantees:
+`pcntl_signal_dispatch()`, at an async safe point after
+`pcntl_async_signals(true)`, or at a tick of
+[`declare(ticks=N)`](./control-structures.md#ticks) code, before the tick
+functions. Dispatch has these PHP-compatible guarantees:
 
 - it is non-reentrant;
 - it processes one snapshot, so signals arriving during a handler wait for the

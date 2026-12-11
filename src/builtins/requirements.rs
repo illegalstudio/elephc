@@ -7,6 +7,8 @@
 //! Key details:
 //! - Resolvers inspect normalized source expressions without mutating checker state.
 //! - Platform-specific libraries remain tagged until the checker applies the target policy.
+//! - The file resolvers treat a path literal holding a NUL byte like a dynamic path
+//!   (`first_path_kind`): its EIR operand is the NUL-byte guard, not a plain `ConstStr`.
 
 use crate::parser::ast::{Expr, ExprKind};
 
@@ -49,11 +51,25 @@ pub enum BuiltinRequirements {
     Shared(RequirementsFn),
 }
 
+/// Returns the first argument's expression kind, or `None` for a literal holding a NUL byte.
+///
+/// A path literal with a NUL byte is refused at run time (php's null-byte rule), and its EIR
+/// operand is the refusing guard rather than a plain `ConstStr`, so backend lowering takes the
+/// run-time-dispatch route. The resolvers must therefore request the libraries of a dynamic
+/// path, never the narrower set of a local literal.
+fn first_path_kind<'a>(input: &BuiltinRequirementInput<'a>) -> Option<&'a ExprKind> {
+    input
+        .args
+        .first()
+        .map(|arg| &arg.kind)
+        .filter(|kind| !matches!(kind, ExprKind::StringLiteral(text) if text.contains('\0')))
+}
+
 /// Resolves libraries needed by `file_get_contents()` from its filename expression.
 pub fn file_get_contents_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
-    match input.args.first().map(|arg| &arg.kind) {
+    match first_path_kind(input) {
         Some(ExprKind::StringLiteral(url))
             if url.starts_with("https://") || url.starts_with("ftps://") =>
         {
@@ -73,7 +89,7 @@ pub fn file_get_contents_requirements(
 pub fn file_put_contents_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
-    match input.args.first().map(|arg| &arg.kind) {
+    match first_path_kind(input) {
         Some(ExprKind::StringLiteral(url)) if url.starts_with("phar://") => vec![
             BuiltinRequirement::Bridge("elephc_phar"),
             BuiltinRequirement::Bridge("elephc_crypto"),
@@ -102,7 +118,7 @@ pub fn fsockopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<Builti
 
 /// Resolves transport, compression, and PHAR libraries needed by `fopen()`.
 pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
-    let Some(ExprKind::StringLiteral(filename)) = input.args.first().map(|arg| &arg.kind) else {
+    let Some(ExprKind::StringLiteral(filename)) = first_path_kind(input) else {
         return vec![
             BuiltinRequirement::Bridge("elephc_phar"),
             BuiltinRequirement::SystemLibrary("z"),
@@ -133,7 +149,7 @@ pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinReq
 
 /// Resolves the PHAR bridge needed by `unlink()` from its filename expression.
 pub fn unlink_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
-    match input.args.first().map(|arg| &arg.kind) {
+    match first_path_kind(input) {
         Some(ExprKind::StringLiteral(filename)) if filename.starts_with("phar://") => {
             vec![BuiltinRequirement::Bridge("elephc_phar")]
         }
@@ -159,6 +175,51 @@ pub fn mb_check_encoding_requirements(
     } else {
         vec![BuiltinRequirement::Bridge("elephc_mbstring")]
     }
+}
+
+/// Resolves how a UTF-8 case-mapping call needs the mbstring bridge.
+///
+/// Positional arguments with the encoding at `encoding_index` omitted, `null`, or a literal
+/// `UTF-8`/`UTF8` can lower to the native case helpers, so the bridge is required only for
+/// extension identity. EIR feature discovery decides whether the call really stays native,
+/// from the operand types and from what else the program asks of mbstring.
+fn mb_case_requirements(
+    input: &BuiltinRequirementInput<'_>,
+    encoding_index: usize,
+) -> Vec<BuiltinRequirement> {
+    let positional = !input.args.is_empty()
+        && input.args.len() <= encoding_index + 1
+        && !input.args.iter()
+            .any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }));
+    let utf8_or_default = match input.args.get(encoding_index).map(|arg| &arg.kind) {
+        None | Some(ExprKind::Null) => true,
+        Some(ExprKind::StringLiteral(name)) => {
+            name.eq_ignore_ascii_case("UTF-8") || name.eq_ignore_ascii_case("UTF8")
+        }
+        Some(_) => false,
+    };
+    if positional && utf8_or_default {
+        vec![BuiltinRequirement::BridgeIdentity("elephc_mbstring")]
+    } else {
+        vec![BuiltinRequirement::Bridge("elephc_mbstring")]
+    }
+}
+
+/// Resolves the bridge need of `mb_strtolower()` and `mb_strtoupper()`: see
+/// [`mb_case_requirements`].
+pub fn mb_strtocase_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    mb_case_requirements(input, 1)
+}
+
+/// Resolves the bridge need of `mb_convert_case()`: see [`mb_case_requirements`].
+pub fn mb_convert_case_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    mb_case_requirements(input, 2)
+}
+
+/// Resolves the bridge need of `mb_stripos()` and `mb_strripos()`: see
+/// [`mb_case_requirements`].
+pub fn mb_stripos_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    mb_case_requirements(input, 3)
 }
 
 /// Resolves libraries needed by a literal stream filter name.
@@ -204,6 +265,41 @@ mod tests {
         assert_eq!(mb_check_encoding_requirements(&input(&[variable("s"), variable("e")])), runtime);
         assert_eq!(mb_check_encoding_requirements(&input(&[variable("s")])), runtime);
         assert_eq!(mb_check_encoding_requirements(&input(&[])), runtime);
+    }
+
+    /// Keeps the mbstring runtime for case-mapping shapes the native helpers cannot answer.
+    #[test]
+    fn mb_case_requirements_separate_identity_from_runtime() {
+        let string = |value: &str| Expr::new(ExprKind::StringLiteral(value.to_string()), Span::dummy());
+        let variable = |name: &str| Expr::new(ExprKind::Variable(name.to_string()), Span::dummy());
+        let null = || Expr::new(ExprKind::Null, Span::dummy());
+        let identity = || vec![BuiltinRequirement::BridgeIdentity("elephc_mbstring")];
+        let runtime = || vec![BuiltinRequirement::Bridge("elephc_mbstring")];
+        assert_eq!(mb_strtocase_requirements(&input(&[variable("s")])), identity());
+        assert_eq!(mb_strtocase_requirements(&input(&[variable("s"), null()])), identity());
+        assert_eq!(mb_strtocase_requirements(&input(&[variable("s"), string("utf-8")])), identity());
+        assert_eq!(mb_strtocase_requirements(&input(&[variable("s"), string("SJIS")])), runtime());
+        assert_eq!(mb_strtocase_requirements(&input(&[variable("s"), variable("e")])), runtime());
+        // A callable reference has no arguments to inspect and may receive any encoding.
+        assert_eq!(mb_strtocase_requirements(&input(&[])), runtime());
+        assert_eq!(mb_convert_case_requirements(&input(&[variable("s"), variable("m")])), identity());
+        assert_eq!(
+            mb_convert_case_requirements(&input(&[variable("s"), variable("m"), string("UTF8")])),
+            identity(),
+        );
+        assert_eq!(
+            mb_convert_case_requirements(&input(&[variable("s"), variable("m"), string("EUC-JP")])),
+            runtime(),
+        );
+        assert_eq!(mb_stripos_requirements(&input(&[variable("h"), variable("n")])), identity());
+        assert_eq!(
+            mb_stripos_requirements(&input(&[variable("h"), variable("n"), variable("o"), null()])),
+            identity(),
+        );
+        assert_eq!(
+            mb_stripos_requirements(&input(&[variable("h"), variable("n"), variable("o"), variable("e")])),
+            runtime(),
+        );
     }
 
     /// Verifies literal and dynamic file reads select only the libraries they can reach.
@@ -262,6 +358,30 @@ mod tests {
             fsockopen_requirements(&input(&dynamic)),
             vec![BuiltinRequirement::Bridge("elephc_tls")]
         );
+    }
+
+    /// A path literal holding a NUL byte is refused at run time, so every file resolver must
+    /// request what a dynamic path needs: its operand is the refusing guard, not a plain literal.
+    #[test]
+    fn nul_byte_path_literal_resolves_like_a_dynamic_path() {
+        let nul_literal = [Expr::new(
+            ExprKind::StringLiteral("local.txt\0.png".to_string()),
+            Span::dummy(),
+        )];
+        let dynamic = [Expr::new(
+            ExprKind::Variable("path".to_string()),
+            Span::dummy(),
+        )];
+        assert_eq!(
+            file_get_contents_requirements(&input(&nul_literal)),
+            file_get_contents_requirements(&input(&dynamic))
+        );
+        assert_eq!(
+            file_put_contents_requirements(&input(&nul_literal)),
+            file_put_contents_requirements(&input(&dynamic))
+        );
+        assert_eq!(fopen_requirements(&input(&nul_literal)), fopen_requirements(&input(&dynamic)));
+        assert_eq!(unlink_requirements(&input(&nul_literal)), unlink_requirements(&input(&dynamic)));
     }
 
     /// Verifies PHAR writes and known stream filters select their exact bridge libraries.

@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the host/address argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` validates that `error_code` (arg[2]) and `error_message` (arg[3]), if provided,
 //!   are plain variables (they are written by reference). Returns `Union(stream_resource, Bool)`.
 //! - Shares the same params, check logic, and lower target as `fsockopen`; `cx.name` is used

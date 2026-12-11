@@ -54,7 +54,8 @@ fn malformed_input_reports_notices() {
 /// Verifies the two libc target suffixes PHP programs rely on.
 ///
 /// `//IGNORE` needs php-src's own skip loop because glibc still reports `EILSEQ`, and
-/// `//TRANSLIT` needs a UTF-8 `LC_CTYPE`, which opening a converter installs.
+/// `//TRANSLIT` needs a UTF-8 `LC_CTYPE`, which a compiled program's entry installs and this
+/// test installs the same way.
 ///
 /// The replacement text `//TRANSLIT` picks is the platform iconv's, not PHP's: glibc
 /// approximates `\u{e9}` as `e`, GNU libiconv as `'e`. PHP reports whichever its own
@@ -63,6 +64,7 @@ fn malformed_input_reports_notices() {
 /// instead of replaced by `?`, which is what the `LC_CTYPE` setup buys.
 #[test]
 fn honors_translit_and_ignore_suffixes() {
+    crate::ffi::install_php_startup_locale();
     let translit =
         convert::convert(b"UTF-8", b"ASCII//TRANSLIT", "h\u{e9}llo".as_bytes()).unwrap();
     assert_eq!(translit, if cfg!(target_os = "macos") { &b"h'ello"[..] } else { &b"hello"[..] });
@@ -86,6 +88,7 @@ fn honors_translit_and_ignore_suffixes() {
 /// this pins the same contract.
 #[test]
 fn converters_for_one_charset_pair_keep_their_own_suffixes() {
+    crate::ffi::install_php_startup_locale();
     let approximated = if cfg!(target_os = "macos") { &b"h'ello"[..] } else { &b"hello"[..] };
     let subject = "h\u{e9}llo".as_bytes();
     let mut translit = Converter::open(b"UTF-8", b"ASCII//TRANSLIT").unwrap();
@@ -115,14 +118,18 @@ fn apple_ignore_restores_descriptor_discard_mode_without_userspace_skipping() {
     assert_eq!(plain.convert_all(subject), Err(IconvError::IllegalSequence));
 }
 
-/// Verifies opening a converter changes only `LC_CTYPE`, leaving `LC_NUMERIC` in `C`.
+/// Verifies opening a converter leaves the process locale alone.
 ///
-/// The bridge installs a UTF-8 character-classification locale for `//TRANSLIT`, but
-/// Apple's libc numbers `LC_CTYPE` 2 and uses 0 for `LC_ALL`, so on macOS and iOS the first
-/// conversion replaced every category of the process locale, decimal separator included.
+/// The bridge used to install a UTF-8 `LC_CTYPE` on its first conversion, which undid a
+/// program's own `setlocale()` and, through Apple's `LC_ALL` numbering, once replaced every
+/// category, decimal separator included. A compiled program now starts in PHP's `C.UTF-8`
+/// instead, so the converter must not touch any category.
 #[test]
-fn opening_a_converter_changes_only_lc_ctype() {
+fn opening_a_converter_leaves_the_locale_alone() {
+    crate::ffi::install_php_startup_locale();
+    let ctype = crate::ffi::ctype_locale_name();
     drop(Converter::open(b"UTF-8", b"ISO-8859-1").unwrap());
+    assert_eq!(crate::ffi::ctype_locale_name(), ctype);
     assert_eq!(crate::ffi::numeric_locale_name(), b"C");
 }
 

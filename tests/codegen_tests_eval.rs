@@ -42,5 +42,7 @@ mod codegen {
     mod eval_native_string_context;
     mod eval_property_name_lifetimes;
     mod eval_reference_returns;
+    mod eval_runtime_bridge;
     mod eval_static_targets;
+    mod eval_nul_byte_paths;
 }

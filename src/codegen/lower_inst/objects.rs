@@ -164,6 +164,20 @@ struct ConstructorCallTarget {
     padding_thunk: Option<String>,
 }
 
+impl ConstructorCallTarget {
+    /// Returns the site arguments this constructor's frame actually receives.
+    ///
+    /// A non-variadic constructor called through `new $class(...)` with MORE arguments than it
+    /// declares takes only the declared prefix, as in PHP: the surplus operands were already
+    /// evaluated in source order and the IR releases them after the dynamic `new`. Every other
+    /// shape materializes exactly one operand per parameter type, so the slice is unchanged.
+    fn declared_args<'a>(&self, constructor_args: &'a [ValueId]) -> &'a [ValueId] {
+        constructor_args
+            .get(..self.param_types.len())
+            .unwrap_or(constructor_args)
+    }
+}
+
 
 mod fixed_new;
 mod clone_and_spl;
@@ -283,8 +297,8 @@ pub(super) use instanceof_entry::{
     lower_mixed_is_a_literal_target,
 };
 pub(super) use known_property_reads::{
-    lower_load_prop_ref_cell, lower_load_prop_ref_cell_checked, lower_prop_get,
-    lower_prop_initialized,
+    lower_bind_property_ref_cell, lower_load_prop_ref_cell, lower_load_prop_ref_cell_checked,
+    lower_prop_get, lower_prop_initialized,
 };
 pub(super) use property_fetch_for_write::lower_prop_get_for_write;
 pub(super) use property_element_writes::{in_place_property_container, InPlacePropertyContainer};
@@ -405,10 +419,12 @@ fn unset_unsupported_slot_reason(ctx: &FunctionContext<'_>, slot: &PropertySlot)
     if slot.is_packed {
         return Some("packed class field");
     }
-    let owned_reference = slot.is_declared && ctx.module.class_infos.get(&slot.class_name)
+    let owned_reference = ctx.module.class_infos.get(&slot.class_name)
         .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
-    if slot.is_reference && !owned_reference {
-        return Some("by-reference property");
+    if slot.is_reference {
+        // An owned reference slot detaches through the reference-cell runtime even when the
+        // declaration is untyped; the untyped-slot marker check below does not apply to it.
+        return (!owned_reference).then_some("by-reference property");
     }
     if !slot.is_declared && !slot_supports_untyped_unset_marker(slot) {
         return Some("untyped property slot");

@@ -48,7 +48,7 @@ mod tagged_args;
 pub(in crate::codegen) use scalar_param_args::InvokerScalarGuards;
 
 pub(crate) use string_return::function_returns_owned_string;
-pub(super) use string_return::method_returns_owned_string;
+pub(super) use string_return::{compiled_class_method, method_returns_owned_string};
 
 use public_args::InvokerParamShape;
 

@@ -64,11 +64,24 @@ pub(super) fn lower(
         RuntimeFnId::ArrayElementTypeCheck => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_element_type_check(ctx, inst)
         }),
+        RuntimeFnId::ArrayChangeKeyCase => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_change_key_case(ctx, inst)
+        }),
         RuntimeFnId::ArrayUdiff => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_udiff(ctx, inst)
         }),
         RuntimeFnId::ArrayUintersect => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_uintersect(ctx, inst)
+        }),
+        RuntimeFnId::ArrayDiffUkey
+        | RuntimeFnId::ArrayIntersectUkey
+        | RuntimeFnId::ArrayDiffUassoc
+        | RuntimeFnId::ArrayIntersectUassoc
+        | RuntimeFnId::ArrayUdiffAssoc
+        | RuntimeFnId::ArrayUintersectAssoc
+        | RuntimeFnId::ArrayUdiffUassoc
+        | RuntimeFnId::ArrayUintersectUassoc => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_keyed_comparator_set(ctx, inst, target)
         }),
         RuntimeFnId::ArrayUnique => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_unique(ctx, inst)
@@ -135,6 +148,12 @@ pub(super) fn lower(
         }),
         RuntimeFnId::CallUserFuncArray => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_call_user_func_builtin_escape(ctx, inst, "call_user_func_array")
+        }),
+        RuntimeFnId::ForwardStaticCall => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_call_user_func_builtin_escape(ctx, inst, "forward_static_call")
+        }),
+        RuntimeFnId::ForwardStaticCallArray => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_call_user_func_builtin_escape(ctx, inst, "forward_static_call_array")
         }),
         RuntimeFnId::ClassAlias => Some({
             crate::codegen::lower_inst::builtins::types::lower_class_alias(ctx, inst)

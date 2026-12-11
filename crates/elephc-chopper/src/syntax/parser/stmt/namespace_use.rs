@@ -217,6 +217,9 @@ pub(super) fn parse_use_stmt(
     }
 
     expect_semicolon(tokens, pos)?;
+    for import in all_imports.iter().filter(|import| import.kind == UseKind::Function) {
+        crate::syntax::parser::import_function(&import.alias, &import.name.parts);
+    }
     Ok(Stmt::new(
         StmtKind::UseDecl {
             imports: all_imports,

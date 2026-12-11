@@ -131,6 +131,34 @@ fn test_runtime_can_gate_addcslashes_helper() {
     }
 }
 
+/// Verifies the native UTF-8 case helpers are emitted only for programs that map case
+/// without the mbstring bridge.
+#[test]
+fn test_runtime_can_gate_mb_case_helpers() {
+    for target in [
+        Target::new(Platform::MacOS, Arch::AArch64),
+        Target::new(Platform::Linux, Arch::X86_64),
+    ] {
+        let mut omitted = Emitter::new(target);
+        emit_runtime(&mut omitted, RuntimeFeatures::none());
+        let omitted = omitted.output();
+        assert!(!omitted.contains("__rt_mb_case_utf8:"), "{target:?}");
+        assert!(!omitted.contains("__rt_mb_stripos_utf8:"), "{target:?}");
+
+        let mut included = Emitter::new(target);
+        emit_runtime(
+            &mut included,
+            RuntimeFeatures {
+                mb_case: true,
+                ..RuntimeFeatures::none()
+            },
+        );
+        let included = included.output();
+        assert!(included.contains("__rt_mb_case_utf8:"), "{target:?}");
+        assert!(included.contains("__rt_mb_stripos_utf8:"), "{target:?}");
+    }
+}
+
 /// Verifies the shared mbstring helper is omitted when neither AOT nor eval requires it.
 #[test]
 fn test_runtime_can_gate_mbstring_helpers() {

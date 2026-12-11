@@ -43,10 +43,10 @@
 //! - NEGATIVE CONTROL for the `wider_type` change this regression came from:
 //!   `unhinted_function_returning_null_still_infers_nullable` pins that an unhinted function that
 //!   can return null STILL yields `NULL` (not `""`). Fixing BUG 1 must not undo that.
-//! - NOT-IMPLEMENTED PIN: `strstr`'s PHP siblings (`stristr`, `strrchr`, `strpbrk`, `strchr`)
-//!   do not exist in elephc at all, so they never shared BUG 2 — they are hard compile errors,
-//!   not silently wrong values. `strstr_siblings_are_rejected_rather_than_silently_wrong` pins
-//!   that, so whoever adds one has to come here and give it the `string|false` treatment.
+//! - FORMER NOT-IMPLEMENTED PIN: `strstr`'s last two PHP siblings (`stristr`, `strpbrk`) used
+//!   to be hard compile errors pinned here. Both now exist and got the `string|false`
+//!   treatment: `stristr_and_strpbrk_return_string_or_false`.
+//!   `strrchr` and its alias `strchr` got it too: `strrchr_and_strchr_return_string_or_false`.
 //! - Compile-failure assertions filter stderr through `elephc_diagnostics` because the system
 //!   linker (GNU `ld` on Linux) emits warnings macOS does not.
 
@@ -577,25 +577,46 @@ fn strstr_accepts_two_or_three_arguments() {
     );
 }
 
-/// NOT-IMPLEMENTED PIN: `strstr`'s PHP siblings never shared BUG 2 because elephc does not
-/// implement them at all — each is a hard "Undefined function" compile error rather than a
-/// silently wrong value.
+/// `strrchr()` and its alias `strchr()` (which PHP maps to `strstr()`) return `false` on a
+/// miss, in both modes, and the `!== false` guard discriminates.
 ///
-/// Reference PHP 8.5.6 for a miss on each: `stristr("hello","ZZZ")`, `strrchr("hello","z")`,
-/// `strpbrk("hello","zq")` and `strchr("hello","zzz")` all return `bool(false)`, exactly like
-/// `strstr`. Whoever implements one must give it the same `string|false` treatment — this test
-/// failing is the reminder to come back here.
+/// Reference PHP 8.5.10 prints the rows asserted below.
 #[test]
-fn strstr_siblings_are_rejected_rather_than_silently_wrong() {
-    let dir = make_test_dir("strstr_siblings");
-    for sibling in ["stristr", "strrchr", "strpbrk", "strchr"] {
-        let src = format!("<?php var_dump({sibling}(\"hello\", \"z\"));");
-        let diagnostics = compile_expecting_failure(&dir, &src, sibling);
-        assert!(
-            diagnostics.contains(&format!("Undefined function: {sibling}")),
-            "{sibling} no longer reports as undefined — implement it as string|false and pin it here instead: {diagnostics}"
-        );
-    }
+fn strrchr_and_strchr_return_string_or_false() {
+    let dir = make_test_dir("strrchr_strchr");
+    let src = "<?php \
+        var_dump(strrchr(\"hello\", \"z\"), strchr(\"hello\", \"zzz\"), strrchr(\"a/b/c\", \"/\")); \
+        var_dump(strchr(\"user@example.com\", \"@\"), strchr(\"user@example.com\", \"@\", true)); \
+        var_dump(strrchr(\"a/b/c\", \"/\", true), strrchr(\"hello\", \"z\", true)); \
+        echo strrchr(\"hello\", \"z\") !== false ? \"T\" : \"F\", strchr(\"hello\", \"ll\") !== false ? \"T\" : \"F\", \"\\n\";";
+    let bin = compile(&dir, src, "strrchr_strchr");
+    assert_eq!(
+        run_binary(&bin),
+        "bool(false)\nbool(false)\nstring(2) \"/c\"\nstring(12) \"@example.com\"\nstring(4) \"user\"\n\
+         string(3) \"a/b\"\nbool(false)\nFT\n"
+    );
+}
+
+/// `stristr()` and `strpbrk()`, the last two `strstr` siblings, return `false` on a miss and
+/// the matching part of the subject on a hit, and the `!== false` guard discriminates.
+///
+/// This replaces the not-implemented pin that used to sit here: both functions landed and
+/// share the boxed `string|false` result of `strstr()`. Reference PHP 8.6.0 prints the rows
+/// asserted below.
+#[test]
+fn stristr_and_strpbrk_return_string_or_false() {
+    let dir = make_test_dir("stristr_strpbrk");
+    let src = "<?php \
+        var_dump(stristr(\"hello\", \"ZZZ\"), strpbrk(\"hello\", \"zq\")); \
+        var_dump(stristr(\"Hello World\", \"WORLD\"), stristr(\"Hello World\", \"WORLD\", true)); \
+        var_dump(strpbrk(\"This is a test\", \"st\")); \
+        echo stristr(\"hello\", \"z\") !== false ? \"T\" : \"F\", strpbrk(\"hello\", \"l\") !== false ? \"T\" : \"F\", \"\\n\";";
+    let bin = compile(&dir, src, "stristr_strpbrk");
+    assert_eq!(
+        run_binary(&bin),
+        "bool(false)\nbool(false)\nstring(5) \"World\"\nstring(6) \"Hello \"\n\
+         string(11) \"s is a test\"\nFT\n"
+    );
 }
 
 // ---------------------------------------------------------------------------

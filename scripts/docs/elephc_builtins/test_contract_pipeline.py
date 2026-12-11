@@ -44,29 +44,25 @@ class ContractPipelineTests(unittest.TestCase):
             if (record.get("aot") or {}).get("kind") != "registry"
         )
         self.assertEqual(
-            routes,
-            Counter(
-                {
-                    "language-construct": 5,
-                    "dedicated-syntax": 1,
-                    # Four hash_*, the thirty-five PHP-visible curl_* contracts the
-                    # canonical `--features curl` docs configuration publishes (see
-                    # extract.run_gen_builtins), the fifty-four xml_* / xmlwriter_*
-                    # functions of the XML prelude, the SimpleXML, tokenizer and
-                    # random and fileinfo surfaces, the twenty-four tidy_* functions
-                    # of the tidy prelude, the full mysqli procedural surface, `preg_grep`,
-                    # the filter surface, `pack`, the ten deprecated procedural zip functions,
-                    # the eight by-reference sodium mutators, the five password
-                    # functions, the thirty-six ftp_* functions, the 123 PostgreSQL functions,
-                    # and the remaining injected preludes.
-                    "prelude": 517 + 123,
-                    # Calls rewritten from their enclosing lexical function frame.
-                    "compiler-transform": 3,
-                    # The date/calendar procedural families rewritten by the name resolver.
-                    "name-resolver-rewrite": 54,
-                }
-            ),
+            set(routes),
+            {
+                "language-construct",
+                "dedicated-syntax",
+                "prelude",
+                "compiler-transform",
+                "name-resolver-rewrite",
+            },
         )
+        # Fixed language surfaces: these change only with the language itself.
+        self.assertEqual(routes["language-construct"], 5)
+        self.assertEqual(routes["dedicated-syntax"], 1)
+        # Calls rewritten from their enclosing lexical function frame.
+        self.assertEqual(routes["compiler-transform"], 3)
+        # The injected preludes and the name-resolver rewrites keep growing, so they are
+        # floors, not totals: a Pull Request that adds prelude functions edits nothing
+        # here, and a route that silently loses contracts still fails.
+        self.assertGreaterEqual(routes["prelude"], 826)
+        self.assertGreaterEqual(routes["name-resolver-rewrite"], 54)
 
     def test_pg_socket_preserves_undeclared_return_type(self) -> None:
         """A PHP resource-returning function may omit its return declaration."""
@@ -138,12 +134,27 @@ class ContractPipelineTests(unittest.TestCase):
         self.assertIn("What the type checker enforces", page)
 
     def test_hash_init_and_exit_use_backend_contract_signatures(self) -> None:
-        """Pin the prelude subset and construct default that previously drifted."""
+        """Pin the hash prelude signatures and the construct default that previously drifted."""
         hash_init = self.by_name["hash_init"]
         self.assertTrue(hash_init["aot"]["supported"])
         self.assertEqual(hash_init["aot"]["kind"], "prelude")
-        self.assertEqual(hash_init["aot"]["signature_override_reason"], "prelude-signature-subset")
-        self.assertEqual([param["name"] for param in hash_init["aot"]["params"]], ["algo"])
+        self.assertIsNone(hash_init["aot"].get("signature_override_reason"))
+        self.assertEqual(
+            [param["name"] for param in hash_init["aot"]["params"]],
+            ["algo", "flags", "key", "options"],
+        )
+        hash_one_shot = self.by_name["hash"]
+        self.assertEqual(
+            hash_one_shot["aot"]["signature_override_reason"], "prelude-routed-parameters"
+        )
+        self.assertEqual(
+            [param["name"] for param in hash_one_shot["aot"]["params"]],
+            ["algo", "data", "binary"],
+        )
+        self.assertEqual(
+            [param["name"] for param in hash_one_shot["params"]],
+            ["algo", "data", "binary", "options"],
+        )
         self.assertEqual(self.by_name["exit"]["params"][0]["default"], 0)
 
     def test_error_all_default_renders_as_a_php_constant(self) -> None:
@@ -188,11 +199,18 @@ class ContractPipelineTests(unittest.TestCase):
             "| Not available yet | Available |", render._availability_section(eval_only)
         )
 
-    def test_prelude_availability_renders_both_effective_signatures(self) -> None:
-        """Show the narrower AOT call and broader eval call without marking eval-only."""
+    def test_prelude_routed_parameters_are_named_in_the_availability_note(self) -> None:
+        """Name the parameters a prelude helper serves, without marking the page eval-only."""
+        rendered = render._availability_section(self.render_by_name["hash"])
+        self.assertIn("| Available | Available |", rendered)
+        self.assertIn("A compiled call that passes `$options` is served by", rendered)
+        self.assertIn("which does not take `$options`.", rendered)
+
+    def test_hash_init_documents_one_signature_for_both_backends(self) -> None:
+        """A prelude function with the canonical signature needs no backend note."""
         rendered = render._availability_section(self.render_by_name["hash_init"])
         self.assertIn("| Available | Available |", rendered)
-        self.assertIn('hash_init(string $algo, int $flags = 0, string $key = "")', rendered)
+        self.assertNotIn("eval() accepts the broader", rendered)
 
     def test_runtime_arity_validation_documents_the_php_signature(self) -> None:
         """Document PHP's signature, not the prelude's arity-tolerating shim."""

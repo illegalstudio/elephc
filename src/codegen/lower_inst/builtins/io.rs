@@ -47,8 +47,10 @@ mod stream_buckets;
 mod stream_options;
 mod stream_sockets;
 mod stream_file_ops;
+mod csv;
 mod stream_file_dispatch;
 mod host_directory_process;
+mod proc_resources;
 mod phar_write;
 mod phar_metadata;
 mod filesystem_ops;
@@ -96,7 +98,7 @@ use boxing_helpers::*;
 use string_validation::*;
 
 pub(crate) use phar_read::{
-    lower_file_get_contents, lower_hash_file, lower_readfile, lower_readline,
+    lower_file_get_contents, lower_hash_file, lower_readfile,
 };
 pub(crate) use fopen_core::{
     lower_fopen,
@@ -130,8 +132,9 @@ pub(crate) use stream_file_ops::{
     emit_application_stream_closer,
     lower_fclose, lower_fread, lower_fwrite, lower_fprintf,
     lower_vfprintf, lower_fscanf, lower_fgets, lower_fgetc,
-    lower_fgetcsv, lower_fputcsv, lower_fpassthru,
+    lower_fpassthru,
 };
+pub(crate) use csv::{lower_fgetcsv, lower_fputcsv, lower_str_getcsv};
 pub(crate) use stream_file_dispatch::{
     lower_feof, lower_ftell, lower_fseek, lower_rewind,
     lower_ftruncate, lower_fsync, lower_fflush, lower_fdatasync,
@@ -171,9 +174,12 @@ pub(crate) use stat_ops::{
     lower_is_file, lower_is_dir, lower_is_readable, lower_is_writable,
     lower_is_writeable, lower_is_executable, lower_is_link,
 };
+pub(crate) use proc_resources::{
+    lower_elephc_fd_stream, lower_elephc_proc_resource, lower_elephc_resource_close,
+    lower_elephc_resource_kind, lower_elephc_resource_payload,
+};
 pub(super) use boxing_helpers::box_owned_string_or_false_result;
-pub(super) use boxing_helpers::box_readline_result;
-pub(super) use resource_handles::load_stream_fd_to_result;
+pub(super) use resource_handles::{load_any_resource_payload_to_result, load_stream_fd_to_result};
 pub(in crate::codegen::lower_inst) use string_validation::load_string_to_result;
 
 /// Emits a literal `file_get_contents("phar://...")` payload through compile-time PHAR extraction.

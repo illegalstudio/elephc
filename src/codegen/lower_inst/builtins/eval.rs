@@ -39,6 +39,7 @@ const EVAL_STATUS_UNCAUGHT_THROWABLE: i64 = 3;
 const EVAL_STATUS_UNSUPPORTED: i64 = 4;
 const EVAL_STATUS_ESCAPING_PCNTL_CALLABLE: i64 = 6;
 const EVAL_STATUS_USER_FATAL: i64 = 7;
+const EVAL_STATUS_EXIT: i64 = 8;
 const EVAL_PARSE_ERROR_MESSAGE: &str = "Parse error: eval() fragment is invalid\n";
 const EVAL_UNSUPPORTED_MESSAGE: &str =
     "Fatal error: eval() fragment uses an unsupported construct\n";
@@ -152,6 +153,9 @@ struct EvalNativeFunctionRegistration {
     signature: FunctionSig,
     bridge_supported: bool,
     is_internal: bool,
+    /// The target is a compiled runtime builtin reached through its callable wrapper, not a
+    /// function of this module.
+    runtime_builtin: bool,
 }
 
 /// A module-local method signature that can be registered with the eval context.
@@ -275,6 +279,7 @@ mod default_errors;
 mod default_source;
 mod user_constants;
 mod function_registration;
+mod runtime_bridge;
 mod method_registration;
 mod constructor_registration;
 mod property_attribute_registration;
@@ -332,6 +337,7 @@ use default_errors::*;
 use user_constants::*;
 #[allow(unused_imports)]
 use function_registration::*;
+use runtime_bridge::*;
 #[allow(unused_imports)]
 use method_registration::*;
 #[allow(unused_imports)]

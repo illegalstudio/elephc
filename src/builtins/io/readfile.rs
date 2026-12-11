@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `normalize_union_type([Int, Bool])` reflecting PHP behaviour
 //!   where `readfile` outputs the file and returns the byte count or `false` on
 //!   failure. A check hook is required because the union return cannot be expressed

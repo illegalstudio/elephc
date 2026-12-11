@@ -34,10 +34,16 @@ sidebar:
 | `sinh()` | `sinh($val): float` | Hyperbolic sine |
 | `cosh()` | `cosh($val): float` | Hyperbolic cosine |
 | `tanh()` | `tanh($val): float` | Hyperbolic tangent |
+| `asinh()` | `asinh($num): float` | Inverse hyperbolic sine |
+| `acosh()` | `acosh($num): float` | Inverse hyperbolic cosine. `NAN` below 1 |
+| `atanh()` | `atanh($num): float` | Inverse hyperbolic tangent. `INF` / `-INF` at 1 / -1, `NAN` outside [-1, 1] |
 | `log()` | `log($num [, $base]): float` | Logarithm |
 | `log2()` | `log2($num): float` | Base-2 logarithm |
 | `log10()` | `log10($num): float` | Base-10 logarithm |
 | `exp()` | `exp($val): float` | e^x |
+| `expm1()` | `expm1($num): float` | `exp($num) - 1`, accurate when `$num` is close to zero |
+| `log1p()` | `log1p($num): float` | `log(1 + $num)`, accurate when `$num` is close to zero. `-INF` at -1, `NAN` below |
+| `fpow()` | `fpow($num, $exponent): float` | Power with IEEE 754 semantics (PHP 8.4): always a float and never an error, so `fpow(0, -1)` is `INF` |
 | `hypot()` | `hypot($x, $y): float` | Hypotenuse |
 | `deg2rad()` | `deg2rad($degrees): float` | Degrees to radians |
 | `rad2deg()` | `rad2deg($radians): float` | Radians to degrees |
@@ -191,6 +197,16 @@ that variable's own cell, as assigning any `mixed` value does.
 | `M_PI` | float | 3.14159265358979... |
 | `M_E` | float | 2.71828182845904... |
 | `M_SQRT2` | float | 1.41421356237309... |
+| `M_SQRT1_2` | float | 0.70710678118654... (1/√2) |
+| `M_SQRT3` | float | 1.73205080756887... |
+| `M_SQRTPI` | float | 1.77245385090551... (√π) |
+| `M_2_SQRTPI` | float | 1.12837916709551... (2/√π) |
+| `M_1_PI` | float | 0.31830988618379... (1/π) |
+| `M_2_PI` | float | 0.63661977236758... (2/π) |
+| `M_LN2` | float | 0.69314718055994... |
+| `M_LN10` | float | 2.30258509299404... |
+| `M_LNPI` | float | 1.14472988584940... (ln π) |
+| `M_EULER` | float | 0.57721566490153... (Euler-Mascheroni constant) |
 | `M_PI_2` | float | 1.57079632679489... |
 | `M_PI_4` | float | 0.78539816339744... |
 | `M_LOG2E` | float | 1.44269504088896... |

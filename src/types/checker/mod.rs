@@ -29,6 +29,8 @@ pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
 mod driver;
 mod element_values;
+mod integer_locals;
+mod typed_scalar_locals;
 mod extern_decl;
 mod functions;
 mod generic_bounds;
@@ -92,6 +94,19 @@ use schema::propagate_abstract_return_types;
 /// Checker carries program-wide type-checking state including function signatures,
 /// class/interface/enum definitions, variable environments, and warnings collected
 /// during type checking.
+/// Returns PHP 8.5's deprecation text for a global constant, when it is deprecated.
+///
+/// The synthetic Intl prelude declares these constants, so the message lives here rather than
+/// in the shared catalog (which only carries compiler-registered constants).
+pub(crate) fn deprecated_constant_message(name: &str) -> Option<&'static str> {
+    match name {
+        "U_MULTIPLE_DECIMAL_SEPERATORS" => Some(
+            "Constant U_MULTIPLE_DECIMAL_SEPERATORS is deprecated since 8.3, use U_MULTIPLE_DECIMAL_SEPARATORS instead",
+        ),
+        _ => None,
+    }
+}
+
 pub(crate) struct Checker {
     /// Target platform for codegen (affects ABI, sizes, and platform checks).
     /// Full compilation target. `platform` drives OS constants; `apple_variant`
@@ -147,6 +162,20 @@ pub(crate) struct Checker {
     /// Tracks callable signatures inferred for user-function callable parameters,
     /// keyed by (function_name, param_name).
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
+    /// Free-function names (PHP case-folded keys) spelled outside a direct call: string
+    /// literals, literal callable arguments and first-class callables. Such a function can be
+    /// invoked by a path the call-site scan does not see, so the callbacks it receives are
+    /// not exhaustively known (see `Checker::record_callable_param_sig`).
+    pub indirect_function_names: HashSet<String>,
+    /// Set when interpreted code (`eval`, a runtime `include`, Reflection) can call any
+    /// function with any callback.
+    pub callbacks_reach_from_unseen_code: bool,
+    /// Callable-parameter records seeded from a declared `callable(...)` contract rather than
+    /// from a call site; the first call site replaces them.
+    pub callable_param_declared_origin: HashSet<(String, String)>,
+    /// Counts the callable-parameter records written, so a binding step can tell whether
+    /// it recorded anything.
+    pub callable_param_record_events: u64,
     /// Function names written as string literals where a declared `callable` keeps the
     /// string. Runtime string dispatch must reach each of them, including builtins it would
     /// not resolve from an arbitrary runtime name.
@@ -415,6 +444,15 @@ pub(crate) struct Checker {
     /// the first store to the name, and a loop binding also at the end of its loop;
     /// `element_values` reads it to decide whether a boxed read may be projected.
     pub proven_local_views: HashMap<String, PhpType>,
+    /// Locals of the body being checked whose every store is integer arithmetic.
+    ///
+    /// Found by `integer_locals::find` when the body is entered. A read of one holds an `int`,
+    /// the float an overflowing add, subtract or multiply promoted it to, or `null` before its
+    /// first store, even where its checked type had to widen to `mixed`.
+    pub integer_valued_locals: HashSet<String>,
+    /// Locals of the body being checked declared with a type other than exactly `int`, found by
+    /// `integer_locals::converting_typed_locals` when the body is entered.
+    pub converting_typed_locals: HashSet<String>,
     /// Names whose proof ended inside each conditional body being checked, innermost last.
     ///
     /// A body that may not run is a proof scope (`Checker::begin_proof_scope`): a proof it
@@ -535,6 +573,10 @@ pub(crate) struct Checker {
     /// temporary back into that narrow slot. Recorded while checking and applied to `classes`
     /// before lowering by `apply_reference_property_promotions`.
     pub reference_property_storage_widenings: HashSet<(String, String)>,
+    /// Static properties that already have a reference alias, keyed to the statement that
+    /// created it. A later target-direction `Class::$property =& $local` cannot detach that
+    /// alias, so it is refused; re-checking the same statement is allowed.
+    pub static_reference_sources: HashMap<String, Span>,
     /// Classes a two-argument `clone()` in this program can hand an override array to.
     ///
     /// Recorded by the `clone` builtin's check hook, and applied to `classes` after checking by
@@ -622,6 +664,9 @@ pub(crate) struct Checker {
     /// already visits every expression with a typed environment, so no second AST walk is
     /// needed. See `crate::ir_lower::context::LoweringContext::boxed_incdec_storage_type`.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// Stores into declared scalar locals that bind like a parameter, keyed by local name and
+    /// value span (`CheckResult::typed_scalar_store_sites`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// Mirrors `CheckOptions::strict_locals` for the duration of the check. When set, the
     /// permissive local-retype path in `merge_local_assignment_type` and the branch-divergent
     /// `Mixed`-storage marking in `mixed_storage_scan::run_mixed_storage_scan` both step aside
@@ -706,6 +751,12 @@ pub(crate) struct Checker {
     /// A reference can escape through a callee, so the alias is permanent for the rest of the
     /// body.
     pub ref_aliased_locals: HashSet<String>,
+    /// Locals bound by `$local =& $object->property`.
+    ///
+    /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
+    /// cell; the call boundary rewrites it to the property place and writes a boxed temporary
+    /// back through the property.
+    pub property_ref_aliased_locals: HashSet<String>,
     /// Reference-aliased locals whose alias did not arise solely from a registry builtin call.
     ///
     /// Registry builtins can mutate by-reference arguments but do not retain their cells. Direct
@@ -857,6 +908,25 @@ pub(crate) struct Checker {
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
+    /// Whether the program can build objects of its own classes from data it does not write
+    /// itself (`unserialize()`, session decoding, `eval()`): see
+    /// `schema::property_default_selectors::program_can_hydrate_objects`. Every untyped instance
+    /// property of a user class then has a writer of unknown type, so its slot is `Mixed`, and
+    /// no later pass may narrow it again.
+    pub program_can_hydrate_objects: bool,
+    /// Whether the program names the runtime unserializer by any spelling (or injects the
+    /// session decoder), `eval()` excluded: the subset of `program_can_hydrate_objects` that
+    /// lowering and codegen use to keep every declared class and the SPL hooks. Evaluated code
+    /// has its own demand tracking.
+    pub program_names_unserialize: bool,
+    /// Untyped constructor-promoted properties (declaring class, name) that a `new` site has
+    /// already typed from its arguments or from a parameter default. A later site with another
+    /// type widens the slot to `Mixed` instead of overwriting it.
+    pub promoted_property_arg_seen: HashSet<(String, String)>,
+    /// Untyped properties (declaring class, name) some method assigns `null` to. A null-only
+    /// write leaves a `Void` slot unchanged, so a constructor argument typing the slot later
+    /// would otherwise rebind it to a type that cannot hold that write.
+    pub null_written_properties: HashSet<(String, String)>,
     /// Literal `define("NAME", …)` names found while normalizing property defaults, including
     /// calls inside functions the checker does not evaluate.
     ///
@@ -1884,6 +1954,8 @@ fn check_types_on_compiler_stack(
         generic_method_sites: checker.generic_method_sites,
         generic_new_sites: checker.generic_new_sites,
         program_contains_eval: checker.program_contains_eval,
+        program_can_hydrate_objects: checker.program_can_hydrate_objects,
+        program_names_unserialize: checker.program_names_unserialize,
         native_defined_constants: checker.native_defined_constants,
         global_env,
         functions: checker.functions,
@@ -1925,6 +1997,7 @@ fn check_types_on_compiler_stack(
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
+        typed_scalar_store_sites: checker.typed_scalar_store_sites,
         local_bind_kill_sites: checker.local_bind_kill_sites,
         local_ref_detach_sites: checker.local_ref_detach_sites,
         local_retype_sites: checker.local_retype_sites,

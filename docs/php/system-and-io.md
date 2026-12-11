@@ -17,6 +17,7 @@ sidebar:
 | `sleep()` | `sleep($seconds): int` | Sleep for seconds |
 | `usleep()` | `usleep($microseconds): void` | Sleep for microseconds |
 | `getenv()` | `getenv($name = null, $local_only = false): string\|array\|false` | Get one environment variable, or — with no argument — the whole environment as a string-keyed array. Answers `false` for a name that is not set, and `""` for one set to the empty string. `$local_only` is accepted and has no effect: there is no environment here separate from the process's |
+| `getopt()` | `getopt(string $short_options, array $long_options = [], &$rest_index = null): array\|false` | Parse the program's command-line options the way php-src does: `a` is a flag, `a:` takes a value, `a::` an optional one that must be attached. Answers the options found and sets `$rest_index` to the index of the first argument left unparsed; see [`getopt()`](#getopt) |
 | `putenv()` | `putenv($assignment): bool` | Set an environment variable (`KEY=VALUE`), or remove it when the argument has no `=`. Answers the platform's own status, so `false` when libc refuses the change |
 | `define()` | `define($name, $value): bool` | Define a compile-time global constant with a string-literal name |
 | `defined()` | `defined($name): bool` | Check whether a string-literal global or `Class::CONST` name is defined |
@@ -26,11 +27,40 @@ sidebar:
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
-| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, see below |
+| `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
+| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value: a no-op except for `memory_limit`, `include_path`, `max_execution_time`, `zend.assertions` and the `assert.*` directives, see below |
+| `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
+| `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
+| `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
+| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
+| `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
+| `assert()` | `assert(mixed $assertion, Throwable\|string\|null $description = null): bool` | Check an assertion while `zend.assertions` is above 0: `true` when it holds; otherwise a Throwable description is thrown as it is, and the call throws `AssertionError` (the description, or the source of the assertion), warns `assert(): … failed` and returns `false`, or ends the program, as `assert.exception`, `assert.warning` and `assert.bail` say. The description binds first, so an array, a resource, a Closure or an object without `__toString()` (under `strict_types`, anything but a string, a Throwable or null) throws `TypeError` even when the assertion holds. See the assertion directives below |
+| `assert_options()` | `assert_options(int $option, mixed $value = null): mixed` | Deprecated since PHP 8.3. Read an `ASSERT_*` directive as an int (the callback as itself) and, with `$value`, store the new value as the directive's text, without the `ini_set()` deprecation. Any other option throws `ValueError` |
+| `get_cfg_var()` | `get_cfg_var(string $option): string\|array\|false` | The configured value of a directive as `--ini` / `elephc.toml` gave it (the last one for a repeated name), or `false`. Outside `--web` it also answers the entries the PHP CLI configures itself (`display_errors` `1`, `html_errors` `0`, `implicit_flush` `1`, `output_buffering` `0`, `max_execution_time` `0`, `max_input_time` `-1`), which `--ini` overrides. Array entries (`name[]=value`) are not modeled and read as `false` |
+| `php_ini_loaded_file()` | `php_ini_loaded_file(): string\|false` | `false`: a compiled program loads no php.ini |
+| `php_ini_scanned_files()` | `php_ini_scanned_files(): string\|false` | `false`: no additional .ini directory is scanned |
+| `error_get_last()` | `error_get_last(): ?array` | The last error that reached PHP's default error path, as `["type", "message", "file", "line"]`, or `null`. As in php-src, an error is recorded under `@` and when `error_reporting()` masks its level, and when a handler from `set_error_handler()` returns `false`, but not when the handler handles it. Diagnostics raised inside `eval()` are recorded too. The record is cleared at the end of every `--web` request |
+| `error_clear_last()` | `error_clear_last(): void` | Forget the last error, so `error_get_last()` returns `null` until the next one |
+| `register_shutdown_function()` | `register_shutdown_function(callable $callback, mixed ...$args): void` | Queue a callback, with the extra arguments, to run when the script ends: after the last statement, on `exit()`/`die()`, after an uncaught exception and after a fatal error, before destructors and the output-buffer flush, in registration order. A callback registered while the queue runs runs in the same pass; `exit()` inside one skips the rest. An exception escaping a callback is reported as uncaught and ends the queue, unless `set_exception_handler()` installed a handler: the handler receives it and the remaining callbacks still run. The callback is resolved where it is registered, so a private method named from inside its class works; a value that is not callable there raises PHP's `TypeError` with php-src's reason, except that a method that exists but that the registering scope cannot call reports `class C does not have a method "m"` instead of PHP's visibility or static-call reason. Extra arguments are positional; a named one from a string-keyed spread raises PHP's `ArgumentCountError`. Under `--web` the queue runs at the end of every request; with `--web-lifecycle=application` it runs once, when the worker shuts down. Not available inside `eval()`, through a run-time function name or as a first-class callable, and a `--emit phpext` extension never runs the queue |
+| `register_tick_function()` | `register_tick_function(callable $callback, mixed ...$args): bool` | Add a callback, with the extra arguments, to the functions [`declare(ticks=N)`](./control-structures.md#ticks) code runs every N statements, and return `true`. The same callback may be registered more than once; one registered while the list runs runs in the same pass. The callback is resolved where it is registered, and a value that is not callable there raises PHP's `TypeError`, as for `register_shutdown_function()`. Extra arguments are positional; a named one from a string-keyed spread raises PHP's `ArgumentCountError`. Under `--web` the list and the tick counter are reset at the end of every request. Not available inside `eval()`, through a run-time function name or as a first-class callable |
+| `unregister_tick_function()` | `unregister_tick_function(callable $callback): void` | Remove the first registered tick function that is the same callable, compared as PHP compares them: function and class names in any case, the called class of a static method, the object of an object method, and a Closure or an invokable object only with itself. Removing the tick function that is running raises PHP's `Error` "Registered tick function cannot be unregistered while it is being executed", after removing a later registration of the same callable. Two names of one class made with `class_alias()` count as two classes (#1584). Not available inside `eval()`, through a run-time function name or as a first-class callable |
+| `dl()` | `dl(string $extension_filename): bool` | A compiled program has no PHP extension to load at runtime (extensions are linked at build time), so it answers as php-src does with `enable_dl` off: the warning `dl(): Dynamically loaded extensions aren't enabled` and `false` |
 | `exec()` | `exec($command): string` | Execute command, return output |
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
 | `system()` | `system($command): string` | Execute, output to stdout |
 | `passthru()` | `passthru($command): void` | Execute, pass raw output |
+| `escapeshellarg()` | `escapeshellarg(string $arg): string` | Wrap a string in single quotes so the shell reads it as one argument, writing each `'` as `'\''` |
+| `escapeshellcmd()` | `escapeshellcmd(string $command): string` | Backslash the shell metacharacters of a command line; a quote keeps its backslash unless a matching quote follows it |
+
+`escapeshellarg()` and `escapeshellcmd()` classify each byte with libc `mblen()` under the
+active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte
+that starts no valid character is dropped. A compiled program starts with PHP's
+`LC_CTYPE=C.UTF-8` (or `C` where the C library has no such locale), so UTF-8 text survives
+and stray bytes such as `"\xFF"` disappear until `setlocale()` selects another locale. On
+macOS, as for PHP there, `mblen()` keeps a sequence that a string ends in the middle of and
+joins it with the first bytes the next call classifies; glibc starts every call afresh. Both
+throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
+`ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
 
 ## The environment and the CLI superglobals
 
@@ -100,18 +130,43 @@ same contents when the fragment starts; see
 
 A `$GLOBALS` read projects the global symbol table as a `string => mixed`
 associative array. At the top level it contains every initialized top-level
-variable; inside a function it contains the `global $name` aliases and the
-superglobals spelled in that body. This is what lets an ordinary program hand
-the global table to a function such as `array_merge_recursive()`:
+variable; inside a function it contains the `global $name` aliases, the
+superglobals spelled in that body, and every literal name the program creates
+through `$GLOBALS['name']` or `global`. A name is listed only after the
+statement that defines it has run, so a global created by a function appears
+once that function executes. This is what lets an ordinary program hand the
+global table to a function such as `array_merge_recursive()`:
 
 ```php
 $root = simplexml_load_string('<root><child/></root>');
 var_dump(array_merge_recursive($GLOBALS, $GLOBALS)["root"]);
 ```
 
-The projection is a snapshot: writing an element of it does not update the
-corresponding top-level variable. Use an ordinary assignment or `global` for
-writes. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
+A literal `$GLOBALS['name']` write updates the shared program storage from any
+scope, including a name created only by a function. A same-named ordinary local
+keeps its own value unless it is declared `global` or bound with a reference:
+
+```php
+$x = 1;
+function update() {
+    $GLOBALS["x"] = 5;          // updates the top-level $x
+    $GLOBALS["new"] = 7;       // creates a program global
+}
+update();
+echo $x, "|", $GLOBALS["new"];  // 5|7
+
+$local =& $GLOBALS["x"];       // aliases the same storage
+$local = 8;
+```
+
+A direct read of a name that was never defined emits PHP's `Warning: Undefined
+global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'])`
+removes the binding, and `global $name` creates it with a `null` payload.
+
+A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
+program-global symbols are selected by compile-time name. Nested element writes
+such as `$GLOBALS['a'][0] = ...` still use the projected snapshot and do not
+write back. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
 engine role rather than a normal variable.
 
 #### Known limitation
@@ -127,6 +182,42 @@ foreach ($argv as $i => $arg) {   // correct
     echo $i, ": ", $arg, "\n";
 }
 ```
+
+### `getopt()`
+
+`getopt()` follows php-src's parser rule for rule, quirks included:
+
+```php
+// ./tool -v -o out.txt --mode=fast input.txt
+$options = getopt("vo:", ["mode:", "dry-run"], $rest);
+// ["v" => false, "o" => "out.txt", "mode" => "fast"]
+echo $argv[$rest];               // input.txt
+```
+
+- A flag answers `false`; an option given more than once answers a list of every value.
+- A required value is the rest of the argument (`-oout.txt`, `-o=out.txt`, `--mode=fast`) or
+  the next argument, even one that starts with `-`. An optional value (`::`) is only taken
+  when it is attached, so `--mode fast` sets `mode` to `false` and stops at `fast`.
+- Parsing stops at the first argument that is not an option, at a lone `-`, and after `--`;
+  an unknown option is skipped.
+- An option name that is an integer, such as `1` or `--42`, is an integer key.
+- Each long option is converted to a string as PHP converts it: an array becomes `Array`
+  with the `Array to string conversion` warning, an object goes through `__toString()`, and
+  an object without one throws PHP's `Error`. The name ends at its first NUL byte, as in
+  php-src.
+
+It reads the arguments the program was started with, as the PHP CLI does: assigning
+`$argv` or `$_SERVER['argv']` does not change what it parses. Under
+[`--web`](../beyond-php/web.md) there are no program arguments: `getopt()` answers `false`
+and sets `$rest_index` to 1, like PHP-FPM and `php -S`.
+
+**Known incompatibility:** compiled with an `--ini variables_order=...` override that leaves
+out `S`, PHP has no startup copy of the arguments and parses the global `$argv` as it stands
+at the call (answering `false` when it is not an array). elephc still parses the program's
+arguments.
+
+`$rest_index` must be a plain variable, as for `similar_text()`'s `$percent`: an array
+element or a property is a compile error. `getopt()` is not yet available inside `eval()`.
 
 ## PHP version surface
 
@@ -225,6 +316,78 @@ When the reserved arena is smaller than the compiled startup value, restore uses
 the arena's actual startup ceiling instead of leaving a lowered limit in place,
 and the reported string changes only after that restore succeeds.
 
+`include_path` is runtime-mutable too: `set_include_path()`, `ini_set()` and
+`ini_alter()` move it, `ini_restore('include_path')` reinstalls the startup value, and
+`ini_get_all()` reports it in the Core rows with access `7`. As in php-src, `ini_set()` stores
+a value that holds a NUL byte, which `set_include_path()` refuses with a `ValueError`. The
+directive returns to its startup value at the end of every `--web` request.
+
+`max_execution_time` is runtime-mutable as well, through `set_time_limit()`, `ini_set()` and
+`ini_alter()`, and `ini_restore()` reinstalls the startup value (`0` unless `--ini
+max_execution_time=…` sets another). As in php-src the directive keeps the text it was given
+and reads its seconds as `strtol()` does, so `" 12x"` arms twelve seconds and `"abc"` none; a
+value below zero or above 999999999 arms nothing. Setting it restarts the limit from zero. The
+limit counts CPU time on `ITIMER_PROF`, like PHP on Linux and macOS, and a program that reaches
+it ends with PHP's `Fatal error: Maximum execution time of N seconds exceeded` and status 255,
+written where `display_errors` sends errors and only when `error_reporting` includes `E_ERROR`.
+As in php-src, child processes (`exec()`, `proc_open()`, `pcntl_fork()`) start without the
+timer, but `pcntl_exec()` keeps it: the program that replaces the process still receives the
+signal when the remaining time runs out, and ends on it without PHP's error.
+The differences from php-src:
+
+- the error reports `in Unknown on line 0`, because the signal that ends the program does not
+  know the statement it interrupted, and prints no `Stack trace:` block;
+- the program ends at once, so shutdown functions, destructors, the output-buffer flush and
+  `error_get_last()` never see the error;
+- a `--with-monitoring` build counts user CPU time only (`ITIMER_VIRTUAL`), because its sampler
+  owns `ITIMER_PROF`;
+- a library (`--emit cdylib`, `staticlib` or `phpext`) and a `--web` application lifecycle never arm the
+  limit, and a `--web` request writes the error to the server's stdout or stderr rather than the
+  response. A request lifecycle arms the startup limit for each request, counts only the time
+  that request runs, and returns the directive to its startup value when the request ends; an
+  application lifecycle starts every request at the startup value.
+
+### Assertions
+
+**A compiled program runs its assertions unless it is built with `zend.assertions=-1`.** It
+reads no `php.ini`, so `zend.assertions` starts from PHP's built-in default, `1`, as under
+`php -n`, and not from the `-1` of PHP's `php.ini-production`. Code that production PHP compiles
+without its `assert()` calls, as many libraries expect, runs every one of them in an elephc
+binary built without a setting: each costs the time of its arguments, and a failing one throws
+`AssertionError`. Build production binaries with
+`--ini zend.assertions=-1`, or `"zend.assertions" = -1` in the `[ini]` table of `elephc.toml`
+(see [Assertions](../compiling/cli-reference.md#assertions)).
+
+`zend.assertions` and the deprecated `assert.active`, `assert.bail`, `assert.warning`,
+`assert.exception` and `assert.callback` are runtime-mutable too, through `ini_set()`,
+`ini_alter()`, `ini_restore()` and `assert_options()`, and `ini_get_all()` reports them in the
+Core and standard rows with access `7`. As in php-src the switches keep the text they were
+given and read it as `zend_ini_parse_bool()` does (`on`, `yes`, `true`, otherwise the
+integer prefix), `zend.assertions` is parsed as a quantity, and `ini_set()` raises php-src's
+`ini_set(): assert.X INI setting is deprecated` after storing a value that turns a switch away
+from its default or sets a callback. `zend.assertions` cannot cross 0 at run time: php-src's
+warning `zend.assertions may be completely enabled or disabled only in php.ini` and `false`.
+A startup value from `--ini zend.assertions=-1` compiles every `assert()` call away, its
+arguments included, as php does for a php.ini value; `0` keeps the calls but skips them and
+their arguments. A `--web` request starts from the startup values.
+The differences from php-src:
+
+- the deprecations of startup values (`--ini assert.exception=0`) are printed by the compiler,
+  not by the program at startup;
+- the stack trace of an uncaught `AssertionError` has no `#0 … assert(…)` frame;
+- `ini_get_all('standard')` lists only the `assert.*` directives;
+- `ini_alter()` names `ini_set()` in its deprecation;
+- a callback an error handler installs while the `assert.callback` deprecation runs is
+  released when `ini_set()` stores its own value; php-src overwrites it without releasing it,
+  so its destructor runs only at shutdown. An exception that destructor throws leaves
+  `ini_set()` with the handler's exception, if any, as its previous;
+- a description given to `assert()` through `call_user_func()`, a variable function or
+  `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
+  `strict_types` (php binds those calls by the calling file); an object of a class declared in
+  `eval()` is converted instead of refused when it has no `__toString()`;
+- `assert.callback` and `assert_options(ASSERT_CALLBACK)` store the callback but `assert()`
+  does not call it yet.
+
 ### Availability
 
 `zend_version()`, `php_sapi_name()` and `ini_restore()` are pay-for-use: they
@@ -255,6 +418,10 @@ default-profile CLI binary that is identical to the compiled surface.
 |---|---|---|
 | `date()` | `date($format [, $timestamp]): string` | Format a timestamp (or the current time) in the default timezone using the specifiers below. |
 | `gmdate()` | `gmdate($format [, $timestamp]): string` | Same as `date()` but formats in UTC, so the result is independent of the configured timezone. |
+
+`date()`, `gmdate()`, `getdate()` and `localtime()` accept every 64-bit timestamp, like PHP: they never depend on libc's `gmtime`/`localtime` succeeding. `date('Y-m-d', PHP_INT_MAX)` is `292277026596-12-04`, years past 9999 print all their digits, negative years print with PHP's widths (`Y` `-0001`, `y` `-1`, `c`/`r` `-001`), and `U` is signed. Passing `-1` formats 1969-12-31 23:59:59 (an omitted or `null` timestamp is the only way to ask for "now"). For local time at timestamps beyond libc's range the UTC offset and DST flag are those of the same calendar date in an equivalent year (the Gregorian calendar repeats every 400 years), which PHP only approximates for timestamps near `PHP_INT_MIN`/`PHP_INT_MAX` in zones other than UTC.
+
+Remaining differences: `idate()` is `(int) date()`, so it does not truncate to 32 bits or return `false` for `-1` as PHP does for years beyond the `int` range, and `mktime()`/`gmmktime()` still normalize through libc's `int` year.
 | `idate()` | `idate($format [, $timestamp]): int` | Like `date()` for a single integer-valued specifier, returning an `int` instead of a string (e.g. `idate("Y")`, `idate("U")`). Equivalent to `(int) date($format, $timestamp)`. |
 | `date_default_timezone_set()` | `date_default_timezone_set($timezoneId): bool` | Set the default timezone used by `date()` (and `DateTime::format()`). Accepts any IANA identifier (e.g. `"Europe/Paris"`, `"UTC"`); the UTC offset and daylight-saving transitions are resolved from the system timezone database. Returns `true`. |
 | `date_default_timezone_get()` | `date_default_timezone_get(): string` | Return the current default timezone identifier (defaults to `"UTC"` when none has been set). |
@@ -490,6 +657,7 @@ wrappers are documented in [Streams](streams.md).
 | `filesize()` | `filesize($filename): int\|false` | File size in bytes; `false` when the path cannot be stat'ed. An empty file is `0`, not `false` |
 | `filemtime()` | `filemtime($filename): int\|false` | Modification time as a Unix timestamp; `false` when the path cannot be stat'ed |
 | `disk_free_space()` | `disk_free_space($directory): float\|false` | Free bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed. A full filesystem reports `0.0`, which is a success |
+| `diskfreespace()` | `diskfreespace($directory): float\|false` | Alias of `disk_free_space()` |
 | `disk_total_space()` | `disk_total_space($directory): float\|false` | Total bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed |
 | `copy()` | `copy($source, $dest): bool` | Copy file |
 | `rename()` | `rename($old, $new): bool` | Rename/move |
@@ -504,8 +672,22 @@ wrappers are documented in [Streams](streams.md).
 | `glob()` | `glob($pattern): array` | Find matching files |
 | `getcwd()` | `getcwd(): string` | Current working directory |
 | `chdir()` | `chdir($directory): bool` | Change directory |
-| `tempnam()` | `tempnam($dir, $prefix): string` | Create temp filename |
+| `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
+
+### Null bytes in paths and commands
+
+A PHP string handed to the operating system as a C string would be silently cut at its first NUL byte, so `is_file("/etc/hosts\0.png")` would test `/etc/hosts`. elephc refuses it the way PHP does, before the string reaches libc:
+
+- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
+- **`false`, no exception**: `file_exists`, `is_file`, `is_dir`, `is_readable`, `is_writable`, `is_writeable`, `is_executable`, `is_link`, `filesize`, `filemtime`, `fileatime`, `filectime`, `fileperms`, `fileowner`, `filegroup`, `fileinode`, `filetype`, `stat`, `lstat`, and the socket openers `fsockopen`, `pfsockopen`, `stream_socket_client`, `stream_socket_server` (for a NUL byte in their host or address). PHP also raises a warning for the metadata readers (`Warning: <fn>(): Filename contains null byte`; everything above except the `file_exists`/`is_*` predicates) and for the socket openers (`Unable to connect to ... (The hostname must not contain null bytes)`); elephc returns the `false` without it, like its other stat and connect failures.
+- **Unchanged**: `basename`, `dirname`, `pathinfo` (they return strings), `getenv` (`false`), `putenv`, and a `fopen()` `$mode`, which PHP truncates too.
+
+The policy is declared once per builtin in the neutral builtin contract (`crates/elephc-builtin-contract/src/path_arguments.rs`), and both backends read that table. The compiler guards the arguments in the shared registry lowering, so a direct call, a first-class callable, `call_user_func()` and a string callable all apply it. The `eval()` interpreter applies the same policy once, where it dispatches a builtin call with evaluated arguments, so interpreted code throws the same `ValueError` or answers the same `false` (the by-reference `fsockopen()` route included). Only `string` operands are checked; an `int` or a `Stringable` object keeps its usual conversion. A literal path without a NUL costs nothing at run time. `hash_file()` follows PHP's wording for the active `--php-version`: up to 8.5 the message names `Argument #1 ($algo)` (php/php-src#23534), from 8.6 `Argument #2 ($filename)`.
+
+The built-in classes and prelude functions that take a path refuse it the same way and name themselves, not the inner builtin, matching php: `SplFileInfo`, `SplFileObject`, `DirectoryIterator`, `FilesystemIterator`, `RecursiveDirectoryIterator`, `GlobIterator` (`<Class>::__construct(): Argument #1 ($filename|$directory|$pattern)`), `Phar` and `PharData`, `ZipArchive::open/addFile/replaceFile/extractTo/addGlob` and `zip_open()`, `getimagesize()`, `exif_imagetype()`, `exif_read_data()`, `exif_thumbnail()`, `iptcembed()`, `imagecreatefrom*()`, `mime_content_type()`, `finfo_open()/finfo_file()/finfo::file()`, `tidy_parse_file()/tidy_repair_file()` and the `tidy` methods, `simplexml_load_file()`, `XMLWriter::openUri()/toUri()` and `xmlwriter_open_uri()`, and `DOMDocument::load()`. The `image<format>()` writers raise php's `TypeError` (`Argument #2 ($file) must not contain null bytes`) for a NUL in `$file`.
+
+Still different from php: the missing `Warning` lines (see above) and a few corners outside this table. `new SimpleXMLElement($file, 0, true)` and `PDO("sqlite:...")` with a NUL byte keep their own diagnostics (php truncates the first and words the second `SQLSTATE[HY000] [14]`), `ZipArchive::addFromString()` and the entry name of `addFile()` return `false` for a NUL byte in the entry name where php returns `true`, and the `opcache_*` file functions are not refused.
 
 ## Symbolic links
 
@@ -587,9 +769,10 @@ wrappers are documented in [Streams](streams.md).
 
 | Function | Signature | Description |
 |---|---|---|
-| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
+| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys; `DateTime` and `DateTimeImmutable` render PHP's virtual `date`, `timezone_type` and `timezone` fields instead of compiler backing slots. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
+| `debug_zval_dump()` | `debug_zval_dump(mixed $value, mixed ...$values): void` | Prints each argument as `var_dump()` does, with PHP 8.5's reference-count annotations: ` refcount(N)` or ` interned` after a string, `) packed refcount(N){`, `) refcount(N){` or `) interned {` ending an array header, `) refcount(N){` ending an object or `Closure` header, ` refcount(N)` after a resource, and `reference refcount(N) {` around a value held by a reference. An enum case prints as the object it is, with its `name` (and `value`). The counts are elephc's own and can differ from PHP's: PHP's by-value parameter holds the argument too, so PHP usually prints one more, and elephc copies a string stored into an array or property where PHP shares it. An empty array is `interned` and an array with keys `0..n-1` in order is `packed`; PHP also keeps ascending integer keys with gaps packed (`[0 => 'a', 2 => 'b']`), which elephc prints as `refcount(N)`. A string literal written in the call is `interned`; stored in a variable or an array element first, it prints `refcount(N)`, because elephc dumps its own copy where PHP still prints `interned`. Not available in `eval()` yet. |
 | `print_r()` | `print_r(mixed $value, bool $return = false): string\|true` | Human-readable output. Indexed arrays, associative arrays, and arbitrarily nested arrays print PHP's recursive `Array\n(\n    [key] => value\n)\n` layout (unquoted keys, 4 spaces of indentation per level, `1`/empty for bool `true`/`false`, empty for `null`). Objects print `ClassName Object\n(\n    [prop] => value\n)\n` with PHP's `[prop:protected]` / `[prop:Class:private]` key annotations, arbitrary array/object nesting, and PHP's ` *RECURSION*` marker for a revisited instance; an enum case prints `Enum Enum`, `Enum Enum:int` or `Enum Enum:string` with its `name` (and `value`). With `$return = true`, the rendering is returned instead of printed. Rendering uses growable heap storage and completes before output is emitted. With `$return = false`, the function prints the rendering and returns `true`. |
-| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
+| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. `DateTime` and `DateTimeImmutable` export their virtual `date`, `timezone_type` and `timezone` fields, and a subclass keeps its public properties first. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
 
 ```php
 <?php

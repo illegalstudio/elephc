@@ -1,5 +1,6 @@
 //! Purpose:
-//! Pins that the metadata-aware optimizer keeps a guarded call to a pure callee observable.
+//! Pins that the metadata-aware optimizer keeps a guarded call to a pure callee observable,
+//! and a typed `int` local store that can overflow inside its `try`.
 //!
 //! Called from:
 //! - The optimizer DCE unit tests.
@@ -7,6 +8,7 @@
 //! Key details:
 //! - The optimizer is driven the way an embedder would, with no guard sites installed by
 //!   hand: `PostTypecheckOptimizer::new_with_type_metadata` takes them from the check result.
+//! - The same sites mark arithmetic stored into a declared `int` local, which throws on overflow.
 
 use super::*;
 
@@ -69,4 +71,39 @@ fn test_metadata_optimizer_keeps_the_catch_of_a_guarded_scoped_construction() {
         );
         assert!(format!("{result:?}").contains("\"TypeError\""), "{label}: the catch (TypeError) was removed");
     }
+}
+
+/// Arithmetic stored into a declared `int` local throws `TypeError` on overflow, so pruning
+/// keeps the store inside its `try` instead of hoisting it as a prefix that cannot throw, and
+/// dead-code elimination keeps the `catch (TypeError)`. Covers a reassignment, a compound
+/// assignment and a declaration.
+#[test]
+fn test_metadata_optimizer_keeps_typed_int_local_overflow_inside_its_try() {
+    let source = r#"<?php
+int $value = 0;
+try { $value = PHP_INT_MAX + $argc; } catch (TypeError $e) { echo 'reassigned'; }
+try { $value += $argc; } catch (TypeError $e) { echo 'compound'; }
+try { int $other = PHP_INT_MAX * $argc; } catch (TypeError $e) { echo 'declared'; }
+echo $value;
+"#;
+    let tokens = crate::lexer::tokenize(source).unwrap();
+    let program = crate::parser::parse(&tokens).unwrap();
+    let checked = crate::types::check(&program).unwrap();
+    assert_eq!(checked.scalar_guard_arg_sites.len(), 3, "the checker records each stored value");
+    let guarded_tries = |sites: &std::collections::HashSet<crate::span::Span>| {
+        let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
+            &program, &checked.functions, &checked.classes, &checked.interfaces, sites,
+        );
+        let pruned = optimizer.prune(program.clone(), checked.local_binding_decision_spans());
+        let result = optimizer.eliminate_dead_code(
+            pruned, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+        );
+        result.iter().filter(|stmt| matches!(&stmt.kind,
+            StmtKind::Try { try_body, catches, .. } if !try_body.is_empty()
+                && catches.iter().any(|catch| catch.exception_types.iter().any(|name| name == "TypeError"))))
+            .count()
+    };
+    assert_eq!(guarded_tries(&checked.scalar_guard_arg_sites), 3);
+    // Without the sites every store looks unable to throw: it is hoisted and its handler dropped.
+    assert_eq!(guarded_tries(&Default::default()), 0);
 }

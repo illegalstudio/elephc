@@ -12,6 +12,8 @@
 pub(crate) mod native_type_spec;
 /// Type checking module.
 pub mod checker;
+/// The shared syntactic test for a spelling of the `unserialize` builtin.
+pub(crate) mod hydration;
 /// Trait flattening and resolution.
 pub mod traits;
 /// Array key type inference, normalization, and PHP integer/string coercion rules.
@@ -123,7 +125,7 @@ pub use checker::CheckOptions;
 #[allow(unused_imports)]
 pub use result::{check_with_options_and_bounds, check_with_target, check_with_target_and_bounds};
 pub use result::{check_with_target_and_options, ArrayPushPropertyPlan, CheckResult, ThrowAccessInfo, ThrowAccessKind};
-pub use schema::constructor_owner;
+pub use schema::{constructor_owner, visible_class_name};
 pub use schema::{
     class_declares_private_property, class_inherits_from,
     property_name_shadows_ancestor_private_slot, resolve_property_name,

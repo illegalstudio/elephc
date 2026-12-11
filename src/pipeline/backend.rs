@@ -123,7 +123,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             Err(error) => {
                 crate::progress::clear();
                 eprintln!(
-                    "Error: --with-monitoring and --with-apm need a build key and {error}.\n  \
+                    "Error: --instrument and --apm need a build key and {error}.\n  \
                      Set ELEPHC_PROBE_KEY to 64 hex characters to supply one."
                 );
                 process::exit(1);
@@ -143,6 +143,16 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         && !required_libraries.iter().any(|library| library == "elephc_uri")
     {
         required_libraries.push("elephc_uri".to_string());
+    }
+    // The eval catalog also registers the callable wrapper of every runtime-bridge builtin,
+    // and a wrapper references the bridge its builtin calls (`str_shuffle` and the global
+    // Mt19937 state) whether or not the AOT source names that builtin.
+    if eval_linked {
+        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
+            if !required_libraries.iter().any(|required| required == library) {
+                required_libraries.push(library.to_string());
+            }
+        }
     }
     let configures_mbstring = ir_module.required_runtime_features.mbstring
         || ir_module.required_runtime_features.mbregex

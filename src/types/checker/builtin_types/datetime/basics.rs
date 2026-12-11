@@ -12,8 +12,8 @@ use super::*;
 use crate::parser::ast::CastType;
 use crate::synthetic_class::{
     e_binop, e_bool, e_call, e_cast, e_index, e_int, e_new, e_not, e_null, e_null_coalesce,
-    e_self_call, e_static_call, e_str, e_this, e_var, s_assign, s_break, s_continue, s_expr, s_for,
-    s_foreach, s_if, s_return_void, s_throw, s_try,
+    e_self_call, e_static_call, e_str, e_this, e_this_prop, e_var, s_assign, s_break, s_continue,
+    s_expr, s_for, s_foreach, s_if, s_return, s_return_void, s_throw, s_try,
 };
 
 /// PHP source backing the `DateTime`/`DateTimeImmutable` constructor. With no timezone, parses the
@@ -23,44 +23,14 @@ use crate::synthetic_class::{
 /// and the zone becomes the display zone. `"now"` is the current instant regardless of zone.
 #[cfg(test)]
 pub(super) const CONSTRUCT_SRC: &str = r#"<?php
-// Capture a trailing fractional second (HH:MM:SS.ffffff) into the microsecond
-// component and strip it before strtotime() (which does not accept it). The
-// parsing lives in static helpers so the constructor body stays small (adding
-// locals + a loop here corrupts the frame when a caller also formats the result).
+// Split a trailing fractional second before the state helper parses the wall clock.
 $this->microsecond = DateTime::__elephc_extract_micros($datetime);
 $datetime = DateTime::__elephc_strip_micros($datetime);
-if ($timezone === null) {
-    if ($datetime === "now") {
-        $this->timestamp = time();
-    } else {
-        $__ts = strtotime($datetime);
-        if ($__ts === false) {
-            throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
-        }
-        $this->timestamp = $__ts;
-    }
-    $this->timezone_name = date_default_timezone_get();
-    $this->__elephc_fixed_zone = false;
-} else {
-    $tzname = $timezone->getName();
-    $__fixed = $tzname !== "UTC" && self::__elephc_abbr_offset($tzname) !== -2147483648;
-    $__tzdisplay = self::__elephc_display_timezone($tzname, $__fixed);
-    if ($datetime === "now") {
-        $this->timestamp = time();
-    } else {
-        $saved = date_default_timezone_get();
-        date_default_timezone_set($__tzdisplay);
-        $__ts = strtotime($datetime);
-        if ($__ts === false) {
-            date_default_timezone_set($saved);
-            throw new DateMalformedStringException("Failed to parse time string (" . $datetime . ")");
-        }
-        $this->timestamp = $__ts;
-        date_default_timezone_set($saved);
-    }
-    $this->timezone_name = $__fixed ? strtoupper($tzname) : $tzname;
-    $this->__elephc_fixed_zone = $__fixed;
-}
+$state = DateTime::__elephc_construct_state($datetime, $timezone);
+$this->timestamp = $state[0];
+$this->timezone_name = $state[1];
+$this->__elephc_fixed_zone = $state[3];
+$this->__elephc_initialized = true;
 "#;
 
 /// `DateTime`/`DateTimeImmutable::__construct(string $datetime = "now", ?DateTimeZone $timezone = null)`
@@ -203,6 +173,20 @@ pub(super) fn datetime_immutable_format() -> ClassMethod {
     )
 }
 
+/// Builds the internal `DateTime::__elephc_is_initialized(): bool` reader.
+///
+/// Intl asks whether a `DateTime` subclass actually ran `parent::__construct()` before it
+/// accepts the object. A method keeps the backing slot out of dynamic mixed property reads,
+/// which would otherwise warn on a subclass that never initialized the internal field.
+pub(super) fn datetime_is_initialized() -> ClassMethod {
+    method(
+        "__elephc_is_initialized",
+        Vec::new(),
+        Some(TypeExpr::Bool),
+        vec![s_return(e_this_prop("__elephc_initialized"))],
+    )
+}
+
 /// Builds the internal static
 /// `DateTime::__elephc_display_timezone(string $name, bool $fixed): string`.
 pub(super) fn datetime_display_timezone() -> ClassMethod {
@@ -280,6 +264,24 @@ pub(super) fn datetime_tz_identifier() -> ClassMethod {
         span: dummy(),
         attributes: Vec::new(),
     }
+}
+
+/// Builds `DateTime`/`DateTimeImmutable::__debugInfo(): array`, the projection PHP's
+/// `var_dump()` and `print_r()` render for an internal date object.
+///
+/// PHP stores the instant in C and exposes it as three virtual fields: `date` in the object's
+/// display zone with microseconds, `timezone_type` (1 = offset, 2 = abbreviation, 3 = zone
+/// identifier), and `timezone`. Our backing slots (`timestamp`, `timezone_name`, `microsecond`,
+/// `__elephc_*`) are compiler storage and must not surface, so the body starts from
+/// `get_object_vars($this)` — which also preserves user-declared and dynamic subclass properties
+/// in PHP's order — removes those slots, and appends the three computed fields.
+pub(super) fn datetime_debug_info() -> ClassMethod {
+    method(
+        "__debugInfo",
+        Vec::new(),
+        Some(crate::synthetic_class::t_mixed()),
+        super::bodies::debug_info(),
+    )
 }
 
 /// Builds the internal static `DateTime::__elephc_abbr_offset(string $abbr): int`.

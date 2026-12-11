@@ -201,6 +201,17 @@ written through the response output layer, just as PHP's web SAPI does, so set
 `display_errors=0` for production responses. The `--gc-stats` and `--heap-debug`
 reports below always use stderr.
 
+The runtime fatals that reproduce a php message follow the same decision: the
+uncaught-exception report and the `Allowed memory size ... exhausted` report go to
+stdout (or the `--web` response body) for `display_errors=1`, to stderr for
+`display_errors=stderr`, and are not printed for `display_errors=0`; the exit status
+is 255 in every case, and a runtime `ini_set('display_errors', ...)` made before the
+fatal is honoured. `log_errors` and `error_log` are not implemented (for warnings
+either), so with `display_errors=0` php would still log the fatal to stderr with a
+`PHP ` prefix when `log_errors=1`, while elephc stays silent. elephc-specific
+internal fatals (heap debug, buffer bounds, null pointer, unhandled `match`, ...) are
+not php messages and always write to stderr.
+
 ### `--gc-stats`
 
 Compiles the program so it prints allocation and free counters to stderr when it

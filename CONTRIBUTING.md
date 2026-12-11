@@ -263,24 +263,48 @@ completed-body digest errors, and archive validation errors are in that
 The source SHA, producer run and attempt, partition, worker limits and Linux image
 digest stay fixed. Setup and tests are shared by both executions.
 
-A recoverable download returns `retryable-transfer` without running tests. The
-shard verdict accepts `passed` from the original execution, `passed` from the
-one recovery after that transfer-only result, or `passed` from the one recovery
-after a primary that published no status. A `failed` status does not pass.
-Unknown, cancelled, skipped and exhausted recovery states fail. `Build & Test`
-waits for this verdict under its existing required-check name. The workflow
-remains active until recovery and the verdict finish, so the existing retention
-policy preserves its inputs. Other artifact consumers retain the downloader's
-normal failure behavior.
+A recoverable download returns `retryable-transfer` without running tests; a setup or
+test run that stalls before its first test, or that goes silent with no failure in its
+output, returns `retryable-stall` (described below). The shard verdict accepts `passed`
+from the original execution, `passed` from the one recovery after either of those two
+results, or `passed` from the one recovery after a primary that published no status. A
+`failed` status does not pass. Unknown, cancelled, skipped and exhausted recovery states
+fail. `Build & Test` waits for this verdict under its existing required-check name. The
+caller gate reads the result of the whole called workflow, and a called workflow with a
+failed job fails, so the `primary` job runs with `continue-on-error: true`: a primary that
+died with no status no longer fails the workflow by itself. The verdict never reads
+`needs.primary.result`; it judges the primary by its published status and by a `complete`
+output that a final `if: success()` step sets only when every step, including the consumer
+audit, succeeded. A published `failed`, a missing `complete`, a failed or skipped recovery
+and a cancelled run still fail the verdict, and the recovery condition reads only the
+status. The recovery job has no `continue-on-error`, so its result stays authoritative. The
+workflow remains active until recovery and the verdict finish, so the existing
+retention policy preserves its inputs. Other artifact consumers retain the
+downloader's normal failure behavior.
 
 A shard whose setup stalls before its first test starts is handed to the same single
 recovery runner. `run_test_shard.py` bounds the archive extraction (5 minutes) and each
 native install (15 minutes) by wall-clock time, kills the stalled command's process
-group, and gives the nextest run 5 minutes to print its run header. A stall is reported
+group, and gives the nextest run 5 minutes to print its run header. The pdo, curl and
+eval families run libtest through bash helpers instead, and get the same 5 minutes to print
+libtest's `running N tests` line (the eval helper prints its own line once its pass has).
+A stall is reported
 as `stalled=<step>` in the step's output with exit code 0, and the attempt status becomes
 `retryable-stall`, never `passed`. The verdict treats it exactly like `retryable-transfer`:
-only a recovery that passes is accepted, and a stall in the recovery runner fails. Once a
-test has started nothing here limits or retries it; nextest's own slow-timeout applies.
+only a recovery that passes is accepted, and a stall in the recovery runner fails.
+
+Once tests have started, a test is still limited only by nextest's slow-timeout. The
+families that run nextest directly (non-codegen, cli, web, codegen) all run with
+`--status-level pass`, so every finished test prints a status line and a running one prints
+`SLOW` at the end of each slow-timeout period; the longest period in `.config/nextest.toml`
+is 600 seconds. A run that prints nothing for twice that (20 minutes) is therefore stuck in
+the runner, not in a test, and is reported as `stalled=nextest silent`. It is handed to the
+recovery runner only if the output so far holds no failure evidence: a `FAIL`, `TIMEOUT`,
+`LEAK-FAIL`, `EXECFAIL`, `FLAKY` or signal status line (also as `TRY n ...`) or a
+`Cancelling due to` line, matched as whole status tokens at the start of a line. With
+failure evidence the run is killed and the shard fails with a line saying why, so a real
+failure is never retried into a pass by the recovery runner. The pdo, curl and eval helpers
+get no silence watch: libtest prints nothing while a test runs, and eval compiles take minutes.
 
 Artifact API calls made through `fetch` participate in the same transport-failure
 classification as the archive transfer. Explicit transient HTTP responses and
@@ -428,6 +452,48 @@ expire, cleanup fails visibly and `development-builds.yml` can recreate that SHA
 This is a latest-version policy, not a history of daily builds: storage settles to
 the three complete packages (about 1.1 GB in the measured build), plus artifacts of
 active workflows, temporary replacement copies and live queue handoffs.
+
+### Generated documentation
+
+A Pull Request does not commit generated documentation. These files belong to the
+generators and are refreshed on `main` by a bot:
+
+- `docs/php/builtins.md`, `docs/php/builtins/` and `docs/internals/builtins/`
+- `docs/php/compatibility.md` and `docs/php/compatibility.json`
+- `scripts/docs/builtin_registry.json` and `scripts/docs/symbol_registry.json`
+- the block between the `elephc:generated:symbols` markers in a module page under
+  `docs/php/` (the prose around it stays hand-written and is yours to edit)
+
+They hold totals and sorted index rows for the whole builtin surface, so two Pull
+Requests that each regenerated them always collided, whatever they touched. Instead:
+
+1. The `Generated docs untouched` job fails a Pull Request or merge group that changes
+   any of them. It names the files and the fix, which is one command:
+
+   ```bash
+   git fetch origin main
+   python3 scripts/docs/generated_docs.py restore --base origin/main --merge-base
+   ```
+
+2. The `Builtins docs generation` job still runs every generator, audit and site
+   validation on your change, so a builtin the generators cannot document fails on the
+   Pull Request. Its summary lists what will change, and the full output is in the
+   `generated-builtin-docs` artifact.
+3. The nightly `Repository Stats` workflow (`traffic.yml`, 03:00 UTC) regenerates the
+   files from `main` and commits them together with the statistics, in one push. The
+   pages on `main` can therefore trail the code by up to a day. To publish sooner, run
+   that workflow by hand (`gh workflow run traffic.yml --ref main`); the Release workflow
+   does so after every version bump.
+
+Publication is nightly, not after each merge, because any push to `main` makes the merge
+queue rebuild every queued group. Run the generators locally whenever you want to see the
+result (the `update-builtin-docs` skill has the sequence); just do not commit their output.
+
+The same reasoning applies to the catalog tests in `crates/elephc-builtin-contract`: they
+assert structure (every contract classifies, sits in the right file, resolves by name and
+ID), floors that only a removal moves, and one ceiling on the number of PHP-visible
+contracts without an eval implementation. Adding a builtin edits none of them. Raise
+`EVAL_PENDING_CEILING` only when a change adds such a contract on purpose.
 
 ### Third-party GitHub Actions are pinned to commit SHAs
 
@@ -591,9 +657,14 @@ support route validate together.
 
 ### 1. Add the shared contract and home file
 
-Add the neutral PHP surface to `crates/elephc-builtin-contract/src/catalog_data.rs`
-(or `catalog_surfaces.rs` for constructs, dedicated syntax, preludes, and eval-only
-surfaces). It owns the canonical name, area/kind, parameters, defaults, passing mode,
+Add the neutral PHP surface to the file of its extension under
+`crates/elephc-builtin-contract/src/catalog_data/` (or `catalog_surfaces.rs` for
+constructs, dedicated syntax, preludes, and eval-only surfaces). A contract goes in the
+file named after its `PhpModule` (`mysqli.rs`, `gd.rs`, `zend_opcache.rs`); the two
+catch-all modules are split by `Area` as well (`standard_string.rs`,
+`elephc_pointers.rs`). Keep each file sorted by name, and mount a new file with one line
+in `catalog_data.rs`; the crate's tests reject a misplaced contract or an unmounted file.
+The contract owns the canonical name, area/kind, parameters, defaults, passing mode,
 arity overrides, return declaration, visibility, requirements, and documentation.
 It must not depend on compiler or Magician types.
 
@@ -637,6 +708,20 @@ Production fields appear in this order: `contract`, optional `check`, optional
   `runtime_fn_semantics(RuntimeFnId::...)`; for type predicates use
   `type_predicate_semantics(...)`; use a custom `BuiltinSemantics` only when the
   builtin composes EIR primitives or needs source/type-dependent contracts.
+- **NUL-byte path arguments** — a builtin that hands a string argument to libc as a C
+  string (a path, command or host name) is listed in
+  `crates/elephc-builtin-contract/src/path_arguments.rs`, not in its `builtin!` block.
+  php refuses an embedded NUL byte there instead of truncating, so add one entry per
+  such builtin: `PathArgument::throw(0)` for php's `ValueError`
+  (`<fn>(): Argument #N ($param) must not contain any null bytes`, built from the
+  contract's names) or `PathArgument::false_on_nul(0)` when php answers `false`
+  (`file_exists`, `is_file`, `filesize`, ...). Check php's real behaviour first. The
+  table is neutral, so both backends read it: the shared registry lowering
+  (`lower_registry_call`) guards the argument for every compiled call route and the
+  effect model reports `MAY_THROW`, and the eval dispatcher applies the same policy once
+  before any implementation runs. Do not add a per-builtin check. A prelude function or
+  synthetic class that wraps such a builtin needs `s_reject_nul_byte` (or the SPL
+  `with_nul_refusal`) so the error names the public function.
 - **`requirements`** — an optional source-dependent resolver layered over the
   descriptor's fixed requirements. Do not rediscover bridges or runtime features from
   PHP names later in the pipeline.
@@ -766,8 +851,9 @@ user-facing surfaces still need updates when relevant:
   feature.
 - Document the PHP surface (signature, parameters, return type, a short example) on the
   relevant `docs/php/` page.
-- The shared-contract registry, backend support, signature parity, and generated-docs
-  gates must stay green.
+- The shared-contract registry, backend support, signature parity, and docs-generation
+  gates must stay green. Do not commit the regenerated reference pages or registries:
+  see [Generated documentation](#generated-documentation).
 
 ### 8. Not every "builtin" is a function
 
@@ -787,7 +873,7 @@ prelude's built declarations and fail when a PHP-visible function lacks a contra
 when a contract's parameters, defaults, by-reference markers, or variadic shape drift from
 the declaration. To draft the contracts for a new prelude, dump its declarations with
 `ELEPHC_CONTRACT_SEED_OUT=/tmp/seed.json cargo test --lib dump_prelude_contract_seed_on_request`
-and transcribe them into `catalog_data.rs`; the catalog is authoritative from then on.
+and transcribe them into the matching `catalog_data/` file; the catalog is authoritative from then on.
 
 Every contract also names the PHP module that owns the symbol (`module: PhpModule::...`,
 `Elephc` for elephc-only surfaces) and the first PHP minor that ships it (`since`);
@@ -961,6 +1047,14 @@ context. Count only actual external operations, not maintenance calls such as
 connection upkeep. Measured wait must exclude time spent in user callbacks so
 network-bound diagnostics describe the driver boundary rather than PHP work.
 Steady-state dormant paths must not allocate per operation.
+
+A bridge allocation whose size comes from PHP input or from a peer (a length
+argument, a C type's size, a server reply that is accumulated) must not use a
+fixed cap: charge it through `elephc-memory-contract` (`Charge`, `charged_zeroed`,
+`charged_with_capacity`) so it is bounded by the program's `memory_limit` and fails
+with PHP's memory fatal. Invoke `elephc_memory_contract::test_host!()` under
+`#[cfg(test)]` so the crate's own tests link; see
+[Bridge allocations and `memory_limit`](docs/internals/memory-model.md#bridge-allocations-and-memory_limit).
 
 Set `whole_archive: true` only when the staticlib has link-time side effects that
 must survive (e.g. a provider registration) or owns the program entry point (like

@@ -18,7 +18,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // I/O runtime functions
     // The terminal-stdout indirection every echo/print travels through. Always
     // emitted (every program can echo); its body differs for `--web` builds.
-    io::emit_stdout_write(emitter, features.web, mbstring);
+    io::emit_stdout_write(emitter, features.web, mbstring, features.ffi);
     // Backs file_get_contents('php://input'); reads the request body under --web,
     // returns false (null) otherwise. Always emitted so the EIR call resolves.
     io::emit_php_input(emitter, features.web);
@@ -93,6 +93,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_context_set_option_4(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
+    io::emit_get_bool_context_option(emitter);
     io::emit_apply_socket_client_opts(emitter);
     io::emit_apply_socket_server_opts(emitter);
     io::emit_socket_backlog(emitter);
@@ -128,6 +129,10 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_user_wrapper_dir_rewinddir(emitter);
     io::emit_touch_meta_array(emitter);
     io::emit_stash_connect_host(emitter);
+    // Growable per-fd tables: the shared grow path and the --web request clear.
+    crate::codegen_support::fd_tables::emit_fd_slot_grow(emitter);
+    crate::codegen_support::fd_tables::emit_fd_table_clear(emitter);
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once(emitter);
     io::emit_fire_notification(emitter);
     io::emit_user_wrapper_stream_cast(emitter);
     io::emit_stream_filter_register(emitter);
@@ -165,6 +170,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_var_dump_emit_bool_line(emitter);
     io::emit_var_dump_emit_float_line(emitter);
     io::emit_var_dump_emit_null_line(emitter);
+    io::emit_debug_zval_helpers(emitter);
     io::emit_print_r_spaces(emitter);
     io::emit_print_r_open(emitter);
     io::emit_print_r_close(emitter);

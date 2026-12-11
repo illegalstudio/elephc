@@ -30,9 +30,10 @@ use crate::codegen::abi;
 use crate::codegen::data_section::{DataSection, StaticLocalRecord};
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
+use crate::codegen_support::fd_tables::FdTable;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
-use crate::names::ir_global_symbol;
+use crate::names::{ir_global_symbol, ir_global_written_symbol};
 use super::runtime_metadata::static_properties_hosting_last;
 use crate::superglobals;
 use crate::types::PhpType;
@@ -69,6 +70,9 @@ impl LabelGen {
 /// Runs before the handler body's static-property/enum initializers, so it must
 /// release previous owners; managed bindings also detach their cell before PHP cleanup.
 pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &DataSection) {
+    let mut labels = LabelGen::new();
+    emit_web_roots_routine(emitter, module, data, &mut labels, false);
+    emit_web_roots_routine(emitter, module, data, &mut labels, true);
     if emitter.target.arch == Arch::AArch64 {
         emitter.raw(".align 2");
     }
@@ -93,31 +97,16 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emit_output_buffer_reset(emitter);
     emit_print_r_capture_reset(emitter);
     emit_transient_pointer_reset(emitter);
-    let mut labels = LabelGen::new();
     if super::context::module_uses_pcntl_signal_handlers(module) {
         abi::emit_call_label(emitter, "__rt_pcntl_release_handlers");
     }
-    for record in data.static_locals() {
-        emit_static_local_reset(emitter, record, &mut labels,
-            module.required_runtime_features.native_reference_validation);
-    }
+    // The static locals and ordinary globals are released first, as the request's epilogue
+    // already did; this call only reaches what a first request or an application worker left.
+    abi::emit_call_label(emitter, "__rt_web_release_roots");
     let (static_properties, hosting_tables) = static_properties_hosting_last(module);
     for (symbol, php_type) in static_properties {
         emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
             module.required_runtime_features.native_reference_validation);
-    }
-    for name in &module.data.global_names {
-        if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
-            continue;
-        }
-        // Only names that own native global storage have a symbol to reset. An eval-aware
-        // constant fetch registers its name for the eval runtime but never writes the native
-        // `_eir_global_*` slot, so referencing it here would fail to link in `--web` builds.
-        let symbol = ir_global_symbol(name);
-        if !data.has_comm(&symbol) {
-            continue;
-        }
-        emit_ordinary_global_reset(emitter, &symbol, &mut labels);
     }
     // Request superglobals ($_SERVER/$_GET/$_POST) live in `_eir_global_*` symbol
     // storage and are reassigned by the web prelude every request. Reset them here
@@ -155,6 +144,13 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // reference cycle keeps alive is garbage. PHP destructs it at request shutdown; a
     // collection here runs its destructor (a PDO connection closes) before the arena
     // wipe, instead of leaking its native resources into the next request.
+    // A shutdown function registered after the request's run (by a destructor) never runs, as in
+    // php-src; drop its owners while their destructors can still run, and rearm the queue.
+    abi::emit_call_label(emitter, "__rt_shutdown_release");
+    // php-src drops the tick functions and resets the tick counter at the end of each request.
+    // The handler epilogue does so inside the request; this is the backstop for the paths that
+    // skip it.
+    abi::emit_call_label(emitter, "__rt_tick_release");
     emitter.comment("collect the previous request's cycles so their destructors run");
     abi::emit_call_label(emitter, "__rt_gc_collect_cycles_explicit");
 
@@ -162,6 +158,14 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emit_core_handler_reset(emitter);
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
     abi::emit_call_label(emitter, "__rt_stream_registry_cleanup");
+    // The string `strtok()` holds lives in the arena reset below: forget it first.
+    abi::emit_call_label(emitter, "__rt_strtok_release");
+    // php-src restores the ini directives a request changed (`zend_ini_deactivate`).
+    abi::emit_call_label(emitter, "__rt_include_path_release");
+    abi::emit_call_label(emitter, "__rt_time_limit_release");
+    abi::emit_call_label(emitter, "__rt_assert_reset");
+    // php-src frees the last error at request shutdown (`php_free_request_globals`).
+    abi::emit_call_label(emitter, "__rt_error_clear_last");
     abi::emit_call_label(emitter, "__rt_diag_reset");
     emit_gc_state_reset(emitter);
 
@@ -203,6 +207,50 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     if module.web_application {
         application::emit(emitter, module, data);
     }
+}
+
+/// Emits `__rt_web_release_roots` (`forget` false) or `__rt_web_forget_roots` (`forget` true).
+///
+/// Both walk the request's function static locals and ordinary PHP globals and zero them. The
+/// release routine also decrefs what they own, so the destructors run while the request's frame
+/// and output are alive: the epilogue calls it, and `__rt_web_reset` calls it again as a backstop.
+/// The forget routine only zeroes: the epilogue's exit landing uses it after a destructor called
+/// `exit()`, because php runs no further destructor then, and the heap arena reset reclaims the
+/// storage.
+fn emit_web_roots_routine(
+    emitter: &mut Emitter,
+    module: &Module,
+    data: &DataSection,
+    labels: &mut LabelGen,
+    forget: bool,
+) {
+    let name = if forget { "__rt_web_forget_roots" } else { "__rt_web_release_roots" };
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.raw(".align 2");
+    }
+    emitter.blank();
+    emitter.comment(&format!("--- runtime: {name} ---"));
+    emitter.label_global(name);
+    abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
+    for record in data.static_locals() {
+        emit_static_local_reset(emitter, record, labels, forget,
+            module.required_runtime_features.native_reference_validation);
+    }
+    for name in &module.data.global_names {
+        if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
+            continue;
+        }
+        // Only names that own native global storage have a symbol to reset. An eval-aware
+        // constant fetch registers its name for the eval runtime but never writes the native
+        // `_eir_global_*` slot, so referencing it here would fail to link in `--web` builds.
+        let symbol = ir_global_symbol(name);
+        if !data.has_comm(&symbol) {
+            continue;
+        }
+        emit_ordinary_global_reset(emitter, data, name, &symbol, labels, forget);
+    }
+    abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
+    abi::emit_return(emitter);
 }
 
 /// Discards output buffers abandoned by the previous request.
@@ -304,21 +352,20 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         ("_user_wrappers", 2_048),
         ("_user_wrapper_handles", 2_048),
         ("_user_filter_registry", 4_096),
-        ("_user_filter_instances", 4_096),
-        ("_dir_handles", 2_048),
-        ("_glob_handles", 2_048),
-        ("_popen_files", 2_048),
-        ("_iconv_handles", 2_048),
-        ("_bzstream_handles", 2_048),
-        ("_zstream_handles", 2_048),
-        ("_stream_read_filters", 256),
-        ("_stream_write_filters", 256),
-        ("_eof_flags", 256),
-        ("_stream_chunk_size", 2_048),
-        ("_stream_connect_host", 4_096),
     ] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
+    // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
+    for table in FdTable::ALL {
+        if !table.exists_on(emitter.target) {
+            continue;
+        }
+        let arg = abi::int_arg_reg_name(emitter.target, 0);
+        abi::emit_symbol_address(emitter, arg, table.symbol());
+        abi::emit_call_label(emitter, "__rt_fd_table_clear");
+    }
+    // The clear above also dropped the standard streams' php:// marks; restore them.
+    crate::codegen_support::fd_tables::emit_mark_standard_streams(emitter);
 }
 
 /// Zero-fills one request-state symbol through libc `memset`.
@@ -407,6 +454,11 @@ fn emit_gc_state_reset(emitter: &mut Emitter) {
         "_gc_pending_throw",
         "_gc_freeing_unreachable",
         "_gc_release_suppressed",
+        "_free_pending",
+        "_gc_mark_active",
+        "_gc_mark_stack_count",
+        "_cmp_guard_obj",
+        "_cmp_guard_depth",
         "_gc_runs",
         "_gc_collected",
         "_gc_safe_point_credit",
@@ -450,8 +502,14 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, value, "_gc_allocs", 0);
     abi::emit_store_reg_to_symbol(emitter, value, "_gc_frees", 0);
     abi::emit_store_zero_to_symbol(emitter, "_gc_live", 0);
+    // Bridge allocations are released by their owners' destructors, but a request that dies
+    // mid-call must not leave its charge behind for the next one.
+    abi::emit_store_zero_to_symbol(emitter, "_bridge_live", 0);
     // `memory_get_peak_usage()` is per request in PHP, so its watermark starts over with the arena.
     abi::emit_store_zero_to_symbol(emitter, "_gc_peak", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_bridge_peak", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_gc_peak_all", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_bridge_live_max", 0);
 }
 
 #[cfg(test)]
@@ -608,8 +666,22 @@ mod handler_reset_tests {
                 );
             }
             assert!(
-                asm.matches("memset").count() >= 15,
-                "{target:?}: request-scoped tables must be cleared with memset"
+                asm.matches("memset").count() >= 3,
+                "{target:?}: fixed request-scoped tables must be cleared with memset"
+            );
+            let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
+                .iter()
+                .filter(|table| table.exists_on(target))
+                .count();
+            assert_eq!(
+                asm.matches("__rt_fd_table_clear").count(),
+                fd_tables,
+                "{target:?}: the request reset must clear every growable per-fd table on this target"
+            );
+            let first_fd_clear = asm.find("__rt_fd_table_clear").unwrap();
+            assert!(
+                inventory < first_fd_clear && first_fd_clear < heap,
+                "{target:?}: per-fd tables must clear after inventory cleanup and before the heap reset"
             );
             assert!(inventory < heap, "{target:?}: handlers need the live request heap");
         }
@@ -649,7 +721,13 @@ mod handler_reset_tests {
 /// Resets one function static local: skips uninitialized slots, releases any
 /// owned refcounted value, then zeroes the 16-byte value and the init marker so
 /// the static's initializer re-runs on the next request.
-fn emit_static_local_reset(emitter: &mut Emitter, record: &StaticLocalRecord, labels: &mut LabelGen, native_validation: bool) {
+fn emit_static_local_reset(
+    emitter: &mut Emitter,
+    record: &StaticLocalRecord,
+    labels: &mut LabelGen,
+    forget: bool,
+    native_validation: bool,
+) {
     let ty = record.php_type.codegen_repr();
     let skip_label = labels.next("skip_static");
     emitter.comment(&format!("reset static local {}", record.symbol));
@@ -659,13 +737,15 @@ fn emit_static_local_reset(emitter: &mut Emitter, record: &StaticLocalRecord, la
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.init_symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
 
-    if record.managed_reference {
+    if record.managed_reference && !forget {
         crate::codegen_support::runtime::reference_cells::detach_function_static(emitter, record, native_validation);
         abi::emit_call_label(emitter, "__rt_reference_cell_release");
         emitter.label(&skip_label);
         return;
     }
-    emit_release_symbol_value(emitter, &record.symbol, &ty);
+    if !forget {
+        emit_release_symbol_value(emitter, &record.symbol, &ty);
+    }
     // Zero the 16-byte value slot and the init marker so the initializer re-runs.
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 0);
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 8);
@@ -721,13 +801,28 @@ fn emit_superglobal_reset(emitter: &mut Emitter, symbol: &str, labels: &mut Labe
 }
 
 /// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell.
-fn emit_ordinary_global_reset(emitter: &mut Emitter, symbol: &str, labels: &mut LabelGen) {
+fn emit_ordinary_global_reset(
+    emitter: &mut Emitter,
+    data: &DataSection,
+    name: &str,
+    symbol: &str,
+    labels: &mut LabelGen,
+    forget: bool,
+) {
     let ty = PhpType::Mixed;
     let skip_label = labels.next("skip_global");
+    // The written marker is request state too: a name defined by one request must not appear
+    // in the next request's `$GLOBALS` projection after its payload was released.
+    let marker = ir_global_written_symbol(name);
+    if data.has_comm(&marker) {
+        abi::emit_store_zero_to_symbol(emitter, &marker, 0);
+    }
     emitter.comment(&format!("reset ordinary global {}", symbol));
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
-    emit_release_symbol_value(emitter, symbol, &ty);
+    if !forget {
+        emit_release_symbol_value(emitter, symbol, &ty);
+    }
     abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     emitter.label(&skip_label);
 }

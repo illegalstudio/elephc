@@ -257,8 +257,8 @@ $array = ["UTF-8"];
 $nested = [["UTF-8"]];
 $holder = new DetectionReferenceOwned();
 $alias = new DetectionReferenceOwned();
-$alias->name =& $value;
-DetectionReferenceOwned::$shared =& $value;
+$alias->name = &$value;
+DetectionReferenceOwned::$shared = &$value;
 $list = [&$value, &$array[0], &$nested[0][0], &$holder->name, &$alias->name, &DetectionReferenceOwned::$shared];
 {calls}
 echo "done";

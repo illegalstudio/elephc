@@ -2,7 +2,8 @@
 // System information example
 // Demonstrates: PHP_EOL, PHP_OS, DIRECTORY_SEPARATOR, time(), microtime(),
 //               getenv() in all three forms, $_ENV, $_SERVER, phpversion(),
-//               php_uname(), exec(), shell_exec(), system(), passthru()
+//               php_uname(), exec(), shell_exec(), system(), passthru(),
+//               escapeshellarg(), escapeshellcmd(), setlocale()
 
 echo "=== System Info ===" . PHP_EOL;
 echo "OS: " . PHP_OS . PHP_EOL;
@@ -70,6 +71,18 @@ $systemLast = trim(system("printf 'system-line\\n'"));
 echo "system() last line: " . $systemLast . PHP_EOL;
 echo "passthru() says:" . PHP_EOL;
 passthru("printf 'passthru-line\\n'");
+
+// Untrusted text becomes one shell word with escapeshellarg(): quotes, `;` and `$`
+// reach the command as plain characters.
+$title = "it's \$HOME; rm -rf /";
+echo "escapeshellarg(): " . escapeshellarg($title) . PHP_EOL;
+echo "printed back: " . trim(shell_exec("printf '%s\\n' " . escapeshellarg($title))) . PHP_EOL;
+// escapeshellcmd() backslashes the metacharacters of a whole command line instead.
+echo "escapeshellcmd(): " . escapeshellcmd("ls *.txt; cat secret > /tmp/x") . PHP_EOL;
+// Like PHP, a program starts with LC_CTYPE=C.UTF-8 (C where the libc lacks it), so
+// both keep valid UTF-8 characters.
+echo "startup LC_CTYPE: " . setlocale(LC_CTYPE, 0) . PHP_EOL;
+echo "UTF-8 kept: " . escapeshellarg("caff\u{e8}") . PHP_EOL;
 
 echo PHP_EOL . "=== Timing ===" . PHP_EOL;
 $start = microtime(true);

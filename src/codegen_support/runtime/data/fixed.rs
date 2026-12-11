@@ -39,7 +39,7 @@ use crate::codegen_support::runtime::strings::{
     B64_DECODE_INVALID, B64_DECODE_SKIP, B64_DECODE_WHITESPACE,
 };
 use crate::codegen_support::data_section::comm_directive_aligned;
-use crate::codegen_support::platform::{Platform, Target};
+use crate::codegen_support::platform::Target;
 use crate::php_version::PhpVersion;
 use crate::types::checker::builtins::{
     all_supported_builtin_function_names, supported_builtin_function_names_for_profile,
@@ -65,14 +65,6 @@ use crate::types::checker::builtins::{
 /// runtime's `.comm`, the runtime's load, and the Rust bridge's `extern "C"`
 /// all name the same symbol (`_elephc_web_capture` on macOS, `elephc_web_capture`
 /// on Linux). The cache key already includes the target, so this stays cache-safe.
-/// Number of per-fd TLS session slots the shared runtime carries.
-///
-/// One slot per possible descriptor: Linux's RLIMIT_NOFILE maximum is 1,048,576 and
-/// macOS's practical limit is far below it. The attach emitters still compare against
-/// `TLS_SESSION_SLOTS - 1` before storing, so an impossible descriptor fails closed
-/// instead of indexing the table.
-pub(crate) const TLS_SESSION_SLOTS: usize = 1_048_576;
-
 pub(crate) fn emit_runtime_data_fixed(
     heap_size: usize,
     target: Target,
@@ -97,6 +89,7 @@ pub(crate) fn emit_runtime_data_fixed(
     ));
     out.push_str(&comm_directive("_concat_off", 8, target));
     out.push_str(&comm_directive(super::WEB_STREAM_CLOSE_SLOT, 8, target));
+    out.push_str(&comm_directive(super::PROC_RELEASE_SLOT, 8, target));
     // User boundary code reads this value from its linked runtime, including cached objects.
     out.push_str(&format!(".globl _concat_capacity\n_concat_capacity:\n    .quad {}\n",
         super::super::concat_scratch_capacity(heap_size)));
@@ -134,6 +127,14 @@ pub(crate) fn emit_runtime_data_fixed(
         ));
     }
     out.push_str(&comm_directive("_unser_depth", 8, target));
+    out.push_str(&format!(
+        ".globl _html_entity_decode_doctype_msg\n_html_entity_decode_doctype_msg:\n    .ascii {:?}\n",
+        crate::codegen_support::runtime::strings::DOCTYPE_UNSUPPORTED_MSG,
+    ));
+    out.push_str(&comm_directive("_elephc_c_locale", 8, target));
+    out.push_str(".globl _elephc_c_locale_name\n_elephc_c_locale_name:\n    .asciz \"C\"\n");
+    // `sysconf(_SC_ARG_MAX)`, read once by the first `escapeshellarg()`/`escapeshellcmd()`.
+    out.push_str(&comm_directive(crate::codegen_support::runtime::strings::CMD_MAX_LEN_SYMBOL, 8, target));
     for (symbol, message) in [
         ("_sleep_warning_prefix", super::SLEEP_WARNING_PREFIX),
         ("_sleep_warning_suffix", super::SLEEP_WARNING_SUFFIX),
@@ -264,6 +265,46 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!("    .byte {folded}\n"));
     }
     out.push_str(".globl _hex_digits\n_hex_digits:\n    .ascii \"0123456789abcdef\"\n");
+    out.push_str(&format!(
+        ".globl _soundex_codes\n_soundex_codes:\n    .ascii \"{}\"\n",
+        crate::codegen_support::runtime::strings::SOUNDEX_CODES
+    ));
+    for (symbol, text) in crate::codegen_support::runtime::strings::unpack_messages()
+        .into_iter()
+        .chain(crate::codegen_support::runtime::strings::http_build_query_texts())
+    {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {text:?}\n"));
+    }
+    for (symbol, table) in crate::codegen_support::runtime::strings::html_translation_tables() {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n"));
+        for row in table.chunks(32) {
+            let bytes: Vec<String> = row.iter().map(|byte| byte.to_string()).collect();
+            out.push_str(&format!("    .byte {}\n", bytes.join(", ")));
+        }
+    }
+    for (symbol, table) in [
+        ("_hebrev_class", crate::codegen_support::runtime::strings::hebrev_class_table()),
+        ("_hebrev_mirror", crate::codegen_support::runtime::strings::hebrev_mirror_table()),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n"));
+        for row in table.chunks(16) {
+            let bytes: Vec<String> = row.iter().map(|byte| byte.to_string()).collect();
+            out.push_str(&format!("    .byte {}\n", bytes.join(", ")));
+        }
+    }
+    // Unicode case tables of the native UTF-8 case helpers; a program that maps case through
+    // the mbstring bridge, or not at all, never references them.
+    if features.mb_case {
+        for (symbol, table) in crate::codegen_support::runtime::strings::mb_case_tables() {
+            out.push_str(&format!(".p2align 2\n.globl {symbol}\n{symbol}:\n"));
+            for row in table.chunks(32) {
+                let words: Vec<String> = row.chunks(4)
+                    .map(|word| u32::from_le_bytes(word.try_into().expect("whole words")).to_string())
+                    .collect();
+                out.push_str(&format!("    .long {}\n", words.join(", ")));
+            }
+        }
+    }
     out.push_str(".p2align 8\n.globl _crc32_table\n_crc32_table:\n");
     for entry in crate::codegen_support::runtime::strings::CRC32_TABLE {
         out.push_str(&format!("    .long {entry}\n"));
@@ -427,6 +468,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // Default-timezone state: the "TZ=<id>" env buffer (kept alive for putenv), the stored
     // identifier length (0 = none set → date_default_timezone_get returns "UTC"), and the
     // "UTC" literal returned in that default case.
+    // Static broken-down time written by `__rt_tm_fill`: libc's `struct tm` layout (56 bytes)
+    // plus the full signed 64-bit year at offset 56.
+    out.push_str(&comm_directive("_date_tm_buf", 64, target));
     out.push_str(&comm_directive("_php_tz_env", 264, target));
     out.push_str(&comm_directive("_php_default_tz_len", 8, target));
     out.push_str(&comm_directive("_php_tz_save", 264, target));
@@ -472,6 +516,29 @@ pub(crate) fn emit_runtime_data_fixed(
     }
     for (symbol, value) in [("_rt_warning_prefix", "Warning: "), ("_rt_notice_prefix", "Notice: "), ("_rt_deprecated_prefix", "Deprecated: ")] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
+    }
+    // -- the error error_get_last() reports, and its array keys --
+    for symbol in crate::codegen_support::runtime::system::LAST_ERROR_WORDS {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
+    for (symbol, value) in crate::codegen_support::runtime::system::LAST_ERROR_TEXTS {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
+    }
+    // -- the argument index getopt() stopped at, for its $rest_index --
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
+    // -- the live include_path and the ini_parse_quantity() diagnostic texts --
+    crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
+    // -- the live max_execution_time, the timer selection and the timeout fatal error texts --
+    crate::codegen_support::runtime::system::emit_time_limit_data(&mut out, target);
+    // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
+    crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
+    // -- the register_shutdown_function() queue and the runner slot the exit paths call --
+    for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
+    // -- the register_tick_function() list and the declare(ticks=N) counter --
+    for symbol in crate::codegen_support::runtime::system::TICK_WORDS {
+        out.push_str(&comm_directive(symbol, 8, target));
     }
     // -- ctype deprecation text and its kind-indexed function-name table --
     for (symbol, value) in [
@@ -658,6 +725,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // runs; the word starts at php's CLI default (1) so a diagnostic emitted even earlier
     // still renders like php instead of vanishing into a zero initializer.
     out.push_str(".globl _rt_display_errors\n_rt_display_errors:\n    .quad 1\n");
+    // _rt_fatal_route: how __rt_stdout_write treats a runtime fatal report's bytes, derived
+    // from _rt_display_errors by __rt_fatal_route_enable once the report starts: 0 ordinary
+    // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr).
+    out.push_str(".globl _rt_fatal_route\n_rt_fatal_route:\n    .quad 0\n");
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to
@@ -670,6 +741,19 @@ pub(crate) fn emit_runtime_data_fixed(
         8,
         target,
     ));
+    // _web_exit_handler: the exception-handler record the --web handler prologue pushes for the
+    // whole request, so an exit() raised after the request's catch-all has ended (a destructor or
+    // output callback that runs at request end) still has a handler to land in.
+    // _web_shutdown_phase: non-zero while the handler epilogue runs the registered shutdown
+    // functions, so an exit() inside one lands back in the epilogue and the destructors still run.
+    if features.web {
+        out.push_str(&comm_directive(
+            "_web_exit_handler",
+            crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE,
+            target,
+        ));
+        out.push_str(&comm_directive("_web_shutdown_phase", 8, target));
+    }
     // Heap headers and object-handle side-table indices use 16-byte granules.
     // Keep payload alignment stable when preceding runtime symbols change.
     out.push_str(&comm_directive_aligned("_heap_buf", heap_size, 16, target));
@@ -777,6 +861,13 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_gc_pin_head", 8, target));
     out.push_str(&comm_directive("_gc_pending_throw", 8, target));
     out.push_str(&comm_directive("_gc_release_suppressed", 8, target));
+    out.push_str(&comm_directive("_free_pending", 8, target));
+    for symbol in [
+        "_gc_mark_active", "_gc_mark_stack", "_gc_mark_stack_count", "_gc_mark_stack_capacity",
+        "_cmp_guard_obj", "_cmp_guard_depth",
+    ] {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
     out.push_str(&comm_directive("_hash_write_guard_top", 8, target));
     out.push_str(&comm_directive("_gc_runs", 8, target));
     out.push_str(&comm_directive("_gc_safe_point_credit", 8, target));
@@ -867,6 +958,14 @@ pub(crate) fn emit_runtime_data_fixed(
         memory_limit
     ));
     out.push_str(".globl _heap_fail_request\n_heap_fail_request:\n    .quad 0\n");
+    // The limit that was exceeded (the report lifts `_heap_limit` to `_heap_max` while it writes)
+    // and the re-entry guard: a second exhaustion during the report takes the minimal fallback.
+    out.push_str(&comm_directive("_heap_fail_limit", 8, target));
+    out.push_str(&comm_directive("_heap_fatal_active", 8, target));
+    out.push_str(&format!(
+        ".globl _heap_fatal_close\n_heap_fatal_close:\n    .ascii {:?}\n",
+        super::HEAP_FATAL_CLOSE
+    ));
     out.push_str(&format!(
         ".globl _heap_fatal_prefix\n_heap_fatal_prefix:\n    .ascii {:?}\n",
         super::HEAP_FATAL_PREFIX
@@ -894,6 +993,14 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _hash_append_err_msg\n_hash_append_err_msg:\n    .ascii {:?}\n",
         super::HASH_APPEND_ERROR_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _compare_stack_err_msg\n_compare_stack_err_msg:\n    .ascii {:?}\n",
+        super::COMPARE_STACK_ERROR_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _compare_cycle_err_msg\n_compare_cycle_err_msg:\n    .ascii {:?}\n",
+        super::COMPARE_CYCLE_ERROR_MSG
     ));
     out.push_str(&format!(
         ".globl _mixed_sort_non_scalar_msg\n_mixed_sort_non_scalar_msg:\n    .ascii {:?}\n",
@@ -1258,6 +1365,17 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_gc_allocs", 8, target));
     out.push_str(&comm_directive("_gc_frees", 8, target));
     out.push_str(&comm_directive("_gc_live", 8, target));
+    // Bytes that Rust bridge crates hold outside the PHP heap, charged against `_heap_limit`
+    // by `elephc_memory_charge`. Kept apart from `_gc_live` so the allocator and its
+    // statistics never see them.
+    out.push_str(&comm_directive("_bridge_live", 8, target));
+    // `_gc_peak` is the heap peak of the current bridge epoch. Every charge and release closes
+    // the epoch: `_bridge_peak` keeps the highest `_gc_peak + _bridge_live` of the closed ones,
+    // `_gc_peak_all` the highest heap-only peak (heap debug and apm), and `_bridge_live_max`
+    // the highest bridge bytes live at once (the real-usage peak).
+    out.push_str(&comm_directive("_bridge_peak", 8, target));
+    out.push_str(&comm_directive("_gc_peak_all", 8, target));
+    out.push_str(&comm_directive("_bridge_live_max", 8, target));
     out.push_str(&comm_directive("_gc_peak", 8, target));
     out.push_str(&comm_directive("_cstr_buf", 4096, target));
     out.push_str(&comm_directive("_cstr_buf2", 4096, target));
@@ -1269,7 +1387,6 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _cstr_cap\n_cstr_cap:\n    .quad 4096\n");
     out.push_str(".p2align 3\n.globl _cstr2_base\n_cstr2_base:\n    .quad _cstr_buf2\n");
     out.push_str(".p2align 3\n.globl _cstr2_cap\n_cstr2_cap:\n    .quad 4096\n");
-    out.push_str(&comm_directive("_eof_flags", 256, target));
     out.push_str(&comm_directive("_runtime_wrapper_class_buf", 1024, target));
     // Synthetic user-wrapper stream metadata: 256 handles, one kind byte, a
     // 256-byte URI buffer, and the exact fopen mode each. Kind 1 is a native
@@ -1282,48 +1399,37 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&comm_directive("_zip_stream_mode_len", 2048, target));
         out.push_str(&comm_directive("_zip_stream_mode", 4096, target));
     }
-    out.push_str(&comm_directive("_popen_files", 2048, target));
-    out.push_str(&comm_directive("_dir_handles", 2048, target));
-    // Per-fd glob:// state pointers (256 fds × 8B). Each slot is a pointer to
-    // a heap-allocated glob_state struct (pathv ptr + pathc + index + the
-    // libc glob_t whose lifetime globfree() needs at closedir time). The
-    // readdir/closedir/rewinddir helpers probe this table first; a non-zero
-    // entry routes them through the glob iterator instead of the libc DIR*.
-    out.push_str(&comm_directive("_glob_handles", 2048, target));
-    out.push_str(&comm_directive("_stream_read_filters", 256, target));
-    out.push_str(&comm_directive("_stream_write_filters", 256, target));
+    // Growable per-fd tables (`crate::codegen_support::fd_tables`): `_eof_flags`,
+    // `_popen_files`, `_dir_handles`, `_glob_handles` (a non-zero entry routes
+    // readdir/closedir/rewinddir through the glob:// iterator instead of the libc DIR*),
+    // the read/write filter ids, the zlib/bzip2/iconv write-filter handles, the
+    // Apple-only iconv option bits, TLS sessions, chunk sizes, connect hosts and
+    // user-filter instances. Each symbol is a descriptor whose entry block grows
+    // on demand, so any descriptor number the OS hands out has a slot.
+    crate::codegen_support::fd_tables::emit_fd_table_data(&mut out, target);
     out.push_str(&comm_directive("_stream_filter_buf", 65536, target));
     // 64KB scratch used by length-growing stream filters (convert.base64-encode,
     // convert.quoted-printable-encode). The filter encodes into the scratch and
     // then memcpy()s back into the caller's buffer, capping input at 49152 bytes
     // so the 4/3 base64 expansion still fits the scratch.
     out.push_str(&comm_directive("_stream_grow_scratch", 65536, target));
-    out.push_str(&comm_directive("_zstream_handles", 2048, target));
     out.push_str(&comm_directive("_zlib_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_zlib_close_fn", 8, target));
     out.push_str(&comm_directive("_phar_zlib_inflate_init2_fn", 8, target));
     out.push_str(&comm_directive("_phar_zlib_inflate_fn", 8, target));
     out.push_str(&comm_directive("_phar_zlib_inflate_end_fn", 8, target));
     out.push_str(".globl _zlib_version\n_zlib_version:\n    .asciz \"1\"\n");
-    // bzip2.compress write-filter state: per-fd bz_stream pointer table
-    // (_bzstream_handles, indexed by fd) plus the indirect fn-pointer slots the
-    // shared runtime calls through so non-bzip2 programs never link -lbz2.
-    out.push_str(&comm_directive("_bzstream_handles", 2048, target));
+    // bzip2.compress write-filter state: the indirect fn-pointer slots the shared
+    // runtime calls through so non-bzip2 programs never link -lbz2 (the per-fd
+    // bz_stream table is the growable `_bzstream_handles`).
     out.push_str(&comm_directive("_bz2_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_bz2_close_fn", 8, target));
     out.push_str(&comm_directive("_phar_bz2_decompress_fn", 8, target));
-    // convert.iconv.* WRITE-filter state: per-fd iconv_t descriptor table
-    // (_iconv_handles) plus the indirect fn-pointer slots the shared runtime
-    // calls through so it never names libc iconv (which needs -liconv on macOS).
-    out.push_str(&comm_directive("_iconv_handles", 2048, target));
+    // convert.iconv.* WRITE-filter state: the indirect fn-pointer slots the shared
+    // runtime calls through so it never names libc iconv (which needs -liconv on
+    // macOS); the per-fd iconv_t table is the growable `_iconv_handles`.
     out.push_str(&comm_directive("_iconv_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_iconv_close_fn", 8, target));
-    // Apple iconv shares //TRANSLIT and //IGNORE per charset pair, so Apple targets record
-    // each write filter's own option bits per fd (256 fds x 1B) for the fwrite helper to
-    // restore before converting; glibc keeps them per descriptor and needs no table.
-    if target.platform == Platform::MacOS {
-        out.push_str(&comm_directive("_iconv_write_options", 256, target));
-    }
     out.push_str(&comm_directive("_ftp_resp_buf", 4096, target));
     out.push_str(&comm_directive("_ftp_data_addr", 64, target));
     // _ftp_use_tls: set to 1 by fopen("ftps://...") before __rt_ftp_open is
@@ -1337,11 +1443,13 @@ pub(crate) fn emit_runtime_data_fixed(
     // actually open https URLs reference elephc-tls (and pull in -lelephc_tls
     // at link time); other programs keep the runtime libc-only.
     out.push_str(&comm_directive("_elephc_tls_connect_fn", 8, target));
-    // _elephc_tls_connect_insecure_fn: same shape as _elephc_tls_connect_fn
-    // but dispatched when the caller has set ssl.verify_peer = false on the
-    // stream context. The runtime picks one over the other at https_open
-    // time so non-TLS programs still don't link elephc-tls.
-    out.push_str(&comm_directive("_elephc_tls_connect_insecure_fn", 8, target));
+    // _elephc_tls_connect_relaxed_fn: dispatched when the stream context relaxes
+    // one verification check (ssl.verify_peer / verify_peer_name false,
+    // allow_self_signed true). Takes (peer_name ptr/len, flags) after the port;
+    // each flag bit relaxes only its own check. The runtime picks it over the
+    // secure variant at https_open time so non-TLS programs still don't link
+    // elephc-tls.
+    out.push_str(&comm_directive("_elephc_tls_connect_relaxed_fn", 8, target));
     // _elephc_tls_connect_cafile_fn: dispatched when the caller has set
     // ssl.cafile on the stream context. Same late-binding pattern; takes two
     // extra args (cafile path ptr/len) that the secure/insecure variants ignore.
@@ -1532,25 +1640,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // _phar_list_len: output-length scratch written by elephc_phar_list_entries
     // and consumed immediately while expanding serialized names into an array.
     out.push_str(".p2align 3\n.globl _phar_list_len\n_phar_list_len:\n    .quad 0\n");
-    // _tls_sessions: per-fd TLS handle (i64 returned by
-    // elephc_tls_attach_fd or 0 when the fd is plain TCP). Indexed by raw fd; the
-    // runtime fread/fwrite/fclose paths consult this table and route through the
-    // elephc-tls helpers when an entry is non-zero, falling back to read/write/close
-    // syscalls otherwise. The table covers Linux's maximum RLIMIT_NOFILE so a valid
-    // descriptor can never index past it; the attach sites still bounds-check before
-    // publishing a session.
-    out.push_str(&comm_directive("_tls_sessions", TLS_SESSION_SLOTS * 8, target));
-    // _stream_chunk_size: per-fd read/write chunk size set by
-    // stream_set_chunk_size, indexed by raw fd up to 256 (8 bytes each). A zero
-    // entry means "unset" and reports PHP's default of 8192. stream_set_chunk_size
-    // returns the previous value (the PHP-observable contract); the size does not
-    // currently change read granularity (reads return identical data).
-    out.push_str(&comm_directive("_stream_chunk_size", 2048, target));
-    // _stream_connect_host: per-fd transport host string (ptr, len) captured by
-    // stream_socket_client so stream_socket_enable_crypto can default the TLS
-    // SNI / peer-name to the connection host when no ssl.peer_name context
-    // option is set. 256 fds * 16 bytes (ptr + len). A zero len means "unset".
-    out.push_str(&comm_directive("_stream_connect_host", 4096, target));
+    // _tls_sessions (elephc-tls handle per fd, 0 = plain TCP), _stream_chunk_size
+    // (stream_set_chunk_size value per fd, 0 = PHP's default 8192) and
+    // _stream_connect_host (stream_socket_client host (ptr, len) per fd, used as the
+    // default TLS peer name) are growable per-fd tables emitted with `_eof_flags`.
     // _stream_notification_callback: the callable descriptor pointer for the
     // stream context's `notification` option, captured at codegen time by
     // stream_context_create / stream_context_set_params. __rt_http_open fires
@@ -1805,11 +1898,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // + USER_FILTER_ID_BASE (128) so they don't collide with the existing
     // u8 built-in filter IDs (1..=4). 128 × 32 = 4096 bytes.
     out.push_str(&comm_directive("_user_filter_registry", 4096, target));
-    // _user_filter_instances: one wrapper-class instance per attached
-    // filter, keyed by (fd, direction). Slot = _user_filter_instances[fd*2
-    // + dir] where dir=0 is read, dir=1 is write. Slot is null when no
-    // user filter is attached. 256 fds × 2 dirs × 8 B = 4096 bytes.
-    out.push_str(&comm_directive("_user_filter_instances", 4096, target));
+    // _user_filter_instances: one wrapper-class instance per attached filter, keyed by
+    // (fd, direction) as a (read, write) pair per fd in a growable per-fd table emitted
+    // with `_eof_flags`. An entry is null when no user filter is attached.
     // _stream_context_options: pointer to the current stream-context
     // options hash (nested array of `wrapper => option => value`).
     // stream_context_create() stores its options arg here; consumers
@@ -1848,6 +1939,22 @@ pub(crate) fn emit_runtime_data_fixed(
     // right after the indentation and clears the flag, so nested lines never inherit it.
     out.push_str(".globl _vd_amp\n_vd_amp:\n    .ascii \"&\"\n");
     out.push_str(&comm_directive("_vd_ref_prefix", 8, target));
+    // debug_zval_dump() annotations, written by `runtime::io::debug_zval`: ` refcount(` opens a
+    // count, ` interned {\n` ends an uncounted header (its first 9 bytes annotate a string),
+    // ` packed` marks an indexed array, `){\n` closes a count and opens a body (its first byte
+    // is the lone `)`), and `reference`, `resource(` and `) of type (` start their lines.
+    out.push_str(".globl _vd_refcount_prefix\n_vd_refcount_prefix:\n    .ascii \" refcount(\"\n");
+    out.push_str(".globl _vd_interned\n_vd_interned:\n    .ascii \" interned {\\n\"\n");
+    out.push_str(".globl _vd_packed\n_vd_packed:\n    .ascii \" packed\"\n");
+    out.push_str(".globl _vd_zval_brace\n_vd_zval_brace:\n    .ascii \"){\\n\"\n");
+    out.push_str(".globl _vd_reference_word\n_vd_reference_word:\n    .ascii \"reference\"\n");
+    out.push_str(".globl _vd_resource_prefix\n_vd_resource_prefix:\n    .ascii \"resource(\"\n");
+    out.push_str(".globl _vd_resource_mid\n_vd_resource_mid:\n    .ascii \") of type (\"\n");
+    // _vd_zval: 1 while debug_zval_dump() renders a value, so the shared var_dump renderers add
+    // its annotations. _vd_zref: the owner count of the reference cell holding the next value,
+    // published by `__rt_vd_mark_reference` and consumed by `__rt_var_dump_value`.
+    out.push_str(&comm_directive("_vd_zval", 8, target));
+    out.push_str(&comm_directive("_vd_zref", 8, target));
     // _vd_indent: current var_dump line indentation, in spaces. The var_dump
     // builtin sets it to 2 around a top-level array body and back to 0 after;
     // `__rt_var_dump_value` bumps it by 2 across each nested container walk.
@@ -1933,6 +2040,11 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_recvfrom_addr_len", 8, target));
     out.push_str(&comm_directive("_accept_peer_ptr", 8, target));
     out.push_str(&comm_directive("_accept_peer_len", 8, target));
+    // strtok(): the held string copy, its length, the resume offset, and whether one is held.
+    out.push_str(&comm_directive("_strtok_ptr", 8, target));
+    out.push_str(&comm_directive("_strtok_len", 8, target));
+    out.push_str(&comm_directive("_strtok_pos", 8, target));
+    out.push_str(&comm_directive("_strtok_active", 8, target));
     out.push_str(&comm_directive("_protoent_buf", 32768, target));
     out.push_str(".globl _etc_protocols_path\n_etc_protocols_path:\n    .asciz \"/etc/protocols\"\n");
     out.push_str(&comm_directive("_servent_buf", 1048576, target));
@@ -1997,6 +2109,7 @@ pub(crate) fn emit_runtime_data_fixed(
         }
     }
     out.push_str(".globl _resource_type_stream_filter\n_resource_type_stream_filter:\n    .ascii \"stream filter\"\n");
+    out.push_str(".globl _resource_type_process\n_resource_type_process:\n    .ascii \"process\"\n");
     out.push_str(".globl _resource_type_unknown\n_resource_type_unknown:\n    .ascii \"Unknown\"\n");
     out.push_str(".globl _fmt_g\n_fmt_g:\n    .asciz \"%.14G\"\n");
     out.push_str(".globl _fmt_star_e\n_fmt_star_e:\n    .asciz \"%.*e\"\n");
@@ -2070,6 +2183,17 @@ pub(crate) fn emit_runtime_data_fixed(
         ".globl _dirname_levels_msg\n_dirname_levels_msg:\n    .ascii {:?}\n",
         DIRNAME_LEVELS_MSG
     ));
+    // Keep tempnam's literals in the fixed data section so PIC can reference them through the GOT.
+    for (symbol, value) in [
+        ("_rt_tempnam_slash", "/"),
+        ("_rt_tempnam_suffix", "XXXXXX"),
+        ("_rt_tempnam_system_dir", "/tmp"),
+        ("_rt_tempnam_notice", super::TEMPNAM_FALLBACK_NOTICE),
+        ("_rt_tempnam_error_directory", super::TEMPNAM_DIRECTORY_ERROR),
+        ("_rt_tempnam_error_prefix", super::TEMPNAM_PREFIX_ERROR),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .asciz {value:?}\n"));
+    }
     out.push_str(".globl _pathinfo_key_dirname\n_pathinfo_key_dirname:\n    .ascii \"dirname\"\n");
     out.push_str(".globl _pathinfo_key_basename\n_pathinfo_key_basename:\n    .ascii \"basename\"\n");
     out.push_str(".globl _pathinfo_key_extension\n_pathinfo_key_extension:\n    .ascii \"extension\"\n");
@@ -2112,9 +2236,14 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _meta_mode_rw\n_meta_mode_rw:\n    .ascii \"r+\"\n");
     out.push_str(".p2align 3\n");
     out.push_str(".globl _tmpfile_template\n_tmpfile_template:\n    .ascii \"/tmp/elephc-XXXXXX\\0\"\n    .byte 0,0,0,0,0\n");
-    out.push_str(".globl _locale_utf8_name\n_locale_utf8_name:\n    .asciz \"C.UTF-8\"\n");
+    // PHP's startup LC_CTYPE, selected by `__rt_startup_locale`.
+    out.push_str(&format!(
+        ".globl {0}\n{0}:\n    .asciz \"C.UTF-8\"\n",
+        crate::codegen_support::runtime::system::C_UTF8_LOCALE_NAME,
+    ));
     out.push_str(".globl _locale_env_name\n_locale_env_name:\n    .asciz \"\"\n");
     out.push_str(&system::emit_json_data());
+    out.push_str(&system::emit_preg_mark_data());
     out.push_str(&system::emit_preg_error_data());
     out.push_str(&system::emit_date_data());
     out.push_str(&system::emit_strtotime_data());

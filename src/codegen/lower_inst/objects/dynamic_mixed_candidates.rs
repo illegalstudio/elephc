@@ -181,9 +181,9 @@ pub(super) fn dynamic_new_mixed_refusals(
             refusals.push(refusal);
             continue;
         }
-        let Some(arg_count) = arg_count else {
-            continue;
-        };
+        // A runtime argument container carries no constant arity, so only the
+        // visibility question above can be settled at compile time.
+        let Some(arg_count) = arg_count else { continue };
         // A descendant of a class with a private constructor carries no `__construct` entry of
         // its own, but PHP still runs the ancestor's. Resolve the owner here too, so an arity or
         // collector refusal names and measures the signature that will actually run.
@@ -220,6 +220,22 @@ pub(super) fn dynamic_new_mixed_refusals(
                     required,
                     required == regular && constructor.variadic.is_none(),
                 ),
+                kind: DynamicNewRefusalKind::ArgumentCount,
+            });
+            continue;
+        }
+        // A builtin constructor counts its arguments like any internal function and refuses
+        // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`).
+        if constructor.variadic.is_none()
+            && arg_count > regular
+            && constructor_is_builtin(&ctx.module.class_infos, constructor_class_name)
+        {
+            let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
+                .map_or(constructor_class_name, String::as_str);
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
                 kind: DynamicNewRefusalKind::ArgumentCount,
             });
             continue;
@@ -297,10 +313,29 @@ pub(super) fn reflection_constructor_visibility_refusal(
     class_info: &ClassInfo,
 ) -> Option<DynamicNewRefusal> {
     let constructor_key = php_symbol_key("__construct");
-    let (_, owner_info) = crate::types::constructor_owner(&ctx.module.class_infos, class_name)?;
+    let (owner_name, owner_info) =
+        crate::types::constructor_owner(&ctx.module.class_infos, class_name)?;
     let visibility = owner_info.method_visibilities.get(&constructor_key)?;
     if matches!(visibility, Visibility::Public) {
         return None;
+    }
+    // PHP does not inherit a private constructor: the descendant has none, so the ordinary
+    // call reports `Call to private Owner::__construct() from scope Descendant` instead of
+    // reflection's `Access to non-public constructor`.
+    let owner_is_class = owner_name
+        .trim_start_matches('\\')
+        .eq_ignore_ascii_case(class_name.trim_start_matches('\\'));
+    if !owner_is_class && matches!(visibility, Visibility::Private) {
+        return Some(DynamicNewRefusal {
+            class_name: class_name.to_string(),
+            class_id: class_info.class_id,
+            message: format!(
+                "Call to private {}::__construct() from scope {}",
+                owner_name.trim_start_matches('\\'),
+                class_name.trim_start_matches('\\')
+            ),
+            kind: DynamicNewRefusalKind::Error,
+        });
     }
     Some(DynamicNewRefusal {
         class_name: class_name.to_string(),
@@ -400,6 +435,25 @@ fn too_few_arguments_message(
         "Too few arguments to function {}::__construct(), {} passed in {} on line {} and {} {} expected",
         class_name, given, source_path, line, bound, required
     )
+}
+
+/// Whether the constructor `owner` runs is a builtin class's (declared there or inherited from
+/// one by a user subclass that does not redeclare it).
+pub(super) fn constructor_is_builtin(
+    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    owner: &str,
+) -> bool {
+    let declaring = classes.get(owner)
+        .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
+        .map_or(owner, String::as_str);
+    known_dynamic_new_builtin_class_names().contains(&declaring)
+}
+
+/// php's wording for a builtin constructor the site passes too many arguments to.
+fn too_many_arguments_message(class_name: &str, given: usize, accepted: usize, exact: bool) -> String {
+    let bound = if exact { "exactly" } else { "at most" };
+    let plural = if accepted == 1 { "argument" } else { "arguments" };
+    format!("{class_name}::__construct() expects {bound} {accepted} {plural}, {given} given")
 }
 
 /// elephc's wording for a collector no cast can fill.
@@ -571,7 +625,29 @@ pub(super) fn known_dynamic_new_builtin_class_names() -> &'static [&'static str]
 }
 
 /// Branches when the saved dynamic class-string matches one AOT candidate class.
+///
+/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`, an instantiation of a
+/// PHPDoc template) also matches that name, so `new $name()` with the `get_class()` result runs
+/// the constructor of the instantiation `__rt_new_by_name` would allocate.
 pub(super) fn emit_branch_if_dynamic_new_mixed_class_name_matches(
+    ctx: &mut FunctionContext<'_>,
+    class_name: &str,
+    matched_label: &str,
+) {
+    emit_branch_if_saved_class_string_matches(ctx, class_name, matched_label);
+    let php_name = ctx
+        .module
+        .class_infos
+        .get(class_name)
+        .filter(|info| info.owns_php_name)
+        .and_then(|info| info.php_name.clone());
+    if let Some(php_name) = php_name {
+        emit_branch_if_saved_class_string_matches(ctx, &php_name, matched_label);
+    }
+}
+
+/// Branches when the saved dynamic class-string matches `class_name` case-insensitively.
+fn emit_branch_if_saved_class_string_matches(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     matched_label: &str,
@@ -779,6 +855,7 @@ pub(super) fn emit_dynamic_new_mixed_constructor_call(
 ) -> Result<()> {
     let object_reg = abi::nested_call_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, object_stack_offset);
+    let constructor_args = constructor.declared_args(constructor_args);
     let mut operands = Vec::with_capacity(constructor_args.len() + 1);
     operands.push(dummy_receiver_operand);
     operands.extend(constructor_args.iter().copied());

@@ -39,7 +39,8 @@ pub(in crate::interpreter) fn eval_hash_update_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
+    let id =
+        super::hash_support::eval_hash_live_context("hash_update", hash_context, context, values)?;
     let data = values.string_bytes(data)?;
     values.bool_value(context.stream_resources_mut().update_hash_context(id, &data))
 }

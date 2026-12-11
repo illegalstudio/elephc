@@ -101,17 +101,7 @@ pub(in crate::codegen) fn runtime_referenced_class_names(module: &Module) -> Has
 /// entries through dense class-id metadata, so its indirect runtime dispatch
 /// requires every declared class to remain represented in those tables.
 pub(in crate::codegen) fn module_uses_unserialize(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .flat_map(|function| function.instructions.iter())
-        .any(|inst| typed_builtin_target(inst) == Some(crate::ir::RuntimeFnId::Unserialize))
+    module.can_hydrate_objects()
 }
 
 /// Returns enums whose singletons static property defaults materialize outside EIR.
@@ -178,16 +168,20 @@ pub(in crate::codegen) fn seed_runtime_throwable_class_names(module: &Module, na
             names.insert(class_name.to_string());
         }
     }
-    // AssertionError and UnhandledMatchError have no id symbol, and the
-    // reason is the same in each case: nothing in elephc raises them.
-    // - AssertionError: `assert()` is not implemented — it is still an undefined function.
-    // - UnhandledMatchError: a match with no arm and no default ends in
-    //   `Terminator::Fatal` (`ir_lower::expr::match_expr`), not a throw. Reference PHP throws
-    //   a catchable `UnhandledMatchError` there, so this is a real gap; closing it will add
-    //   an EIR reference, which is exactly what makes the class survive this gate.
-    // A program that names one of them still gets it — `throw new AssertionError(...)` is an
-    // EIR reference. Only eval can conjure one from a string with nothing to scan, and the
-    // eval constructor bridge emits helpers for the whole family (see
+    // `__rt_assert` stamps AssertionError from `_assertion_error_class_id`. The checker only
+    // registers the class for a program that calls `assert` (or names the class, or reaches
+    // every builtin through eval, introspection or a dynamic `new`), so its presence is the
+    // condition.
+    if module.class_infos.contains_key("AssertionError") {
+        names.insert("AssertionError".to_string());
+    }
+    // UnhandledMatchError has no id symbol: a match with no arm and no default ends in
+    // `Terminator::Fatal` (`ir_lower::expr::match_expr`), not a throw. Reference PHP throws a
+    // catchable `UnhandledMatchError` there, so this is a real gap; closing it will add an EIR
+    // reference, which is exactly what makes the class survive this gate.
+    // A program that names it still gets it — `throw new UnhandledMatchError(...)` is an EIR
+    // reference. Only eval can conjure one from a string with nothing to scan, and the eval
+    // constructor bridge emits helpers for the whole family (see
     // `codegen::eval_constructor_helpers::BUILTIN_THROWABLE_CONSTRUCTOR_CLASSES`).
     if module.required_runtime_features.eval_bridge {
         for class_name in [
@@ -356,7 +350,15 @@ pub(in crate::codegen) fn dynamic_instanceof_class_names(module: &Module) -> Has
     module
         .class_infos
         .keys()
-        .filter(|name| class_metadata_supported_for_dynamic_instanceof(name, module))
+        .filter(|name| {
+            // Optional PHAR classes carry method bodies that call the phar bridge. A program
+            // that only performs a dynamic `instanceof`/`is_a()` has not asked for that bridge,
+            // so keep those classes out of the broad metadata set instead of emitting methods
+            // whose bridge symbols will not be linked.
+            (module.required_runtime_features.phar_archive
+                || !crate::codegen_support::is_phar_bridge_backed_class_name(name))
+                && class_metadata_supported_for_dynamic_instanceof(name, module)
+        })
         .cloned()
         .collect()
 }

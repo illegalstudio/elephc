@@ -18,6 +18,11 @@
 //!   the uniform heap-kind word (heap kind 4 = object) ahead of the
 //!   payload, writes the class id at offset 0, and zeroes the property
 //!   region so later property-store paths see clean memory.
+//! - A class whose layout reserves a dynamic-property tail
+//!   (`_class_object_dynamic_prop_flags`, which includes `stdClass`) gets its
+//!   empty hash allocated before the property-default thunk runs, exactly as
+//!   `new C` does, so an instance built by name is never missing the storage
+//!   every instance of that class carries.
 //! - On miss: returns 0 (null), which EIR object lowering boxes as PHP
 //!   null (`gettype()` reports "NULL").
 
@@ -45,6 +50,23 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_new_by_name(&mut emitter, false);
             assert!(!emitter.output().contains("__rt_reference_sources_bind_object"), "{name}");
+        }
+    }
+
+    /// An object built by name publishes its dynamic-property hash before property defaults run.
+    #[test]
+    fn native_by_name_allocates_the_dynamic_property_hash_before_defaults_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_new_by_name(&mut emitter, false);
+            let assembly = emitter.output();
+            let label = if target.arch == Arch::X86_64 { "__rt_nbn_no_dyn_hash_x86:" } else { "__rt_nbn_no_dyn_hash:" };
+            let (tail, defaults) = assembly.split_once(label).unwrap();
+            assert!(tail.contains("_class_object_dynamic_prop_flags"), "{name}");
+            assert!(tail.contains("__rt_hash_new"), "{name}");
+            assert!(tail.contains("_class_object_payload_sizes"), "{name}");
+            assert!(defaults.contains("_class_propinit_ptrs"), "{name}: hash precedes defaults");
         }
     }
 }
@@ -144,6 +166,23 @@ pub fn emit_new_by_name(emitter: &mut Emitter, native_validation: bool) {
     emitter.instruction("b __rt_nbn_zero");                                     // continue zeroing
 
     emitter.label("__rt_nbn_done");
+    // -- a class with a dynamic-property tail gets its empty hash now, exactly as `new C` does --
+    emitter.instruction("ldr x12, [sp, #32]");                                  // reload the matched class_id
+    abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
+    emitter.instruction("ldr x10, [x10, x12, lsl #3]");                         // does this class reserve a dynamic-property tail?
+    emitter.instruction("cbz x10, __rt_nbn_no_dyn_hash");                       // classes without the tail keep their layout untouched
+    emitter.instruction("str x0, [sp, #40]");                                   // save the object across the hash allocation (obj_size slot is free now)
+    emitter.instruction("mov x0, #4");                                          // initial capacity of the dynamic-property hash
+    emitter.instruction("mov x1, #7");                                          // value_type = 7 (boxed Mixed)
+    emitter.instruction("bl __rt_hash_new");                                    // x0 = empty dynamic-property hash
+    emitter.instruction("mov x9, x0");                                          // keep the hash while the object and layout are reloaded
+    emitter.instruction("ldr x0, [sp, #40]");                                   // restore the object pointer
+    emitter.instruction("ldr x12, [sp, #32]");                                  // reload the matched class_id
+    abi::emit_symbol_address(emitter, "x10", "_class_object_payload_sizes");
+    emitter.instruction("ldr x10, [x10, x12, lsl #3]");                         // class-declared payload size
+    emitter.instruction("sub x10, x10, #8");                                    // the dynamic-property pointer is the final payload word
+    emitter.instruction("str x9, [x0, x10]");                                   // publish the hash in the object's tail slot
+    emitter.label("__rt_nbn_no_dyn_hash");
     // -- run the per-class property-default thunk, if this class has one --
     emitter.instruction("ldr x12, [sp, #32]");                                  // reload the matched class_id
     abi::emit_symbol_address(emitter, "x10", "_class_propinit_ptrs");
@@ -255,6 +294,23 @@ fn emit_new_by_name_linux_x86_64(emitter: &mut Emitter, native_validation: bool)
     emitter.instruction("jmp __rt_nbn_zero_x86");                               // continue zeroing
 
     emitter.label("__rt_nbn_done_x86");
+    // -- a class with a dynamic-property tail gets its empty hash now, exactly as `new C` does --
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the matched class_id
+    abi::emit_symbol_address(emitter, "r10", "_class_object_dynamic_prop_flags");
+    emitter.instruction("mov r10, QWORD PTR [r10 + rcx*8]");                    // does this class reserve a dynamic-property tail?
+    emitter.instruction("test r10, r10");                                       // classes without the tail keep their layout untouched
+    emitter.instruction("jz __rt_nbn_no_dyn_hash_x86");                         // skip the hash allocation
+    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the object across the hash allocation (obj_size slot is free now)
+    emitter.instruction("mov edi, 4");                                          // initial capacity of the dynamic-property hash
+    emitter.instruction("mov esi, 7");                                          // value_type = 7 (boxed Mixed)
+    emitter.instruction("call __rt_hash_new");                                  // rax = empty dynamic-property hash
+    emitter.instruction("mov rdx, rax");                                        // keep the hash while the object and layout are reloaded
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore the object pointer
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the matched class_id
+    abi::emit_symbol_address(emitter, "r10", "_class_object_payload_sizes");
+    emitter.instruction("mov r10, QWORD PTR [r10 + rcx*8]");                    // class-declared payload size
+    emitter.instruction("mov QWORD PTR [rax + r10 - 8], rdx");                  // publish the hash in the final payload word (the tail slot)
+    emitter.label("__rt_nbn_no_dyn_hash_x86");
     // -- run the per-class property-default thunk, if this class has one --
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the matched class_id
     abi::emit_symbol_address(emitter, "r10", "_class_propinit_ptrs"); // property-init thunk table base

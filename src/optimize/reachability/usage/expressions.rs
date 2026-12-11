@@ -21,6 +21,13 @@ use super::{type_is_definitely_non_object, Scanner};
 impl Scanner<'_> {
     /// Scans one expression and records all declaration edges it contains.
     pub(super) fn scan_expr(&mut self, expr: &Expr) {
+        // `unserialize` builds an object of whichever class its payload names, so a program that
+        // can reach it by ANY spelling (a string callable, `unserialize(...)`, a concatenated
+        // name) keeps every declared class, exactly as a direct call does. The same predicate
+        // types the program's untyped properties `mixed` in the checker.
+        if crate::types::hydration::expr_names_unserialize(expr) {
+            self.usage.hazards.dynamic_class = true;
+        }
         match &expr.kind {
             ExprKind::Runtime(runtime) => {
                 self.unresolved_callable_hazard();
@@ -125,6 +132,12 @@ impl Scanner<'_> {
             ExprKind::MethodCall { object, method, args }
             | ExprKind::NullsafeMethodCall { object, method, args } => {
                 let classes = self.expr_classes(object);
+                if ["invoke", "invokeargs", "getclosure"]
+                    .iter()
+                    .any(|name| method.eq_ignore_ascii_case(name))
+                {
+                    self.usage.hazards.reflection_invoke_name = true;
+                }
                 self.record_instance_method(object, method);
                 self.scan_method_signature_arguments(&classes, method, false, args);
                 self.scan_expr(object);
@@ -260,6 +273,7 @@ impl Scanner<'_> {
                         .methods
                         .insert((class, php_symbol_key(method), true));
                 } else {
+                    self.record_indirect_function_name(name);
                     // Named ::class constants have already folded to strings. Keep the
                     // class edge even when a runtime call obscures the resulting value.
                     // Text alone does not perform Reflection discovery. Strings without
@@ -311,6 +325,10 @@ impl Scanner<'_> {
         for helper in crate::builtins::system::prelude_helpers_for(&key) {
             self.record_callable(helper);
         }
+        // The Intl registry builtins' EIR lowerings call the synthetic AST bridge helpers.
+        for helper in crate::intl::prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
         let normalized = self.normalized_function_arguments(&key, args);
         let first = normalized.first().map(unwrap_named_arg);
         match key.as_str() {
@@ -332,9 +350,13 @@ impl Scanner<'_> {
             "function_exists" => self.literal_function_or_hazard(first),
             "get_defined_functions" => self.usage.hazards.enumerates_functions = true,
             "array_map" => self.scan_array_map_class_introspection(&normalized),
-            "is_callable" | "call_user_func" | "call_user_func_array" => {
+            "is_callable" | "call_user_func" | "call_user_func_array" | "forward_static_call"
+            | "forward_static_call_array" => {
                 self.callable_or_hazard(first);
-                self.scan_call_user_func_class_introspection(&key, &normalized);
+                self.scan_call_user_func_class_introspection(
+                    crate::builtins::call_user_func_equivalent(&key),
+                    &normalized,
+                );
             }
             "method_exists" => self.method_exists(args),
             "get_class_methods" => self.usage.hazards.dynamic_method = true,
@@ -398,7 +420,7 @@ impl Scanner<'_> {
                 } else if allow_string { self.usage.hazards.dynamic_class = true; }
                 self.scan_class_argument(name, args, 1, false);
             }
-            "stream_wrapper_register" | "stream_filter_register" => {
+            "stream_wrapper_register" | "stream_register_wrapper" | "stream_filter_register" => {
                 self.scan_class_argument(name, args, 1, true);
                 self.usage.hazards.dynamic_method = true;
             }
@@ -655,7 +677,22 @@ impl Scanner<'_> {
     pub(super) fn literal_function_or_hazard(&mut self, expr: Option<&Expr>) {
         if let Some(Expr { kind: ExprKind::StringLiteral(name), .. }) = expr {
             self.record_callable(name);
+            self.record_indirect_function_name(name);
         } else { self.usage.hazards.dynamic_function = true; }
+    }
+
+    /// Records a function name that is spelled where it is not a direct call: a string
+    /// literal, a literal callable argument or a first-class callable. The callee can then be
+    /// reached by a path the call-site scan cannot see, so its callers are not exhaustive.
+    pub(super) fn record_indirect_function_name(&mut self, name: &str) {
+        let name = name.trim_start_matches('\\');
+        if name.is_empty()
+            || name.len() > 192
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\\' || b >= 0x80)
+        {
+            return;
+        }
+        self.usage.indirect_functions.insert(php_symbol_key(name));
     }
 
     /// Scans a literal `eval` source as inline code, or widens every dynamic hazard when the
@@ -713,7 +750,10 @@ impl Scanner<'_> {
                     self.record_named_callable_method(class, method);
                 }
             }
-            Some(ExprKind::StringLiteral(name)) => { self.record_callable(name); }
+            Some(ExprKind::StringLiteral(name)) => {
+                self.record_callable(name);
+                self.record_indirect_function_name(name);
+            }
             Some(ExprKind::ArrayLiteral(values)) if values.len() == 2 => self.scan_array_callable(values),
             _ => self.unresolved_callable_hazard(),
         }
@@ -794,7 +834,10 @@ impl Scanner<'_> {
     /// Scans one first-class callable target.
     pub(super) fn scan_callable_target(&mut self, target: &CallableTarget) {
         match target {
-            CallableTarget::Function(name) => { self.record_callable(name.as_str()); }
+            CallableTarget::Function(name) => {
+                self.record_callable(name.as_str());
+                self.record_indirect_function_name(name.as_str());
+            }
             CallableTarget::StaticMethod { receiver, method } => self.record_static_method(receiver, method),
             CallableTarget::Method { object, method } => { self.record_instance_method(object, method); self.scan_expr(object); }
         }
@@ -971,6 +1014,7 @@ impl Scanner<'_> {
             StaticReceiver::Named(name) => Some(self.class_key(name.as_str())),
             StaticReceiver::Self_ | StaticReceiver::Static => self.current_class.as_deref().map(php_symbol_key),
             StaticReceiver::Parent => self.parent_class.as_deref().map(php_symbol_key),
+            StaticReceiver::Dynamic(_) => None,
         }
     }
 
@@ -978,7 +1022,14 @@ impl Scanner<'_> {
     pub(super) fn remember_assignment(&mut self, name: &str, value: &Expr) {
         self.definitely_non_object_variables.remove(name);
         let classes = self.expr_classes(value);
-        if classes.is_empty() {
+        // A checker-known non-object return (for example `DateTime::__elephc_timezone_ids():
+        // array`) makes the assigned local non-iterable through the protocol methods, so a
+        // later `foreach ($ids as ...)` must not record wildcard iterator edges. String and
+        // array callables still need the callable tracking below.
+        if !self.expr_may_be_object(value) {
+            self.variable_classes.remove(name);
+            self.definitely_non_object_variables.insert(name.to_string());
+        } else if classes.is_empty() {
             self.forget_variable(name);
         } else if !self.invalidated_variables.contains(name) {
             self.variable_classes
@@ -1060,6 +1111,26 @@ impl Scanner<'_> {
             | ExprKind::BufferNew { .. }
             | ExprKind::Cast { .. }
             | ExprKind::PtrCast { .. } => false,
+            // A call whose checker-known return cannot be an object never needs an
+            // iteration-protocol edge. Without this, `foreach (DateTime::__elephc_timezone_ids()
+            // as ...)` recorded wildcard `getIterator`/`rewind`/... methods on every live class,
+            // pulling the PDO statement iterator graph into a program that never iterates it.
+            ExprKind::FunctionCall { name, .. } => self
+                .call_signatures
+                .and_then(|index| index.function_returns_object(name))
+                .unwrap_or(true),
+            ExprKind::StaticMethodCall { receiver, method, .. } => {
+                let classes = self.receiver_class(receiver).into_iter().collect::<HashSet<_>>();
+                self.call_signatures
+                    .and_then(|index| index.method_returns_object(&classes, method, true))
+                    .unwrap_or(true)
+            }
+            ExprKind::MethodCall { object, method, .. } => {
+                let classes = self.expr_classes(object);
+                self.call_signatures
+                    .and_then(|index| index.method_returns_object(&classes, method, false))
+                    .unwrap_or(true)
+            }
             _ => true,
         }
     }
@@ -1254,6 +1325,10 @@ impl Scanner<'_> {
     /// Records a free-function/extern callable key.
     pub(super) fn record_callable(&mut self, name: &str) -> String {
         let key = php_symbol_key(name.trim_start_matches('\\'));
+        if self.in_eval_fragment {
+            // A fragment's call is made by the interpreter, with arguments built there.
+            self.usage.indirect_functions.insert(key.clone());
+        }
         self.usage.functions.insert(key.clone()); self.usage.externs.insert(key.clone());
         if let Some(def) = crate::builtins::registry::lookup(&key) {
             if let crate::builtins::semantics::BuiltinRequirements::Static(requirements) = def.spec.semantics.requirements {
@@ -1264,6 +1339,14 @@ impl Scanner<'_> {
                     }
                 }
             }
+        }
+        // The proc_open() family's lowerings call their `__elephc_proc_*` prelude twins (and
+        // `proc_open()` a second pipes helper) directly. Root them here rather than at direct
+        // call sites, so `call_user_func('proc_nice', 0)` and other callable references to a
+        // proc builtin keep the helpers alive too.
+        for helper in crate::builtins::proc::prelude_helpers_for(&key) {
+            self.usage.functions.insert(helper.to_string());
+            self.usage.externs.insert(helper.to_string());
         }
         key
     }
@@ -1310,6 +1393,9 @@ impl Scanner<'_> {
                     self.usage.methods.insert((key.clone(), php_symbol_key(method), false));
                 }
             }
+        }
+        if matches!(key.rsplit('\\').next(), Some("reflectionfunction" | "reflectionmethod")) {
+            self.usage.hazards.reflection_callable_class = true;
         }
         if key
             .rsplit('\\')
@@ -1402,27 +1488,41 @@ mod tests {
     const CALLBACK_BUILTINS: &[&str] = &[
         "array_all",
         "array_any",
+        "array_diff_uassoc",
+        "array_diff_ukey",
         "array_filter",
         "array_find",
+        "array_find_key",
+        "array_intersect_uassoc",
+        "array_intersect_ukey",
         "array_map",
         "array_reduce",
         "array_udiff",
+        "array_udiff_assoc",
+        "array_udiff_uassoc",
         "array_uintersect",
+        "array_uintersect_assoc",
+        "array_uintersect_uassoc",
         "array_walk",
         "array_walk_recursive",
         "call_user_func",
         "call_user_func_array",
+        "forward_static_call",
+        "forward_static_call_array",
         "iterator_apply",
         "mb_ereg_replace_callback",
         "ob_start",
         "pcntl_signal",
         "preg_replace_callback",
+        "register_shutdown_function",
+        "register_tick_function",
         "set_error_handler",
         "set_exception_handler",
         "spl_autoload_register",
         "spl_autoload_unregister",
         "uasort",
         "uksort",
+        "unregister_tick_function",
         "usort",
     ];
 

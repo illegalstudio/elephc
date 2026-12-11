@@ -118,6 +118,10 @@ pub(super) fn check_assign(
     // promotable itself: its element ops dispatch on the heap kind the value may already have.
     let promotes = checker.prepare_promotable_assignment(name, value, env);
     check_assign_value_type(checker, name, value, span, env, stmt_form)?;
+    // `$total += $n` arrives here as `$total = $total + $n`: an overflow throws when `$total`
+    // is a declared `int`.
+    let declared = checker.typed_local_names.get(name).cloned();
+    checker.record_typed_int_local_store(declared.as_ref(), value);
     // Judged once the value is checked: a call is known to return a promotable value only now.
     if promotes
         && checker.is_promotable_value_expr(value, env)
@@ -324,6 +328,15 @@ fn check_assign_value_type(
     {
         checker.invalidate_local_flow_narrowing(name, env);
     }
+    // A declared scalar local binds the stored value like a parameter and keeps its type.
+    let binding = null_coalesce_default.is_none()
+        .then(|| checker.declared_scalar_binding(name, env))
+        .flatten();
+    checker.record_declared_scalar_store(name, value.span, binding.clone());
+    if let Some(declared) = binding {
+        checker.bind_declared_scalar_local(name, &declared, &ty, value, span, false)?;
+        ty = declared;
+    }
     let merged = merge_local_assignment_type(checker, name, &ty, value, span, env, stmt_form);
     if merged.is_ok() {
         // A completed non-null store ends the missing-binding alternative. Keep the physical
@@ -511,10 +524,16 @@ pub(super) fn check_ref_assign(
             }
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
+            checker
+                .property_ref_aliased_locals
+                .insert(target.to_string());
             clear_callable_metadata(checker, target);
             Ok(())
         }
-        ExprKind::StaticPropertyAccess { .. } => {
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            if let Some(key) = super::static_properties::static_reference_key(checker, receiver, property) {
+                checker.static_reference_sources.insert(key, span);
+            }
             let target_ty = checker.infer_type(source, env)?;
             target_has_boxed_ref_provenance = target_ty.codegen_repr() == PhpType::Mixed
                 || (crate::types::checked_property_references(checker.semantic_profile)
@@ -680,6 +699,33 @@ fn promote_ref_call_property_argument(
         }
     }
     Ok(())
+}
+
+/// Returns whether `candidate` is exactly `existing` with one `null` alternative added.
+///
+/// The nullable-wrapper pattern (`T` cursor/parameter -> `T|null`) is safe because every
+/// value the variable already holds is still accepted. Any other widening (`array` ->
+/// `array|false`) changes the set of values the declared binding promised, so it stays a
+/// reassignment error.
+fn is_nullable_widening_of(existing: &PhpType, candidate: &PhpType) -> bool {
+    let PhpType::Union(members) = candidate else {
+        return false;
+    };
+    if members.iter().filter(|member| matches!(member, PhpType::Void)).count() != 1 {
+        return false;
+    }
+    let without_null = members
+        .iter()
+        .filter(|member| !matches!(member, PhpType::Void))
+        .cloned()
+        .collect::<Vec<_>>();
+    let existing_members = match existing {
+        PhpType::Union(list) => list.clone(),
+        other => vec![other.clone()],
+    };
+    without_null.len() == existing_members.len()
+        && without_null.iter().all(|member| existing_members.contains(member))
+        && existing_members.iter().all(|member| without_null.contains(member))
 }
 
 /// Rebinds a local by reference while preserving the source slot's type and alias metadata.
@@ -1136,6 +1182,10 @@ fn resolve_static_receiver_class(
         StaticReceiver::Generic(_) => unreachable!(
             "StaticReceiver::Generic must be instantiated by generics::classes"
         ),
+        StaticReceiver::Dynamic(_) => Err(CompileError::new(
+            span,
+            "Dynamic class access is not supported for a static property",
+        )),
         StaticReceiver::Named(name) => resolve_class_name(checker, name.as_str())
             .map(str::to_string)
             .ok_or_else(|| CompileError::new(span, &format!("Undefined class: {}", name))),
@@ -1408,21 +1458,28 @@ fn merge_local_assignment_type(
                 }
             }
             if !checker.strict_locals && stmt_form && checker.local_binding_is_killable(name) {
-                let message = format!(
-                    "${} changes type from {} to {}; the previous value is discarded (compile with --strict-locals to make this an error)",
-                    name, existing, ty
-                );
-                // Filed against the DECISION's key, not pushed straight into `warnings`, so a
-                // later walk that re-decides this site and drops the retype drops the warning
-                // too. A span that names no node files no decision either, so its warning has
-                // nothing that could retract it and goes out directly, as before.
-                if span.identifies_a_node() {
-                    checker.binding_decision_warnings.insert(
-                        (span, name.to_string()),
-                        CompileWarning::new(span, &message),
+                // Parser-generated incdec captures are internal places, not user locals. A
+                // native XML property read captures the proxy object while the operator's
+                // numeric region pre-types the temporary, so reporting the storage widening
+                // would warn about a compiler temporary on valid `$xml->node++` code. The
+                // retype below still runs; only the user-visible diagnostic is withheld.
+                if !name.contains("__elephc_element_incdec_") {
+                    let message = format!(
+                        "${} changes type from {} to {}; the previous value is discarded (compile with --strict-locals to make this an error)",
+                        name, existing, ty
                     );
-                } else {
-                    checker.warnings.push(CompileWarning::new(span, &message));
+                    // Filed against the DECISION's key, not pushed straight into `warnings`, so a
+                    // later walk that re-decides this site and drops the retype drops the warning
+                    // too. A span that names no node files no decision either, so its warning has
+                    // nothing that could retract it and goes out directly, as before.
+                    if span.identifies_a_node() {
+                        checker.binding_decision_warnings.insert(
+                            (span, name.to_string()),
+                            CompileWarning::new(span, &message),
+                        );
+                    } else {
+                        checker.warnings.push(CompileWarning::new(span, &message));
+                    }
                 }
                 // The span EIR lowering consults to abandon the old frame slot instead of
                 // storing the new value through it.
@@ -1461,6 +1518,12 @@ fn merge_local_assignment_type(
                 // dropped at the top of `check_assign`). Clearing again would discard the
                 // NEW binding's metadata instead: `$f = 1; $f = function (int $a) {…};
                 // $f("s")` would lose the signature that reports the bad argument.
+                env.insert(name.to_string(), ty.clone());
+                return Ok(());
+            }
+            // Adding `null` is the common cursor/optional-wrapper pattern and keeps every value
+            // the variable could already hold. Broader widenings remain reassignment errors.
+            if is_nullable_widening_of(existing, ty) {
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }
@@ -1634,7 +1697,15 @@ pub(super) fn check_typed_assign(
         && matches!(crate::semantics::conversions::implicit(checker.semantic_profile,
             checker.semantic_source_mode, &declared_ty, &value_ty),
             elephc_semantics::conversions::ConversionPlan::Guard { .. });
-    if !checker.type_accepts(&declared_ty, &value_ty) && !dynamic_new_satisfies_object && !guarded_unknown {
+    // A declared scalar binds its initializer like a parameter of that type.
+    if !guarded_unknown && crate::types::checker::typed_scalar_locals::binds_like_scalar_param(&declared_ty) {
+        if let Err(error) = checker.bind_declared_scalar_local(
+            name, &declared_ty, &value_ty, value, span, true,
+        ) {
+            poison_unbound_local(env, name);
+            return Err(error);
+        }
+    } else if !checker.type_accepts(&declared_ty, &value_ty) && !dynamic_new_satisfies_object && !guarded_unknown {
         // The initializer typed successfully but violates the declared type. Poison
         // `$name` as `Mixed` for recovery so later uses do not cascade, then report
         // the initialization mismatch as the one real diagnostic.
@@ -1649,6 +1720,7 @@ pub(super) fn check_typed_assign(
     }
     // A declared type is a programmer contract: the local is never kill/retype eligible, in
     // either mode. The binding depth is still recorded so the name has one authority.
+    checker.record_typed_int_local_store(Some(&declared_ty), value);
     checker
         .typed_local_names
         .insert(name.to_string(), declared_ty.clone());

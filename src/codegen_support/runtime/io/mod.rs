@@ -21,6 +21,8 @@ pub(crate) const MIN_WRAPPER_SCHEME_LEN: usize = 2;
 mod basename;
 mod backtrace_arg;
 mod cstr;
+mod csv_controls;
+mod csv_parse;
 mod disk_space;
 mod dirname;
 mod dirname_levels;
@@ -101,6 +103,7 @@ mod stream_registry;
 mod http_build_request;
 mod stream_context_get_ssl_peer_name;
 mod apply_socket_opts;
+mod stream_context_get_bool_option;
 mod stream_context_get_int_option;
 mod stream_context_get_string_option;
 mod stream_context_set_option_4;
@@ -150,6 +153,7 @@ mod user_wrapper_set_option;
 mod user_wrapper_url_stat;
 mod print_r_walk;
 mod print_r_buffer;
+mod debug_zval;
 mod var_dump_object;
 mod var_dump_walk;
 
@@ -231,6 +235,7 @@ pub(crate) use stream_context_get_ssl_peer_name::emit_get_ssl_peer_name;
 pub(crate) use apply_socket_opts::{
     emit_apply_socket_bindto, emit_apply_socket_client_opts, emit_apply_socket_server_opts,
 };
+pub(crate) use stream_context_get_bool_option::emit_get_bool_context_option;
 pub(crate) use stream_context_get_int_option::emit_get_int_context_option;
 pub(crate) use stream_context_get_string_option::emit_get_string_context_option;
 pub(crate) use stream_context_set_option_4::emit_stream_context_set_option_4;
@@ -309,6 +314,7 @@ pub(crate) use ob_handler::{
     emit_ob_notice_named, emit_ob_result_to_bytes,
 };
 pub(crate) use ob_status::{emit_ob_get_status, emit_ob_list_handlers, emit_ob_status_entry};
+pub(crate) use debug_zval::emit_debug_zval_helpers;
 pub(crate) use var_dump_object::{
     emit_var_dump_emit_object_key, emit_var_dump_emit_recursion_line,
     emit_var_dump_emit_uninit_line, emit_var_dump_object, emit_var_dump_open_object,

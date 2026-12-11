@@ -7,10 +7,11 @@
 //! Key details:
 //! - Hand-built EIR covers casts, typed stores, ref cells, acquire/release scaffolding,
 //!   checked opcodes, and conservative rejection of Mixed, terminator, and pinned uses.
+//! - Return and typed-local boundaries leave the complete TypeError text on the producer.
 
 use crate::ir::{
-    validate_function, Builder, DataPool, Function, Immediate, IrHeapKind, IrType, LocalKind,
-    Op, Ownership, Terminator, ValueId,
+    validate_function, Builder, DataPool, Function, Immediate, IntBoundary, IrHeapKind, IrType,
+    LocalKind, Op, Ownership, Terminator, ValueId,
 };
 use crate::ir_passes::checked_int_sink::CheckedIntSink;
 use crate::ir_passes::driver::IrPass;
@@ -102,6 +103,99 @@ fn specializes_all_checked_integer_opcodes_at_cast_sinks() {
         );
         assert!(!specialize(&mut function), "the rewrite is idempotent");
     }
+}
+
+/// Emits one checked multiply observed only by `boundary` (carrying `immediate`), then returns
+/// the boundary result.
+fn boundary_function(boundary: Op, immediate: Immediate) -> Function {
+    let mut function = Function::new("boundary_sink".to_string(), IrType::I64, PhpType::Int);
+    {
+        let mut builder = Builder::new(&mut function);
+        let entry = builder.create_named_block("entry", vec![]);
+        builder.set_entry(entry);
+        builder.position_at_end(entry);
+        let lhs = builder.emit_const_i64(7);
+        let rhs = builder.emit_const_i64(2);
+        let checked = emit_checked(&mut builder, Op::ICheckedMul, lhs, rhs);
+        let narrowed = builder
+            .emit(
+                boundary, vec![checked], Some(immediate),
+                IrType::I64, PhpType::Int, Ownership::NonHeap,
+            )
+            .expect("boundary result");
+        let _ = builder.emit(
+            Op::Release, vec![checked], None, IrType::Void, PhpType::Void, Ownership::NonHeap,
+        );
+        builder.terminate(Terminator::Return { value: Some(narrowed) });
+    }
+    function
+}
+
+/// A typed local's narrowing is a boundary sink: the producer keeps its complete message and
+/// its strictness, coercive or `strict_types`.
+#[test]
+fn specializes_typed_local_narrowing_with_its_complete_message() {
+    for strict in [false, true] {
+        let mut data = DataPool::default();
+        let message = data.intern_string("Typed local $value expects int");
+        let boundary = IntBoundary { message, strict };
+        let mut function =
+            boundary_function(Op::TypedLocalCheckedToInt, Immediate::IntBoundary(boundary));
+        assert!(validate_function(&function).is_ok());
+        assert!(CheckedIntSink.is_applicable(&function));
+        assert!(CheckedIntSink.run(&mut function, &mut data));
+        assert_eq!(function.instructions[2].op, Op::ICheckedMulToInt);
+        assert_eq!(function.instructions[2].immediate, Some(Immediate::IntBoundary(boundary)));
+        assert!(function.instructions[2].effects.intersects(crate::ir::Effects::MAY_THROW));
+        assert_eq!(function.instructions[3].op, Op::Nop, "narrowing is removed");
+        assert_eq!(function.instructions[4].op, Op::Nop, "release is removed");
+        assert!(validate_function(&function).is_ok(), "{:?}", validate_function(&function));
+        assert!(!CheckedIntSink.run(&mut function, &mut data), "the rewrite is idempotent");
+    }
+}
+
+/// A typed-local narrowing marked to release its owned box loses the marker once fused: the
+/// specialized producer allocates no box, and throws the bare message.
+#[test]
+fn specializes_marked_typed_local_narrowing_without_its_release_marker() {
+    let mut data = DataPool::default();
+    let marked = format!("{}Typed local $value expects int", crate::ir::RETURN_INT_RELEASE_ON_REFUSAL);
+    let marked = data.intern_string(&marked);
+    let boundary = Immediate::IntBoundary(IntBoundary { message: marked, strict: false });
+    let mut function = boundary_function(Op::TypedLocalCheckedToInt, boundary);
+    assert!(CheckedIntSink.run(&mut function, &mut data));
+    let Some(Immediate::IntBoundary(IntBoundary { message, strict: false })) =
+        function.instructions[2].immediate
+    else {
+        panic!("typed local boundary");
+    };
+    assert_eq!(data.strings[message.as_raw() as usize], "Typed local $value expects int");
+    assert!(validate_function(&function).is_ok(), "{:?}", validate_function(&function));
+}
+
+/// A sunk return boundary stores the complete message its overflow throws, marker removed,
+/// and stays coercive: an overflowed float in the int range binds as the return boundary does.
+#[test]
+fn specializes_return_boundary_with_the_complete_float_returned_message() {
+    let mut data = DataPool::default();
+    let prefix = format!(
+        "{}f(): Return value must be of type int, ",
+        crate::ir::RETURN_INT_RELEASE_ON_REFUSAL
+    );
+    let prefix = data.intern_string(&prefix);
+    let mut function = boundary_function(Op::ReturnBoundaryMixedToInt, Immediate::Data(prefix));
+    assert!(CheckedIntSink.run(&mut function, &mut data));
+    assert_eq!(function.instructions[2].op, Op::ICheckedMulToInt);
+    let Some(Immediate::IntBoundary(IntBoundary { message, strict: false })) =
+        function.instructions[2].immediate
+    else {
+        panic!("coercive boundary");
+    };
+    assert_eq!(
+        data.strings[message.as_raw() as usize],
+        "f(): Return value must be of type int, float returned"
+    );
+    assert!(validate_function(&function).is_ok(), "{:?}", validate_function(&function));
 }
 
 /// Boolean casts share I64 storage but are normalization operations, not integer sinks.

@@ -7,7 +7,7 @@ description: "Compiler internals for pdo_drivers(): lowering path, type checks, 
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/pdo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/pdo.rs)
 - **Lowering**: [`src/pdo_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pdo_prelude/build.rs) (`pdo_drivers`)
 - **Function symbol**: `pdo_drivers()`
 

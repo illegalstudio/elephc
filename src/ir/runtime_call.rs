@@ -518,11 +518,18 @@ pub enum UnaryStringRuntime {
     RawUrlDecode,
     RawUrlEncode,
     StripSlashes,
+    StrRot13,
     StrReverse,
     StrToLower,
     StrToUpper,
     UrlDecode,
     UrlEncode,
+    Utf8Encode,
+    Utf8Decode,
+    StripCSlashes,
+    QuotedPrintableDecode,
+    ConvertUuencode,
+    Soundex,
 }
 
 impl UnaryStringRuntime {
@@ -540,11 +547,18 @@ impl UnaryStringRuntime {
             UnaryStringRuntime::RawUrlDecode => "string.raw_url_decode",
             UnaryStringRuntime::RawUrlEncode => "string.raw_url_encode",
             UnaryStringRuntime::StripSlashes => "string.strip_slashes",
+            UnaryStringRuntime::StrRot13 => "string.rot13",
             UnaryStringRuntime::StrReverse => "string.reverse",
             UnaryStringRuntime::StrToLower => "string.to_lower",
             UnaryStringRuntime::StrToUpper => "string.to_upper",
             UnaryStringRuntime::UrlDecode => "string.url_decode",
             UnaryStringRuntime::UrlEncode => "string.url_encode",
+            UnaryStringRuntime::Utf8Encode => "string.utf8_encode",
+            UnaryStringRuntime::Utf8Decode => "string.utf8_decode",
+            UnaryStringRuntime::StripCSlashes => "string.strip_c_slashes",
+            UnaryStringRuntime::QuotedPrintableDecode => "string.quoted_printable_decode",
+            UnaryStringRuntime::ConvertUuencode => "string.convert_uuencode",
+            UnaryStringRuntime::Soundex => "string.soundex",
         }
     }
 

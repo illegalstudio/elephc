@@ -6,7 +6,7 @@ description: "Sets the default stream context."
 ## stream_context_set_default()
 
 ```php
-function stream_context_set_default(array $options): resource
+function stream_context_set_default(array $options): mixed
 ```
 
 Sets the default stream context.
@@ -14,7 +14,7 @@ Sets the default stream context.
 **Parameters**:
 - `$options` (`array`)
 
-**Returns**: `resource`
+**Returns**: `mixed`
 
 ## Availability
 

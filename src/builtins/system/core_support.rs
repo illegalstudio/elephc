@@ -168,6 +168,24 @@ pub fn lower_core_builtin(
             ));
         }
         CoreBuiltinOp::GetIncludedFiles => Vec::new(),
+        // Direct calls are intercepted before builtin lowering (`ir_lower::expr::
+        // shutdown_functions`), which builds the argument container like `call_user_func()`.
+        // Only a callback taken from a spread reaches this point, for the tick functions too.
+        CoreBuiltinOp::RegisterShutdownFunction => {
+            return Err(BuiltinLoweringError::new(
+                "register_shutdown_function() needs its callback as a positional or named argument, not from an unpacked array",
+            ));
+        }
+        CoreBuiltinOp::RegisterTickFunction => {
+            return Err(BuiltinLoweringError::new(
+                "register_tick_function() needs its callback as a positional or named argument, not from an unpacked array",
+            ));
+        }
+        CoreBuiltinOp::UnregisterTickFunction => {
+            return Err(BuiltinLoweringError::new(
+                "unregister_tick_function() needs its callback as a positional or named argument, not from an unpacked array",
+            ));
+        }
         _ => call.operands.to_vec(),
     };
     let handler_temporaries = if matches!(

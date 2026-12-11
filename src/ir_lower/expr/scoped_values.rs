@@ -125,6 +125,11 @@ pub(super) fn lower_class_constant(ctx: &mut LoweringContext<'_, '_>, receiver: 
         StaticReceiver::Static => receiver_name(receiver),
         _ => static_receiver_class_name(ctx, receiver).unwrap_or_else(|| receiver_name(receiver)),
     };
+    // An instantiation of a PHPDoc template is named as its template was written, and its
+    // `self::class` is that plain string, exactly as the literal `'Box'` would be.
+    if let Some(php_name) = ctx.classes.get(&name).and_then(|info| info.php_name.clone()) {
+        return lower_string_literal(ctx, &php_name, expr);
+    }
     let data = ctx.intern_class_name(&name);
     ctx.emit_value(
         Op::ConstClassName,
@@ -667,7 +672,17 @@ pub(super) fn lower_scoped_constant_fallback(ctx: &mut LoweringContext<'_, '_>, 
 pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, args: &[Expr], expr: &Expr) -> LoweredValue {
     if matches!(receiver, StaticReceiver::Static) {
         let fallback_class = ctx.current_class.clone().unwrap_or_else(|| receiver_name(receiver));
-        let class_name = lower_class_constant(ctx, receiver, expr);
+        // The called class's compiled name, not the `static::class` PHP name: an instantiation
+        // of a PHPDoc template shares that name with every other instantiation.
+        let data = ctx.intern_class_name(crate::ir::LATE_STATIC_IDENTITY_CLASS);
+        let class_name = ctx.emit_value(
+            Op::ConstClassName,
+            Vec::new(),
+            Some(Immediate::Data(data)),
+            PhpType::Str,
+            Op::ConstClassName.default_effects(),
+            Some(expr.span),
+        );
         crate::ir_lower::property_default_errors::for_dynamic_class(ctx, class_name, expr.span);
         if let Some(value) = super::object_construction::lower_planned_collector_new(
             ctx, class_name, &fallback_class, args, expr,

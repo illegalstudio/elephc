@@ -573,6 +573,7 @@ fn emit_default_user_error(
 ) -> Result<()> {
     let skip_output = ctx.next_label("trigger_error_skip_output");
     let html = crate::codegen_support::html_errors_enabled();
+    emit_record_last_error(ctx, message, level, site)?;
     load_integer_operand(ctx, level)?;
     let level_reg = abi::nested_call_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, level_reg, abi::int_result_reg(ctx.emitter));
@@ -644,6 +645,51 @@ fn emit_default_user_error(
     let level_reg = abi::int_result_reg(ctx.emitter);
     emit_exit_if_user_error(ctx, level_reg);
     emit_bool_result(ctx, true);
+    Ok(())
+}
+
+/// Records one default-path user error for `error_get_last()`.
+///
+/// php-src's `php_error_cb` stores the last error before it consults `error_reporting` or
+/// `@`, so this runs ahead of the reporting mask. The six values travel through the
+/// temporary stack because loading a later operand may reuse an earlier argument register.
+fn emit_record_last_error(
+    ctx: &mut FunctionContext<'_>,
+    message: ValueId,
+    level: ValueId,
+    site: TriggerSite,
+) -> Result<()> {
+    let (ptr, len) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    let result = abi::int_result_reg(ctx.emitter);
+    load_integer_operand(ctx, level)?;
+    abi::emit_push_reg(ctx.emitter, result);
+    ctx.load_string_value_to_regs(message, ptr, len)?;
+    abi::emit_push_reg(ctx.emitter, ptr);
+    abi::emit_push_reg(ctx.emitter, len);
+    match site {
+        TriggerSite::Operands { file, .. } => ctx.load_string_value_to_regs(file, ptr, len)?,
+        TriggerSite::Caller => {
+            abi::emit_load_symbol_to_reg(ctx.emitter, ptr, "_php_diagnostic_file", 0);
+            abi::emit_load_symbol_to_reg(ctx.emitter, len, "_php_diagnostic_file_len", 0);
+        }
+    }
+    abi::emit_push_reg(ctx.emitter, ptr);
+    abi::emit_push_reg(ctx.emitter, len);
+    match site {
+        TriggerSite::Operands { line, .. } => load_integer_operand(ctx, line)?,
+        TriggerSite::Caller => {
+            abi::emit_load_symbol_to_reg(ctx.emitter, result, "_php_diagnostic_line", 0);
+        }
+    }
+    let target = ctx.emitter.target;
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 5), result);
+    for index in (0..5).rev() {
+        abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, index));
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_last_error_record");
     Ok(())
 }
 

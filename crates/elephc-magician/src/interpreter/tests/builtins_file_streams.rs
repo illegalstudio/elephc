@@ -260,22 +260,22 @@ fn execute_program_dispatches_file_stream_csv_builtins() {
     let scan = format!("elephc_magician_stream_scan_{pid}.txt");
     let source = format!(
         r#"$h = fopen("{file}", "w+");
-echo fputcsv($h, ["a", "b,c", "d\"e"]) > 0 ? "put" : "bad"; echo ":";
+echo fputcsv($h, ["a", "b,c", "d\"e"], ",", "\"", "\\") > 0 ? "put" : "bad"; echo ":";
 rewind($h);
-$row = fgetcsv($h);
+$row = fgetcsv($h, null, ",", "\"", "\\");
 echo $row[0] === "a" && $row[1] === "b,c" && $row[2] === "d\"e" ? "get" : "bad"; echo ":";
-echo fgetcsv($h) === false ? "eof" : "bad"; echo ":";
+echo fgetcsv($h, escape: "") === false ? "eof" : "bad"; echo ":";
 fclose($h);
 $semi = fopen("{semi}", "w+");
-echo fputcsv($semi, ["x;y", "z"], ";") > 0 ? "putsemi" : "bad"; echo ":";
+echo fputcsv($semi, ["x;y", "z"], ";", "\"", "") > 0 ? "putsemi" : "bad"; echo ":";
 rewind($semi);
-$semi_row = fgetcsv($semi, null, ";");
+$semi_row = fgetcsv($semi, null, ";", "\"", "");
 echo $semi_row[0] === "x;y" && $semi_row[1] === "z" ? "getsemi" : "bad"; echo ":";
 fclose($semi);
 $call = fopen("{call}", "w+");
-echo call_user_func_array("fputcsv", ["stream" => $call, "fields" => ["m", "n"]]) > 0 ? "callput" : "bad"; echo ":";
+echo call_user_func_array("fputcsv", ["stream" => $call, "fields" => ["m", "n"], "escape" => ""]) > 0 ? "callput" : "bad"; echo ":";
 rewind($call);
-$call_row = call_user_func("fgetcsv", $call);
+$call_row = call_user_func("fgetcsv", $call, null, ",", "\"", "");
 echo $call_row[0] === "m" && $call_row[1] === "n" ? "callget" : "bad"; echo ":";
 fclose($call);
 file_put_contents("{scan}", "42 alpha\n7 beta\n");
@@ -457,5 +457,42 @@ return true;"#,
     let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
 
     assert_eq!(values.output, "resource(5) of type (stream)\nstream");
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Verifies eval `str_getcsv()` shares php-src's parser, ValueErrors, and `$escape` deprecation.
+#[test]
+fn execute_program_dispatches_str_getcsv_like_php() {
+    let source = br#"function show($row) { foreach ($row as $field) { echo "[", $field === null ? "null" : $field, "]"; } echo "|"; }
+show(str_getcsv('"x""y",z', ",", "\"", "\\"));
+show(str_getcsv('  "s" ,t', ",", "\"", "\\"));
+show(str_getcsv('ab"cd",e', ",", "\"", "\\"));
+show(str_getcsv('"a\"b",c', ",", "\"", "\\"));
+show(str_getcsv('"a\"b",c', ",", "\"", ""));
+show(str_getcsv("a;'b;c'", ";", "'", ""));
+show(str_getcsv("", ",", "\"", ""));
+show(str_getcsv("a,b"));
+show(call_user_func("str_getcsv", "p|q", "|", "\"", ""));
+try { str_getcsv("a", ",,", "\"", ""); } catch (ValueError $e) { echo $e->getMessage(), "|"; }
+try { str_getcsv("a", ",", "", ""); } catch (ValueError $e) { echo $e->getMessage(), "|"; }
+try { str_getcsv("a", ",", "\"", "ab"); } catch (ValueError $e) { echo $e->getMessage(), "|"; }
+return true;"#;
+    let program = parse_fragment(source).expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "[x\"y][z]|[s ][t]|[ab\"cd\"][e]|[a\\\"b][c]|[a\\b\"][c]|[a][b;c]|[null]|[a][b]|[p][q]|\
+         str_getcsv(): Argument #2 ($separator) must be a single character|\
+         str_getcsv(): Argument #3 ($enclosure) must be a single character|\
+         str_getcsv(): Argument #4 ($escape) must be empty or a single character|"
+    );
+    assert_eq!(
+        values.warnings,
+        ["Deprecated: str_getcsv(): the $escape parameter must be provided as its default value will change in  on line 0\n"]
+    );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

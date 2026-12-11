@@ -9,7 +9,7 @@
 //! - A temporary ordinal sidecar preserves equal-element stability without boxing floats.
 //! - Comparisons use the shared PHP comparator, and every target uses the same sort graph.
 
-mod asm;
+pub(in crate::codegen_support::runtime::arrays) mod asm;
 mod range;
 mod small;
 #[cfg(test)]

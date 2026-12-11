@@ -52,6 +52,7 @@ mod mixed_scalar_param_guards;
 #[path = "types/mixed_scalar_return_guards.rs"]
 mod mixed_scalar_return_guards;
 mod mixed_object_boundaries;
+mod mixed_array_param_boundaries;
 #[path = "types/declare_groups.rs"]
 mod declare_groups;
 #[path = "types/strict_types.rs"]
@@ -62,5 +63,6 @@ mod named_arguments;
 mod examples;
 #[path = "types/never.rs"]
 mod never;
+mod fallthrough;
 #[path = "types/iterable/mod.rs"]
 mod iterable;

@@ -139,6 +139,11 @@ fn lower_ordinary_assignment_expr(
         ExprKind::Variable(name) => Some(name.as_str()),
         _ => None,
     };
+    // A declared scalar local binds a literal the parameter rule decides as that literal.
+    let bound_literal = assigned_name
+        .and_then(|name| ctx.declared_scalar_store(name, value.span))
+        .and_then(|declared| super::declared_scalar_literal(&declared, value));
+    let value = bound_literal.as_ref().unwrap_or(value);
     if let Some(name) = assigned_name {
         crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
         if is_compound_assignment_self_read(value, name, expr.span) && !ctx.has_local_slot(name) {
@@ -149,6 +154,22 @@ fn lower_ordinary_assignment_expr(
         }
     }
     if assigned_name.is_none() {
+        // A function-scope `$GLOBALS['name'] = ...` is an assignment expression, not the
+        // statement form `lower_array_assign` owns. Route the literal key to program storage
+        // directly and read the stored value back as the expression result.
+        if !ctx.in_main {
+            if let ExprKind::ArrayAccess { array, index } = &target.kind {
+                if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+                    if let ExprKind::StringLiteral(name) = &index.kind {
+                        if ctx.global_write_names.contains(name) {
+                            let lowered = lower_expr(ctx, value);
+                            ctx.store_program_global(name, lowered, Some(expr.span));
+                            return ctx.load_program_global(name, expr.span);
+                        }
+                    }
+                }
+            }
+        }
         // PHP's `($s[$i] = $v)` on a string evaluates to the byte it stored (or `null`), not to
         // `$v`, so the string write produces its own result. The checker refuses the compound
         // and increment forms, so only a plain `=` reaches here.
@@ -196,9 +217,16 @@ fn lower_ordinary_assignment_expr(
         let contract_store = crate::ir_lower::conversion_boundaries::local_store(ctx, name, lowered, expr.span);
         let lowered = contract_store.as_ref().map_or(lowered, |stored| stored.0);
         let lowered = if ctx.integer_local_declarations.contains(name) {
-            coerce_integer_arithmetic(ctx, lowered, &PhpType::Int, expr.span)
+            crate::ir_lower::expr::narrow_checked_integer_for_int_local(ctx, name, lowered, expr.span)
         } else {
             lowered
+        };
+        let declared_scalar = ctx.declared_scalar_store(name, value.span);
+        let lowered = match &declared_scalar {
+            Some(declared) => super::bind_declared_scalar_local(
+                ctx, name, declared, value.span, lowered, expr.span,
+            ),
+            None => lowered,
         };
         let lowered = crate::ir_lower::ownership::copy_assignment_value(ctx, lowered, Some(expr.span));
         // For static locals and ref-bound locals, keep the declared type to
@@ -214,6 +242,8 @@ fn lower_ordinary_assignment_expr(
         let existing_type = ctx.local_types.get(name).cloned();
         let php_type = if let Some((_, contract)) = contract_store {
             contract
+        } else if let Some(declared) = declared_scalar {
+            declared
         } else if let Some(storage) = crate::ir_lower::stmt::union_local_storage_type(ctx, name, value, &value_php_type) {
             storage
         } else if is_static || is_ref_bound {
@@ -758,15 +788,15 @@ fn runtime_name_value_needs_boxing(
     })
 }
 
-/// Emits PHP's warning for a decrement that leaves a null local unchanged.
-fn emit_null_decrement_warning(ctx: &mut LoweringContext<'_, '_>, span: Span) {
-    if crate::codegen_support::compile_php_version() < crate::php_version::PhpVersion::Php83 { return; }
+/// Emits PHP's warning for a step that leaves a `null` (decrement) or `bool` local unchanged.
+fn emit_no_effect_step_warning(ctx: &mut LoweringContext<'_, '_>, increment: bool, type_name: &str, span: Span) {
+    let step = if increment { "Increment" } else { "Decrement" };
     let message = lower_expr(
         ctx,
         &Expr::new(
-            ExprKind::StringLiteral(
-                elephc_semantics::numeric::NULL_DECREMENT_WARNING.into(),
-            ),
+            ExprKind::StringLiteral(format!(
+                "Warning: {step} on type {type_name} has no effect, this will change in the next major version of PHP\n"
+            )),
             span,
         ),
     );
@@ -792,7 +822,9 @@ fn emit_null_decrement_warning(ctx: &mut LoweringContext<'_, '_>, span: Span) {
 ///   (`PHP_INT_MAX + 1` becomes float).
 ///
 /// The post-forms return the value the local held before the store; the pre-forms re-read
-/// the local afterwards. A null decrement warns and leaves the local unchanged.
+/// the local afterwards. A null decrement and any bool step warn and leave the local
+/// unchanged. A declared `string` local binds the string step's result back to `string`, and
+/// a declared `int` local binds an overflow like an `int` parameter.
 pub(super) fn lower_inc_dec(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -837,8 +869,27 @@ pub(super) fn lower_inc_dec(
             store_checked_update(ctx, name, one, PhpType::Int, expr.span);
             return if post { old } else { ctx.load_local(name, Some(expr.span)) };
         }
-        emit_null_decrement_warning(ctx, expr.span);
+        emit_no_effect_step_warning(ctx, false, "null", expr.span);
         return old;
+    }
+    // PHP 8 leaves a bool unchanged and warns (php-src `increment_function`).
+    if matches!(existing_type.codegen_repr(), PhpType::Bool) {
+        emit_no_effect_step_warning(ctx, increment, "bool", expr.span);
+        return old;
+    }
+    // A declared `string` local binds the step's result like a `string` parameter, so it
+    // stays a string (`"9"++` stores `"10"`) or, under `strict_types`, refuses an int.
+    if matches!(existing_type.codegen_repr(), PhpType::Str)
+        && ctx.declared_scalar_store(name, expr.span) == Some(PhpType::Str)
+    {
+        let new = lower_str_inc_dec(ctx, old, increment, expr);
+        let bound = super::bind_declared_scalar_local(ctx, name, &PhpType::Str, expr.span, new, expr.span);
+        // The runtime helper built a new value, so the old string is still the slot's.
+        let return_old = post.then(|| {
+            crate::ir_lower::ownership::acquire_if_refcounted(ctx, old, Some(expr.span))
+        });
+        ctx.store_local(name, bound, PhpType::Str, Some(expr.span));
+        return return_old.unwrap_or_else(|| ctx.load_local(name, Some(expr.span)));
     }
     if matches!(existing_type.codegen_repr(), PhpType::Mixed | PhpType::Str) {
         let return_old = if post {
@@ -912,6 +963,18 @@ pub(super) fn lower_inc_dec(
         )
         .expect("integer inc/dec produces a value");
     let new = LoweredValue { value: new, ir_type: result_ir_type };
+    // A declared `int` local binds an overflowed result like an `int` parameter instead of
+    // turning its slot into a float.
+    let (new, result_php_type) = if boxed_result
+        && ctx.declared_scalar_store(name, expr.span) == Some(PhpType::Int)
+    {
+        let message = format!("Typed local ${name} expects int");
+        let strict = crate::source::current_strict_types();
+        let narrowed = super::narrow_to_typed_local_int(ctx, new, &message, strict, expr.span);
+        (narrowed, PhpType::Int)
+    } else {
+        (new, result_php_type)
+    };
     store_checked_update(ctx, name, new, result_php_type, expr.span);
     if post {
         old

@@ -11,6 +11,7 @@ sidebar:
 |---|---|---|:-:|:-:|
 | [`array_all()`](./array/array_all.md) | `(mixed $array, mixed $callback): bool` | `bool` | ✓ | - |
 | [`array_any()`](./array/array_any.md) | `(mixed $array, mixed $callback): bool` | `bool` | ✓ | - |
+| [`array_change_key_case()`](./array/array_change_key_case.md) | `(mixed $array, int $case = 0): array` | `array` | ✓ | ✓ |
 | [`array_chunk()`](./array/array_chunk.md) | `(array $array, int $length, bool $preserve_keys = false): array` | `array` | ✓ | ✓ |
 | [`array_column()`](./array/array_column.md) | `(array $array, string $column_key): array` | `array` | ✓ | ✓ |
 | [`array_combine()`](./array/array_combine.md) | `(array $keys, array $values): array` | `array` | ✓ | ✓ |
@@ -18,15 +19,20 @@ sidebar:
 | [`array_diff()`](./array/array_diff.md) | `(array $array, ...$arrays): array` | `array` | ✓ | ✓ |
 | [`array_diff_assoc()`](./array/array_diff_assoc.md) | `(array $array, ...$arrays): mixed` | `mixed` | ✓ | - |
 | [`array_diff_key()`](./array/array_diff_key.md) | `(array $array, ...$arrays): array` | `array` | ✓ | ✓ |
+| [`array_diff_uassoc()`](./array/array_diff_uassoc.md) | `(mixed $array, mixed $array2, mixed $key_compare_func): array` | `array` | ✓ | ✓ |
+| [`array_diff_ukey()`](./array/array_diff_ukey.md) | `(mixed $array, mixed $array2, mixed $key_compare_func): array` | `array` | ✓ | ✓ |
 | [`array_fill()`](./array/array_fill.md) | `(int $start_index, int $count, mixed $value): array` | `array` | ✓ | ✓ |
 | [`array_fill_keys()`](./array/array_fill_keys.md) | `(array $keys, mixed $value): array` | `array` | ✓ | ✓ |
 | [`array_filter()`](./array/array_filter.md) | `(array $array, ?callable $callback = null, int $mode = 0): array` | `array` | ✓ | ✓ |
 | [`array_find()`](./array/array_find.md) | `(mixed $array, mixed $callback): mixed` | `mixed` | ✓ | - |
+| [`array_find_key()`](./array/array_find_key.md) | `(mixed $array, mixed $callback): mixed` | `mixed` | ✓ | ✓ |
 | [`array_first()`](./array/array_first.md) | `(array $array): mixed` | `mixed` | ✓ | - |
 | [`array_flip()`](./array/array_flip.md) | `(array $array): array` | `array` | ✓ | ✓ |
 | [`array_intersect()`](./array/array_intersect.md) | `(array $array, ...$arrays): array` | `array` | ✓ | ✓ |
 | [`array_intersect_assoc()`](./array/array_intersect_assoc.md) | `(array $array, ...$arrays): mixed` | `mixed` | ✓ | - |
 | [`array_intersect_key()`](./array/array_intersect_key.md) | `(array $array, ...$arrays): array` | `array` | ✓ | ✓ |
+| [`array_intersect_uassoc()`](./array/array_intersect_uassoc.md) | `(mixed $array, mixed $array2, mixed $key_compare_func): array` | `array` | ✓ | ✓ |
+| [`array_intersect_ukey()`](./array/array_intersect_ukey.md) | `(mixed $array, mixed $array2, mixed $key_compare_func): array` | `array` | ✓ | ✓ |
 | [`array_is_list()`](./array/array_is_list.md) | `(mixed $array): bool` | `bool` | ✓ | - |
 | [`array_key_exists()`](./array/array_key_exists.md) | `(string $key, array $array): bool` | `bool` | ✓ | ✓ |
 | [`array_key_first()`](./array/array_key_first.md) | `(array $array): mixed` | `mixed` | ✓ | - |
@@ -52,7 +58,11 @@ sidebar:
 | [`array_splice()`](./array/array_splice.md) | `(array &$array, int $offset, int $length = null, array $replacement = []): array` | `array` | ✓ | ✓ |
 | [`array_sum()`](./array/array_sum.md) | `(array $array): int|float` | `int|float` | ✓ | ✓ |
 | [`array_udiff()`](./array/array_udiff.md) | `(array $array1, array $array2, callable $callback): array` | `array` | ✓ | - |
+| [`array_udiff_assoc()`](./array/array_udiff_assoc.md) | `(mixed $array, mixed $array2, mixed $value_compare_func): array` | `array` | ✓ | ✓ |
+| [`array_udiff_uassoc()`](./array/array_udiff_uassoc.md) | `(mixed $array, mixed $array2, mixed $value_compare_func, mixed $key_compare_func): array` | `array` | ✓ | ✓ |
 | [`array_uintersect()`](./array/array_uintersect.md) | `(array $array1, array $array2, callable $callback): array` | `array` | ✓ | - |
+| [`array_uintersect_assoc()`](./array/array_uintersect_assoc.md) | `(mixed $array, mixed $array2, mixed $value_compare_func): array` | `array` | ✓ | ✓ |
+| [`array_uintersect_uassoc()`](./array/array_uintersect_uassoc.md) | `(mixed $array, mixed $array2, mixed $value_compare_func, mixed $key_compare_func): array` | `array` | ✓ | ✓ |
 | [`array_unique()`](./array/array_unique.md) | `(array $array): array` | `array` | ✓ | ✓ |
 | [`array_unshift()`](./array/array_unshift.md) | `(array &$array, ...$values): int` | `int` | ✓ | ✓ |
 | [`array_values()`](./array/array_values.md) | `(array $array): array` | `array` | ✓ | ✓ |
@@ -67,11 +77,13 @@ sidebar:
 | [`end()`](./array/end.md) | `(array &$array): mixed` | `mixed` | ✓ | ✓ |
 | [`in_array()`](./array/in_array.md) | `(mixed $needle, array $haystack, bool $strict = false): bool` | `bool` | ✓ | ✓ |
 | [`key()`](./array/key.md) | `(array $array): mixed` | `mixed` | ✓ | ✓ |
+| [`key_exists()`](./array/key_exists.md) | `(mixed $key, mixed $array): bool` | `bool` | ✓ | ✓ |
 | [`krsort()`](./array/krsort.md) | `(array &$array, int $flags = 0): bool` | `bool` | ✓ | ✓ |
 | [`ksort()`](./array/ksort.md) | `(array &$array, int $flags = 0): bool` | `bool` | ✓ | ✓ |
 | [`natcasesort()`](./array/natcasesort.md) | `(array &$array): bool` | `bool` | ✓ | ✓ |
 | [`natsort()`](./array/natsort.md) | `(array &$array): bool` | `bool` | ✓ | ✓ |
 | [`next()`](./array/next.md) | `(array &$array): mixed` | `mixed` | ✓ | ✓ |
+| [`pos()`](./array/pos.md) | `(mixed $array): mixed` | `mixed` | ✓ | ✓ |
 | [`prev()`](./array/prev.md) | `(array &$array): mixed` | `mixed` | ✓ | ✓ |
 | [`range()`](./array/range.md) | `(mixed $start, mixed $end, int $step = 1): array` | `array` | ✓ | ✓ |
 | [`reset()`](./array/reset.md) | `(array &$array): mixed` | `mixed` | ✓ | ✓ |
