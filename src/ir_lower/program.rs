@@ -240,6 +240,7 @@ fn lower_on_compiler_stack(
         }
     }
     super::boxed_operators::lower_requested(&mut module);
+    super::string_bitwise::lower_requested(&mut module);
     include_lowered_runtime_features(&mut module);
     super::boxed_array_appends::normalize_module(&mut module);
     super::closure_scopes::specialize_module(&mut module);

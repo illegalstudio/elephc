@@ -355,6 +355,8 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "array_uintersect_uassoc",
     "convert_uudecode",
     "convert_uuencode",
+    "escapeshellarg",
+    "escapeshellcmd",
     "get_html_translation_table",
     "hebrev",
     "htmlspecialchars_decode",
@@ -534,10 +536,11 @@ mod tests {
         // `uniqid` and `get_debug_type`. `array_find_key` moved to the runtime bridge with the
         // other native ext/standard routines, so it no longer waits here with `array_find`.
         assert_eq!(eval_pending, 592);
-        // `array_change_key_case`, `array_find_key`, the eight keyed callback set operations
-        // and the twenty-seven ext/standard string functions from `strrchr` to
-        // `get_html_translation_table` run in eval on their compiled runtime routine.
-        assert_eq!(eval_runtime_bridge, 37);
+        // `array_change_key_case`, `array_find_key`, the eight keyed callback set operations,
+        // the twenty-seven ext/standard string functions from `strrchr` to
+        // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd` run in eval on
+        // their compiled runtime routine.
+        assert_eq!(eval_runtime_bridge, 39);
         assert_eq!(eval_runtime_bridge, EVAL_RUNTIME_BRIDGE.len());
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
@@ -562,8 +565,9 @@ mod tests {
         // `asinh`, `atanh`, `expm1`, `log1p` and `fpow` are six more, then `array_find_key`.
         // `array_change_key_case`, the eight keyed callback set operations and the
         // twenty-seven ext/standard string functions from `strrchr` to
-        // `get_html_translation_table` are registry builtins on native runtime helpers.
-        assert_eq!(aot_registry, 1088);
+        // `get_html_translation_table` are registry builtins on native runtime helpers, and
+        // so are `escapeshellarg`, `escapeshellcmd` and `strpbrk`.
+        assert_eq!(aot_registry, 1090);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -667,9 +671,9 @@ mod tests {
         // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`
         // have no eval execution route either. Nor do `uniqid`, `get_debug_type` and
         // `array_find_key`, nor `array_change_key_case`, the eight keyed callback set
-        // operations and the twenty-seven ext/standard string functions from `strrchr` to
-        // `get_html_translation_table`.
-        assert_eq!(unsupported, 798);
+        // operations, the twenty-seven ext/standard string functions from `strrchr` to
+        // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd`.
+        assert_eq!(unsupported, 800);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

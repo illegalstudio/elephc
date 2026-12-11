@@ -722,7 +722,7 @@ Two boundaries are worth stating:
 - `SORT_LOCALE_STRING` collates through libc `strcoll`, so it follows the locale
   [`setlocale()`](./strings.md) selects — `ksort($a, SORT_LOCALE_STRING)` after
   `setlocale(LC_COLLATE, "de_DE.UTF-8")` uses German ordering. A program that never calls
-  `setlocale()` stays in the `C` locale, where collation is byte order; the one place it then
+  `setlocale()` keeps `LC_COLLATE=C`, where collation is byte order; the one place it then
   differs from `SORT_STRING` is a key with an embedded NUL, which a C string ends at.
 - `SORT_NATURAL | SORT_FLAG_CASE` folds ASCII `a`–`z` and nothing else. php-src folds each
   byte through the process's `LC_CTYPE` table, so its answer above `0x7F` follows the host C
@@ -765,7 +765,9 @@ compares the decimal spelling, so non-negative integers come out in numeric orde
 integers sort before them by magnitude: `[-2, -10, -1, 3]` orders as `-1, -2, -10, 3`. A
 string-valued associative array still reports a clear unsupported-feature error for those four
 sorts. `uksort()` over string keys does too: the comparator receives each key as a string, which
-the hash user-sort ABI does not pass yet.
+the hash user-sort ABI does not pass yet. A hash whose keys mix integers and strings (such as
+`['b' => 1, 5 => 2]`) has `mixed` keys, so `uksort()` hands its comparator each key as a `mixed`
+value: an integer key arrives as an `int` and a string key as a `string`, as in PHP.
 
 The type checker decides where a packed list becomes an int-keyed hash, and the compiled code
 converts it at exactly that call, so every later use of the variable reads the hash. The list

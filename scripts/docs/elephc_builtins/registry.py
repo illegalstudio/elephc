@@ -167,6 +167,8 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'disk_total_space': ('Filesystem', 'Filesystem'),
     'empty': ('Misc', 'Variable'),
     'enum_exists': ('Class', 'Class'),
+    'escapeshellarg': ('Process', 'Process'),
+    'escapeshellcmd': ('Process', 'Process'),
     'exec': ('Process', 'Process'),
     'exit': ('Process', 'Process'),
     'exp': ('Math', 'Math'),

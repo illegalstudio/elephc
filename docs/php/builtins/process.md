@@ -10,6 +10,8 @@ sidebar:
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
 | [`die()`](./process/die.md) | `(string|int $status = 0): void` | `void` | ✓ | ✓ |
+| [`escapeshellarg()`](./process/escapeshellarg.md) | `(string $arg): string` | `string` | ✓ | ✓ |
+| [`escapeshellcmd()`](./process/escapeshellcmd.md) | `(string $command): string` | `string` | ✓ | ✓ |
 | [`exec()`](./process/exec.md) | `(string $command): string` | `string` | ✓ | ✓ |
 | [`exit()`](./process/exit.md) | `(string|int $status = 0): void` | `void` | ✓ | ✓ |
 | [`passthru()`](./process/passthru.md) | `(string $command): void` | `void` | ✓ | ✓ |

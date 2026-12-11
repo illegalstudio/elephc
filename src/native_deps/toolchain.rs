@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - Cross targets require explicit tools and Linux GNU/musl identity is separate from Elephc `Target`.
+//! - The fingerprint hashes tool identity and `PATH`, not temporary-directory variables.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -64,7 +65,7 @@ impl NativeToolchain {
     /// Returns the minimal deterministic environment used by configure, Make, and C compilation.
     pub fn build_environment(&self) -> BTreeMap<OsString, OsString> {
         let mut environment = BTreeMap::new();
-        for name in ["PATH", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT"] {
+        for name in LAUNCH_ENV_VARS {
             if let Some(value) = std::env::var_os(name) {
                 environment.insert(OsString::from(name), value);
             }
@@ -149,11 +150,31 @@ pub fn resolve_toolchain(target: Target) -> Result<NativeToolchain, NativeError>
     })
 }
 
-/// Encodes every inherited allowlisted environment value that can influence tool resolution or outputs.
+/// Environment forwarded into recipe processes.
+///
+/// Temporary-directory variables stay here so the compiler has a place to write
+/// intermediate files. They are not part of [`FINGERPRINT_ENV_VARS`].
+const LAUNCH_ENV_VARS: &[&str] = &["PATH", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT"];
+
+/// Inherited environment values that select tools or system libraries.
+///
+/// `PATH` chooses `cc`, `make`, `m4`, `perl`, and CMake. `SYSTEMROOT` chooses
+/// Windows system libraries. `TMPDIR`, `TMP`, and `TEMP` are excluded: they vary
+/// per machine and per GitHub-hosted macOS image that shares one Xcode, and the
+/// retained artifacts are the staging prefix (headers and static archives), not
+/// those temporary files.
+const FINGERPRINT_ENV_VARS: &[&str] = &["PATH", "SYSTEMROOT"];
+
+/// Encodes the fingerprinted environment from the process environment.
 fn fingerprinted_environment() -> String {
+    fingerprinted_environment_from(|name| std::env::var_os(name))
+}
+
+/// Encodes PATH and SYSTEMROOT. Temporary directories are not hashed.
+fn fingerprinted_environment_from(lookup: impl Fn(&str) -> Option<OsString>) -> String {
     let mut output = String::new();
-    for name in ["PATH", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT"] {
-        let value = std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
+    for name in FINGERPRINT_ENV_VARS {
+        let value = lookup(name).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
         output.push_str(&format!("{name}={value}\n"));
     }
     output.push_str("LC_ALL=C\nLANG=C\n");
@@ -410,5 +431,38 @@ mod tests {
         assert!(!environment.contains_key(OsStr::new("LDFLAGS")));
         assert!(!environment.contains_key(OsStr::new("MAKEFLAGS")));
         assert!(fingerprinted_environment().contains("PATH="));
+    }
+
+    /// Temp directories are forwarded to the compiler and omitted from the cache identity.
+    ///
+    /// GitHub's concurrent macOS runner images share Xcode but bake different
+    /// `/var/folders/...` temporary directories. Hashing those split one toolchain
+    /// across two artifact directories.
+    #[test]
+    fn fingerprint_omits_temp_directories_that_launch_still_forwards() {
+        assert!(LAUNCH_ENV_VARS.contains(&"TMPDIR"));
+        assert!(LAUNCH_ENV_VARS.contains(&"TMP"));
+        assert!(LAUNCH_ENV_VARS.contains(&"TEMP"));
+        assert!(!FINGERPRINT_ENV_VARS.contains(&"TMPDIR"));
+        assert!(!FINGERPRINT_ENV_VARS.contains(&"TMP"));
+        assert!(!FINGERPRINT_ENV_VARS.contains(&"TEMP"));
+        let encoded = fingerprinted_environment_from(|name| Some(OsString::from(format!("value-{name}"))));
+        assert_eq!(encoded, "PATH=value-PATH\nSYSTEMROOT=value-SYSTEMROOT\nLC_ALL=C\nLANG=C\n");
+        assert!(!encoded.contains("TMPDIR"));
+        assert!(!encoded.contains("TEMP="));
+        let without_temp = fingerprinted_environment_from(|name| match name {
+            "PATH" => Some(OsString::from("/usr/bin")),
+            "SYSTEMROOT" => None,
+            "TMPDIR" | "TMP" | "TEMP" => Some(OsString::from("/var/folders/h1")),
+            _ => None,
+        });
+        let other_temp = fingerprinted_environment_from(|name| match name {
+            "PATH" => Some(OsString::from("/usr/bin")),
+            "SYSTEMROOT" => None,
+            "TMPDIR" | "TMP" | "TEMP" => Some(OsString::from("/var/folders/9d")),
+            _ => None,
+        });
+        assert_eq!(without_temp, other_temp);
+        assert_eq!(without_temp, "PATH=/usr/bin\nSYSTEMROOT=\nLC_ALL=C\nLANG=C\n");
     }
 }
