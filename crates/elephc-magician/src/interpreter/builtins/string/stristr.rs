@@ -14,6 +14,7 @@ eval_builtin! {
     values: Stristr,
 }
 
+use super::strstr::eval_string_search_operands;
 use super::super::super::*;
 
 /// Evaluates the arguments and returns the matching suffix, preceding prefix, or `false`.
@@ -23,21 +24,7 @@ pub(in crate::interpreter) fn eval_builtin_stristr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [haystack, needle] => {
-            let haystack = eval_expr(haystack, context, scope, values)?;
-            let needle = eval_expr(needle, context, scope, values)?;
-            eval_stristr_result(haystack, needle, false, values)
-        }
-        [haystack, needle, before_needle] => {
-            let haystack = eval_expr(haystack, context, scope, values)?;
-            let needle = eval_expr(needle, context, scope, values)?;
-            let before_needle = eval_expr(before_needle, context, scope, values)?;
-            let before_needle = values.truthy(before_needle)?;
-            eval_stristr_result(haystack, needle, before_needle, values)
-        }
-        _ => Err(EvalStatus::RuntimeFatal),
-    }
+    eval_string_search_operands(args, context, scope, values, eval_stristr_result)
 }
 
 /// Searches without changing the returned bytes, including for non-ASCII input.
