@@ -389,7 +389,8 @@ pub use sha1::emit_sha1;
 pub use crc32::{emit_crc32, CRC32_TABLE, CRC32_TABLE8};
 /// Emits the optional shared mbstring bridge result adapters.
 pub use iconv::emit_iconv;
-pub use mbstring::{emit_mb_strlen_utf8, emit_mbstring};
+pub use mbstring::{emit_mb_case_utf8, emit_mb_strlen_utf8, emit_mbstring};
+pub use mbstring::{mb_case_tables, MB_STRIPOS_BAD_OFFSET};
 /// Emit SHA1 hash helper.
 pub use hash::emit_hash;
 /// Emit generic hash helper.

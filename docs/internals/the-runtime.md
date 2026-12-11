@@ -657,6 +657,32 @@ bridge archive for it as a `BridgeIdentity` requirement, so `extension_loaded('m
 stays true, but nothing in the archive is referenced. Arrays, nullable or coerced
 subjects, dynamic encodings, spread arguments and callable uses keep the bridge.
 
+UTF-8 case mapping takes the same route when the program asks nothing else of the
+bridge. `mb_strtolower()`, `mb_strtoupper()` and `mb_convert_case()` with a constant
+mode call `__rt_mb_case_utf8`; `mb_stripos()` and `mb_strripos()`, including the raw
+integer form the cast sink produces, call `__rt_mb_stripos_utf8`. The subjects must be
+typed `string`, the offset `int`, and the encoding omitted, a constant `null`, or a
+literal `UTF-8`/`UTF8`. Unlike validation these calls depend on mbstring state, the
+internal encoding and the substitute character, so they are native only when the whole
+program is: every setter of that state (`mb_internal_encoding()`,
+`mb_substitute_character()`, `ini_set()`) needs the bridge runtime, and a program that
+starts with a compile-time `--ini` mbstring or `default_charset` setting keeps the
+bridge as well. With the bridge out, the internal encoding is UTF-8 and the substitute
+character is `?` for the whole run. Discovery sets the `mb_case` runtime feature for
+such a program and clears it whenever the mbstring or eval bridge feature is on, so one
+program never mixes the two implementations.
+
+The helpers port the bridge's algorithm rather than approximate it: conversion in
+64-codepoint batches, Greek final sigma with its look-behind and look-ahead across
+batches, titlecase word state, full and simple mappings, and one substitute per maximal
+invalid sequence. Search folds both operands with simple case folding and replaces each
+invalid sequence by a `0xFF` byte, so malformed input matches only itself. They read six
+tables (`_mb_case_upper`, `_lower`, `_title`, `_fold`, `_cased`, `_ignorable`, about
+58 KiB together) emitted only with the `mb_case` feature.
+`scripts/mbstring/generate_runtime_case_tables.py` derives them from the bridge crate's
+Unicode tables into `src/codegen_support/runtime/data/mb_case/`, and a unit test fails
+when the two disagree.
+
 The bridge's codec tables are compacted at build time. `crates/elephc-mbstring/build.rs`
 reads the generated `src/encoding/data/*.bin` files named by `index_table!` and
 `dense_table!` in the catalog: sorted key/value indexes become fixed-width offset
@@ -2007,6 +2033,9 @@ they are internal assembly interfaces.
 | `__rt_mb_decode_numericentity_len`, `__rt_mb_encode_numericentity_len` | `strings/mbstring/numericentity_len.rs` | Compute admitted full-range numeric-entity encode or decode lengths. |
 | `__rt_mb_utf8_to_latin1` | `strings/mbstring/utf8_latin1.rs` | Convert admitted UTF-8 codepoints to ISO-8859-1 bytes. |
 | `__rt_mb_strlen_utf8` | `strings/mbstring/utf8_strlen.rs` | Count valid UTF-8 codepoints, returning the fallback sentinel for invalid input. |
+| `__rt_mb_case_utf8` | `strings/mbstring/utf8_case.rs` | Convert UTF-8 case in any `MB_CASE_*` mode into a fresh owned string, substituting invalid sequences. Emitted with the `mb_case` feature. |
+| `__rt_mb_stripos_utf8` | `strings/mbstring/utf8_case.rs` | Find the first or last character position by simple case folding, or report a missing needle or an offset outside the haystack. Emitted with the `mb_case` feature. |
+| `__rt_mb_utf8_next`, `__rt_mb_case_prop`, `__rt_mb_case_map` | `strings/mbstring/utf8_case.rs` | Leaf steps of the two helpers above: decode one sequence, test a property range table, map one codepoint. |
 | `__rt_mbstring_status_diagnostics` | `strings/mbstring.rs` | Translate bridge status into ordinary runtime diagnostics after the Rust state borrow ends. |
 | `__rt_str_transient_base` | `strings/str_persist.rs` | Authenticate an exact live transient-string payload base before adopting it. |
 | `__rt_str_dup_owned` | `strings/strcopy.rs` | Allocate an independent owned copy of string bytes. |

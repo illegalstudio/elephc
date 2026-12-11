@@ -67,6 +67,7 @@ pub(crate) use strings::concat_scratch::scratch_capacity as concat_scratch_capac
 pub(crate) use strings::HTTP_QUERY_DEFAULT_SEPARATOR;
 /// Status words `__rt_unpack` reports to the `unpack()` lowering.
 pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
+pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
 #[cfg(test)]
 mod hosted_fatals;
