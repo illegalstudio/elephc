@@ -84,7 +84,7 @@ pub(crate) use scalar::{
 };
 pub(crate) use search::{
     lower_str_contains, lower_str_repeat, lower_string_position, lower_string_position_int,
-    lower_strrchr, lower_strspn, lower_strstr, lower_strstr_len, lower_substr,
+    lower_stristr, lower_strrchr, lower_strspn, lower_strstr, lower_strstr_len, lower_substr,
     lower_substr_compare,
     lower_substr_replace,
 };
