@@ -12,8 +12,8 @@
 use super::{ElephcRuntimeOps, EvalStatus, RuntimeCell, RuntimeCellHandle};
 use crate::interpreter::RuntimeValueOps;
 use elephc_memoir::object_owners;
-use elephc_memoir::runtime_owners::StagedRuntimeOwners;
-use super::owner_frames::with_runtime_owners;
+use elephc_memoir::runtime_owner_frame::attach_object_children;
+use super::owner_frames::host_owner_frame_hooks;
 
 /// Acquires one owner for every child and transfers those owners into the native object's lifetime.
 pub(super) fn retain_object_children(
@@ -23,30 +23,18 @@ pub(super) fn retain_object_children(
 ) -> Result<(), EvalStatus> {
     if children.is_empty() { return Ok(()); }
     let identity = values.object_identity(object)?;
-    let retained = StagedRuntimeOwners::default();
-    with_runtime_owners(&retained, || {
-        for child in children {
-            match values.retain(*child) {
-                Ok(child) => { retained.stage(child); }
-                Err(status) => {
-                    values.release_owner_batch(retained.take_all())?;
-                    return Err(status);
-                }
-            }
-        }
-        let retained = retained.take_all();
-        let previous = match object_owners::replace(identity, retained) {
-            Ok(previous) => previous,
-            Err(retained) => {
-                values.release_owner_batch(retained)?;
-                return Err(EvalStatus::RuntimeFatal);
-            }
-        };
-        if let Some(previous) = previous {
-            values.release_owner_batch(previous)?;
-        }
-        Ok(())
-    })
+    // The host hooks trace the current Fiber and release consumes each detached owner batch.
+    unsafe {
+        attach_object_children(
+            identity,
+            children,
+            host_owner_frame_hooks(),
+            values,
+            |values, child| values.retain(child),
+            ElephcRuntimeOps::release_owner_batch,
+            EvalStatus::RuntimeFatal,
+        )
+    }
 }
 
 /// Returns one borrowed child cell address, or zero once the edge list is exhausted.

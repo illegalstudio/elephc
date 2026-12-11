@@ -98,6 +98,11 @@ pub fn emit_decref_preserving_exception(emitter: &mut Emitter, ty: &PhpType) {
 
 /// Selects the unary release helper for one concrete or boxed heap representation.
 pub(crate) fn refcount_release_helper(ty: &PhpType) -> Option<&'static str> {
+    refcount_release_storage(ty).map(NativeOwnerRelease::entry)
+}
+
+/// Selects the native ownership discipline for a refcounted value representation.
+pub(crate) fn refcount_release_storage(ty: &PhpType) -> Option<NativeOwnerRelease> {
     let storage = match ty {
         PhpType::Mixed | PhpType::Union(_) => NativeOwnerRelease::Boxed,
         PhpType::Array(_) => NativeOwnerRelease::IndexedArray,
@@ -107,7 +112,7 @@ pub(crate) fn refcount_release_helper(ty: &PhpType) -> Option<&'static str> {
         PhpType::Callable => NativeOwnerRelease::Callable,
         _ => return None,
     };
-    Some(storage.entry())
+    Some(storage)
 }
 
 /// Releases one tracked local reference-cell owner and its payload when ownership ends.

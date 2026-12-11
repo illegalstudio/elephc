@@ -346,65 +346,24 @@ pub(super) fn lower_bind_ref_cell_ptr(ctx: &mut FunctionContext<'_>, inst: &Inst
         Some(Immediate::LocalSlotPair { first, second }) => (first, Some(second)),
         _ => return Err(CodegenIrError::invalid_module("bind_ref_cell_ptr requires an alias slot")),
     };
+    use elephc_memoir::reference_cells::frame_cells;
+
     let target_offset = ctx.local_offset(target_slot)?;
-    let pointer_reg = abi::int_result_reg(ctx.emitter);
-    ctx.load_value_to_reg(value, pointer_reg)?;
-    if let Some(owner) = owner.filter(|_| inst.op == Op::BindRefCellPtr) {
+    let owner_offset = owner.map(|slot| ctx.local_offset(slot)).transpose()?;
+    ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
+    if let Some(owner_offset) = owner_offset.filter(|_| inst.op == Op::BindRefCellPtr) {
         let provided = ctx.next_label("bind_ref_cell_ptr_provided");
         let done = ctx.next_label("bind_ref_cell_ptr_done");
-        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &provided);
-        // An existing-only element lookup uses zero to report a miss. Give the synthetic source
-        // alias its own managed null cell, without inserting anything into the source container,
-        // so the following foreach can warn for null and skip safely.
-        crate::codegen::literal_defaults::emit_boxed_null_literal_to_result(ctx);
-        abi::emit_push_reg(ctx.emitter, pointer_reg);
-        elephc_memoir::emit_load_value_tag(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
-            crate::codegen_support::runtime::reference_cells::payload_tag(&PhpType::Mixed),
+        // An existing-only lookup can report a miss. A synthetic alias then owns its own null
+        // cell without inserting anything into the source container.
+        frame_cells::emit_bind_local_or_null(
+            ctx, |ctx| ctx.emitter, target_offset, owner_offset, &provided, &done,
+            crate::codegen::literal_defaults::emit_boxed_null_literal_to_result,
         );
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-        let boxed = abi::secondary_scratch_reg(ctx.emitter);
-        abi::emit_pop_reg(ctx.emitter, boxed);
-        abi::emit_store_to_address(ctx.emitter, boxed, pointer_reg, 0);
-        abi::emit_store_zero_to_address(ctx.emitter, pointer_reg, 8);
-        abi::store_at_offset_scratch(
-            ctx.emitter,
-            pointer_reg,
-            target_offset,
-            abi::tertiary_scratch_reg(ctx.emitter),
+    } else {
+        frame_cells::emit_bind_local(
+            ctx.emitter, target_offset, owner_offset, inst.op == Op::AdoptRefCellPtr,
         );
-        abi::store_at_offset(ctx.emitter, pointer_reg, ctx.local_offset(owner)?);
-        abi::emit_jump(ctx.emitter, &done);
-
-        ctx.emitter.label(&provided);
-        abi::store_at_offset_scratch(
-            ctx.emitter,
-            pointer_reg,
-            target_offset,
-            abi::tertiary_scratch_reg(ctx.emitter),
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        abi::store_at_offset(ctx.emitter, pointer_reg, ctx.local_offset(owner)?);
-        ctx.emitter.label(&done);
-        ctx.mark_promoted_ref_cell(target_slot);
-        return Ok(());
-    }
-    abi::store_at_offset_scratch(
-        ctx.emitter,
-        pointer_reg,
-        target_offset,
-        abi::tertiary_scratch_reg(ctx.emitter),
-    );
-    if let Some(owner) = owner {
-        let owner_offset = ctx.local_offset(owner)?;
-        let entry = if inst.op == Op::AdoptRefCellPtr {
-            "__rt_reference_cell_owner"
-        } else {
-            "__rt_incref"
-        };
-        abi::emit_call_label(ctx.emitter, entry);
-        abi::store_at_offset(ctx.emitter, pointer_reg, owner_offset);
     }
     ctx.mark_promoted_ref_cell(target_slot);
     Ok(())
@@ -443,29 +402,16 @@ pub(super) fn lower_acquire_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instr
     }
     // Publish the selected address before any helper call can replace the result register.
     ctx.store_int_result_value(captured)?;
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
+    use elephc_memoir::reference_cells::frame_cells::{self, ReturnLeaseLabels};
+
     let owned = ctx.next_label("reference_return_owner_present");
     let publish = ctx.next_label("reference_return_lease_publish");
     let borrowed = ctx.next_label("reference_return_active_borrow");
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &owned);
-    ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &borrowed);
-    abi::emit_call_label(ctx.emitter, "__rt_borrowed_reference_return_error");
-    ctx.emitter.label(&borrowed);
-    // An active element borrow owns no cell, so this frame leases nothing for it.
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-    abi::emit_jump(ctx.emitter, &publish);
-    ctx.emitter.label(&owned);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.label(&publish);
-    elephc_memoir::symbol_owners::emit_publish_owner(
-        ctx.emitter,
-        |emitter, previous| abi::load_at_offset(emitter, previous, owner_offset),
-        |emitter| abi::store_at_offset(emitter, abi::int_result_reg(emitter), owner_offset),
-    );
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-    Ok(())
+    frame_cells::emit_acquire_return_lease(
+        ctx, |ctx| ctx.emitter, owner_offset,
+        ReturnLeaseLabels { owned: &owned, borrowed: &borrowed, publish: &publish },
+        |ctx| ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter)).map(|_| ()),
+    )
 }
 
 /// Materializes the ref-cell pointer represented by a `LoadRefCell` value.

@@ -100,6 +100,49 @@ pub unsafe fn retire_owner_batch<E>(
     }
 }
 
+/// Acquires new object children, publishes them together, and retires the displaced owners.
+///
+/// A failed retain or publication retires the staged owners before returning. Cleanup errors
+/// take precedence, as the host may need to surface a native exception from that release.
+///
+/// # Safety
+/// If supplied, hooks must satisfy `with_owner_frame`. Retain returns an independently owned
+/// cell, and release consumes the entire detached batch.
+pub unsafe fn attach_object_children<S, E>(
+    identity: u64,
+    children: &[RuntimeCellHandle],
+    hooks: Option<OwnerFrameHooks>,
+    state: &mut S,
+    mut retain: impl FnMut(&mut S, RuntimeCellHandle) -> Result<RuntimeCellHandle, E>,
+    mut release: impl FnMut(&mut S, RuntimeOwnerBatch) -> Result<(), E>,
+    publication_error: E,
+) -> Result<(), E> {
+    let staged = crate::runtime_owners::StagedRuntimeOwners::default();
+    let attach = || {
+        for &child in children {
+            match retain(state, child) {
+                Ok(owner) => { staged.stage(owner); }
+                Err(error) => {
+                    release(state, staged.take_all())?;
+                    return Err(error);
+                }
+            }
+        }
+        match crate::object_owners::replace(identity, staged.take_all()) {
+            Ok(Some(previous)) => release(state, previous),
+            Ok(None) => Ok(()),
+            Err(unpublished) => {
+                release(state, unpublished)?;
+                Err(publication_error)
+            }
+        }
+    };
+    match hooks {
+        Some(hooks) => unsafe { with_owner_frame(&staged, hooks, attach) },
+        None => attach(),
+    }
+}
+
 /// Chooses which failure a result cleanup transaction returns.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResultErrorPrecedence {
