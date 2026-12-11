@@ -225,8 +225,7 @@ static void ep_objects_finish_broken(void)
     while (request->values) { ep_objects_retire(request->values->owner); }
     ep_objects_abandon(request);
     EP_GLOBAL(objects) = NULL;
-    free(EP_GLOBAL(snapshot));
-    EP_GLOBAL(snapshot) = NULL;
+    ep_state_drop_image(&EP_GLOBAL(snapshot));
 }
 
 /* Keep native roots through parked Fiber unwinds, then release them before Zend's final GC. */

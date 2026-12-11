@@ -24,12 +24,12 @@ pub fn render(name: &str, version: &str, exports: &[&ExportedFunction], constant
     if !constants.is_empty() {
         let declarations = super::constants::registration(constants);
         registration = registration.replace("    return ep_module_startup();",
-            "    if (ep_module_startup() != SUCCESS) { return FAILURE; }\n    if (ep_register_constants(module_number) != SUCCESS) { free(ep_template); ep_template = NULL; return FAILURE; }\n    return SUCCESS;");
+            "    if (ep_module_startup() != SUCCESS) { return FAILURE; }\n    if (ep_register_constants(module_number) != SUCCESS) { ep_state_shutdown(); return FAILURE; }\n    return SUCCESS;");
         registration = registration.replacen("static const zend_function_entry", &format!("{declarations}\nstatic const zend_function_entry"), 1);
     }
     if !classes.is_empty() {
         registration = registration.replace("    return ep_module_startup();",
-            "    if (ep_module_startup() != SUCCESS) { return FAILURE; }\n    if (ep_register_classes() != SUCCESS) { free(ep_template); ep_template = NULL; return FAILURE; }\n    return SUCCESS;");
+            "    if (ep_module_startup() != SUCCESS) { return FAILURE; }\n    if (ep_register_classes() != SUCCESS) { ep_state_shutdown(); return FAILURE; }\n    return SUCCESS;");
         if !constants.is_empty() {
             registration = registration.replace("    if (ep_register_constants(module_number) != SUCCESS)",
                 "    if (ep_preflight_constants() != SUCCESS || ep_register_classes() != SUCCESS || ep_register_constants(module_number) != SUCCESS)");
@@ -156,13 +156,22 @@ pub fn render(name: &str, version: &str, exports: &[&ExportedFunction], constant
         [include_str!("objects_index.c"), include_str!("objects_registry.c"), include_str!("objects_sync.c"),
             include_str!("objects_host.c"), include_str!("objects_lifecycle.c")].join("\n")
     };
-    registration = registration.replacen("static const zend_function_entry", &format!("{}\n{}\n{}\n{handlers}\n{class_registration}\n{objects}\nstatic const zend_function_entry", super::class_registration::prelude(classes), include_str!("transport.c"), include_str!("activation.c")), 1);
+    let activation_image = elephc_memoir::interop::HOSTED_ACTIVATION_IMAGE_SUPPORT;
+    let transport_storage = elephc_memoir::interop::HOSTED_TRANSPORT_STORAGE_SUPPORT;
+    registration = registration.replacen(
+        "static const zend_function_entry",
+        &format!(
+            "{}\n{activation_image}\n{transport_storage}\n{}\n{}\n{handlers}\n{class_registration}\n{objects}\nstatic const zend_function_entry",
+            super::class_registration::prelude(classes), include_str!("transport.c"), include_str!("activation.c"),
+        ),
+        1,
+    );
     registration = registration.replace("static const zend_function_entry elephc_functions[] = {\n    ZEND_FE_END",
         &format!("static const zend_function_entry elephc_functions[] = {{\n{entries}    ZEND_FE_END"));
     // Registration metadata was validated before inserting the C templates.
     registration = registration.replace("@IDENT@", &ident);
     let shutdown = format!("static PHP_MSHUTDOWN_FUNCTION({ident})\n{{\n    (void)type;\n    (void)module_number;\n");
-    registration = registration.replace(&shutdown, &format!("{shutdown}    free(ep_template);\n    ep_template = NULL;\n"));
+    registration = registration.replace(&shutdown, &format!("{shutdown}    ep_state_shutdown();\n"));
     registration = registration.replace("    ZEND_TSRMLS_CACHE_UPDATE();\n#endif\n    return SUCCESS;", "    ZEND_TSRMLS_CACHE_UPDATE();\n#endif\n    return ep_request_startup();");
     let rshutdown = format!("static PHP_RSHUTDOWN_FUNCTION({ident})\n{{\n    (void)type;\n    (void)module_number;\n");
     registration = registration.replace(&rshutdown, &format!("{rshutdown}    EP_GLOBAL(initialized) = false;\n#ifdef ELEPHC_PHPEXT_OBJECTS\n    ep_objects_shutdown();\n#endif\n"));

@@ -2,8 +2,6 @@
 #include <pthread.h>
 #include <Zend/zend_exceptions.h>
 
-extern unsigned char elephc_state_begin[], elephc_state_end[];
-extern unsigned char elephc_state_zero_begin[], elephc_state_zero_end[];
 extern const uintptr_t ep_class_name_count __asm__("_class_name_count");
 extern const uintptr_t ep_class_name_entries[] __asm__("_class_name_entries");
 extern void elephc_phpext_native_set_stack_floor(uintptr_t floor);
@@ -13,44 +11,16 @@ extern size_t elephc_phpext_native_replacement_pin_count(const uintptr_t *object
 
 typedef void (*ep_native_function)(const zval *const *);
 static pthread_mutex_t ep_native_lock = PTHREAD_MUTEX_INITIALIZER;
-static unsigned char *ep_template;
-static size_t ep_data_size, ep_zero_size;
 static ep_call *ep_current;
 
 static void ep_insert_previous(ep_call *call, ep_exception_copy *copy,
     ep_host_predecessor *container);
 static zend_object *ep_host_previous(zend_object *exception);
 
-/* Initialized and zero-filled native storage need not be adjacent in the loaded module. */
-static void ep_state_save(unsigned char *image)
-{
-    memcpy(image, elephc_state_begin, ep_data_size);
-    memcpy(image + ep_data_size, elephc_state_zero_begin, ep_zero_size);
-}
-
-static void ep_state_restore(const unsigned char *image)
-{
-    memcpy(elephc_state_begin, image, ep_data_size);
-    memcpy(elephc_state_zero_begin, image + ep_data_size, ep_zero_size);
-}
-
-/* The initial zero region is implicit, so MINIT stores only initialized bytes. */
-static void ep_state_reset(void)
-{
-    memcpy(elephc_state_begin, ep_template, ep_data_size);
-    memset(elephc_state_zero_begin, 0, ep_zero_size);
-}
-
+/* Converts native image initialization to Zend's startup status. */
 static int ep_module_startup(void)
 {
-    ep_data_size = (uintptr_t)elephc_state_end - (uintptr_t)elephc_state_begin;
-    ep_zero_size = (uintptr_t)elephc_state_zero_end - (uintptr_t)elephc_state_zero_begin;
-    if (ep_zero_size > SIZE_MAX - ep_data_size) { return FAILURE; }
-    ep_state_size = ep_data_size + ep_zero_size;
-    ep_template = malloc(ep_data_size ? ep_data_size : 1);
-    if (!ep_template) { return FAILURE; }
-    memcpy(ep_template, elephc_state_begin, ep_data_size);
-    return SUCCESS;
+    return ep_state_initialize() ? SUCCESS : FAILURE;
 }
 
 /* Zend knows the current thread or Fiber stack, unlike process RLIMIT_STACK. */
@@ -98,8 +68,7 @@ ZEND_DECLARE_MODULE_GLOBALS(@IDENT@)
 static int ep_request_startup(void)
 {
     ep_call_abandon_chain(EP_GLOBAL(active));
-    free(EP_GLOBAL(snapshot));
-    EP_GLOBAL(snapshot) = NULL;
+    ep_state_drop_image(&EP_GLOBAL(snapshot));
     EP_GLOBAL(active) = NULL;
     EP_GLOBAL(initialized) = true;
 #ifdef ELEPHC_PHPEXT_OBJECTS
@@ -598,9 +567,8 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
     if (!length) { return 0; }
     if (!call->checkpoint) {
         /* Recovery storage is bounded independently and does not consume transport bytes. */
-        call->checkpoint = malloc(ep_state_size ? ep_state_size : 1);
+        call->checkpoint = ep_state_checkpoint(call->snapshot);
         if (!call->checkpoint) { call->error = "PHP extension checkpoint allocation failed"; return 1; }
-        memcpy(call->checkpoint, call->snapshot, ep_state_size);
     }
     if (length > call->output_capacity) {
         char *buffer = realloc(call->output, length);
@@ -1194,13 +1162,12 @@ static void ep_invoke_ex(INTERNAL_FUNCTION_PARAMETERS, ep_native_function functi
         EG(prev_exception) = NULL;
     }
     if (!EP_GLOBAL(snapshot)) {
-        EP_GLOBAL(snapshot) = calloc(1, ep_state_size);
+        EP_GLOBAL(snapshot) = ep_state_new_image();
         if (!EP_GLOBAL(snapshot)) {
             if (raw_error) { *raw_error = "PHP extension snapshot allocation failed"; }
             else { zend_throw_error(NULL, "PHP extension snapshot allocation failed"); }
             return;
         }
-        memcpy(EP_GLOBAL(snapshot), ep_template, ep_data_size);
     }
     ep_call *call = calloc(1, sizeof(ep_call));
     if (!call) {
@@ -1254,7 +1221,7 @@ static void ep_invoke_ex(INTERNAL_FUNCTION_PARAMETERS, ep_native_function functi
             /* Infrastructure failures can leave partial native imports or results. Roll back
              * the entire image; ordinary PHP exceptions keep their completed state changes. */
             if (!call->error) { ep_state_save(call->snapshot); }
-            else if (call->checkpoint) { memcpy(call->snapshot, call->checkpoint, ep_state_size); }
+            else if (call->checkpoint) { ep_state_copy_image(call->snapshot, call->checkpoint); }
             ep_state_reset();
             pthread_mutex_unlock(&ep_native_lock);
         }
@@ -1372,8 +1339,7 @@ static PHP_GINIT_FUNCTION(@IDENT@)
 static ZEND_MODULE_POST_ZEND_DEACTIVATE_D(@IDENT@)
 {
     ep_call_abandon_chain(EP_GLOBAL(active));
-    free(EP_GLOBAL(snapshot));
-    EP_GLOBAL(snapshot) = NULL;
+    ep_state_drop_image(&EP_GLOBAL(snapshot));
     EP_GLOBAL(active) = NULL;
     EP_GLOBAL(initialized) = false;
 #ifdef ELEPHC_PHPEXT_OBJECTS

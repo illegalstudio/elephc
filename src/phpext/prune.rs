@@ -50,7 +50,8 @@ pub(super) fn runtime(user: &str, runtime: &str, target: Target) -> Result<Strin
     let adapter = concat!(include_str!("registration.c"), include_str!("activation.c"), include_str!("transport.c"));
     let mut referenced = HashSet::new();
     let mut queue = VecDeque::new();
-    for root in [user, prefix.as_str(), fixed.as_str(), adapter] {
+    let activation_image = elephc_memoir::interop::HOSTED_ACTIVATION_IMAGE_SUPPORT;
+    for root in [user, prefix.as_str(), fixed.as_str(), adapter, activation_image] {
         for symbol in symbols(root) {
             referenced.insert(symbol);
             // C identifiers use the native platform spelling when no asm alias is present.
