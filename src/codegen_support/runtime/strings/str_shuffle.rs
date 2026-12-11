@@ -17,6 +17,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_str_shuffle` for the active target.
 pub fn emit_str_shuffle(emitter: &mut Emitter) {
@@ -42,7 +43,7 @@ fn emit_str_shuffle_aarch64(e: &mut Emitter) {
     e.instruction("add x29, sp, #32");                                          // establish the helper frame pointer
     e.instruction("stp x1, x2, [sp]");                                          // save the source across the reservation
     e.instruction("mov x0, x2");                                                // the result has the source length
-    e.instruction("bl __rt_concat_reserve");                                    // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("str x0, [sp, #16]");                                         // save the result pointer across the draws
     e.instruction("ldp x1, x2, [sp]");                                          // reload the source
     e.instruction("mov x9, #0");                                                // copy index
@@ -78,7 +79,7 @@ fn emit_str_shuffle_aarch64(e: &mut Emitter) {
     e.label("__rt_str_shuffle_done");
     e.instruction("ldr x1, [sp, #16]");                                         // result pointer
     e.instruction("ldr x2, [sp, #8]");                                          // result length
-    e.instruction("bl __rt_concat_publish");                                    // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("ldp x29, x30, [sp, #32]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #48");                                           // release the helper frame
     e.instruction("ret");                                                       // return the shuffled string
@@ -100,7 +101,7 @@ fn emit_str_shuffle_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [rbp - 8], rax");                              // save the source pointer across the reservation
     e.instruction("mov QWORD PTR [rbp - 16], rdx");                             // save the source length across the reservation
     e.instruction("mov rax, rdx");                                              // the result has the source length
-    e.instruction("call __rt_concat_reserve");                                  // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov QWORD PTR [rbp - 24], rax");                             // save the result pointer across the draws
     e.instruction("mov rsi, QWORD PTR [rbp - 8]");                              // reload the source pointer
     e.instruction("mov rcx, QWORD PTR [rbp - 16]");                             // reload the source length
@@ -138,7 +139,7 @@ fn emit_str_shuffle_linux_x86_64(e: &mut Emitter) {
     e.label("__rt_str_shuffle_done_linux_x86_64");
     e.instruction("mov rax, QWORD PTR [rbp - 24]");                             // result pointer
     e.instruction("mov rdx, QWORD PTR [rbp - 16]");                             // result length
-    e.instruction("call __rt_concat_publish");                                  // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("add rsp, 32");                                               // release the spill slots
     e.instruction("pop rbp");                                                   // restore the caller frame pointer
     e.instruction("ret");                                                       // return the shuffled string

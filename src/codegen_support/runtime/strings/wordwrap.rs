@@ -15,6 +15,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_wordwrap` runtime helper entry point, dispatching to the
 /// target-specific implementation. On x86_64, delegates to `emit_wordwrap_linux_x86_64`;
@@ -66,7 +67,7 @@ pub fn emit_wordwrap(emitter: &mut Emitter) {
     emitter.instruction("umulh x10, x20, x9");                                  // capture the high half of the textlen * (1 + break length) product
     emitter.instruction("cbnz x10, __rt_wordwrap_size_overflow");               // reject a wrapped size instead of reserving a too-small destination
     emitter.instruction("mul x0, x20, x9");                                     // compute the worst-case wrapped result size
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the wrapped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the wrapped result
     emitter.instruction("mov x28, x0");                                         // x28 = output write pointer at the reserved payload start
     emitter.instruction("str x28, [sp, #0]");                                   // save the result start pointer for the final length
 
@@ -153,7 +154,7 @@ pub fn emit_wordwrap(emitter: &mut Emitter) {
     // -- finalize result pointer/length and publish the written bytes --
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = result start pointer
     emitter.instruction("sub x2, x28, x1");                                     // x2 = result length = end - start
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
 
     // -- restore callee-saved registers and return --
     emitter.instruction("ldp x19, x20, [sp, #16]");                             // restore x19, x20
@@ -223,7 +224,7 @@ fn emit_wordwrap_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rax, 1");                                          // worst case is one break string inserted after every source byte
     emitter.instruction("imul rax, QWORD PTR [rbp - 56]");                      // compute the worst-case wrapped result size as textlen * (1 + break length)
     emitter.instruction("jo __rt_wordwrap_size_overflow_x86_64");               // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the wrapped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the wrapped result
     emitter.instruction("mov r15, rax");                                        // r15 = output write pointer at the reserved payload start
     emitter.instruction("mov QWORD PTR [rbp - 64], r15");                       // save the result start pointer for the final length
 
@@ -319,7 +320,7 @@ fn emit_wordwrap_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // rax = result start pointer
     emitter.instruction("mov rdx, r15");                                        // rdx = output end pointer
     emitter.instruction("sub rdx, rax");                                        // rdx = result length = end - start
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
 
     // -- restore callee-saved registers and return --
     emitter.instruction("add rsp, 64");                                         // release the spill slots

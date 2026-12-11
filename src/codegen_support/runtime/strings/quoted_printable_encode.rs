@@ -24,6 +24,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_quoted_printable_encode` runtime helper.
 ///
@@ -49,7 +50,7 @@ pub fn emit_quoted_printable_encode(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp]");                                    // save the subject pointer and length across the reservation call
     emitter.instruction("lsl x0, x2, #2");                                      // four bytes per input byte covers "=XX" plus its share of soft breaks
     emitter.instruction("add x0, x0, #8");                                      // add slack for a soft break emitted near the very end
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the encoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the encoded result
     emitter.instruction("mov x9, x0");                                          // keep the reservation start as the encoded string base
     emitter.instruction("mov x10, x0");                                         // seed the encoded-output write cursor
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed subject pointer and length
@@ -180,7 +181,7 @@ pub fn emit_quoted_printable_encode(emitter: &mut Emitter) {
     emitter.label("__rt_qpenc_done");
     emitter.instruction("mov x1, x9");                                          // return the encoded payload pointer
     emitter.instruction("sub x2, x10, x9");                                     // return the number of encoded bytes actually written
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the quoted-printable encoder frame
     emitter.instruction("ret");                                                 // return the encoded string pair
@@ -207,7 +208,7 @@ fn emit_quoted_printable_encode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rdx");                                        // start the reservation size from the subject length
     emitter.instruction("shl rax, 2");                                          // four bytes per input byte covers "=XX" plus its share of soft breaks
     emitter.instruction("add rax, 8");                                          // add slack for a soft break emitted near the very end
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the encoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the encoded result
     emitter.instruction("mov r9, rax");                                         // keep the reservation start as the encoded string base
     emitter.instruction("mov r10, rax");                                        // seed the encoded-output write cursor
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // reload the borrowed subject pointer into the read cursor
@@ -348,7 +349,7 @@ fn emit_quoted_printable_encode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r9");                                         // return the encoded payload pointer
     emitter.instruction("mov rdx, r10");                                        // copy the output cursor into the length scratch register
     emitter.instruction("sub rdx, r9");                                         // return the number of encoded bytes actually written
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the quoted-printable encoder spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the encoded string pair

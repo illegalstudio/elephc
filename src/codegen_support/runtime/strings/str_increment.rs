@@ -23,6 +23,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_str_increment` and `__rt_str_decrement` for the active target.
 pub fn emit_str_increment(emitter: &mut Emitter) {
@@ -142,7 +143,7 @@ fn emit_aarch64(e: &mut Emitter, decrement: bool) {
         e.instruction("str x12, [sp, #16]");                                    // save the pivot
         e.instruction("add x0, x2, #1");                                        // room for one extra leading byte
     }
-    e.instruction("bl __rt_concat_reserve");                                    // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov x9, x0");                                                // destination cursor
     e.instruction("mov x10, x0");                                               // result start
     e.instruction("ldp x1, x2, [sp]");                                          // reload the source
@@ -188,7 +189,7 @@ fn emit_aarch64(e: &mut Emitter, decrement: bool) {
     e.label(&format!("{s}_done"));
     e.instruction("mov x1, x10");                                               // result pointer
     e.instruction("sub x2, x9, x10");                                           // result length
-    e.instruction("bl __rt_concat_publish");                                    // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("ldp x29, x30, [sp, #32]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #48");                                           // release the helper frame
     e.instruction("mov x0, #0");                                                // report success
@@ -292,7 +293,7 @@ fn emit_linux_x86_64(e: &mut Emitter, decrement: bool) {
     } else {
         e.instruction("lea rax, [rdx + 1]");                                    // room for one extra leading byte
     }
-    e.instruction("call __rt_concat_reserve");                                  // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov r9, rax");                                               // destination cursor
     e.instruction("mov r10, rax");                                              // result start
     e.instruction("mov rsi, QWORD PTR [rbp - 8]");                              // reload the source pointer
@@ -339,7 +340,7 @@ fn emit_linux_x86_64(e: &mut Emitter, decrement: bool) {
     e.instruction("mov rax, r10");                                              // result pointer
     e.instruction("mov rdx, r9");                                               // copy the destination cursor
     e.instruction("sub rdx, r10");                                              // result length
-    e.instruction("call __rt_concat_publish");                                  // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("add rsp, 32");                                               // release the spill slots
     e.instruction("pop rbp");                                                   // restore the caller frame pointer
     e.instruction("xor ecx, ecx");                                              // report success
