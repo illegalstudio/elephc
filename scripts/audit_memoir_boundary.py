@@ -4752,6 +4752,55 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("mixed_transfer::emit_owned_callback_box_cast_to_int(",),
         "production_forbidden": ('"__rt_decref_mixed"',),
     },
+    "src/codegen/lower_inst/builtins/arrays/map_dispatch.rs": {
+        "required": (
+            "callback_environment::emit_boxed_input_wrapper(",
+            "callback_environment::emit_release_descriptor_preserving_result(",
+            "callback_environment::emit_store_entry(",
+        ),
+        "production_forbidden": ('"bl __rt_decref_mixed"', '"call __rt_decref_mixed"'),
+    },
+    "src/codegen/lower_inst/builtins/arrays/callback_wrapper_emit.rs": {
+        "required": (
+            "callback_environment::emit_reserve_one_slot(",
+            "callback_environment::emit_store_entry(",
+            "callback_environment::emit_environment_arg(",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/string/strstr.rs": {
+        "required": ("with_eval_operands(", "eval_string_search_operands("),
+        "production_forbidden": ("eval_expr(",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/string/stristr.rs": {
+        "required": ("eval_string_search_operands(",),
+        "production_forbidden": ("eval_expr(",),
+    },
+    "src/phpext/producer.rs": {
+        "required": ("HOSTED_ACTIVATION_IMAGE_SUPPORT", "HOSTED_TRANSPORT_STORAGE_SUPPORT", "ep_state_shutdown();"),
+        "production_forbidden": ("free(ep_template)",),
+    },
+    "src/phpext/prune.rs": {
+        "required": ("HOSTED_ACTIVATION_IMAGE_SUPPORT",),
+    },
+    "src/phpext/activation.c": {
+        "required": (
+            "ep_state_initialize(", "ep_state_new_image(", "ep_state_checkpoint(", "ep_state_copy_image(",
+            "ep_state_drop_image(",
+        ),
+        "production_forbidden": ("elephc_state_begin", "elephc_state_zero_begin", "free(EP_GLOBAL(snapshot))"),
+    },
+    "src/phpext/transport.c": {
+        "required": ("ep_transport_allocate(", "ep_transport_drop(", "ep_state_drop_image("),
+        "production_forbidden": ("typedef struct ep_allocation", "offsetof(ep_allocation, bytes)"),
+    },
+    "src/phpext/objects_host.c": {
+        "required": ("ep_state_drop_image(",),
+        "production_forbidden": ("free(EP_GLOBAL(snapshot))",),
+    },
+    "src/phpext/objects_registry.c": {
+        "required": ("ep_transport_drop_charged(",),
+        "production_forbidden": ("allocation->next",),
+    },
     "src/codegen/lower_inst/builtins/json.rs": {
         "required": ("object_storage::emit_load_dynamic_hash(",),
         "forbidden": (

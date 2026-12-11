@@ -21,3 +21,9 @@ pub mod replacement_owners;
 mod native_array_slots;
 mod native_object_slot;
 pub mod native_variable;
+
+/// C support compiled into the existing Zend adapter translation unit.
+pub const HOSTED_ACTIVATION_IMAGE_SUPPORT: &str = include_str!("hosted_activation_image.c");
+
+/// Bounded transport allocation support for the generated Zend adapter.
+pub const HOSTED_TRANSPORT_STORAGE_SUPPORT: &str = include_str!("hosted_transport_storage.c");
