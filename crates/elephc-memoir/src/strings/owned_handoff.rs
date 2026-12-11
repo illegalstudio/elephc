@@ -12,6 +12,7 @@
 
 use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, ValueTag, data::StaticStorage};
 use crate::{frame_owners, owner_layout::EvalResultWords};
+use crate::values::mixed_boxing::RETIRE_STRING_OWNER_HELPER;
 
 /// Native result shape protected while a stacked byte owner is retired.
 #[derive(Clone, Copy)]
@@ -67,6 +68,85 @@ pub fn emit_publish_native_string_result(emitter: &mut impl Emitter, out: &str, 
         emitter.emit_store_to_address(owner, out, 16);
     } else {
         emitter.emit_store_zero_to_address(out, 16);
+    }
+}
+
+/// Stores the text a string cast just returned in `owner` when the cast reports it as an
+/// owned copy, and zero otherwise. The text registers are left as the cast returned them.
+pub fn emit_stage_cast_owner(emitter: &mut impl Emitter, owner: FrameOffset) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x15, #0");                                 // did the cast return an owned copy?
+            emitter.instruction("csel x10, x1, xzr, ne");                       // an owned text is freed after the comparison
+            abi::store_at_offset(emitter, "x10", owner.bytes());
+        }
+        Arch::X86_64 => {
+            emitter.instruction("xor r10d, r10d");                              // a borrowed text has no owner to free
+            emitter.instruction("test r11, r11");                               // did the cast return an owned copy?
+            emitter.instruction("cmovnz r10, rax");                             // an owned text is freed after the comparison
+            abi::store_at_offset(emitter, "r10", owner.bytes());
+        }
+    }
+}
+
+/// Frame storage for comparing two casts whose strings can independently own bytes.
+pub struct FramedStringComparison {
+    /// Borrowed view of the first cast's bytes, spilled across the second cast.
+    pub left_bytes: [FrameOffset; 2],
+    /// Optional byte owners, initialized before either cast can run.
+    pub owners: [FrameOffset; 2],
+    /// Preserves the equality result across cleanup calls.
+    pub result: FrameOffset,
+}
+
+impl FramedStringComparison {
+    /// Initializes both cleanup slots so unwinding from either cast can use one path.
+    pub fn emit_clear(&self, emitter: &mut impl Emitter) {
+        for slot in self.owners {
+            frame_owners::emit_clear(emitter, slot);
+        }
+    }
+
+    /// Casts the two boxes, retires their owned text and consumes the second input.
+    pub fn emit_compare(&self, emitter: &mut impl Emitter, left: FrameOffset, right: FrameOffset) {
+        let result = emitter.int_result_reg();
+        let (pointer, length) = emitter.string_result_regs();
+        emitter.load_at_offset(result, left.bytes());
+        emitter.emit_call_label("__rt_mixed_cast_string");
+        emit_stage_cast_owner(emitter, self.owners[0]);
+        emitter.store_at_offset(pointer, self.left_bytes[0].bytes());
+        emitter.store_at_offset(length, self.left_bytes[1].bytes());
+
+        emitter.load_at_offset(result, right.bytes());
+        emitter.emit_call_label("__rt_mixed_cast_string");
+        emit_stage_cast_owner(emitter, self.owners[1]);
+        let left_registers = match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.instruction("mov x3, x1");                              // preserve the right cast pointer
+                emitter.instruction("mov x4, x2");                              // preserve the right cast length
+                ["x1", "x2"]
+            }
+            Arch::X86_64 => {
+                emitter.instruction("mov rcx, rdx");                            // preserve the right cast length
+                emitter.instruction("mov rdx, rax");                            // preserve the right cast pointer
+                ["rdi", "rsi"]
+            }
+        };
+        for (register, slot) in left_registers.into_iter().zip(self.left_bytes) {
+            emitter.load_at_offset(register, slot.bytes());
+        }
+        emitter.emit_call_label("__rt_str_eq");
+        emitter.store_at_offset(result, self.result.bytes());
+        self.emit_release(emitter);
+        frame_owners::emit_release(emitter, right, "__rt_decref_mixed");
+        emitter.load_at_offset(result, self.result.bytes());
+    }
+
+    /// Releases the cast bytes still owned by this frame on normal or exceptional exit.
+    pub fn emit_release(&self, emitter: &mut impl Emitter) {
+        for slot in self.owners {
+            frame_owners::emit_release(emitter, slot, RETIRE_STRING_OWNER_HELPER);
+        }
     }
 }
 
