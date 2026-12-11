@@ -4136,6 +4136,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("__rt_amr_free_na", 'instruction("bl __rt_decref_hash")', 'instruction("call __rt_decref_hash")'),
     },
+    "src/codegen_support/runtime/arrays/hash_entry_reference.rs": {
+        "required": (
+            "hash_entry_references::emit(",
+            "hash_iter::emit_value_and_resume_iterators(",
+        ),
+        "production_forbidden": (
+            "emitter.instruction(", "emit_iter_resync(", "emit_iter_resync_successor(",
+        ),
+    },
     "src/codegen_support/runtime/arrays/hash_set.rs": {
         "required": (
             "elephc_memoir::values::hash_set::emit_hash_set(",
