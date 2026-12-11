@@ -46,6 +46,21 @@ return function_exists("str_rot13");"#,
     assert_eq!(values.output, "Uryyb, CUC!:Nop:CUC:Abc:004eff6d:");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+
+/// A direct ROT13 adapter retains only the transformed result after converting its input.
+#[test]
+fn str_rot13_direct_hook_retires_its_input() {
+    let hook = eval_declared_builtin_spec("str_rot13").unwrap().direct.unwrap();
+    let args = [EvalExpr::Const(EvalConst::String("Abc".into()))];
+    let mut scope = ElephcEvalScope::new();
+    let mut context = ElephcEvalContext::new();
+    let mut values = FakeOps::default();
+    let result = hook.call("str_rot13", &args, &mut context, &mut scope, &mut values).unwrap();
+    assert_eq!(values.string_bytes(result).unwrap(), b"Nop");
+    assert_eq!(values.releases.len(), 1);
+    assert_eq!(values.cell_owners.values().sum::<usize>(), 1);
+}
+
 /// Verifies eval `grapheme_strrev()` reverses UTF-8 grapheme clusters.
 #[test]
 fn execute_program_dispatches_grapheme_strrev_builtin() {

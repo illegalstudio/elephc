@@ -26,8 +26,10 @@ pub(in crate::interpreter) fn eval_builtin_str_rot13(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_str_rot13_result(value, values)
+    let value = eval_owned_expr(value, context, scope, values)?;
+    with_eval_cell_replacement(value, context, values, |input, _, values| {
+        eval_str_rot13_result(input, values).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Rotates ASCII letters in one evaluated PHP value and returns a byte string.
