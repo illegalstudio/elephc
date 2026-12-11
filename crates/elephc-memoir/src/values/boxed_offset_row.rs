@@ -25,16 +25,12 @@ impl BoxedOffsetRow {
         match emitter.arch() {
             Arch::AArch64 => {
                 emitter.instruction("mov x0, #2");                              // capacity for [value, offset]
-                emitter.instruction("mov x1, #8");                              // row stores boxed Mixed pointers
-                emitter.instruction("bl __rt_array_new");                       // allocate the offset-capture row
-                emit_mixed_header(emitter, "x0");
+                emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
                 emitter.instruction(&format!("str x0, [sp, #{}]", self.array)); // save the offset-capture row pointer
             }
             Arch::X86_64 => {
                 emitter.instruction("mov edi, 2");                              // capacity for [value, offset]
-                emitter.instruction("mov esi, 8");                              // row stores boxed Mixed pointers
-                emitter.instruction("call __rt_array_new");                     // allocate the offset-capture row
-                emit_mixed_header(emitter, "rax");
+                emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
                 emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", self.array)); // save the offset-capture row pointer
             }
         }
@@ -86,6 +82,144 @@ impl BoxedOffsetRow {
 }
 
 /// Stamps the packed Mixed header using the capture emitter's scratch registers.
-pub fn emit_mixed_header(emitter: &mut impl Emitter, array_reg: &str) {
+fn emit_mixed_header(emitter: &mut impl Emitter, array_reg: &str) {
     super::array_header::emit_array_value_type_stamp(emitter, array_reg, crate::ValueTag::MIXED);
+}
+
+/// Packed storage used by a regex result.
+pub enum CaptureArrayLayout {
+    /// One-word slots that own boxed captures.
+    Mixed,
+    /// Two-word string pairs.
+    String,
+}
+
+/// Allocates an empty capture array with the capacity already in native argument zero.
+pub fn emit_allocate_capture_array(emitter: &mut impl Emitter, layout: CaptureArrayLayout) {
+    use super::packed_slots::{self, PackedSlotWidth};
+
+    let width = match layout {
+        CaptureArrayLayout::Mixed => PackedSlotWidth::Word,
+        CaptureArrayLayout::String => PackedSlotWidth::Pair,
+    };
+    let stride = match emitter.arch() {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "esi",
+    };
+    packed_slots::emit_load_slot_width(emitter, stride, width);
+    emitter.emit_call_label("__rt_array_new");
+    if matches!(layout, CaptureArrayLayout::Mixed) {
+        let result = emitter.int_result_reg();
+        emit_mixed_header(emitter, result);
+    }
+}
+
+/// Installs the first array owner for a capture group and leaves its index in x12 or r10.
+pub fn emit_publish_initial_capture_row(emitter: &mut impl Emitter, table: usize, index: usize) {
+    let result = emitter.int_result_reg();
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_load_temporary_stack_slot("x9", table);
+            emitter.emit_load_temporary_stack_slot("x12", index);
+            emitter.instruction("lsl x10, x12, #3");                            // scale the captured group index
+            emitter.instruction("str x0, [x9, x10]");                           // publish the newly allocated group row
+        }
+        Arch::X86_64 => CaptureRowOwner::Indexed { table, index }.emit_publish(emitter, result),
+    }
+}
+
+/// Locates an owned capture row in a stack slot or a native vector of row pointers.
+pub enum CaptureRowOwner {
+    /// One packed array pointer staged relative to the active stack pointer.
+    Stack(usize),
+    /// An entry selected by a stack-local index into a native row vector.
+    Indexed {
+        /// Slot containing the native vector.
+        table: usize,
+        /// Slot containing the current row index.
+        index: usize,
+    },
+}
+
+impl CaptureRowOwner {
+    /// Appends the boxed cell, publishes the possibly grown row and retires the temporary owner.
+    pub fn emit_append_and_retire(self, emitter: &mut impl Emitter, cell: usize) {
+        let array = emitter.int_arg_reg_name(0);
+        let value = emitter.int_arg_reg_name(1);
+        let result = emitter.int_result_reg();
+        self.emit_load(emitter, array);
+        emitter.emit_load_temporary_stack_slot(value, cell);
+        emitter.emit_call_label("__rt_array_push_refcounted");
+        self.emit_publish(emitter, result);
+        emitter.emit_load_temporary_stack_slot(result, cell);
+        emitter.emit_call_label("__rt_decref_mixed");
+    }
+
+    /// Reads the current array pointer before handing it to the packed append helper.
+    fn emit_load(&self, emitter: &mut impl Emitter, array: &str) {
+        match *self {
+            Self::Stack(slot) => emitter.emit_load_temporary_stack_slot(array, slot),
+            Self::Indexed { table, index } => {
+                Self::emit_select(emitter, table, index);
+                emitter.instruction(match emitter.arch() {
+                    Arch::AArch64 => "ldr x0, [x9, x11]",
+                    Arch::X86_64 => "mov rdi, QWORD PTR [r9 + r10 * 8]",
+                });                                                             // borrow the selected row for append
+            }
+        }
+    }
+
+    /// Publishes the updated array pointer before the temporary cell can be released.
+    fn emit_publish(&self, emitter: &mut impl Emitter, result: &str) {
+        match *self {
+            Self::Stack(slot) => emitter.emit_store_to_sp(result, slot),
+            Self::Indexed { table, index } => {
+                Self::emit_select(emitter, table, index);
+                emitter.instruction(match emitter.arch() {
+                    Arch::AArch64 => "str x0, [x9, x11]",
+                    Arch::X86_64 => "mov QWORD PTR [r9 + r10 * 8], rax",
+                });                                                             // publish the selected row after growth
+            }
+        }
+    }
+
+    /// Rematerializes the native row-vector address before and after the nested allocation.
+    fn emit_select(emitter: &mut impl Emitter, table: usize, index: usize) {
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.emit_load_temporary_stack_slot("x9", table);
+                emitter.emit_load_temporary_stack_slot("x10", index);
+                emitter.instruction("lsl x11, x10, #3");                        // scale the selected pointer index
+            }
+            Arch::X86_64 => {
+                emitter.emit_load_temporary_stack_slot("r9", table);
+                emitter.emit_load_temporary_stack_slot("r10", index);
+            }
+        }
+    }
+}
+
+/// Boxes a staged row, publishes the boxed owner and retires the raw array lease.
+pub fn emit_box_owned_capture_row(emitter: &mut impl Emitter, array: usize, boxed: usize) {
+    let result = emitter.int_result_reg();
+    crate::emit_load_value_tag(emitter, result, crate::ValueTag::INDEXED_ARRAY);
+    let payload = super::mixed_boxing::payload_registers(emitter).low;
+    emitter.emit_load_temporary_stack_slot(payload, array);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("mov x2, xzr");                                 // the array pointer has no high word
+        }
+        Arch::X86_64 => {
+            emitter.instruction("xor esi, esi");                                // clear the array box's high word
+        }
+    }
+    super::mixed_boxing::emit_prepared(emitter);
+    emitter.emit_store_to_sp(result, boxed);
+    emit_release_capture_row(emitter, array);
+}
+
+/// Retires a raw row lease after the boxed row has acquired independent ownership.
+pub fn emit_release_capture_row(emitter: &mut impl Emitter, array: usize) {
+    emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), array);
+    emitter.emit_call_label("__rt_decref_array");
 }

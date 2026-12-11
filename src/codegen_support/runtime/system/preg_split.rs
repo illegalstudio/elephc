@@ -18,7 +18,9 @@
 use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::buffers::native_words;
 use elephc_memoir::buffers::offset_pairs;
-use elephc_memoir::values::boxed_offset_row::{BoxedOffsetRow, emit_mixed_header};
+use elephc_memoir::values::boxed_offset_row::{
+    BoxedOffsetRow, CaptureArrayLayout, CaptureRowOwner, emit_allocate_capture_array, emit_release_capture_row,
+};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 const PREG_SPLIT_NO_EMPTY: i64 = 1;
@@ -271,15 +273,12 @@ fn emit_preg_split_alloc_result_arm64(
     emitter.instruction("tst x9, x10");                                         // dynamic flags force Mixed slots even without offset capture
     emitter.instruction(&format!("b.ne {mixed}"));                              // allocate Mixed slots for dynamic flag calls
     emitter.instruction("mov x0, #8");                                          // initial string-result capacity
-    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
-    emitter.instruction("bl __rt_array_new");                                   // allocate string result array
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::String);
     emitter.instruction(&format!("str x0, [sp, #{}]", array_ptr_off));          // save result array pointer
     emitter.instruction(&format!("b {done}"));                                  // skip Mixed metadata stamping
     emitter.label(&mixed);
     emitter.instruction("mov x0, #8");                                          // initial Mixed-result capacity
-    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
-    emitter.instruction("bl __rt_array_new");                                   // allocate Mixed result array
-    emit_mixed_header(emitter, "x0");
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
     emitter.instruction(&format!("str x0, [sp, #{}]", array_ptr_off));          // save result array pointer
     emitter.label(&done);
 }
@@ -326,7 +325,7 @@ fn emit_preg_split_push_piece_arm64(
 
     emitter.label(&boxed);
     emit_box_saved_piece_string_arm64(emitter, piece_ptr_off, piece_len_off, mixed_ptr_off);
-    emit_push_saved_mixed_piece_arm64(emitter, array_ptr_off, mixed_ptr_off);
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
     emitter.instruction(&format!("b {done}"));                                  // finish boxed-string append
 
     emitter.label(&offset);
@@ -338,9 +337,8 @@ fn emit_preg_split_push_piece_arm64(
         pair_ptr_off,
         mixed_ptr_off,
     );
-    emit_push_saved_mixed_piece_arm64(emitter, array_ptr_off, mixed_ptr_off);
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", pair_ptr_off));           // reload temporary offset-capture row array
-    emitter.instruction("bl __rt_decref_array");                                // drop the helper's owner now that the boxed row retained it
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
+    emit_release_capture_row(emitter, pair_ptr_off);
     emitter.label(&done);
 }
 
@@ -357,20 +355,6 @@ fn emit_box_saved_piece_string_arm64(
     // Persist and box the string piece
     mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save boxed string Mixed pointer
-}
-
-/// Emits ARM64 code that appends a saved Mixed pointer to the result array.
-fn emit_push_saved_mixed_piece_arm64(
-    emitter: &mut Emitter,
-    array_ptr_off: usize,
-    mixed_ptr_off: usize,
-) {
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", array_ptr_off));          // reload Mixed result array pointer
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", mixed_ptr_off));          // reload boxed Mixed piece pointer
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the boxed Mixed piece
-    emitter.instruction(&format!("str x0, [sp, #{}]", array_ptr_off));          // save possibly-grown result array pointer
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", mixed_ptr_off));          // reload helper-owned boxed Mixed piece
-    emitter.instruction("bl __rt_decref_mixed");                                // drop helper ownership after the array retained the Mixed cell
 }
 
 /// Emits ARM64 code that builds a boxed `[string, offset]` row for offset capture.
@@ -654,19 +638,12 @@ fn emit_preg_split_alloc_result_x86_64(
     emitter.instruction("test r9, r10");                                        // dynamic flags force Mixed slots even without offset capture
     emitter.instruction(&format!("jnz {mixed}"));                               // allocate Mixed slots for dynamic flag calls
     emitter.instruction("mov edi, 8");                                          // initial string-result capacity
-    elephc_memoir::values::packed_slots::emit_load_slot_width(
-        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
-    );
-    emitter.instruction("call __rt_array_new");                                 // allocate string result array
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::String);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save result array pointer
     emitter.instruction(&format!("jmp {done}"));                                // skip Mixed metadata stamping
     emitter.label(&mixed);
     emitter.instruction("mov edi, 8");                                          // initial Mixed-result capacity
-    elephc_memoir::values::packed_slots::emit_load_slot_width(
-        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
-    );
-    emitter.instruction("call __rt_array_new");                                 // allocate Mixed result array
-    emit_mixed_header(emitter, "rax");
+    emit_allocate_capture_array(emitter, CaptureArrayLayout::Mixed);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save result array pointer
     emitter.label(&done);
 }
@@ -713,7 +690,7 @@ fn emit_preg_split_push_piece_x86_64(
 
     emitter.label(&boxed);
     emit_box_saved_piece_string_x86_64(emitter, piece_ptr_off, piece_len_off, mixed_ptr_off);
-    emit_push_saved_mixed_piece_x86_64(emitter, array_ptr_off, mixed_ptr_off);
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
     emitter.instruction(&format!("jmp {done}"));                                // finish boxed-string append
 
     emitter.label(&offset);
@@ -725,9 +702,8 @@ fn emit_preg_split_push_piece_x86_64(
         pair_ptr_off,
         mixed_ptr_off,
     );
-    emit_push_saved_mixed_piece_x86_64(emitter, array_ptr_off, mixed_ptr_off);
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", pair_ptr_off)); // reload temporary offset-capture row array
-    emitter.instruction("call __rt_decref_array");                              // drop the helper's owner now that the boxed row retained it
+    CaptureRowOwner::Stack(array_ptr_off).emit_append_and_retire(emitter, mixed_ptr_off);
+    emit_release_capture_row(emitter, pair_ptr_off);
     emitter.label(&done);
 }
 
@@ -744,20 +720,6 @@ fn emit_box_saved_piece_string_x86_64(
     // Persist and box the string piece
     mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save boxed string Mixed pointer
-}
-
-/// Emits x86_64 code that appends a saved Mixed pointer to the result array.
-fn emit_push_saved_mixed_piece_x86_64(
-    emitter: &mut Emitter,
-    array_ptr_off: usize,
-    mixed_ptr_off: usize,
-) {
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", array_ptr_off)); // reload Mixed result array pointer
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload boxed Mixed piece pointer
-    emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the boxed Mixed piece
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save possibly-grown result array pointer
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload helper-owned boxed Mixed piece
-    emitter.instruction("call __rt_decref_mixed");                              // drop helper ownership after the array retained the Mixed cell
 }
 
 /// Emits x86_64 code that builds a boxed `[string, offset]` row for offset capture.

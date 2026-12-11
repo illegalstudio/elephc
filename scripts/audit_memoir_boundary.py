@@ -3160,16 +3160,20 @@ MIGRATED_SOURCE_CONTRACTS = {
             "native_words::emit_release_stack_vector(",
             "offset_pairs::emit_branch_if_indexed_start_nonnegative(",
             "offset_pairs::emit_scale_index(",
+            "emit_allocate_capture_array(", "emit_release_capture_row(",
         ),
-        "forbidden": ('bl_c("free")',),
+        "forbidden": ('bl_c("free")', "__rt_array_new", "__rt_decref_array"),
     },
     "src/codegen_support/runtime/system/preg_match_all_capture.rs": {
         "required": (
             "native_words::emit_pack_array_owners(", "native_words::emit_close_and_release_stack_vector(",
             "offset_pairs::Field::Start.emit_store(", "offset_pairs::Field::End.emit_load(",
-            "offset_pairs::emit_scale_index(",
+            "offset_pairs::emit_scale_index(", "emit_allocate_capture_array(",
+            "emit_publish_initial_capture_row(", "CaptureRowOwner::Indexed", ".emit_append_and_retire(",
+            "emit_box_owned_capture_row(", "emit_release_capture_row(",
         ),
         "forbidden": ('"__rt_pma_cap_finish_loop', '"__rt_pma_cap_finish_free'),
+        "production_forbidden": ("__rt_array_new", "__rt_array_push_refcounted", "__rt_decref_mixed", "__rt_decref_array"),
     },
     "crates/elephc-memoir/src/hash_may_have_cyclic_values.rs": {
         "required": (
@@ -4720,8 +4724,10 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/system/preg_split.rs": {
         "required": (
             "offset_pairs::emit_scale_index(", "offset_pairs::Field::End.emit_store(",
-            "offset_pairs::Field::End.emit_load(",
+            "offset_pairs::Field::End.emit_load(", "emit_allocate_capture_array(",
+            "CaptureRowOwner::Stack(", ".emit_append_and_retire(", "emit_release_capture_row(",
         ),
+        "production_forbidden": ("__rt_array_new", "__rt_array_push_refcounted", "__rt_decref_mixed", "__rt_decref_array"),
     },
     "crates/elephc-magician/src/ffi/ob_handlers.rs": {
         "required": ("RuntimeOwnerOut::prepare(", "result_out.publish(", "thrown_out.publish("),
