@@ -30,26 +30,7 @@ pub(crate) fn emit_tagged_scalar_ref_assignment_pending_error(emitter: &mut Emit
     abi::emit_unary_cleanup_preserving_exception(emitter, "__rt_decref_mixed", result);
 }
 
-/// Branches before publication so inline nullable-integer references only receive int or null.
-pub(crate) fn emit_tagged_scalar_ref_assignment_guard(
-    emitter: &mut Emitter, tag: &str, valid: &str, invalid: &str,
-) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::INT); // integer payloads fit the existing nullable-integer slot
-            emitter.instruction(&format!("b.eq {valid}"));                      // publish the replacement only after validating its actual PHP tag
-            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::NULL); // null uses the same two-word scalar storage
-            emitter.instruction(&format!("b.eq {valid}"));                      // preserve the distinction between null and integer zero
-        }
-        Arch::X86_64 => {
-            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::INT); // integer payloads fit the existing nullable-integer slot
-            emitter.instruction(&format!("je {valid}"));                        // publish the replacement only after validating its actual PHP tag
-            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::NULL); // null uses the same two-word scalar storage
-            emitter.instruction(&format!("je {valid}"));                        // preserve the distinction between null and integer zero
-        }
-    }
-    abi::emit_jump(emitter, invalid);
-}
+pub(crate) use elephc_memoir::reference_cells::invoker_marker::emit_tagged_scalar_ref_assignment_guard;
 
 /// Reads a tagged scalar's actual PHP tag, branching to boxing with an already-zero high word.
 pub(crate) fn emit_tagged_scalar_ref_source(
