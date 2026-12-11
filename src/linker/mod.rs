@@ -14,6 +14,13 @@ mod archive_dedup;
 mod bridges;
 mod chunked_assembly;
 mod command;
+pub mod in_tree;
+// The assembler is kept byte-identical to the feature branch that also cuts a listing into
+// parallel slices (`Names::promoted`, `prefetch_build_version` and `Assembled::final_sect` serve
+// that follow-up), so the parts this driver does not call yet are allowed to be unused.
+#[allow(dead_code)]
+mod inhouse;
+mod object_compare;
 mod native_packages;
 mod pdo;
 mod sdk;
@@ -212,8 +219,50 @@ pub(crate) fn assembler_command(target: Target) -> Command {
     assembler
 }
 
-/// Invokes the target assembler for one generated assembly source file.
+/// Assembles one generated assembly source file: in process on macOS AArch64 (see
+/// [`in_tree`]), otherwise, or when the in-tree assembler refuses the listing, with the system
+/// assembler.
 pub(crate) fn assemble(target: Target, asm_path: &Path, obj_path: &Path) {
+    let system = |out: &Path| {
+        assemble_with_system(target, asm_path, out);
+        Ok(())
+    };
+    if let Err(error) = in_tree::assemble_file(target, asm_path, obj_path, &system) {
+        eprintln!("Assembler error: {error}");
+        process::exit(1);
+    }
+}
+
+/// Assembles a runtime listing file into a cache object, in process where the in-tree
+/// assembler applies and with the system assembler otherwise or on refusal.
+pub(crate) fn assemble_runtime_file(
+    target: Target,
+    asm_path: &Path,
+    obj_path: &Path,
+) -> Result<(), String> {
+    let system = |out: &Path| {
+        let mut assembler = assembler_command(target);
+        assembler.arg("-o").arg(out).arg(asm_path);
+        let status = assembler.status().map_err(|err| {
+            format!(
+                "failed to run runtime assembler '{}' for '{}': {}",
+                target.assembler_cmd(),
+                out.display(),
+                err
+            )
+        })?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("runtime assembler failed".to_string())
+        }
+    };
+    in_tree::assemble_file(target, asm_path, obj_path, &system).map(|_| ())
+}
+
+/// Invokes the target's system assembler for one generated assembly source file, through the
+/// chunked path when the listing is large enough to need it.
+fn assemble_with_system(target: Target, asm_path: &Path, obj_path: &Path) {
     match chunked_assembly::try_assemble(target, asm_path, obj_path) {
         Ok(true) => return,
         Ok(false) => {}

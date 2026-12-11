@@ -54,6 +54,8 @@ mod progress;
 pub(crate) mod terminal_style;
 /// PHP `ext/filter` standard-library prelude injection.
 pub mod filter_prelude;
+/// Fast non-cryptographic hash-map aliases for the compiler's internal keying.
+pub mod fast_hash;
 /// Immutable BCMath Number standard-library prelude injection.
 pub mod bcmath_prelude;
 /// PHP ext/gmp standard-library prelude injection.
@@ -188,6 +190,13 @@ pub(crate) mod debug_info;
 pub(crate) mod link_planning;
 /// Assembler/linker facade used by the compiler pipeline.
 pub(crate) mod linker;
+/// The in-tree assembler's driver, for the test harness only (not a stable API).
+#[doc(hidden)]
+pub mod asm_driver {
+    pub use crate::linker::in_tree::{
+        applies_to, assemble_text, counters, AsmCounters, AsmMode, AsmOutcome,
+    };
+}
 /// `elephc monitor`: sample a compiled program and render a PHP-level profile.
 pub(crate) mod monitor;
 /// Profiled request slices exported as OpenTelemetry spans over OTLP/HTTP.

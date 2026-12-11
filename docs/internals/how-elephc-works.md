@@ -407,7 +407,11 @@ If `--timings` is enabled, elephc prints the duration of each major phase to std
 
 elephc then invokes the system tools:
 
-On macOS, elephc drives the Apple toolchain directly:
+On macOS AArch64 the assembly step runs inside the compiler (`src/linker/inhouse/`):
+the user program and the runtime object are encoded and written as Mach-O objects
+without starting `as`, and a listing the in-tree assembler does not model is handed
+to the system `as` (see [Tail: assemble and link](../compiling/compilation-pipeline.md#tail-assemble-and-link)
+for the switches). On macOS elephc otherwise drives the Apple toolchain directly:
 
 ```bash
 as -arch arm64 -o file.o file.s

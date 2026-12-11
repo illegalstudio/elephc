@@ -224,7 +224,23 @@ behind a flag.
 
 ## Tail: assemble and link
 
-The generated assembly is written out and assembled into an object file. Only
+The generated assembly is written out and assembled into an object file. On
+macOS AArch64 the compiler assembles in its own process (the in-tree assembler,
+`src/linker/inhouse/`), for both the program and the cached runtime object: the
+system `as` spends most of a build's CPU matching each instruction against its
+aliases. The in-tree assembler handles the subset of the assembly language the
+code generator writes and writes the object `as` would write: byte for byte in
+most programs, and otherwise identical apart from the order of the local symbols
+in the symbol table (`as` lists them in the order it first met them, the in-tree
+writer in address order); a
+listing that uses anything outside that subset, and every other target (iOS,
+Linux, x86-64), goes to the system assembler exactly as before.
+`ELEPHC_ASM=system` forces the system assembler, `ELEPHC_ASM_VERIFY=1`
+assembles with both and fails the build if the two objects differ, and
+`ELEPHC_ASM_TRACE=1` (or a file path) reports every in-tree success and every
+fallback with its reason. A cached runtime object is reused whichever assembler
+built it, so point `ELEPHC_RUNTIME_CACHE_DIR` at a fresh directory when
+verifying. Only
 on a final-link path, logical [managed native
 requirements](native-dependencies.md) are resolved read-only from the project
 lock and verified cache receipts. Those exact archives, the cached runtime

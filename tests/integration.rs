@@ -18,6 +18,8 @@ mod array_flip_assoc_tests;
 mod array_map_result_heap_tests;
 #[path = "array_result_type_tests.rs"]
 mod array_result_type_tests;
+#[path = "asm_in_tree_tests.rs"]
+mod asm_in_tree_tests;
 #[path = "autoload_diagnostics_tests.rs"]
 mod autoload_diagnostics_tests;
 #[path = "builtin_parity_tests.rs"]

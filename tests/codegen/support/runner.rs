@@ -289,30 +289,26 @@ impl std::ops::Deref for TestLinkRequirements {
     }
 }
 
-/// Assemble `asm` to `obj_path` by piping the source through `as`'s stdin so
-/// no intermediate `.s` file is created.
+/// Which assembler the harness uses, from `ELEPHC_TEST_ASM`: unset is the in-tree assembler
+/// with the system assembler as fallback (what the CLI does), `system` forces `as`, and `both`
+/// assembles every listing twice and fails when the two objects differ.
+pub(crate) fn test_asm_mode() -> elephc::asm_driver::AsmMode {
+    static MODE: OnceLock<elephc::asm_driver::AsmMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        elephc::asm_driver::AsmMode::parse(std::env::var("ELEPHC_TEST_ASM").ok().as_deref())
+    })
+}
+
+/// Assemble `asm` to `obj_path` through the library entry the CLI uses: in process on macOS
+/// AArch64 (falling back to `as` for a listing outside the in-tree subset), `as` through its
+/// stdin everywhere else, so no intermediate `.s` file is created.
 pub(crate) fn assemble_from_stdin(asm: &str, obj_path: &Path) {
     let _phase = fixture_phase_timing("assemble");
     if let Some(phase) = &_phase { phase.assembly_input(asm); }
-    let mut cmd = Command::new(assembler_cmd());
-    if target().platform == Platform::MacOS {
-        cmd.args(["-arch", target().darwin_arch_name()]);
-    }
-    cmd.arg("-o").arg(obj_path).arg("-");
-    cmd.stdin(Stdio::piped());
-    let mut child = cmd.spawn().expect("failed to spawn assembler");
-    let written = child
-        .stdin
-        .as_mut()
-        .expect("assembler stdin missing")
-        .write_all(asm.as_bytes());
-    if let Err(error) = written {
+    if let Err(error) = elephc::asm_driver::assemble_text(target(), asm, obj_path, test_asm_mode()) {
         super::diagnostics::preserve_assembler_failure(asm);
-        panic!("failed to feed assembler: {error}");
+        panic!("{error}");
     }
-    let status = child.wait().expect("failed to wait for assembler");
-    if !status.success() { super::diagnostics::preserve_assembler_failure(asm); }
-    assert!(status.success(), "assembler failed");
 }
 
 /// Returns the directory every test process shares for assembled runtime objects.
@@ -347,7 +343,15 @@ fn disk_cached_runtime_obj(runtime_asm: &str) -> std::path::PathBuf {
     static TEMP_ID: AtomicU64 = AtomicU64::new(0);
     let hash = runtime_asm_hash(runtime_asm);
     let dir = runtime_cache_dir();
-    let obj_path = dir.join(format!("runtime_{}_{hash:016x}.o", target().as_str()));
+    // The assembler mode is part of the name: an object `as` wrote must not stand in for one
+    // the in-tree assembler is asked to write (or `both` is asked to verify), or the switch
+    // would silently stop covering the runtime object.
+    let mode_tag = match test_asm_mode() {
+        elephc::asm_driver::AsmMode::Auto => "",
+        elephc::asm_driver::AsmMode::System => "_sys",
+        elephc::asm_driver::AsmMode::Verify => "_both",
+    };
+    let obj_path = dir.join(format!("runtime_{}_{hash:016x}{mode_tag}.o", target().as_str()));
     if fs::metadata(&obj_path).map(|meta| meta.len() > 0).unwrap_or(false) {
         return obj_path;
     }
@@ -468,6 +472,34 @@ mod runtime_cache_tests {
         }
         assert_eq!(get_runtime_obj(), runtime_obj_for_asm(&base).as_path());
         assert_eq!(assemble_custom_runtime(16_777_216), other);
+    }
+
+    /// The harness assembles through the library's in-tree assembler on macOS AArch64 (the
+    /// counter moves) and never on any other target (the counter stays zero), unless
+    /// `ELEPHC_TEST_ASM=system` forces the system assembler.
+    #[test]
+    fn the_harness_takes_the_in_tree_assembler_only_where_it_applies() {
+        let dir = std::env::temp_dir().join(format!("elephc_harness_asm_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let object = dir.join("probe.o");
+        let listing = if target().arch == Arch::AArch64 {
+            ".globl _probe\n.p2align 2\n_probe:\n    mov x0, #1\n    ret\n"
+        } else {
+            ".globl probe\nprobe:\n    ret\n"
+        };
+        let before = elephc::asm_driver::counters();
+        assemble_from_stdin(listing, &object);
+        let after = elephc::asm_driver::counters();
+        assert!(fs::metadata(&object).unwrap().len() > 0);
+        let expected = elephc::asm_driver::applies_to(target())
+            && test_asm_mode() != elephc::asm_driver::AsmMode::System;
+        if expected {
+            assert!(after.in_tree > before.in_tree, "the in-tree assembler was not taken");
+        } else {
+            assert_eq!(after.in_tree, before.in_tree);
+            assert_eq!(after.in_tree, 0, "the in-tree assembler ran on a target it does not cover");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

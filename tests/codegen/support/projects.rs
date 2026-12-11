@@ -984,13 +984,7 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
 
     fs::write(&asm_path, &user_asm).unwrap();
 
-    let mut as_cmd = Command::new(assembler_cmd());
-    if target().platform == Platform::MacOS {
-        as_cmd.args(["-arch", target().darwin_arch_name()]);
-    }
-    as_cmd.arg("-o").arg(&obj_path).arg(&asm_path);
-    let as_status = as_cmd.status().expect("failed to run assembler");
-    assert!(as_status.success(), "assembler failed");
+    assemble_from_stdin(&user_asm, &obj_path);
 
     link_binary(
         &obj_path,
