@@ -16,6 +16,7 @@ eval_builtin! {
 }
 
 use crate::interpreter::builtins::collection_builder::with_collection_cells;
+use crate::runtime_hooks::owner_frames::with_consumed_runtime_cell;
 use super::super::super::*;
 
 /// Evaluates direct `is_callable(...)` calls inside an eval fragment.
@@ -136,12 +137,13 @@ pub(in crate::interpreter) fn eval_is_callable_value(
     else {
         return Ok(false);
     };
-    let probed = eval_callable_probe_exists(&callback, context, values);
-    let released = receiver.map_or(Ok(()), |receiver| values.release(receiver));
-    match (probed, released) {
-        (Err(status), _) => Err(status),
-        (Ok(_), Err(status)) => Err(status),
-        (Ok(exists), Ok(())) => Ok(exists),
+    match receiver {
+        Some(receiver) => with_consumed_runtime_cell(
+            receiver, values,
+            |values, _| eval_callable_probe_exists(&callback, context, values),
+            RuntimeValueOps::release,
+        ),
+        None => eval_callable_probe_exists(&callback, context, values),
     }
 }
 
