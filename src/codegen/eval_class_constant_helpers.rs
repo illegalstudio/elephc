@@ -10,6 +10,7 @@
 //! - Reflection probes intentionally bypass visibility, matching PHP Reflection.
 //! - Values are limited to the same scalar and enum-case constant forms emitted by static Reflection metadata.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use std::collections::HashSet;
 
 use crate::codegen::data_section::DataSection;
@@ -1426,8 +1427,8 @@ fn emit_aarch64_declaring_constant_name_compare(
     let (class_label, class_len) = data.add_string(slot.declaring_class.as_bytes());
     abi::emit_symbol_address(emitter, "x1", &class_label);
     abi::emit_load_int_immediate(emitter, "x2", class_len as i64);
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the declaring class name for Rust
+    // Box the declaring class name for Rust
+    mixed_boxing::emit_string(emitter);
     emitter.instruction(&format!("b {}", done_label));                          // return the matched declaring class name
 }
 
@@ -1450,8 +1451,8 @@ fn emit_x86_64_declaring_constant_name_compare(
     let (class_label, class_len) = data.add_string(slot.declaring_class.as_bytes());
     abi::emit_symbol_address(emitter, "rdi", &class_label);
     abi::emit_load_int_immediate(emitter, "rsi", class_len as i64);
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);
-    emitter.instruction("call __rt_mixed_from_value");                          // box the declaring class name for Rust
+    // Box the declaring class name for Rust
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     emitter.instruction(&format!("jmp {}", done_label));                        // return the matched declaring class name
 }
 

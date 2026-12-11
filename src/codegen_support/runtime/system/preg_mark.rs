@@ -24,6 +24,7 @@
 //! - The name is read from the compiled pattern, so the caller must run this before
 //!   `elephc_pcre2_v1_free()`.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Symbol of the `MARK` key literal in the fixed runtime data.
@@ -88,7 +89,8 @@ fn emit_preg_capture_mark_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x0, #{}", STRING_TAG));                   // box a string payload
     emitter.instruction(&format!("ldr x1, [sp, #{}]", mark_ptr_off));           // load the mark name pointer
     emitter.instruction(&format!("ldr x2, [sp, #{}]", mark_len_off));           // load the mark name length
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist the name into an owned Mixed cell
+    // Persist the name into an owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x3, x0");                                          // value_lo = owned Mixed cell
     emitter.instruction("mov x4, #0");                                          // boxed values have no high word
     emitter.instruction(&format!("mov x5, #{}", MIXED_TAG));                    // value tag = boxed Mixed
@@ -137,8 +139,8 @@ fn emit_preg_capture_mark_linux_x86_64(emitter: &mut Emitter) {
     // -- box the mark name like the other cells of the row --
     emitter.instruction(&format!("mov rdi, {mark_ptr}"));                       // load the mark name pointer
     emitter.instruction(&format!("mov rsi, {mark_len}"));                       // load the mark name length
-    emitter.instruction(&format!("mov rax, {}", STRING_TAG));                   // box a string payload
-    emitter.instruction("call __rt_mixed_from_value");                          // persist the name into an owned Mixed cell
+    // Persist the name into an owned Mixed cell
+    mixed_boxing::emit_tagged(emitter, ValueTag::STRING, TagWidth::Word64);
     emitter.instruction("mov rcx, rax");                                        // value_lo = owned Mixed cell
     emitter.instruction("xor r8d, r8d");                                        // boxed values have no high word
     emitter.instruction(&format!("mov r9, {}", MIXED_TAG));                     // value tag = boxed Mixed

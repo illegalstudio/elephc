@@ -14,6 +14,7 @@
 //!   unset and reference overwrite cannot invalidate private metadata slots.
 //! - The helper retains supplied array payloads for object ownership.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::layout::object_declared_slot_offset;
 use crate::codegen::abi;
 use crate::codegen::emit::Emitter;
@@ -627,7 +628,8 @@ fn emit_reflection_owner_new_aarch64(emitter: &mut Emitter, layouts: &Reflection
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("ldr x1, [sp, #32]");                                   // move the Reflection owner object pointer into the Mixed payload
     emitter.instruction("mov x2, xzr");                                         // object payloads do not use a high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the Reflection owner object for eval
+    // Box the Reflection owner object for eval
+    mixed_boxing::emit_prepared(emitter);
     elephc_memoir::values::object_storage::emit_commit_object_construction(emitter, 112);
     emitter.instruction(&format!("b {}", done_label));                          // skip the fail-closed return path after boxing
     emitter.label(fail_label);
@@ -838,8 +840,8 @@ fn emit_reflection_owner_new_x86_64(emitter: &mut Emitter, layouts: &ReflectionO
     emitter.label(box_label);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // move the Reflection owner object pointer into the Mixed payload
     emitter.instruction("xor esi, esi");                                        // object payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
-    emitter.instruction("call __rt_mixed_from_value");                          // box the Reflection owner object for eval
+    // Box the Reflection owner object for eval
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word32);
     elephc_memoir::values::object_storage::emit_commit_object_construction(emitter, 40);
     emitter.instruction(&format!("jmp {}", done_label));                        // skip the fail-closed return path after boxing
     emitter.label(fail_label);

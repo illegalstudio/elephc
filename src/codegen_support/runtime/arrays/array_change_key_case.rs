@@ -17,6 +17,7 @@
 //! - A folded key is built in a heap workspace that is freed once the hash has taken its
 //!   own copy. No user code runs, so the helper needs no exception boundary.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
 use crate::types::PhpType;
 
@@ -48,7 +49,7 @@ pub fn emit_array_change_key_case(emitter: &mut Emitter) {
     }
     abi::load_at_offset(emitter, result, SOURCE);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    abi::store_at_offset(emitter, value_low_reg(emitter), PAYLOAD);
+    abi::store_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, PAYLOAD);
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 4);
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), 7);
     abi::emit_call_label(emitter, "__rt_hash_new");
@@ -81,10 +82,7 @@ pub fn emit_array_change_key_case(emitter: &mut Emitter) {
     }
     abi::emit_frame_slot_address(emitter, result, ENTRY);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("mov rsi, rdx");                                    // the retaining constructor takes the high word in rsi
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
     abi::store_at_offset(emitter, result, INPUT);
 
     // -- a string key is folded into a workspace; an integer key is stored as it is --
@@ -188,11 +186,6 @@ fn clear_slot(emitter: &mut Emitter, offset: usize) {
     let scratch = abi::secondary_scratch_reg(emitter);
     abi::emit_load_int_immediate(emitter, scratch, 0);
     abi::store_at_offset(emitter, scratch, offset);
-}
-
-/// Returns the register holding the unboxed low word after `__rt_mixed_unbox`.
-fn value_low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }
 }
 
 #[cfg(test)]

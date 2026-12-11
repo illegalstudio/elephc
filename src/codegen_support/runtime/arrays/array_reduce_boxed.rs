@@ -10,6 +10,7 @@
 //! - A payload snapshot protects iteration against callback writes through COW.
 //! - A native exception boundary owns every intermediate, including a pending callback result.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -54,7 +55,7 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     // -- retain the source payload separately from the caller's mutable Mixed cell --
     abi::load_at_offset(emitter, result, BORROWED_SOURCE);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    abi::store_at_offset(emitter, value_low_reg(emitter), PAYLOAD);
+    abi::store_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, PAYLOAD);
     elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
     abi::store_at_offset(emitter, result, SOURCE);
     abi::load_at_offset(emitter, result, BORROWED_INITIAL);
@@ -156,11 +157,6 @@ fn clear_slot(emitter: &mut Emitter, offset: usize) {
 /// Retires an owner with zero-before-release ordering for resumable destructor cleanup.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
     elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
-
-/// Returns the unboxed low-word register, also used as the exception-chain's older owner.
-fn value_low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }
 }
 
 /// Emits the equivalent instruction for each supported architecture.

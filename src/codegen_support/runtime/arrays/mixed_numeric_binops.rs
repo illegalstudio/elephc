@@ -12,6 +12,7 @@
 //! - Only the fresh numeric result is owned; an input cell must never be returned,
 //!   retained, released or published through another callback or heap object.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{
     abi,
@@ -110,10 +111,8 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_mixed_numeric_int_overflow");                // promote to double when signed multiplication overflowed
 
     emitter.label("__rt_mixed_numeric_box_int");
-    emitter.instruction("mov x1, x0");                                          // move the integer result into the Mixed helper payload register
-    emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the integer result into a Mixed cell
+    // Box the integer result into a Mixed cell
+    mixed_boxing::emit_scalar(emitter, elephc_memoir::ValueTag::INT);
     emitter.instruction("b __rt_mixed_numeric_done");                           // restore the helper frame and return the boxed result
 
     emitter.label("__rt_mixed_numeric_int_overflow");
@@ -153,10 +152,8 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("fmul d0, d0, d1");                                     // compute the double multiplication result
 
     emitter.label("__rt_mixed_numeric_box_float");
-    emitter.instruction("fmov x1, d0");                                         // move the double bits into the Mixed helper payload register
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
 
     emitter.label("__rt_mixed_numeric_done");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -265,8 +262,8 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_numeric_box_int_linux_x86_64");
     emitter.instruction("mov rdi, r10");                                        // move the integer result into the Mixed helper payload register
     emitter.instruction("xor rsi, rsi");                                        // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("call __rt_mixed_from_value");                          // box the integer result into a Mixed cell
+    // Box the integer result into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("jmp __rt_mixed_numeric_done_linux_x86_64");            // restore the helper frame and return the boxed result
 
     emitter.label("__rt_mixed_numeric_int_overflow_linux_x86_64");
@@ -304,10 +301,8 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mulsd xmm0, xmm1");                                    // compute the double multiplication result
 
     emitter.label("__rt_mixed_numeric_box_float_linux_x86_64");
-    emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the Mixed helper payload register
-    emitter.instruction("xor rsi, rsi");                                        // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("call __rt_mixed_from_value");                          // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
 
     emitter.label("__rt_mixed_numeric_done_linux_x86_64");
     emitter.instruction("add rsp, 80");                                         // release the helper stack frame

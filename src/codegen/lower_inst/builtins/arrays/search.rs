@@ -10,6 +10,7 @@
 //! - `AssocArray<Mixed>` entries may be concrete tag/payload pairs or boxed
 //!   Mixed cells, so mixed searches dispatch on the per-entry runtime tag.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -640,13 +641,10 @@ fn box_assoc_search_found_key_aarch64(ctx: &mut FunctionContext<'_>) {
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
     ctx.emitter.instruction("cmn x2, #1");                                      // check whether the matching key is an integer key
     ctx.emitter.instruction(&format!("b.ne {}", string_key_label));             // string keys need string-tagged Mixed boxing
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer key
-    ctx.emitter.instruction("mov x2, xzr");                                     // integer Mixed payloads do not use a high word
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_low_payload(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Register);
     ctx.emitter.instruction(&format!("b {}", boxed_label));                     // skip the string-key boxing path
     ctx.emitter.label(&string_key_label);
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string key
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_string(ctx.emitter);
     ctx.emitter.label(&boxed_label);
 }
 
@@ -658,28 +656,20 @@ fn box_assoc_search_found_key_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("cmp rdx, -1");                                     // check whether the matching key is an integer key
     ctx.emitter.instruction(&format!("jne {}", string_key_label));              // string keys need string-tagged Mixed boxing
     ctx.emitter.instruction("xor esi, esi");                                    // integer Mixed payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     ctx.emitter.instruction(&format!("jmp {}", boxed_label));                   // skip the string-key boxing path
     ctx.emitter.label(&string_key_label);
     ctx.emitter.instruction("mov rsi, rdx");                                    // move the matching string-key length into the Mixed payload high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string key
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     ctx.emitter.label(&boxed_label);
 }
 
 /// Boxes bool false for an AArch64 associative-array search miss.
 fn box_assoc_search_false_aarch64(ctx: &mut FunctionContext<'_>) {
-    ctx.emitter.instruction("mov x1, #0");                                      // false Mixed payload is zero
-    ctx.emitter.instruction("mov x2, #0");                                      // bool Mixed payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                                      // runtime tag 3 = bool
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
 }
 
 /// Boxes bool false for an x86_64 associative-array search miss.
 fn box_assoc_search_false_x86_64(ctx: &mut FunctionContext<'_>) {
-    ctx.emitter.instruction("xor edi, edi");                                    // false Mixed payload is zero
-    ctx.emitter.instruction("xor esi, esi");                                    // bool Mixed payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                                      // runtime tag 3 = bool
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_false(ctx.emitter, TagWidth::Word32);
 }

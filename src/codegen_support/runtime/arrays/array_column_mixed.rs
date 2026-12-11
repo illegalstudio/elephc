@@ -8,6 +8,7 @@
 //! Key details:
 //! - Hash lookups return tag plus payload words; Mixed indexed-array slots store boxed cells.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -79,7 +80,8 @@ pub fn emit_array_column_mixed(emitter: &mut Emitter) {
 
     // -- box found payload and append it as an owned Mixed slot --
     emitter.instruction("mov x0, x3");                                          // pass the runtime value tag to the Mixed boxing helper
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the borrowed hash payload into an owned Mixed cell
+    // Box the borrowed hash payload into an owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x1, x0");                                          // use the boxed Mixed pointer as the appended slot payload
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload result array pointer for the append helper
     emitter.instruction("bl __rt_array_push_int");                              // append the owned Mixed box without taking an extra retain
@@ -144,7 +146,8 @@ fn emit_array_column_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // check whether the requested key exists in this row
     emitter.instruction("jz __rt_acm_next");                                    // skip rows that do not contain the requested column key
     emitter.instruction("mov rax, rcx");                                        // pass the runtime value tag to the Mixed boxing helper
-    emitter.instruction("call __rt_mixed_from_value");                          // box the borrowed hash payload into an owned Mixed cell
+    // Box the borrowed hash payload into an owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload result array pointer for the append helper
     emitter.instruction("mov rsi, rax");                                        // pass the owned Mixed box as the appended slot payload
     emitter.instruction("call __rt_array_push_int");                            // append the owned Mixed box without taking an extra retain

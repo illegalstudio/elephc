@@ -17,6 +17,7 @@
 //! - v1 caps the compressed input at the 64 KiB `_stream_filter_buf` scratch
 //!   and sizes the inflate output at 256x the input (min 64 KiB).
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -150,8 +151,8 @@ where
     emitter.instruction("add sp, sp, #176");                                    // release the scratch frame
     emitter.instruction("mov x1, x0");                                          // resource payload = the descriptor
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word64);
 }
 
 /// x86_64: same 176-byte scratch layout; `inflateInit2_` takes four register
@@ -281,6 +282,6 @@ where
     emitter.instruction("mov rdi, QWORD PTR [rsp + 112]");                      // resource payload = the descriptor
     emitter.instruction("add rsp, 176");                                        // release the scratch frame
     emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word32);
 }

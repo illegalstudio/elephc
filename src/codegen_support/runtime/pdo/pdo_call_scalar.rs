@@ -47,6 +47,7 @@
 //!   exception object is a later hardening step; the load-bearing guarantee is that the
 //!   `throw` never unwinds past this C boundary.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::values::packed_mixed_prefix;
 use elephc_memoir::{cleanup::Scope, foreign_release::ForeignCleanup, values::array_header, FrameOffset};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -150,7 +151,8 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pdo_call_scalar_box_call");                     // box the string via the shared boxing tail
     // -- box the (tag, lo, hi) triple and store it into args array slot k --
     emitter.label("__rt_pdo_call_scalar_box_call");
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed argument
+    // X0 = owned boxed Mixed argument
+    mixed_boxing::emit_prepared(emitter);
     packed_mixed_prefix::emit_append_from_frame(emitter, 272, 296, 0);
     emitter.instruction("b __rt_pdo_call_scalar_loop");                         // box the next argument
     emitter.label("__rt_pdo_call_scalar_loop_done");
@@ -158,8 +160,8 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("ldr x1, [sp, #272]");                                  // raw args array pointer → payload lo
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
+    // X0 = boxed Mixed argument cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #280]");                                  // save the boxed Mixed argument cell
 
     // -- normal path: invoke the user function through its descriptor (offset 56) --
@@ -347,7 +349,8 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_pdo_call_scalar_box_call_x86");               // box the string via the shared boxing tail
     // -- box the (tag, lo, hi) triple and store it into args array slot k --
     emitter.label("__rt_pdo_call_scalar_box_call_x86");
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed argument
+    // Rax = owned boxed Mixed argument
+    mixed_boxing::emit_prepared(emitter);
     packed_mixed_prefix::emit_append_from_frame(emitter, 40, 64, 0);
     emitter.instruction("jmp __rt_pdo_call_scalar_loop_x86");                   // box the next argument
     emitter.label("__rt_pdo_call_scalar_loop_done_x86");
@@ -355,8 +358,8 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // raw args array pointer → payload lo
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
+    // Rax = boxed Mixed argument cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed Mixed argument cell
 
     // -- normal path: invoke the user function through its descriptor (offset 56) --

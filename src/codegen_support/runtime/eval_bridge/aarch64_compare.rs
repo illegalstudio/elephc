@@ -8,6 +8,7 @@
 //! - Equality uses its dedicated helpers; relational and spaceship operations share
 //!   the runtime PHP ordering table and preserve its unordered NaN flag.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use super::*;
 
 /// Emits AArch64 concat, comparison, and spaceship wrappers.
@@ -102,9 +103,8 @@ pub(super) fn emit_aarch64_compare(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_compare_unordered");
     emitter.instruction("mov x1, #0");                                          // unordered NaN makes every PHP relational predicate false
     emitter.label("__elephc_eval_value_compare_box");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = bool
-    emitter.instruction("mov x2, xzr");                                         // bool payloads do not use a high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the comparison result as a Mixed bool
+    // Box the comparison result as a Mixed bool
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word64, ZeroEncoding::Register);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the comparison wrapper frame
     emitter.instruction("ret");                                                 // return the boxed comparison result to Rust
@@ -297,10 +297,8 @@ pub(super) fn emit_aarch64_compare(emitter: &mut Emitter) {
     emitter.instruction("ldp x0, x1, [sp, #8]");                                // reload the left runtime tag and low payload word
     emitter.instruction("ldr x2, [sp, #24]");                                   // reload the left high payload word
     emitter.instruction("bl __rt_php_compare");                                 // compute PHP's normalized spaceship ordering
-    emitter.instruction("mov x1, x0");                                          // move the ordering result into the Mixed integer payload
-    emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the spaceship result into a Mixed cell
+    // Box the spaceship result into a Mixed cell
+    mixed_boxing::emit_scalar(emitter, elephc_memoir::ValueTag::INT);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the spaceship wrapper frame
     emitter.instruction("ret");                                                 // return the boxed spaceship result to Rust

@@ -9,6 +9,7 @@
 //! - Numeric arithmetic uses the shared overflow-promoting Mixed helpers.
 //! - PHP 8.3 warnings do not change the legacy fallback for strings and resources.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -85,7 +86,7 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::INT);
     abi::emit_load_int_immediate(emitter, low, i64::from(product));
     abi::emit_load_int_immediate(emitter, if emitter.target.arch == Arch::AArch64 { "x2" } else { "rsi" }, 0);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, CARRY);
 
     emitter.label(&format!("{prefix}_loop"));

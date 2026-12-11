@@ -7,6 +7,7 @@
 //! Key details:
 //! - Method and property metadata use the existing table strides.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 use elephc_memoir::values::reflection_metadata::{self, MemberField};
 
@@ -129,7 +130,8 @@ pub(super) fn emit_aarch64_eval_reflection_method_declaring_class(emitter: &mut 
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     reflection_metadata::emit_load_member_field(emitter, "x1", "x10", MemberField::DeclaringClass);
     reflection_metadata::emit_load_member_field(emitter, "x2", "x10", MemberField::DeclaringClassLength);
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the declaring class name for Rust
+    // Box the declaring class name for Rust
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("b __elephc_eval_reflection_method_declaring_class_done"); // restore the wrapper frame after a match
     emitter.label("__elephc_eval_reflection_method_declaring_class_skip");
     emitter.instruction("ldr x10, [sp, #40]");                                  // reload the current method metadata row
@@ -198,7 +200,8 @@ pub(super) fn emit_aarch64_eval_reflection_property_declaring_class(emitter: &mu
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     reflection_metadata::emit_load_member_field(emitter, "x1", "x10", MemberField::DeclaringClass);
     reflection_metadata::emit_load_member_field(emitter, "x2", "x10", MemberField::DeclaringClassLength);
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the declaring class name for Rust
+    // Box the declaring class name for Rust
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("b __elephc_eval_reflection_property_declaring_class_done"); // restore the wrapper frame after a match
     emitter.label("__elephc_eval_reflection_property_declaring_class_skip");
     emitter.instruction("ldr x10, [sp, #40]");                                  // reload the current property metadata row

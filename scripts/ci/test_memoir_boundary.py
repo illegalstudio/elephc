@@ -19,6 +19,7 @@ from scripts.audit_memoir_boundary import (
     audit_exception_abi_symbols,
     audit_mutable_storage_declarations,
     audit_metadata,
+    audit_mixed_assembly_template,
     audit_migrated_owner_fields,
     audit_migrated_source_contract,
     audit_memoir_storage_geometry,
@@ -102,6 +103,23 @@ class RawHeapCallTests(unittest.TestCase):
             }
         """
         self.assertEqual(audit_centralized_memory_access("src/runtime.rs", body), [])
+
+    def test_external_test_module_keeps_the_following_constructor_in_the_audit(self):
+        source = '\n'.join([
+            '#[cfg(test)]',
+            'mod tests;',
+            'fn box_value(a: &mut Asm) { a.call("__rt_mixed_from_value"); }',
+        ])
+        findings = audit_centralized_memory_access("src/runtime.rs", source)
+        self.assertEqual([(finding.code, finding.location) for finding in findings],
+                         [("raw-heap-call", "src/runtime.rs:3")])
+
+    def test_raw_assembly_template_uses_memoir_constructor_fragment(self):
+        source = '\n    call __rt_mixed_from_value\n    jmp __rt_mixed_from_value_done\n'
+        findings = audit_mixed_assembly_template("src/scan.s", source)
+        self.assertEqual([(finding.code, finding.location) for finding in findings],
+                         [("raw-heap-call", "src/scan.s:2")])
+        self.assertEqual(audit_mixed_assembly_template("src/scan.s", "{{NULL_BOX}}\n"), [])
 
 
 def package(name, directory, dependencies=()):

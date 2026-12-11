@@ -8,6 +8,7 @@
 //! - Matching values use PHP string conversion.
 //! - Memoir keeps both inputs, each conversion and the partial result alive across callbacks.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use elephc_memoir::{
     TargetAbi,
@@ -91,7 +92,7 @@ pub fn emit_assoc_diff_intersect(emitter: &mut Emitter) {
         for (reg, offset) in payload_registers.into_iter().zip(slots) {
             emitter.emit_load_temporary_stack_slot(reg, offset);
         }
-        abi::emit_call_label(emitter, "__rt_mixed_from_value");
+        mixed_boxing::emit_prepared(emitter);
         OWNERS.emit_cast_operand(emitter, operand, LENGTHS[operand], abi::emit_own_borrowed_string_return);
     }
     OWNERS.emit_compare(emitter, LENGTHS, EQUAL);

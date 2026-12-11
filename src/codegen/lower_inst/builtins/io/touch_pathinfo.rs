@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 
 /// Emits wrapper `stream_metadata()` dispatch for a loaded `touch()` call.
@@ -231,8 +232,7 @@ pub(super) fn lower_pathinfo_mixed(ctx: &mut FunctionContext<'_>, flag: ValueId)
             ctx.emitter.instruction("cmp x3, #15");                             // does the runtime flag request PATHINFO_ALL exactly?
             ctx.emitter.instruction(&format!("b.eq {}", array_label));          // runtime PATHINFO_ALL must produce the array shape
             abi::emit_call_label(ctx.emitter, "__rt_pathinfo_str");
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // select runtime tag 1 for a string Mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_string(ctx.emitter);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip array boxing after building the string result
             ctx.emitter.label(&array_label);
             abi::emit_call_label(ctx.emitter, "__rt_pathinfo_array");
@@ -247,10 +247,7 @@ pub(super) fn lower_pathinfo_mixed(ctx: &mut FunctionContext<'_>, flag: ValueId)
             ctx.emitter.instruction("cmp rdi, 15");                             // does the runtime flag request PATHINFO_ALL exactly?
             ctx.emitter.instruction(&format!("je {}", array_label));            // runtime PATHINFO_ALL must produce the array shape
             abi::emit_call_label(ctx.emitter, "__rt_pathinfo_str");
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the component string pointer as the Mixed low payload word
-            ctx.emitter.instruction("mov rsi, rdx");                            // pass the component string length as the Mixed high payload word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                              // select runtime tag 1 for a string Mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_string_with_width(ctx.emitter, TagWidth::Word32);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip array boxing after building the string result
             ctx.emitter.label(&array_label);
             abi::emit_call_label(ctx.emitter, "__rt_pathinfo_array");

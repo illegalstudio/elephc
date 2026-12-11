@@ -54,6 +54,7 @@
 //!   can re-raise it the moment `curl_easy_perform`/`curl_multi_perform` returns, which is
 //!   what makes `try { curl_exec($ch); } catch (…)` behave as it does in php-src.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::callables::argument_storage;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -106,8 +107,8 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     // -- argument 0: the CurlHandle object, boxed as runtime tag 6 --
     emitter.instruction("ldr x1, [sp, #232]");                                  // payload lo = the object pointer
     emitter.instruction("mov x2, #0");                                          // objects use no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object (from_value increfs it)
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed for $ch
+    // X0 = owned boxed Mixed for $ch
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #264]");                                  // stash the cell across the append
     emitter.instruction("mov x1, x0");                                          // append value = the boxed object cell
     emitter.instruction("ldr x0, [sp, #248]");                                  // append target = the args array
@@ -125,7 +126,8 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp, #240]");                                 // reload the spec pointer
     emitter.instruction("ldr x11, [x11, #8]");                                  // spec.argv base pointer
     argument_storage::emit_load_bridge_argument(emitter);
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed argument
+    // X0 = owned boxed Mixed argument
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #264]");                                  // stash the cell across the append
     emitter.instruction("mov x1, x0");                                          // append value = the boxed argument
     emitter.instruction("ldr x0, [sp, #248]");                                  // append target = the args array
@@ -284,8 +286,8 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     // -- argument 0: the CurlHandle object, boxed as runtime tag 6 --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // payload lo = the object pointer
     emitter.instruction("xor esi, esi");                                        // objects use no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object (from_value increfs it)
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed for $ch
+    // Rax = owned boxed Mixed for $ch
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // stash the cell across the append
     emitter.instruction("mov rsi, rax");                                        // append value = the boxed object cell
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // append target = the args array
@@ -303,7 +305,8 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the spec pointer
     emitter.instruction("mov r11, QWORD PTR [r11 + 8]");                        // spec.argv base pointer
     argument_storage::emit_load_bridge_argument(emitter);
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed argument
+    // Rax = owned boxed Mixed argument
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // stash the cell across the append
     emitter.instruction("mov rsi, rax");                                        // append value = the boxed argument
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // append target = the args array
