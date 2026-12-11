@@ -898,6 +898,7 @@ pub enum RuntimeFnId {
     /// Allocation-free `strlen(strip_tags(...))` output-length computation.
     StripTagsLen,
     Stripos,
+    Stristr,
     Strpos,
     /// Raw `(int)strpos()` observed only through an integer cast; absent matches become zero.
     StrposInt,
@@ -1793,6 +1794,7 @@ impl RuntimeFnId {
             RuntimeFnId::StrStartsWith |
             RuntimeFnId::Strcasecmp |
             RuntimeFnId::Strcmp |
+            RuntimeFnId::Stristr |
             RuntimeFnId::Levenshtein |
             RuntimeFnId::Hebrev |
             RuntimeFnId::SimilarText |
@@ -3575,13 +3577,14 @@ impl RuntimeFnId {
                 // releasing the reservation afterwards, so the result is caller-owned and can
                 // never alias the subject, the pair array, or the byte lists.
                 | RuntimeFnId::Strtr
-                // Strstr's result is `string|false`, so its lowering boxes BOTH arms into a
+                // `strstr()` and `stristr()` return `string|false`, so lowering boxes both arms into a
                 // fresh Mixed cell and `__rt_mixed_from_value` persists (copies) the string
                 // payload — it no longer hands back a borrowed slice of the haystack. Leaving
                 // it in the default `MayAliasArguments` bucket kept an owned haystack
                 // temporary alive for the boxed result's whole lifetime, which leaked one
                 // block per iteration for `strstr($h, $cond ? "a" : "b")` in a loop.
                 | RuntimeFnId::Strstr
+                | RuntimeFnId::Stristr
                 // `strrchr()` shares that lowering, so its boxed result is a fresh copy too.
                 | RuntimeFnId::Strrchr
                 | RuntimeFnId::ConvertUudecode
@@ -4389,6 +4392,7 @@ impl RuntimeFnId {
             RuntimeFnId::StrShuffle => "str_shuffle",
             RuntimeFnId::Strtr => "strtr",
             RuntimeFnId::Strstr => "strstr",
+            RuntimeFnId::Stristr => "stristr",
             RuntimeFnId::StrstrLen => "strstr_len",
             RuntimeFnId::ChunkSplitLen => "chunk_split_len",
             RuntimeFnId::Bin2HexLen => "bin2hex_len",

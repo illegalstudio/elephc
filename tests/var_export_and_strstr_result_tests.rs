@@ -43,8 +43,8 @@
 //! - NEGATIVE CONTROL for the `wider_type` change this regression came from:
 //!   `unhinted_function_returning_null_still_infers_nullable` pins that an unhinted function that
 //!   can return null STILL yields `NULL` (not `""`). Fixing BUG 1 must not undo that.
-//! - NOT-IMPLEMENTED PIN: `strstr`'s remaining PHP siblings (`stristr`, `strpbrk`) do not
-//!   exist in elephc at all, so they never shared BUG 2 — they are hard compile errors, not
+//! - NOT-IMPLEMENTED PIN: `strstr`'s remaining PHP sibling (`strpbrk`) does not
+//!   exist in elephc at all, so it never shared BUG 2 — it is a hard compile error, not
 //!   silently wrong values. `strstr_siblings_are_rejected_rather_than_silently_wrong` pins
 //!   that, so whoever adds one has to come here and give it the `string|false` treatment.
 //!   `strrchr` and its alias `strchr` got it: `strrchr_and_strchr_return_string_or_false`.
@@ -598,18 +598,17 @@ fn strrchr_and_strchr_return_string_or_false() {
     );
 }
 
-/// NOT-IMPLEMENTED PIN: `strstr`'s remaining PHP siblings never shared BUG 2 because elephc
-/// does not implement them at all — each is a hard "Undefined function" compile error rather
+/// NOT-IMPLEMENTED PIN: `strpbrk()` never shared BUG 2 because elephc
+/// does not implement it — it is a hard "Undefined function" compile error rather
 /// than a silently wrong value.
 ///
-/// Reference PHP 8.5.6 for a miss on each: `stristr("hello","ZZZ")` and
-/// `strpbrk("hello","zq")` return `bool(false)`, exactly like `strstr`. Whoever implements one
-/// must give it the same `string|false` treatment — this test failing is the reminder to come
-/// back here.
+/// Reference PHP 8.5.6: `strpbrk("hello","zq")` returns `bool(false)`, exactly like `strstr`.
+/// Whoever implements it must give it the same `string|false` treatment — this test failing is
+/// the reminder to come back here.
 #[test]
 fn strstr_siblings_are_rejected_rather_than_silently_wrong() {
     let dir = make_test_dir("strstr_siblings");
-    for sibling in ["stristr", "strpbrk"] {
+    for sibling in ["strpbrk"] {
         let src = format!("<?php var_dump({sibling}(\"hello\", \"z\"));");
         let diagnostics = compile_expecting_failure(&dir, &src, sibling);
         assert!(
