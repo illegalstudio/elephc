@@ -100,9 +100,7 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     emitter.instruction("ldr x2, [sp, #24]");                                   // value_hi = message length
     emitter.instruction("b __rt_hfn_msg_box");                                  // box the string message
     emitter.label("__rt_hfn_msg_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, #0");                                          // null payload low word
-    emitter.instruction("mov x2, #0");                                          // null payload high word
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_hfn_msg_box");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(string|null) message
     owners.emit_load_array(emitter, "x9");
@@ -208,9 +206,7 @@ fn emit_fire_notification_linux_x86_64(emitter: &mut Emitter, owners: &Notificat
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("jmp __rt_hfn_msg_box_x86");                            // box the string message
     emitter.label("__rt_hfn_msg_null_x86");
-    emitter.instruction("xor edi, edi");                                        // null payload low word
-    emitter.instruction("xor esi, esi");                                        // null payload high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_hfn_msg_box_x86");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(string|null) message
     owners.emit_load_array(emitter, "r10");

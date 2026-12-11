@@ -138,10 +138,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     // -- null: "N;" --
     emitter.label("__rt_unser_at_null");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // value tag = null
-    emitter.instruction("mov rdi, 0");                                          // null payload low word
-    emitter.instruction("mov rsi, 0");                                          // null payload high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the null value
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload position
     emitter.instruction("add rdx, 2");                                          // newpos skips "N;"
     emitter.instruction("jmp __rt_unser_at_ret");                               // return box and new position

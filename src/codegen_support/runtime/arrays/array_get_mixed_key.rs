@@ -151,10 +151,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
     emitter.label("__rt_array_get_mixed_key_indexed_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // x0 = null runtime value_type tag
-    emitter.instruction("mov x1, #0");                                          // value_lo = 0 for null
-    emitter.instruction("mov x2, #0");                                          // value_hi = 0 for null
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the null indexed-array element into a Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -218,10 +215,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
 
     // -- return Mixed(null) ---
     emitter.label("__rt_array_get_mixed_key_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // x0 = null runtime value_type tag
-    emitter.instruction("mov x1, #0");                                          // value_lo = 0 for null
-    emitter.instruction("mov x2, #0");                                          // value_hi = 0 for null
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null into a Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -353,10 +347,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_array_get_mixed_key_indexed_null");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // rax = null runtime value_type tag
-    emitter.instruction("xor rdi, rdi");                                        // value_lo = 0 for null
-    emitter.instruction("xor rsi, rsi");                                        // value_hi = 0 for null
-    emitter.instruction("call __rt_mixed_from_value");                          // box the null indexed-array element into a Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
@@ -425,10 +416,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
 
     // -- return Mixed(null) ---
     emitter.label("__rt_array_get_mixed_key_null");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // rax = null runtime value_type tag
-    emitter.instruction("xor rdi, rdi");                                        // value_lo = 0 for null
-    emitter.instruction("xor rsi, rsi");                                        // value_hi = 0 for null
-    emitter.instruction("call __rt_mixed_from_value");                          // box null into a Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax

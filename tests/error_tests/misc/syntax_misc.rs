@@ -172,12 +172,12 @@ fn test_error_bitwise_and_string() {
     );
 }
 
-/// Tests that unary `~` on a string rejects it with the
-/// "Bitwise NOT requires integer operand" error.
+/// Tests that unary `~` on an array rejects it with the
+/// "Bitwise NOT requires integer operand" error (`~` on a string flips its bytes).
 #[test]
-fn test_error_bitwise_not_string() {
+fn test_error_bitwise_not_array() {
     expect_error(
-        r#"<?php echo ~"hello";"#,
+        r#"<?php echo ~[1];"#,
         "Bitwise NOT requires integer operand",
     );
 }

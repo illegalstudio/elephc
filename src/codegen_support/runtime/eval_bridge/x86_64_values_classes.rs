@@ -13,10 +13,7 @@ use elephc_memoir::values::class_metadata::{self, ClassLookupField};
 /// Emits x86_64 scalar, object, and class-query eval wrappers.
 pub(super) fn emit_x86_64_values_classes(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_value_null");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the null payload and return to Rust
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_bool");
     emitter.instruction("xor r10d, r10d");                                      // prepare the normalized PHP bool payload
@@ -69,10 +66,7 @@ pub(super) fn emit_x86_64_values_classes(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restore the boxed object Mixed as the Rust return value
     emitter.instruction("jmp __elephc_eval_value_new_object_done_x86");         // skip the null boxing path after successful allocation
     emitter.label("__elephc_eval_value_new_object_null_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for unknown eval class names
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_new_object_done_x86");
     emitter.instruction("mov rsp, rbp");                                        // release the dynamic-object wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

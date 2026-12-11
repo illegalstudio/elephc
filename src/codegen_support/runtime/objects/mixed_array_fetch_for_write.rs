@@ -241,10 +241,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_gfw_return");                       // finish after installing the autovivified element
 
     emitter.label("__rt_mixed_array_gfw_detached_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
-    emitter.instruction("mov x1, #0");                                          // value_lo = 0
-    emitter.instruction("mov x2, #0");                                          // value_hi = 0
-    emitter.instruction("bl __rt_mixed_from_value");                            // box a detached Mixed(null); the following set drops the write
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_mixed_array_gfw_return");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame
@@ -464,10 +461,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_gfw_return");                     // finish after installing the autovivified element
 
     emitter.label("__rt_mixed_array_gfw_detached_null");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null) for mixed_from_value
-    emitter.instruction("mov rdi, 0");                                          // value_lo = 0
-    emitter.instruction("mov rsi, 0");                                          // value_hi = 0
-    emitter.instruction("call __rt_mixed_from_value");                          // box a detached Mixed(null); the following set drops the write
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_mixed_array_gfw_return");
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer

@@ -13,10 +13,7 @@ use elephc_memoir::values::class_metadata::{self, ClassLookupField};
 /// Emits AArch64 scalar, object, and class-query eval wrappers.
 pub(super) fn emit_aarch64_values_classes(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_value_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, xzr");                                         // null has no low payload word
-    emitter.instruction("mov x2, xzr");                                         // null has no high payload word
-    emitter.instruction("b __rt_mixed_from_value");                             // box the null payload and return to Rust
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_bool");
     emitter.instruction("cmp x0, #0");                                          // normalize any non-zero C bool payload to PHP true
@@ -74,10 +71,7 @@ pub(super) fn emit_aarch64_values_classes(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // restore the boxed object Mixed as the Rust return value
     emitter.instruction("b __elephc_eval_value_new_object_done");               // skip the null boxing path after successful allocation
     emitter.label("__elephc_eval_value_new_object_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, xzr");                                         // null has no low payload word
-    emitter.instruction("mov x2, xzr");                                         // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null for unknown eval class names
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_new_object_done");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the dynamic-object wrapper frame

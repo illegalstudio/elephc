@@ -142,10 +142,7 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // box the division result into a Mixed cell
     emitter.instruction("b __elephc_eval_value_div_done");                      // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_div_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null fallback for division by zero
-    emitter.instruction("mov x1, xzr");                                         // null has no low payload word
-    emitter.instruction("mov x2, xzr");                                         // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null for unsupported division-by-zero propagation
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_div_done");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the division wrapper frame
@@ -170,10 +167,7 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // box the modulo result into a Mixed cell
     emitter.instruction("b __elephc_eval_value_mod_done");                      // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_mod_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null fallback for modulo by zero
-    emitter.instruction("mov x1, xzr");                                         // null has no low payload word
-    emitter.instruction("mov x2, xzr");                                         // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null for unsupported modulo-by-zero propagation
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_mod_done");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the modulo wrapper frame
@@ -281,10 +275,7 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // box the bitwise result into a Mixed cell
     emitter.instruction("b __elephc_eval_value_bitwise_done");                  // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_bitwise_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null fallback for unsupported bitwise errors
-    emitter.instruction("mov x1, xzr");                                         // null has no low payload word
-    emitter.instruction("mov x2, xzr");                                         // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null for unsupported bitwise error propagation
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_bitwise_done");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the bitwise wrapper frame

@@ -921,6 +921,10 @@ pub enum RuntimeFnId {
     Strnatcasecmp,
     /// `strcoll()`: libc collation under the active `LC_COLLATE`.
     Strcoll,
+    /// `escapeshellarg()`: single-quoted shell argument, bytes classified by libc `mblen()`.
+    EscapeShellArg,
+    /// `escapeshellcmd()`: shell metacharacters backslashed, bytes classified by libc `mblen()`.
+    EscapeShellCmd,
     /// `str_increment()`: alphanumeric successor of a string.
     StrIncrement,
     /// `str_decrement()`: alphanumeric predecessor of a string.
@@ -2066,6 +2070,13 @@ impl RuntimeFnId {
                 crate::ir::Effects::READS_PROCESS.bits()
                     | crate::ir::Effects::WRITES_PROCESS.bits(),
             ),
+            // The escapers classify bytes under the `LC_CTYPE` that `setlocale()` can change,
+            // and raise `ValueError` for a NUL byte or a length past `sysconf(_SC_ARG_MAX)`.
+            RuntimeFnId::EscapeShellArg | RuntimeFnId::EscapeShellCmd => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::MAY_THROW.bits(),
+                )
+            }
             // `str_shuffle()` draws from, and so advances, the global Mt19937 state.
             RuntimeFnId::StrShuffle => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_PROCESS.bits() | crate::ir::Effects::WRITES_PROCESS.bits(),
@@ -2796,6 +2807,8 @@ impl RuntimeFnId {
     ///
     /// `Getmypid` qualifies because its wrapper has no parameters to adapt and returns a plain
     /// integer: `$name = "getmypid"; $name()` and `call_user_func($name)` must reach it like PHP.
+    /// The escapers take one string and throw only `ValueError`s their wrapper already raises,
+    /// so `foreach (['escapeshellarg', 'escapeshellcmd'] as $f) { $f($s); }` reaches them too.
     pub const fn runtime_callable_supported(self) -> bool {
         if matches!(self, Self::MbEreg | Self::MbEregi | Self::MbParseStr | Self::ParseStr) { return false; }
         if self.uses_mbstring_runtime() { return true; }
@@ -2827,6 +2840,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::InArray
                 | RuntimeFnId::Trim
                 | RuntimeFnId::Addcslashes
+                | RuntimeFnId::EscapeShellArg
+                | RuntimeFnId::EscapeShellCmd
         )
     }
 
@@ -2878,7 +2893,10 @@ impl RuntimeFnId {
             | RuntimeFnId::MemoryGetUsage
             | RuntimeFnId::MemoryResetPeakUsage
             => true,
-            RuntimeFnId::Trim | RuntimeFnId::Addcslashes => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
+            RuntimeFnId::Trim
+            | RuntimeFnId::Addcslashes
+            | RuntimeFnId::EscapeShellArg
+            | RuntimeFnId::EscapeShellCmd => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // ctype accepts PHP's whole `mixed` surface and implements the non-string
             // fallback itself, so a dynamically selected source value always fits.
             RuntimeFnId::CtypeAlnum
@@ -3658,6 +3676,9 @@ impl RuntimeFnId {
                 | RuntimeFnId::Metaphone
                 | RuntimeFnId::StrDecrement
                 | RuntimeFnId::StrShuffle
+                // The escaped copy is written into its own concat reservation.
+                | RuntimeFnId::EscapeShellArg
+                | RuntimeFnId::EscapeShellCmd
                 // Wire bytes occupy concat storage, never an operand's allocation. This also
                 // keeps temporary inputs pinned while serialization hooks can unwind.
                 | RuntimeFnId::Serialize
@@ -4361,6 +4382,8 @@ impl RuntimeFnId {
             RuntimeFnId::Strnatcmp => "strnatcmp",
             RuntimeFnId::Strnatcasecmp => "strnatcasecmp",
             RuntimeFnId::Strcoll => "strcoll",
+            RuntimeFnId::EscapeShellArg => "escapeshellarg",
+            RuntimeFnId::EscapeShellCmd => "escapeshellcmd",
             RuntimeFnId::StrIncrement => "str_increment",
             RuntimeFnId::StrDecrement => "str_decrement",
             RuntimeFnId::StrShuffle => "str_shuffle",

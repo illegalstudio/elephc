@@ -275,10 +275,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box the associative string key as Mixed
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_done");         // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_null");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null keys do not use a low payload word
-    emitter.instruction("xor esi, esi");                                        // null keys do not use a high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for invalid foreach-key requests
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_array_iter_key_done");
     emitter.instruction("add rsp, 32");                                         // release the iterator-key wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
@@ -427,10 +424,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box the string property key as Mixed
     emitter.instruction("jmp __elephc_eval_value_object_property_iter_key_done"); // return the boxed key to Rust
     emitter.label("__elephc_eval_value_object_property_iter_key_null");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null keys do not use a low payload word
-    emitter.instruction("xor esi, esi");                                        // null keys do not use a high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for invalid property-key requests
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_object_property_iter_key_done");
     emitter.instruction("add rsp, 32");                                         // release the property-iterator wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

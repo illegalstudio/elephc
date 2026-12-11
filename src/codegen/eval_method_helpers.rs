@@ -1385,7 +1385,6 @@ fn emit_builtin_throwable_previous_body(
     done_label: &str,
     fail_label: &str,
 ) {
-    let null_label = "__elephc_eval_builtin_throwable_previous_null";
     emitter.label(BUILTIN_THROWABLE_GET_PREVIOUS_LABEL);
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -1398,11 +1397,7 @@ fn emit_builtin_throwable_previous_body(
         }
     }
     abi::emit_call_label(emitter, "__rt_throwable_previous");
-    abi::emit_branch_if_int_result_zero(emitter, null_label);
-    emit_box_current_value_as_mixed(emitter, &PhpType::Object("Throwable".to_string()));
-    abi::emit_jump(emitter, done_label);
-    emitter.label(null_label);
-    emit_box_current_value_as_mixed(emitter, &PhpType::Void);
+    elephc_memoir::values::mixed_boxing::emit_nullable_object(emitter);
     abi::emit_jump(emitter, done_label);
 }
 

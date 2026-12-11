@@ -174,7 +174,7 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_fixed_offset_get_null_loaded");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before null return
     emitter.instruction("add sp, sp, #64");                                     // release offset frame before null return
-    emit_tail_boxed_null_aarch64(emitter);
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
     emitter.label("__rt_spl_fixed_offset_get_type_throw");
     emitter.instruction("ldr x2, [sp, #32]");                                   // the rejected offset's type-name row
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before throwing
@@ -576,16 +576,6 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return void
 }
 
-/// Emits a tail-call sequence to construct a boxed null Mixed cell on aarch64.
-/// Loads the canonical null tag, clears its payload words, and tail-calls `__rt_mixed_from_value`.
-/// Used when returning null from a leaf call path (e.g., offsetGet on unset slot).
-fn emit_tail_boxed_null_aarch64(emitter: &mut Emitter) {
-    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);          // return the canonical null tag
-    emitter.instruction("mov x1, xzr");                                         // null payload low word is empty
-    emitter.instruction("mov x2, xzr");                                         // null payload high word is empty
-    emitter.instruction("b __rt_mixed_from_value");                             // tail-call boxed Mixed construction
-}
-
 /// Emits all x86_64 `SplFixedArray` runtime helpers via a blank line, section comment,
 /// and sequential emission of constructor, Countable, ArrayAccess, and import/export helpers.
 fn emit_x86_64(emitter: &mut Emitter) {
@@ -723,7 +713,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_fixed_offset_get_null_loaded");
     emitter.instruction("add rsp, 48");                                         // release offset frame before null return
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before null return
-    emit_tail_boxed_null_x86_64(emitter);
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
     emitter.label("__rt_spl_fixed_offset_get_type_throw");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the rejected offset's type-name row
     emitter.instruction("add rsp, 48");                                         // release offset frame before throwing
@@ -1122,16 +1112,6 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 96");                                         // release import frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return void
-}
-
-/// Emits a tail-call sequence to construct a boxed null Mixed cell on x86_64.
-/// Loads the canonical null tag, clears its payload registers, and tail-calls `__rt_mixed_from_value`.
-/// Used when returning null from a leaf call path (e.g., offsetGet on unset slot).
-fn emit_tail_boxed_null_x86_64(emitter: &mut Emitter) {
-    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::NULL);         // return the canonical null tag
-    emitter.instruction("xor rdi, rdi");                                        // null payload low word is empty
-    emitter.instruction("xor rsi, rsi");                                        // null payload high word is empty
-    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call boxed Mixed construction
 }
 
 /// Emits the aarch64 exception-throw sequence for SplFixedArray runtime errors.

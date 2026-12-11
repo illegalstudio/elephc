@@ -2,7 +2,7 @@
 //! Lowers ext/standard string builtins whose work lives in one dedicated runtime helper:
 //! `str_increment`, `str_decrement`, `str_shuffle`, `strnatcmp`, `strnatcasecmp`,
 //! `levenshtein`, `convert_uudecode`, `htmlspecialchars_decode`, `version_compare` and
-//! `similar_text`, `strtok`, `hebrev`, `metaphone`.
+//! `similar_text`, `strtok`, `hebrev`, `metaphone`, `escapeshellarg`, `escapeshellcmd`.
 //!
 //! Called from:
 //! - The string builtin lowering facade.
@@ -356,6 +356,79 @@ pub(crate) fn lower_strcoll(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     }
     abi::emit_call_label(ctx.emitter, "__rt_strcoll");
     store_if_result(ctx, inst)
+}
+
+/// Lowers `escapeshellarg()` (`command` false) and `escapeshellcmd()` (`command` true).
+///
+/// The helper leaves an `EscapeStatus` in `x0` / `rcx`. A NUL byte is PHP's parameter
+/// error. The two length errors quote `sysconf(_SC_ARG_MAX)`, which the helper cached in
+/// `_rt_cmd_max_len` before failing, so their messages are concatenated at run time.
+pub(crate) fn lower_escapeshell(ctx: &mut FunctionContext<'_>, inst: &Instruction, command: bool) -> Result<()> {
+    use crate::codegen_support::runtime::EscapeStatus;
+    let (name, parameter, subject) =
+        if command { ("escapeshellcmd", "command", "command") } else { ("escapeshellarg", "arg", "argument") };
+    if inst.operands.len() != 1 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expected 1 arg, got {}",
+            name,
+            inst.operands.len()
+        )));
+    }
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
+    load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
+    abi::emit_call_label(ctx.emitter, &format!("__rt_{name}"));
+    let done = ctx.next_label("escapeshell_done");
+    let nul = ctx.next_label("escapeshell_nul");
+    let result_too_long = ctx.next_label("escapeshell_result_too_long");
+    let (nul_status, result_status) = (EscapeStatus::NulByte as u8, EscapeStatus::ResultTooLong as u8);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz x0, {}", done));              // status 0: the escaped string is valid
+            ctx.emitter.instruction(&format!("cmp x0, #{nul_status}"));         // classify the failure status
+            ctx.emitter.instruction(&format!("b.eq {}", nul));                  // a NUL byte in the source
+            ctx.emitter.instruction(&format!("cmp x0, #{result_status}"));      // an oversized result?
+            ctx.emitter.instruction(&format!("b.eq {}", result_too_long));      // quote the limit for the result
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rcx, rcx");                           // status 0: the escaped string is valid
+            ctx.emitter.instruction(&format!("jz {}", done));                   // skip every ValueError on success
+            ctx.emitter.instruction(&format!("cmp rcx, {nul_status}"));         // classify the failure status
+            ctx.emitter.instruction(&format!("je {}", nul));                    // a NUL byte in the source
+            ctx.emitter.instruction(&format!("cmp rcx, {result_status}"));      // an oversized result?
+            ctx.emitter.instruction(&format!("je {}", result_too_long));        // quote the limit for the result
+        }
+    }
+    let capitalized = format!("{}{}", subject[..1].to_uppercase(), &subject[1..]);
+    emit_cmd_max_len_value_error(ctx, &format!("{capitalized} exceeds the allowed length of "));
+    ctx.emitter.label(&result_too_long);
+    emit_cmd_max_len_value_error(ctx, &format!("Escaped {subject} exceeds the allowed length of "));
+    ctx.emitter.label(&nul);
+    super::super::exceptions::emit_value_error(
+        ctx,
+        &format!("{name}(): Argument #1 (${parameter}) must not contain any null bytes"),
+    );
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
+/// Throws `ValueError("<prefix><cmd_max_len> bytes")`, php-src's wording for the escapers'
+/// length limits, with the limit the escape helper cached in `_rt_cmd_max_len`.
+fn emit_cmd_max_len_value_error(ctx: &mut FunctionContext<'_>, prefix: &str) {
+    use elephc_memoir::strings::concat_owners;
+
+    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+    let (suffix_label, suffix_len) = ctx.data.add_string(b" bytes");
+    let limit = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, limit, crate::codegen_support::runtime::CMD_MAX_LEN_SYMBOL, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_itoa");
+    let (right_pointer, right_length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x3", "x4"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    concat_owners::emit_prepend_static(ctx.emitter, &prefix_label, prefix_len, right_pointer, right_length);
+    concat_owners::emit_append_static(ctx.emitter, &suffix_label, suffix_len, right_pointer, right_length);
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    super::super::exceptions::emit_value_error_from_string_result(ctx);
 }
 
 /// PHP's default `$flags` for the HTML entity functions: `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.

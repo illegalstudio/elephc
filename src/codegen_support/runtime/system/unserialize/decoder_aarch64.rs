@@ -140,10 +140,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     // -- null: "N;" --
     emitter.label("__rt_unser_at_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // value tag = null
-    emitter.instruction("mov x1, #0");                                          // null payload low word
-    emitter.instruction("mov x2, #0");                                          // null payload high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the null value
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload position
     emitter.instruction("add x1, x1, #2");                                      // newpos skips "N;"
     emitter.instruction("b __rt_unser_at_ret");                                 // return the box and new position

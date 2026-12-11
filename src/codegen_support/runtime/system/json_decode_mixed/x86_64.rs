@@ -320,10 +320,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("movzx r8, BYTE PTR [rax + 3]");                        // load `null` byte 3
     emitter.instruction("cmp r8, 108");                                         // expect 'l'
     emitter.instruction("jne __rt_json_decode_mixed_syntax_error");             // reject malformed literal
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // tag = null
-    emitter.instruction("xor rdi, rdi");                                        // update the JSON decoder cursor or counter
-    emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
-    emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("jmp __rt_json_decode_mixed_done");                     // continue in the JSON decoder control path
 
     // -- number: scan for '.', 'e', 'E' to choose int vs float --

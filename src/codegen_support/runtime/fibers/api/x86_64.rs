@@ -13,7 +13,6 @@ use elephc_memoir::coroutine_storage;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 
-use super::common::emit_box_null_mixed;
 
 /// Emits `__rt_fiber_throw_state_error` which constructs a FiberError from a static message
 /// string and unwinds through `__rt_throw_current`. Takes rdi=message bytes pointer, rsi=byte length.
@@ -109,7 +108,7 @@ pub(super) fn emit_start_x86_64(emitter: &mut Emitter) {
     coroutine_storage::emit_load_state(emitter, "r10", "r12");
     coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("jne __rt_fiber_start_return_yield");                   // suspended fibers return their yielded transfer value
-    emit_box_null_mixed(emitter);
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("jmp __rt_fiber_start_return_ready");                   // skip the yielded-value load after boxing PHP null
     emitter.label("__rt_fiber_start_return_yield");
     coroutine_storage::emit_take_transfer(emitter, "r12", "rax");
@@ -153,7 +152,7 @@ pub(super) fn emit_resume_x86_64(emitter: &mut Emitter) {
     coroutine_storage::emit_load_state(emitter, "r10", "r12");
     coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("jne __rt_fiber_resume_return_yield");                  // suspended fibers return their next yielded transfer value
-    emit_box_null_mixed(emitter);
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("jmp __rt_fiber_resume_return_ready");                  // skip the yielded-value load after boxing PHP null
     emitter.label("__rt_fiber_resume_return_yield");
     coroutine_storage::emit_take_transfer(emitter, "r12", "rax");
@@ -263,7 +262,7 @@ pub(super) fn emit_throw_x86_64(emitter: &mut Emitter) {
     coroutine_storage::emit_load_state(emitter, "r10", "r12");
     coroutine_storage::emit_compare_loaded_state(emitter, "r10", coroutine_storage::CoroutineState::Terminated);
     emitter.instruction("jne __rt_fiber_throw_return_yield");                   // suspended fibers return their next yielded transfer value
-    emit_box_null_mixed(emitter);
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("jmp __rt_fiber_throw_return_ready");                   // skip the yielded-value load after boxing PHP null
     emitter.label("__rt_fiber_throw_return_yield");
     coroutine_storage::emit_take_transfer(emitter, "r12", "rax");
@@ -289,10 +288,7 @@ pub(super) fn emit_get_current_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor esi, esi");                                        // object payloads use only the low word
     emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxer so the caller's return address is preserved
     emitter.label("__rt_fiber_get_current_null");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = PHP null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxer so the caller's return address is preserved
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// Emits `__rt_fiber_get_return` which retrieves the transfer value from a terminated fiber.

@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <limits.h>
+#include <locale.h>
 #include <stdlib.h>
 #include <string.h>
 #define PCRE2_CODE_UNIT_WIDTH 8
@@ -44,7 +45,25 @@ static int32_t elephc_pcre2_match_status(int result)
     return REG_ASSERT;
 }
 
-/* Compiles one pattern with character tables for the current libc locale.
+/* Reports whether a pattern needs character tables built from the current LC_CTYPE.
+ *
+ * php-src builds them only once setlocale() has selected an LC_CTYPE other than "C"
+ * (BG(ctype_string)); until then it compiles with PCRE2's built-in tables. A compiled
+ * program starts in PHP's startup LC_CTYPE, "C.UTF-8" or "C", so both names keep the
+ * built-in tables: glibc classifies single bytes alike under them, but Darwin's
+ * C.UTF-8 maps Latin-1 and would widen \w and /i. The one difference left is a program
+ * that selects C.UTF-8 itself, where php-src on Darwin builds the Latin-1 tables. */
+static int elephc_pcre2_wants_locale_tables(void)
+{
+    const char *name = setlocale(LC_CTYPE, NULL);
+
+    if (name == NULL) return 0;
+    return strcmp(name, "C") != 0 && strcmp(name, "C.UTF-8") != 0
+        && strcmp(name, "C.utf8") != 0;
+}
+
+/* Compiles one pattern, with character tables for the current libc locale when
+ * elephc_pcre2_wants_locale_tables() asks for them.
  *
  * PHP's pcre extension does not change LC_CTYPE; PCRE2 receives the locale's ctype
  * tables explicitly. pcre2_code_copy_with_tables gives the compiled code its own copy
@@ -57,7 +76,7 @@ static pcre2_code *elephc_pcre2_compile_locale(
     int *errorcode,
     PCRE2_SIZE *erroffset)
 {
-    const uint8_t *tables = pcre2_maketables(NULL);
+    const uint8_t *tables = elephc_pcre2_wants_locale_tables() ? pcre2_maketables(NULL) : NULL;
     pcre2_compile_context *context = pcre2_compile_context_create(NULL);
     pcre2_code *code;
 

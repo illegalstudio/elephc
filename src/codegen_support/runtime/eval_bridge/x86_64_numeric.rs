@@ -148,10 +148,7 @@ pub(super) fn emit_x86_64_numeric(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // box the division result into a Mixed cell
     emitter.instruction("jmp __elephc_eval_value_div_done_x86");                // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_div_null_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null fallback for division by zero
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for unsupported division-by-zero propagation
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_div_done_x86");
     emitter.instruction("add rsp, 32");                                         // release the division wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
@@ -179,10 +176,7 @@ pub(super) fn emit_x86_64_numeric(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // box the modulo result into a Mixed cell
     emitter.instruction("jmp __elephc_eval_value_mod_done_x86");                // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_mod_null_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null fallback for modulo by zero
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for unsupported modulo-by-zero propagation
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_mod_done_x86");
     emitter.instruction("add rsp, 32");                                         // release the modulo wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
@@ -296,10 +290,7 @@ pub(super) fn emit_x86_64_numeric(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // box the bitwise result into a Mixed cell
     emitter.instruction("jmp __elephc_eval_value_bitwise_done_x86");            // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_bitwise_null_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null fallback for unsupported bitwise errors
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for unsupported bitwise error propagation
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_bitwise_done_x86");
     emitter.instruction("add rsp, 32");                                         // release the bitwise wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

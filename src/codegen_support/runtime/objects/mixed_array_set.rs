@@ -247,9 +247,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.instruction("b __rt_mixed_array_set_spl_fixed_box_key");            // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload
-    emitter.instruction("mov x2, #0");                                          // null has no high payload
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
     emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
     emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
@@ -273,9 +271,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.instruction("b __rt_mixed_array_set_spl_dll_box_key");              // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_dll_null_key");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload
-    emitter.instruction("mov x2, #0");                                          // null has no high payload
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_dll_box_key");
     emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
     emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
@@ -311,9 +307,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.instruction("b __rt_mixed_array_set_php_box_key");                  // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_php_null_key");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload
-    emitter.instruction("mov x2, #0");                                          // null has no high payload
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_php_box_key");
     emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
     emitter.instruction("str x0, [sp, #8]");                                    // stash the box; key_lo has served its purpose
@@ -548,9 +542,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.instruction("jmp __rt_mixed_array_set_spl_fixed_box_key");          // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload
-    emitter.instruction("xor esi, esi");                                        // null has no high payload
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
     emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
     emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
@@ -574,9 +566,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.instruction("jmp __rt_mixed_array_set_spl_dll_box_key");            // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_dll_null_key");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload
-    emitter.instruction("xor esi, esi");                                        // null has no high payload
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_dll_box_key");
     emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
     emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
@@ -611,9 +601,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.instruction("jmp __rt_mixed_array_set_php_box_key");                // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_php_null_key");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload
-    emitter.instruction("xor esi, esi");                                        // null has no high payload
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_php_box_key");
     emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // stash the box; key_lo has served its purpose

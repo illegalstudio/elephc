@@ -118,6 +118,8 @@ pub(crate) fn emit_runtime_data_fixed(
     ));
     elephc_memoir::interop::locale_handle::append_storage(&mut out, &target);
     out.push_str(".globl _elephc_c_locale_name\n_elephc_c_locale_name:\n    .asciz \"C\"\n");
+    // `sysconf(_SC_ARG_MAX)`, read once by the first `escapeshellarg()`/`escapeshellcmd()`.
+    out.push_str(&comm_directive(crate::codegen_support::runtime::strings::CMD_MAX_LEN_SYMBOL, 8, target));
     for (symbol, message) in [
         ("_sleep_warning_prefix", super::SLEEP_WARNING_PREFIX),
         ("_sleep_warning_suffix", super::SLEEP_WARNING_SUFFIX),
@@ -1859,7 +1861,11 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _meta_mode_rw\n_meta_mode_rw:\n    .ascii \"r+\"\n");
     out.push_str(".p2align 3\n");
     out.push_str(".globl _tmpfile_template\n_tmpfile_template:\n    .ascii \"/tmp/elephc-XXXXXX\\0\"\n    .byte 0,0,0,0,0\n");
-    out.push_str(".globl _locale_utf8_name\n_locale_utf8_name:\n    .asciz \"C.UTF-8\"\n");
+    // PHP's startup LC_CTYPE, selected by `__rt_startup_locale`.
+    out.push_str(&format!(
+        ".globl {0}\n{0}:\n    .asciz \"C.UTF-8\"\n",
+        crate::codegen_support::runtime::system::C_UTF8_LOCALE_NAME,
+    ));
     out.push_str(".globl _locale_env_name\n_locale_env_name:\n    .asciz \"\"\n");
     out.push_str(&system::emit_json_data());
     if features.regex {

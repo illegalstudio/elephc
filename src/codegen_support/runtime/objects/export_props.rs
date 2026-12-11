@@ -277,9 +277,7 @@ pub fn emit_obj_prop_value(emitter: &mut Emitter) {
     emitter.instruction("b __rt_obj_prop_value_tagged");                        // box a fresh copy exactly like a declared slot
 
     emitter.label("__rt_obj_prop_value_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1"); // null payload uses the shared in-band sentinel
-    emitter.instruction("mov x2, #0");                                          // null carries no high payload word
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.instruction("bl __rt_mixed_from_value");                            // box PHP null for the caller
 
     emitter.label("__rt_obj_prop_value_done");
@@ -350,9 +348,7 @@ fn emit_obj_prop_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_obj_prop_value_tagged_x86");                  // box a fresh copy exactly like a declared slot
 
     emitter.label("__rt_obj_prop_value_null_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rdi"); // null payload uses the shared in-band sentinel
-    emitter.instruction("xor esi, esi");                                        // null carries no high payload word
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.instruction("call __rt_mixed_from_value");                          // box PHP null for the caller
 
     emitter.label("__rt_obj_prop_value_done_x86");

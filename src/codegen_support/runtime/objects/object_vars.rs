@@ -302,9 +302,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_clone");                                 // preserve value copy-on-write without sharing mutable zval identity
     emitter.instruction("b __rt_object_to_hash_value_ready");                   // transfer the copied value to the result hash
     emitter.label("__rt_object_to_hash_null_slot");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1"); // null payload uses the shared in-band sentinel
-    emitter.instruction("mov x2, #0");                                          // null carries no high payload word
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.label("__rt_object_to_hash_box");
     emitter.instruction("bl __rt_mixed_from_value");                            // call `__rt_mixed_from_value` with the prepared projection arguments
     emitter.label("__rt_object_to_hash_value_ready");
@@ -607,9 +605,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_clone");                               // preserve value copy-on-write without sharing mutable zval identity
     emitter.instruction("jmp __rt_object_to_hash_value_ready_x");               // transfer the copied value to the result hash
     emitter.label("__rt_object_to_hash_null_slot_x");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rdi"); // null payload uses the shared in-band sentinel
-    emitter.instruction("xor esi, esi");                                        // null carries no high payload word
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.label("__rt_object_to_hash_box_x");
     emitter.instruction("call __rt_mixed_from_value");                          // call `__rt_mixed_from_value` with the prepared projection arguments
     emitter.label("__rt_object_to_hash_value_ready_x");

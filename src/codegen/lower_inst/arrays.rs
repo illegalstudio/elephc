@@ -3212,20 +3212,7 @@ pub(super) fn emit_array_get_null_fallback(
             );
             abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
         }
-        PhpType::Mixed => match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);
-                abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
-                abi::emit_load_int_immediate(ctx.emitter, "x2", 0);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            }
-            Arch::X86_64 => {
-                elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);
-                abi::emit_load_int_immediate(ctx.emitter, "rdi", 0);
-                abi::emit_load_int_immediate(ctx.emitter, "rsi", 0);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            }
-        },
+        PhpType::Mixed => elephc_memoir::values::mixed_boxing::emit_null(ctx.emitter),
         // A missing pointer element reads as the null pointer word, which is PHP null there; a
         // missing buffer element reads as handle 0, which every buffer operation rejects.
         PhpType::Pointer(_) | PhpType::Buffer(_) => {

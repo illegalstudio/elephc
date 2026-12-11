@@ -75,10 +75,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_clone");                                 // create an independent value while retaining resource identity
     emitter.instruction("b __elephc_eval_value_array_iter_value_done");         // return the detached element owner
     emitter.label("__elephc_eval_value_array_iter_value_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, xzr");                                         // null values do not use a low payload word
-    emitter.instruction("mov x2, xzr");                                         // null values do not use a high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null for invalid foreach-value requests
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_array_iter_value_done");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the iterator-value wrapper frame
@@ -149,10 +146,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_clone");                               // create an independent value while retaining resource identity
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_done");       // return the detached element owner
     emitter.label("__elephc_eval_value_array_iter_value_null");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null values do not use a low payload word
-    emitter.instruction("xor esi, esi");                                        // null values do not use a high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for invalid foreach-value requests
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_array_iter_value_done");
     emitter.instruction("add rsp, 32");                                         // release the iterator-value wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

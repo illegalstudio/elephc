@@ -88,10 +88,7 @@ pub fn emit_array_edge_key(emitter: &mut Emitter) {
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_array_edge_key_null");
     emitter.instruction("b __rt_array_edge_key");                               // re-dispatch with the same which selector in x1
     emitter.label("__rt_array_edge_key_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);
-    emitter.instruction("mov x1, #0");                                          // canonical null has no low payload word
-    emitter.instruction("mov x2, #0");                                          // value_hi unused
-    emitter.instruction("b __rt_mixed_from_value");                             // box canonical null and return it to the caller
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// x86_64 Linux implementation of `__rt_array_edge_key`.
@@ -161,8 +158,5 @@ fn emit_array_edge_key_linux_x86_64(emitter: &mut Emitter) {
     emit_branch_if_null_container(emitter, "rdi", "r10", "__rt_array_edge_key_null");
     emitter.instruction("jmp __rt_array_edge_key");                             // re-dispatch with the same which selector in rsi
     emitter.label("__rt_array_edge_key_null");
-    emitter.instruction("xor edi, edi");                                        // canonical null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // value_hi unused
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box canonical null and return it to the caller
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }

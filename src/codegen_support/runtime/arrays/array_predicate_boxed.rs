@@ -160,12 +160,11 @@ fn initialize_answer(emitter: &mut Emitter) {
         emitter.instruction("movzx edi, dil");                                  // widen the default boolean payload after testing all mode
     }
     elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
+    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_box_answer");
     emitter.label("__rt_array_predicate_boxed_null_answer");
-    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL);
-    abi::emit_load_int_immediate(emitter, value_low_reg(emitter), 0);
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_array_predicate_boxed_box_answer");
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
     abi::store_at_offset(emitter, result, ANSWER);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_answer_ready");

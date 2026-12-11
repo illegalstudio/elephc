@@ -52,6 +52,12 @@ fn emit_entry_points(emitter: &mut Emitter) {
         super::MODE_USER_KEY,
         "sort a hash by a user key comparator",
     );
+    super::emit_user_sort_entry(
+        emitter,
+        "__rt_hash_uksort_boxed",
+        super::MODE_USER_KEY_BOXED,
+        "sort a mixed-key hash by a user key comparator over boxed keys",
+    );
     emitter.blank();
     emitter.comment("--- runtime: hash_natsort (natural order of integer values) ---");
     emitter.label_global("__rt_hash_natsort");
@@ -321,6 +327,10 @@ fn emit_sort_links(emitter: &mut Emitter) {
 }
 
 /// Emits the comparator that reads two entry operands and applies the selected PHP rule.
+///
+/// Input `x0`/`x1` are the left/right entry addresses and `x2` the mode. The user paths call the
+/// comparator in `x19` with the capture environment in `x20`. The boxed-key path (mode bit 4)
+/// also requires `x21` to hold the entry's two in-flight box slots, as its sort entry sets it.
 fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_sort_compare_entries ---");
@@ -395,6 +405,7 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hsort_cmp_done");                               // return that result
     emitter.label("__rt_hsort_cmp_user");
     emitter.instruction("tbnz x2, #1, __rt_hsort_cmp_user_value");              // bit 1 selects entry values; otherwise the comparator sees keys
+    emitter.instruction("tbnz x2, #4, __rt_hsort_cmp_user_boxed");              // bit 4 hands a mixed-key comparator boxed keys
     hash_layout::emit_load_entry_field(emitter, "x9", "x0", hash_layout::EntryField::KeyLow);
     hash_layout::emit_load_entry_field(emitter, "x1", "x1", hash_layout::EntryField::KeyLow);
     emitter.instruction("b __rt_hsort_cmp_user_call");                          // call the comparator with the two keys
@@ -408,6 +419,18 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.label("__rt_hsort_cmp_user_go");
     emitter.instruction("blr x19");                                             // call the user comparator; its signed result is the order
     emitter.instruction("b __rt_hsort_cmp_done");                               // restore the comparison frame and return that result
+    emitter.label("__rt_hsort_cmp_user_boxed");
+    super::sort_frame::emit_with_boxed_keys(
+        emitter,
+        |emitter| emitter.instruction("ldr x0, [sp, #0]"),                      // reload the right entry
+        |emitter| {
+            emitter.instruction("cbz x20, __rt_hsort_cmp_user_boxed_go");       // keep the two-argument ABI when the comparator captures nothing
+            emitter.instruction("mov x2, x20");                                 // pass the capture environment after the compared pair
+            emitter.label("__rt_hsort_cmp_user_boxed_go");
+            emitter.instruction("blr x19");                                     // call the user comparator with the borrowed boxes
+        },
+    );
+    emitter.instruction("b __rt_hsort_cmp_done");                               // restore the comparison frame
     emitter.label("__rt_hsort_cmp_done");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the comparison frame

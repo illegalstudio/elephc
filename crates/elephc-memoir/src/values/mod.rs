@@ -28,6 +28,7 @@ pub mod native_reference_source_retirement;
 pub mod hash_write_guard;
 pub mod hash_set_reference_layout;
 pub mod hash_selection_owners;
+pub mod hash_sort_owners;
 pub mod hash_merge_owners;
 pub mod mixed_from_value;
 pub mod resource_ids;

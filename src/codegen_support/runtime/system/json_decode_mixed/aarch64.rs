@@ -329,10 +329,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("ldrb w10, [x1, #3]");                                  // load `null` byte 3
     emitter.instruction("cmp w10, #108");                                       // expect 'l'
     emitter.instruction("b.ne __rt_json_decode_mixed_syntax_error");            // reject malformed literal
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag = null
-    emitter.instruction("mov x1, #0");                                          // load or prepare JSON decoder state
-    emitter.instruction("mov x2, #0");                                          // load or prepare JSON decoder state
-    emitter.instruction("bl __rt_mixed_from_value");                            // call the mixed from value helper
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("b __rt_json_decode_mixed_done");                       // continue in the JSON decoder control path
 
     // -- number: scan for '.', 'e', 'E' to choose int vs float --

@@ -1414,7 +1414,9 @@ impl<'a> FunctionContext<'a> {
             && self.value_is_released_later(value)
             && self.local_php_type(slot)?.codegen_repr() == PhpType::Mixed
             && self.value_php_type(value)?.codegen_repr() != PhpType::Mixed;
-        if self.needs_borrowed_container_lease(slot, value)? {
+        // The ordinary store sees the later EIR release and boxes with a retain.
+        // Move the lease into the slot here because only a successful call reaches that release.
+        if owed || self.needs_borrowed_container_lease(slot, value)? {
             self.store_owned_container_to_raw_local(slot, value)?;
         } else {
             self.store_value_to_local(slot, value)?;

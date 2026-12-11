@@ -21,10 +21,7 @@ pub(super) fn emit_aarch64_object_from_raw_wrapper(emitter: &mut Emitter) {
     emitter.instruction("mov x2, xzr");                                         // object payloads do not use a high word
     emitter.instruction("b __rt_mixed_from_value");                             // box and retain the borrowed object for eval
     emitter.label("__elephc_eval_value_object_from_raw_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, xzr");                                         // null has no low payload word
-    emitter.instruction("mov x2, xzr");                                         // null has no high payload word
-    emitter.instruction("b __rt_mixed_from_value");                             // box the null payload and return to Rust
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// Emits the ARM64 wrapper that installs the dynamic object destructor callback.
@@ -47,10 +44,7 @@ pub(super) fn emit_x86_64_object_from_raw_wrapper(emitter: &mut Emitter) {
     emitter.instruction("xor esi, esi");                                        // object payloads do not use a high word
     emitter.instruction("jmp __rt_mixed_from_value");                           // box and retain the borrowed object for eval
     emitter.label("__elephc_eval_value_object_from_raw_null_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the null payload and return to Rust
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// Emits the x86_64 wrapper that installs the dynamic object destructor callback.

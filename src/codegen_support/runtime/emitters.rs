@@ -91,6 +91,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_http_build_query(emitter);
     strings::emit_get_html_translation_table(emitter);
     strings::emit_strcoll(emitter);
+    strings::emit_escapeshell(emitter);
     strings::emit_metaphone(emitter);
     strings::emit_hebrev(emitter);
     strings::emit_strtok(emitter);
@@ -230,6 +231,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_getenv(emitter);
     system::emit_getenv_all(emitter);
     system::emit_shell_exec(emitter, features.web);
+    system::emit_startup_locale(emitter);
     system::emit_date(emitter);
     system::emit_date_default_timezone(emitter);
     system::emit_checkdate(emitter);

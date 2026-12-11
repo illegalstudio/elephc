@@ -184,6 +184,11 @@ impl Checker {
             }
             BinOp::Concat => Ok(PhpType::Str),
             BinOp::And | BinOp::Or | BinOp::Xor => Ok(PhpType::Bool),
+            // PHP applies `&`, `|` and `^` to two strings byte by byte; the lowering calls a
+            // synthetic helper for them (`crate::ir_lower::string_bitwise`).
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if lt == PhpType::Str && rt == PhpType::Str => {
+                Ok(PhpType::Str)
+            }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
                 let lt_ok = is_integer_operand_type(self, &lt);
                 let rt_ok = is_integer_operand_type(self, &rt);

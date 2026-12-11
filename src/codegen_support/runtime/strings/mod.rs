@@ -46,6 +46,7 @@ mod html_translation_table;
 mod http_build_query;
 mod unpack;
 mod strcoll;
+mod escapeshell;
 mod metaphone;
 mod hebrev;
 mod strtok;
@@ -218,6 +219,8 @@ pub use http_build_query::{
 pub use unpack::{emit_unpack, unpack_messages, UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 /// Emit the `strcoll()` libc collation helper.
 pub use strcoll::emit_strcoll;
+/// Emit the `escapeshellarg()` / `escapeshellcmd()` helpers and their `ARG_MAX` cache.
+pub use escapeshell::{emit_escapeshell, EscapeStatus, CMD_MAX_LEN_SYMBOL};
 /// Emit the `metaphone()` phonetic key builder.
 pub use metaphone::emit_metaphone;
 /// Emit the `hebrev()` logical-to-visual converter.

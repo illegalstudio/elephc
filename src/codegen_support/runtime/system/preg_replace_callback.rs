@@ -360,10 +360,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [sp, #{}]", boxed_result_off));       // restore the boxed string cell
     emitter.instruction("b __rt_preg_replace_callback_boxed");                  // return the boxed string cell
     emitter.label("__rt_preg_replace_callback_box_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = PHP null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload word
-    emitter.instruction("mov x2, #0");                                          // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box a real null Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_preg_replace_callback_boxed");
     emitter.instruction(&format!("add x9, sp, #{}", save_off));                 // compute save-slot address beyond ARM64 pair-load immediate range
     emitter.instruction("ldp x29, x30, [x9]");                                  // restore frame pointer and return address
@@ -696,10 +693,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", boxed_result_off)); // restore the boxed string cell
     emitter.instruction("jmp __rt_preg_replace_callback_boxed_linux_x86_64");   // return the boxed string cell
     emitter.label("__rt_preg_replace_callback_box_null_linux_x86_64");
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = PHP null
-    emitter.instruction("call __rt_mixed_from_value");                          // box a real null Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_preg_replace_callback_boxed_linux_x86_64");
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", saved_r12_off)); // restore the caller's offset vector scratch register
     emitter.instruction(&format!("add rsp, {}", stack_size));                   // release preg_replace_callback stack frame

@@ -1270,6 +1270,36 @@ for symbol in [
             ["fd-storage-access"],
         )
 
+    def test_mixed_null_boxes_require_memoir_arguments(self):
+        """Detect direct null boxing for both ABIs, including a shared continuation."""
+        arm = '''
+            elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);
+            emitter.instruction("mov x1, #0"); // clear the low word
+            emitter.instruction("mov x2, xzr");
+            emitter.label("shared_box");
+            emitter.instruction("bl __rt_mixed_from_value");
+        '''
+        x86 = '''
+            emitter.instruction("xor edi, edi");
+            emitter.instruction("xor esi, esi");
+            elephc_memoir::emit_load_value_tag(emitter, "eax", ValueTag::NULL);
+            emitter.instruction("jmp __rt_mixed_from_value");
+        '''
+        sentinel = arm.replace(
+            'emitter.instruction("mov x1, #0")',
+            'scalar_storage::emit_load_null_sentinel(emitter, "x1")',
+        )
+        for source in (arm, x86, sentinel):
+            with self.subTest(source=source):
+                findings = audit_semantic_memory_transactions("src/runtime.rs", source)
+                self.assertEqual([finding.code for finding in findings], ["mixed-null-box"])
+        delegated = '''
+            mixed_boxing::emit_null_arguments(emitter);
+            emitter.label("shared_box");
+            emitter.instruction("bl __rt_mixed_from_value");
+        '''
+        self.assertEqual(audit_semantic_memory_transactions("src/runtime.rs", delegated), [])
+
     def test_stacked_mixed_box_retirement_requires_memoir(self):
         """Retiring an input while spilling a result is one Memoir transaction."""
         source = """

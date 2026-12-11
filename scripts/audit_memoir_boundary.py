@@ -1434,7 +1434,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("concat_owners::emit_append_static(",),
     },
     "src/codegen/lower_inst/builtins/strings/standard.rs": {
-        "required": ("concat_owners::emit_append_static(",),
+        "required": (
+            "concat_owners::emit_append_static(",
+            "concat_owners::emit_prepend_static(",
+        ),
     },
     "src/codegen/lower_inst/builtins/strings/implode_source.rs": {
         "required": ("concat_owners::emit_append_static(",),
@@ -2977,11 +2980,17 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_take_to_frame(",
             "emit_restore_from_frame(",
             "emit_chain_frame_pending(",
+            "sort_frame::emit_initialize_keys(",
+            "sort_frame::emit_pass_keys_to_engine(",
+            "sort_frame::emit_restore_key_address(",
+            "sort_frame::emit_retire_interrupted_keys(",
         ),
         "forbidden": (
             "NULL_SENTINEL", "QWORD PTR [rdi]", "ldr x0, [x0]",
             'bl_c("malloc")', 'bl_c("free")',
+            "USER_BOXES", "USER_SAVED_BOX_REG", "boxed_keys_reg(",
         ),
+        "production_forbidden": ('"__rt_decref_mixed"',),
     },
     "src/codegen_support/runtime/arrays/hash_sort/aarch64.rs": {
         "required": (
@@ -2989,8 +2998,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             "hash_layout::emit_store_entry_field(",
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_store_header_field(",
+            "sort_frame::emit_with_boxed_keys(",
         ),
         "forbidden": ("[x0, #8]", "[x1, #8]", "[x0, #24]", "[x1, #24]"),
+        "production_forbidden": ("emit_box_entry_key", "[x21, #8]", "bl __rt_decref_mixed"),
     },
     "src/codegen_support/runtime/arrays/hash_sort/x86_64.rs": {
         "required": (
@@ -2998,9 +3009,26 @@ MIGRATED_SOURCE_CONTRACTS = {
             "hash_layout::emit_store_entry_field(",
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_store_header_field(",
+            "sort_frame::emit_save_engine_key_address(",
+            "sort_frame::emit_forward_engine_key_address(",
+            "sort_frame::emit_with_boxed_keys(",
         ),
         "forbidden": (
             "[rdi + 8]", "[rsi + 8]", "[rdi + 24]", "[rsi + 24]",
+        ),
+        "production_forbidden": ("emit_box_entry_key", "[rbp - 120]", "call __rt_decref_mixed"),
+    },
+    "src/codegen_support/runtime/strings/escapeshell.rs": {
+        "required": (
+            "concat_scratch::emit_reserve(",
+            "concat_scratch::emit_publish_reservation(",
+            "concat_scratch::emit_abandon_reservation(",
+        ),
+        "production_forbidden": (
+            '"__rt_concat_reserve"', '"__rt_concat_publish"', '"__rt_heap_free_safe"',
+            "bl __rt_concat_reserve", "call __rt_concat_reserve",
+            "bl __rt_concat_publish", "call __rt_concat_publish",
+            "bl __rt_heap_free_safe", "call __rt_heap_free_safe",
         ),
     },
     "src/codegen_support/runtime/system/preg_match_all_capture_window.rs": {
@@ -4150,6 +4178,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "TryRecord::ArmFrameAbove(", "TryRecord::Frame(",
             "throwable_storage::emit_load_message_pair(", "throwable_storage::emit_load_code(",
+            "mixed_boxing::emit_nullable_object(",
         ),
         "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top"),
     },
@@ -4702,7 +4731,12 @@ class Token:
     line: int
 
 
-def rust_tokens(source: str) -> list[Token]:
+RUST_RAW_STRING_OPEN = re.compile(r'(?:br|cr|r)(#*)"')
+RUST_IDENTIFIER = re.compile(r'(?:r#)?([A-Za-z_][A-Za-z0-9_]*)')
+
+
+@lru_cache(maxsize=8)
+def rust_tokens(source: str) -> tuple[Token, ...]:
     """Skip nested comments, escaped/raw strings, chars and lifetime punctuation."""
     tokens = []
     i = 0
@@ -4733,10 +4767,10 @@ def rust_tokens(source: str) -> list[Token]:
                 raise ValueError("unterminated Rust block comment")
             line += source[start:i].count("\n")
             continue
-        raw = re.match(r'(?:br|cr|r)(#*)"', source[i:])
+        raw = RUST_RAW_STRING_OPEN.match(source, i)
         if raw:
             terminator = '"' + raw.group(1)
-            end = source.find(terminator, i + raw.end())
+            end = source.find(terminator, raw.end())
             if end < 0:
                 raise ValueError("unterminated Rust raw string")
             i = end + len(terminator)
@@ -4771,10 +4805,10 @@ def rust_tokens(source: str) -> list[Token]:
                 i = char_end + 1
                 continue
             # A lifetime is punctuation followed by an identifier, not a character literal.
-        ident = re.match(r'(?:r#)?([A-Za-z_][A-Za-z0-9_]*)', source[i:])
+        ident = RUST_IDENTIFIER.match(source, i)
         if ident:
             tokens.append(Token(ident.group(1), line))
-            i += ident.end()
+            i = ident.end()
             continue
         if source.startswith("::", i):
             tokens.append(Token("::", line))
@@ -4782,7 +4816,7 @@ def rust_tokens(source: str) -> list[Token]:
         else:
             tokens.append(Token(source[i], line))
             i += 1
-    return tokens
+    return tuple(tokens)
 
 
 def rust_string_literals(source: str) -> list[tuple[str, int]]:
@@ -4809,9 +4843,9 @@ def rust_string_literals(source: str) -> list[tuple[str, int]]:
             if depth:
                 raise ValueError("unterminated Rust block comment")
             continue
-        raw = re.match(r'(?:br|cr|r)(#*)"', source[i:])
+        raw = RUST_RAW_STRING_OPEN.match(source, i)
         if raw:
-            body_start = i + raw.end()
+            body_start = raw.end()
             terminator = '"' + raw.group(1)
             end = source.find(terminator, body_start)
             if end < 0:
@@ -5489,6 +5523,34 @@ def audit_class_name_table_access(location: str, source: str) -> list[Finding]:
     return findings
 
 
+ASSEMBLY_STATEMENT_END = r";[ \t]*(?://[^\n]*)?\n[ \t]*"
+ASSEMBLY_CALL_PREFIX = r"[A-Za-z_][A-Za-z0-9_.:]*[.:]"
+NULL_BOX_TAG = (
+    r'\bemit_load_value_tag\([^;]*,\s*"(?:x0|[er]ax)",\s*(?:elephc_memoir::)?ValueTag::NULL\s*\)'
+    + ASSEMBLY_STATEMENT_END
+)
+NULL_BOX_LOW = (
+    r'(?:instruction\("(?:mov x1, (?:#0|xzr)|mov rdi, 0|xor edi, edi|xor rdi, rdi)"\)'
+    r'|emit_load_int_immediate\([^;]*,\s*"(?:x1|rdi)",\s*0\s*\)'
+    r'|emit_load_null_sentinel\([^;]*,\s*"(?:x1|rdi)"\s*\))'
+    + ASSEMBLY_STATEMENT_END
+)
+NULL_BOX_HIGH = (
+    r'(?:instruction\("(?:mov x2, (?:#0|xzr)|mov rsi, 0|xor esi, esi|xor rsi, rsi)"\)'
+    r'|emit_load_int_immediate\([^;]*,\s*"(?:x2|rsi)",\s*0\s*\))'
+    + ASSEMBLY_STATEMENT_END
+)
+RAW_NULL_BOX = re.compile(
+    rf"^[ \t]*{ASSEMBLY_CALL_PREFIX}"
+    rf"(?:{NULL_BOX_TAG}{ASSEMBLY_CALL_PREFIX}{NULL_BOX_LOW}{ASSEMBLY_CALL_PREFIX}{NULL_BOX_HIGH}"
+    rf"|{NULL_BOX_LOW}{ASSEMBLY_CALL_PREFIX}{NULL_BOX_HIGH}{ASSEMBLY_CALL_PREFIX}{NULL_BOX_TAG})"
+    rf'(?:{ASSEMBLY_CALL_PREFIX}label\("[^"\n]*"\){ASSEMBLY_STATEMENT_END})?'
+    rf'{ASSEMBLY_CALL_PREFIX}(?:instruction\("(?:bl|call|b|jmp) __rt_mixed_from_value"\)'
+    r'|emit_call_label\([^;]*,\s*"__rt_mixed_from_value"\s*\))',
+    re.MULTILINE,
+)
+
+
 def audit_semantic_memory_transactions(location: str, source: str) -> list[Finding]:
     """Reject ownership algorithms that must remain behind Memoir's semantic API."""
     findings = []
@@ -5550,6 +5612,14 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
             location,
             "retiring a stacked Mixed box while preserving a result must use Memoir",
         ))
+    if "ValueTag::NULL" in production_source and "__rt_mixed_from_value" in production_source:
+        for match in RAW_NULL_BOX.finditer(production_source):
+            line = production_source.count("\n", 0, match.start()) + 1
+            findings.append(Finding(
+                "mixed-null-box",
+                f"{location}:{line}",
+                "the Mixed null constructor arguments must come from Memoir",
+            ))
     direct_concat_call = re.compile(
         r'(?:emit_call_label\((?:[^;\n]*,\s*)?"__rt_concat"\s*\)'
         r'|instruction\(\s*"(?:bl|call) __rt_concat"\s*\))'

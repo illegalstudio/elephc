@@ -454,10 +454,7 @@ fn emit_preg_match_all_capture_box_cell_arm64(
     emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags
     emitter.instruction(&format!("tst x9, #{}", PREG_UNMATCHED_AS_NULL));       // should unmatched cells be Mixed null?
     emitter.instruction(&format!("b.eq {empty}"));                              // default unmatched cell is an empty string
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime value tag 8 = null
-    emitter.instruction("mov x1, #0");                                          // null payload is zero
-    emitter.instruction("mov x2, #0");                                          // null payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box Mixed null
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed null cell
     emitter.instruction(&format!("b {maybe_offset}"));                          // wrap with an offset row when requested
     emitter.label(&empty);
@@ -899,10 +896,7 @@ fn emit_preg_match_all_capture_box_cell_linux_x86_64(
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags
     emitter.instruction(&format!("test r9, {}", PREG_UNMATCHED_AS_NULL));       // should unmatched cells be Mixed null?
     emitter.instruction(&format!("jz {empty}"));                                // default unmatched cell is an empty string
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime value tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null payload is zero
-    emitter.instruction("xor esi, esi");                                        // null payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box Mixed null
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed null cell
     emitter.instruction(&format!("jmp {maybe_offset}"));                        // wrap with an offset row when requested
     emitter.label(&empty);

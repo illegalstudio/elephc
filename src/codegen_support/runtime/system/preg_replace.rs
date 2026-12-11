@@ -307,10 +307,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // box the replacement string for the Mixed result contract
     emitter.instruction("b __rt_preg_replace_boxed");                           // return the boxed result
     emitter.label("__rt_preg_replace_box_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload word
-    emitter.instruction("mov x2, #0");                                          // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the null result
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_preg_replace_boxed");
     emitter.instruction(&format!("add x9, sp, #{}", save_off));                 // compute save-slot address beyond ARM64 pair-load range
     emitter.instruction("ldp x29, x30, [x9]");                                  // restore frame pointer and return address
@@ -585,10 +582,7 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // box the replacement string for the Mixed result contract
     emitter.instruction("jmp __rt_preg_replace_boxed_linux_x86_64");            // return the boxed result
     emitter.label("__rt_preg_replace_box_null_linux_x86_64");
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
-    emitter.instruction("call __rt_mixed_from_value");                          // box the null result
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_preg_replace_boxed_linux_x86_64");
     emitter.instruction(&format!("add rsp, {}", stack_size));                   // release the opaque-handle, fixed-pair, and replacement spill storage
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the regex-replace helper completes

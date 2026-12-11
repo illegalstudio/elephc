@@ -1165,9 +1165,9 @@ fclose($m);
 /// transliterates); the second that a `//TRANSLIT` filter approximates it on both writes.
 ///
 /// glibc keeps the options on each descriptor, so this passes on Linux before and after the
-/// fix and can only fail on macOS. The bridge call comes first because it installs the UTF-8
-/// `LC_CTYPE` that glibc's `//TRANSLIT` needs. The approximation is the platform iconv's: `e`
-/// under glibc, `'e` under Apple's.
+/// fix and can only fail on macOS. glibc's `//TRANSLIT` needs a UTF-8 `LC_CTYPE`, which the
+/// program has from its first statement: it starts in PHP's `C.UTF-8`. The approximation is
+/// the platform iconv's: `e` under glibc, `'e` under Apple's.
 #[test]
 fn test_stream_filter_iconv_write_keeps_its_options_across_bridge_conversions() {
     let out = compile_and_run(

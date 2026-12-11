@@ -678,10 +678,7 @@ fn emit_unserialize_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_dll_unserialize_null");
     emitter.instruction("add x10, x10, #2");                                    // skip the fixed N; payload
     emitter.instruction("str x10, [sp, #8]");                                   // save parser cursor after null payload
-    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);          // return the canonical null tag
-    emitter.instruction("mov x1, xzr");                                         // null payload low word is empty
-    emitter.instruction("mov x2, xzr");                                         // null payload high word is empty
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null for list storage
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emit_unserialize_append_aarch64(emitter);
     emitter.instruction("b __rt_spl_dll_unserialize_loop");                     // continue parsing following items
     emitter.label("__rt_spl_dll_unserialize_done");
@@ -843,7 +840,7 @@ fn emit_valid_aarch64(emitter: &mut Emitter) {
 
 /// Emits `__rt_spl_dll_current` on ARM64: receiver in x0. Loads the current Mixed cell
 /// at the iterator index, retains it with `__rt_incref`, and returns it. Returns a boxed
-/// null (via `emit_tail_boxed_null_aarch64`) when the index is out of range.
+/// null when the index is out of range.
 fn emit_current_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_current");
     emitter.instruction("sub sp, sp, #32");                                     // reserve frame for the incref call
@@ -862,12 +859,12 @@ fn emit_current_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_dll_current_null");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer before null tail-call
     emitter.instruction("add sp, sp, #32");                                     // release frame before null tail-call
-    emit_tail_boxed_null_aarch64(emitter);
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// Emits `__rt_spl_dll_key` on ARM64: receiver in x0. Reads the iterator index as the
 /// integer key, boxes it as a tagged Mixed integer, and returns it. Returns a boxed null
-/// (via `emit_tail_boxed_null_aarch64`) when the index is out of range.
+/// when the index is out of range.
 fn emit_key_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_key");
     spl_storage::emit_load_dll_field(emitter, "x9", "x0", spl_storage::DllField::Storage);
@@ -879,7 +876,7 @@ fn emit_key_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, xzr");                                         // integer keys do not use a high payload word
     emitter.instruction("b __rt_mixed_from_value");                             // box and return the integer key
     emitter.label("__rt_spl_dll_key_null");
-    emit_tail_boxed_null_aarch64(emitter);
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// Emits `__rt_spl_dll_offset_exists` on ARM64: receiver in x0, boxed offset in x1.
@@ -1091,15 +1088,6 @@ fn emit_offset_unset_aarch64(emitter: &mut Emitter) {
         "_spl_dll_offset_unset_range_msg",
         SPL_DLL_OFFSET_UNSET_RANGE_MSG_LEN,
     );
-}
-
-/// Emits the tail-call sequence to return a boxed null on ARM64: loads the canonical null tag,
-/// x1 and x2 to zero, and tail-calls `__rt_mixed_from_value` to construct the boxed null.
-fn emit_tail_boxed_null_aarch64(emitter: &mut Emitter) {
-    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);          // return the canonical null tag
-    emitter.instruction("mov x1, xzr");                                         // null payload low word is empty
-    emitter.instruction("mov x2, xzr");                                         // null payload high word is empty
-    emitter.instruction("b __rt_mixed_from_value");                             // tail-call boxed Mixed construction
 }
 
 /// Emits all x86_64 doubly linked list runtime helpers: constructor, mutators, iterators,
@@ -1735,10 +1723,7 @@ fn emit_unserialize_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_dll_unserialize_null_x86");
     emitter.instruction("add r10, 2");                                          // skip fixed N; payload
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save parser cursor after null payload
-    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::NULL);         // return the canonical null tag
-    emitter.instruction("xor rdi, rdi");                                        // null payload low word is empty
-    emitter.instruction("xor rsi, rsi");                                        // null payload high word is empty
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for list storage
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emit_unserialize_append_x86_64(emitter);
     emitter.instruction("jmp __rt_spl_dll_unserialize_loop_x86");               // continue parsing following items
     emitter.label("__rt_spl_dll_unserialize_done_x86");
@@ -1903,7 +1888,7 @@ fn emit_valid_x86_64(emitter: &mut Emitter) {
 
 /// Emits `__rt_spl_dll_current` on x86_64: receiver in rdi. Loads the current Mixed cell
 /// at the iterator index, retains it with `__rt_incref`, and returns it. Returns a boxed
-/// null (via `emit_tail_boxed_null_x86_64`) when the index is out of range.
+/// null when the index is out of range.
 fn emit_current_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_current");
     spl_storage::emit_load_dll_field(emitter, "r9", "rdi", spl_storage::DllField::Storage);
@@ -1915,12 +1900,12 @@ fn emit_current_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_incref");                                    // retain current Mixed cell for caller
     emitter.instruction("ret");                                                 // return retained Mixed cell
     emitter.label("__rt_spl_dll_current_null");
-    emit_tail_boxed_null_x86_64(emitter);
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// Emits `__rt_spl_dll_key` on x86_64: receiver in rdi. Reads the iterator index as the
 /// integer key, boxes it as a tagged Mixed integer, and returns it. Returns a boxed null
-/// (via `emit_tail_boxed_null_x86_64`) when the index is out of range.
+/// when the index is out of range.
 fn emit_key_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_key");
     spl_storage::emit_load_dll_field(emitter, "r9", "rdi", spl_storage::DllField::Storage);
@@ -1932,7 +1917,7 @@ fn emit_key_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor rsi, rsi");                                        // integer keys do not use a high payload word
     emitter.instruction("jmp __rt_mixed_from_value");                           // box and return the integer key
     emitter.label("__rt_spl_dll_key_null");
-    emit_tail_boxed_null_x86_64(emitter);
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// Emits `__rt_spl_dll_offset_exists` on x86_64: receiver in rdi, boxed offset in rsi.
@@ -2149,15 +2134,6 @@ fn emit_offset_unset_x86_64(emitter: &mut Emitter) {
         "_spl_dll_offset_unset_range_msg",
         SPL_DLL_OFFSET_UNSET_RANGE_MSG_LEN,
     );
-}
-
-/// Emits the tail-call sequence to return a boxed null on x86_64: loads the canonical null tag,
-/// rdi and rsi to zero, and tail-calls `__rt_mixed_from_value` to construct the boxed null.
-fn emit_tail_boxed_null_x86_64(emitter: &mut Emitter) {
-    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::NULL);         // return the canonical null tag
-    emitter.instruction("xor rdi, rdi");                                        // null payload low word is empty
-    emitter.instruction("xor rsi, rsi");                                        // null payload high word is empty
-    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call boxed Mixed construction
 }
 
 /// Emits the exception throw helper on ARM64: allocates a Throwable object (kind 6),

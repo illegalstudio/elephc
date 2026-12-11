@@ -30460,7 +30460,7 @@ return 0;');
     assert_eq!(out, "8");
 }
 
-/// Verifies eval's native Throwable bridge retains and exposes the third `$previous` argument.
+/// Verifies Throwable previous links cross the native eval bridge with independent ownership.
 #[test]
 fn test_eval_exception_previous_round_trips_through_native_bridge() {
     let out = compile_and_run(
@@ -30473,6 +30473,22 @@ try {
 "#,
     );
     assert_eq!(out, "outer|7|inner");
+
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$nativePrevious = new RuntimeException("native inner");
+$nativeOuter = new Exception("native outer", 0, $nativePrevious);
+$nativeOnly = new RuntimeException("native lone");
+$code = $argc > 0 ? '
+    $saved = $nativeOuter->getPrevious();
+    $absent = $nativeOnly->getPrevious();
+    unset($nativeOuter, $nativePrevious);
+    echo $saved->getMessage(), "|", $absent === null ? "null" : "bad";
+' : '';
+eval($code);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "native inner|null");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Verifies eval-internal catch type narrowing uses the thrown object's class.

@@ -99,10 +99,7 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #248]");                                  // reload the accumulator pointer to store
     emitter.instruction("b __rt_pdo_call_agg_final_slot0_store");               // retained accumulator in x0 → store it into slot 0
     emitter.label("__rt_pdo_call_agg_final_slot0_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
-    emitter.instruction("mov x1, #0");                                          // value_lo unused
-    emitter.instruction("mov x2, #0");                                          // value_hi unused
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed PHP null
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_pdo_call_agg_final_slot0_store");
     emitter.instruction("ldr x10, [sp, #272]");                                 // args array pointer (caller-saved temp)
     elephc_memoir::values::packed_slots::emit_store_packed_word(emitter, "x10", "x0", 0);
@@ -252,10 +249,7 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the accumulator pointer to store
     emitter.instruction("jmp __rt_pdo_call_agg_final_slot0_store_x86");         // retained accumulator in rax → store it into slot 0
     emitter.label("__rt_pdo_call_agg_final_slot0_null_x86");
-    emitter.instruction("mov rdi, 0");                                          // value_lo unused
-    emitter.instruction("mov rsi, 0");                                          // value_hi unused
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed PHP null
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__rt_pdo_call_agg_final_slot0_store_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // args array pointer
     elephc_memoir::values::packed_slots::emit_store_packed_word(emitter, "r10", "rax", 0);

@@ -173,9 +173,19 @@ fn emit_concat_reserve_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("b __rt_alloc_overflow");                               // unconditional branch keeps the fatal trampoline cross-atom safe
 }
 
+/// Reserves the byte count in the native integer register without advancing the scratch cursor.
+pub fn emit_reserve(emitter: &mut impl Emitter) {
+    emitter.emit_call_label("__rt_concat_reserve");
+}
+
+/// Publishes the written length in the native result pair, preserving scratch or heap ownership.
+pub fn emit_publish_reservation(emitter: &mut impl Emitter) {
+    emitter.emit_call_label("__rt_concat_publish");
+}
+
 /// Publishes a reservation's written byte count and transfers the string into independent storage.
 pub fn emit_publish_owned_reservation(emitter: &mut impl Emitter) {
-    abi::emit_call_label(emitter, "__rt_concat_publish");
+    emit_publish_reservation(emitter);
     abi::emit_call_label(emitter, "__rt_str_persist");
 }
 
