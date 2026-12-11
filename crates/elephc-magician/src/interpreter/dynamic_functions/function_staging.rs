@@ -180,19 +180,14 @@ pub(in crate::interpreter) fn stage_native_function_ref_arg(
             let ptr = values.raw_value_word(original)?;
             let len = values.raw_value_high_word(original)?;
             let retained = values.retain_raw_string_words(ptr, len)?;
-            let slot = InvokerSlot::pin(InvokerSlotWords::new(retained.0, retained.1));
-            let marker = values.invoker_raw_ref_cell(
-                slot.as_ref().as_ptr().cast(), EVAL_TAG_STRING,
-            );
-            let marker = match marker {
-                Ok(marker) => marker,
-                Err(status) => {
-                    let _ = values.release_raw_string_words(retained.0, retained.1);
-                    return Err(status);
-                }
-            };
+            let original = InvokerSlotWords::new(retained.0, retained.1);
+            let (marker, slot) = InvokerSlot::stage_owned(
+                original, values,
+                |values, slot| values.invoker_raw_ref_cell(slot.as_ptr().cast(), EVAL_TAG_STRING),
+                |values, words| values.release_raw_string_words(words.word, words.high),
+            )?;
             Ok((marker, BoundNativeFunctionRefSlot::RawString {
-                original: InvokerSlotWords::new(retained.0, retained.1),
+                original,
                 slot,
                 target,
                 force_writeback: false,
@@ -202,15 +197,11 @@ pub(in crate::interpreter) fn stage_native_function_ref_arg(
             let tag = values.type_tag(original)?;
             let original = values.raw_value_word(original)?;
             let retained = values.retain_raw_heap_word(original)?;
-            let slot = InvokerSlot::pin(InvokerSlotWords::new(retained, 0));
-            let marker = values.invoker_raw_ref_cell(slot.as_ref().as_ptr().cast(), tag);
-            let marker = match marker {
-                Ok(marker) => marker,
-                Err(status) => {
-                    let _ = values.release_raw_heap_word(retained);
-                    return Err(status);
-                }
-            };
+            let (marker, slot) = InvokerSlot::stage_owned(
+                InvokerSlotWords::new(retained, 0), values,
+                |values, slot| values.invoker_raw_ref_cell(slot.as_ptr().cast(), tag),
+                |values, words| values.release_raw_heap_word(words.word),
+            )?;
             Ok((marker, BoundNativeFunctionRefSlot::OwnedRawWord { original, slot, target }))
         }
         None => {
@@ -219,14 +210,11 @@ pub(in crate::interpreter) fn stage_native_function_ref_arg(
             let retained = if guarded_writeback && values.is_reference(original)? {
                 values.copy_value(original)?
             } else { values.retain(original)? };
-            let slot = InvokerMixedSlot::new(retained);
-            let marker = match with_runtime_owners(&slot, || values.invoker_ref_cell(slot.as_ptr())) {
-                Ok(marker) => marker,
-                Err(status) => {
-                    let _ = values.release(retained);
-                    return Err(status);
-                }
-            };
+            let (marker, slot) = InvokerMixedSlot::stage_owned(
+                retained, values,
+                |values, slot| with_runtime_owners(slot, || values.invoker_ref_cell(slot.as_ptr())),
+                RuntimeValueOps::release,
+            )?;
             Ok((marker, BoundNativeFunctionRefSlot::Mixed { original, slot, target }))
         }
     }
