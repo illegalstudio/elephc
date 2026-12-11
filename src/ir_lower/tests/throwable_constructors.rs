@@ -140,24 +140,33 @@ $source = 'try { throwEvalGetterException(); } catch (RuntimeException $error) {
 eval($source);
 "#;
     let name = target;
-        let module = lower_source_at_for_target(
-            source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
-        );
-        let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false)
-            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        let start = assembly.find("__elephc_eval_builtin_throwable_getprevious:").unwrap();
-        let body = &assembly[start..];
-        let lookup = body.find("__rt_throwable_previous").unwrap();
-        let object_box = body.find("__rt_mixed_from_value").unwrap();
-        let null = body.find("__elephc_eval_builtin_throwable_previous_null:").unwrap();
-        assert!(lookup < object_box && object_box < null, "{name}");
-        assert!(body[null..].contains("__rt_mixed_from_value"), "{name}");
+    let target = Target::parse(name).unwrap();
+    let module = lower_source_at_for_target(source, Path::new("main.php"), Path::new("."), target);
+    let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    let (_, getter) = assembly.split_once("__elephc_eval_builtin_throwable_getprevious:\n").unwrap();
+    let (lookup, done, expected_box) = match target.arch {
+        crate::codegen::platform::Arch::AArch64 => (
+            "bl __rt_throwable_previous",
+            "b __elephc_eval_value_method_call_done",
+            ["mov x1, x0", "mov x2, xzr", "cmp x1, #0", "mov x9, #8", "mov x10, #6", "csel x0, x9, x10, eq", "bl __rt_mixed_from_value"],
+        ),
+        crate::codegen::platform::Arch::X86_64 => (
+            "call __rt_throwable_previous",
+            "jmp __elephc_eval_value_method_call_done_x",
+            ["mov rdi, rax", "xor rsi, rsi", "mov rax, 6", "mov r11, 8", "test rdi, rdi", "cmovz rax, r11", "call __rt_mixed_from_value"],
+        ),
+    };
+    let instructions = getter.lines().map(str::trim);
+    let boxed_result = instructions.skip_while(|line| *line != lookup).skip(1)
+        .take_while(|line| *line != done).collect::<Vec<_>>();
+    assert_eq!(boxed_result, expected_box, "{name}: box the borrowed link as an object or null before returning");
 }
 
 /// Schedules the expensive eval bridge fixture once per target under the unchanged CI timeout.
 macro_rules! compact_previous_target_test {
     ($name:ident, $target:literal) => {
-        /// Checks both owned previous-result arms for this supported target.
+        /// Checks the owned nullable previous result for this supported target.
         #[test]
         fn $name() { verify_compact_throwable_eval_previous_getter($target); }
     };
