@@ -23,9 +23,34 @@ pub struct OffsetWriteGuardSlots {
     pub retained: usize,
     /// Cast value's string pointer, nullable when there is no buffer to retire.
     pub cast: usize,
+    /// Original boxed value owned by the setter.
+    pub value: usize,
 }
 
 impl OffsetWriteGuardSlots {
+    /// Converts the boxed value and stages the string pair before the write can reenter PHP.
+    pub fn emit_capture_cast(&self, emitter: &mut impl Emitter) {
+        self.emit_load(emitter, self.value);
+        emitter.emit_reg_move(emitter.int_arg_reg_name(0), emitter.int_result_reg());
+        emitter.emit_call_label("__rt_mixed_cast_string");
+        match emitter.arch() {
+            Arch::AArch64 => {
+                let cast = self.cast;
+                emitter.instruction(&format!("stp x1, x2, [sp, #{cast}]"));     // stage the complete cast string pair
+            }
+            Arch::X86_64 => {
+                emitter.store_at_offset("rax", self.cast);
+                emitter.store_at_offset("rdx", self.cast + 8);
+            }
+        }
+    }
+
+    /// Retires the original boxed value before a string write or diagnostic can throw.
+    pub fn emit_release_value(&self, emitter: &mut impl Emitter) {
+        self.emit_load(emitter, self.value);
+        emitter.emit_call_label("__rt_decref_mixed");
+    }
+
     /// Releases an empty cast buffer before the non-warning error path can abandon the write.
     pub fn emit_discard_empty_cast(&self, emitter: &mut impl Emitter) {
         emitter.emit_reg_move(emitter.int_result_reg(), emitter.string_result_regs().0);
