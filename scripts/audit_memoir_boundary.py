@@ -1968,7 +1968,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/arrays/array_set_mixed_key.rs": {
-        "required": ("packed_slots::emit_load_indexed_word(",),
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "packed_marker_writeback::emit_tagged_mixed_key_write(",
+            "conditional_owner::emit_hash_set(",
+        ),
+        "production_forbidden": ('"__rt_hash_set_owned_refusal"', "fn emit_hash_set_with_refusal_owner("),
         "forbidden": ('instruction("ldr x10, [x10, x1, lsl #3]")',),
     },
     "src/codegen_support/runtime/arrays/array_get_mixed_key.rs": {
@@ -3311,7 +3316,14 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/arrays/array_map_boxed.rs": {
-        "required": ("CleanupBoundary::new(",),
+        "required": (
+            "CleanupBoundary::new(",
+            "array_map_owners::emit_snapshot(",
+            "array_map_owners::emit_acquire_input(",
+            "array_map_owners::emit_box_result(",
+            "array_map_owners::emit_insert_result(",
+        ),
+        "production_forbidden": ('"__rt_incref"', '"__rt_heap_free_safe"', "fn box_callback_result("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/callables/invoke_owned_args.rs": {

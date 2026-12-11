@@ -9,10 +9,9 @@
 //! - Keys retain insertion order and mapped values belong to a fresh Mixed-value hash.
 //! - A native exception boundary releases the current input and partial result on throw.
 
-use elephc_memoir::values::mixed_boxing;
+use elephc_memoir::values::array_map_owners;
 use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::sentinels::emit_branch_if_null_container;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use elephc_memoir::{
     FrameOffset,
@@ -55,7 +54,7 @@ pub fn emit_array_map_boxed(emitter: &mut Emitter) {
     for offset in [INPUT, OUTPUT, PENDING] { clear_slot(emitter, offset); }
     abi::load_at_offset(emitter, result, SOURCE);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    validate_source_and_acquire_snapshot(emitter);
+    array_map_owners::emit_snapshot(emitter, FrameOffset::new(LAYOUT), FrameOffset::new(PAYLOAD));
     abi::store_at_offset(emitter, result, SOURCE);
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 8);
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), 7);
@@ -71,17 +70,24 @@ pub fn emit_array_map_boxed(emitter: &mut Emitter) {
         Arch::X86_64 => read_x86_64_entry(emitter),
     }
     emitter.label("__rt_array_map_boxed_value");
-    acquire_input_cell(emitter);
+    array_map_owners::emit_acquire_input(emitter);
     abi::store_at_offset(emitter, result, INPUT);
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), INPUT);
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ENV);
     let callback = abi::secondary_scratch_reg(emitter);
     abi::load_at_offset(emitter, callback, CALLBACK);
     abi::emit_call_reg(emitter, callback);
-    box_callback_result(emitter);
+    array_map_owners::emit_box_result(emitter, array_map_owners::CallbackResultSlots {
+        raw: FrameOffset::new(RAW_RETURN),
+        tag: FrameOffset::new(RESULT_TAG),
+        kind: FrameOffset::new(RESULT_KIND),
+        boxed: FrameOffset::new(OUTPUT),
+    });
     abi::store_at_offset(emitter, result, OUTPUT);
     release_slot(emitter, INPUT, "__rt_decref_mixed");
-    insert_mapped_value(emitter);
+    array_map_owners::emit_insert_result(
+        emitter, FrameOffset::new(RESULT), [FrameOffset::new(KEY_LO), FrameOffset::new(KEY_HI)], FrameOffset::new(OUTPUT),
+    );
     abi::emit_jump(emitter, "__rt_array_map_boxed_loop");
 
     // -- release every helper-owned value before returning or escaping to the caller's catch --
@@ -117,30 +123,6 @@ pub fn emit_array_map_boxed(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_frame_restore(emitter, FRAME_SIZE);
     abi::emit_return(emitter);
-}
-
-/// Validates the unboxed source and acquires a new box, not another reference to its mutable box.
-fn validate_source_and_acquire_snapshot(emitter: &mut Emitter) {
-    let invalid = "__rt_array_map_boxed_invalid";
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            elephc_memoir::emit_compare_value_tag_range(emitter, "x9", "x0", elephc_memoir::ARRAY_VALUE_TAGS); // accept packed and hash tags only
-            emitter.instruction(&format!("b.hi {invalid}"));                    // return no result before acquiring any owner
-            emit_branch_if_null_container(emitter, "x1", "x9", invalid);
-            abi::store_at_offset(emitter, "x0", LAYOUT);
-            abi::store_at_offset(emitter, "x1", PAYLOAD);
-            emitter.instruction("mov x2, #0");                                  // array payloads have no high word
-        }
-        Arch::X86_64 => {
-            elephc_memoir::emit_compare_value_tag_range(emitter, "r10", "rax", elephc_memoir::ARRAY_VALUE_TAGS); // validate before allocating a snapshot or result
-            emitter.instruction(&format!("ja {invalid}"));                      // let the caller report a catchable argument TypeError
-            emit_branch_if_null_container(emitter, "rdi", "r10", invalid);
-            abi::store_at_offset(emitter, "rax", LAYOUT);
-            abi::store_at_offset(emitter, "rdi", PAYLOAD);
-            emitter.instruction("xor esi, esi");                                // array payloads have no high word
-        }
-    }
-    mixed_boxing::emit_prepared(emitter);
 }
 
 /// Starts at packed index zero or at the hash's insertion-order head without changing its cursor.
@@ -244,94 +226,6 @@ fn read_x86_64_entry(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, "r9", KEY_HI);
     hash_layout::emit_entry_value(emitter, "r11", "rdx", "rdi", "rsi");
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_array_map_boxed_deref_done", "rdx", "rdi", "rsi");
-}
-
-/// Acquires an existing Mixed input cell or boxes a raw entry without consuming the source owner.
-fn acquire_input_cell(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // existing boxed cells need only another owner
-            emitter.instruction("b.ne __rt_array_map_boxed_box_input");         // raw values must be boxed using their real tag
-            emitter.instruction("mov x0, x1");                                  // retain the source's Mixed pointer
-        }
-        Arch::X86_64 => {
-            elephc_memoir::emit_compare_value_tag(emitter, "rdx", elephc_memoir::ValueTag::MIXED); // distinguish boxed cells from raw values
-            emitter.instruction("mov rax, rdx");                                // Mixed construction receives the element tag in rax
-            emitter.instruction("jne __rt_array_map_boxed_box_input");          // construct a new box for raw entries
-            emitter.instruction("mov rax, rdi");                                // the retain helper receives the Mixed pointer in rax
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::emit_jump(emitter, "__rt_array_map_boxed_input_ready");
-    emitter.label("__rt_array_map_boxed_box_input");
-    mixed_boxing::emit_prepared(emitter);
-    emitter.label("__rt_array_map_boxed_input_ready");
-}
-
-/// Normalizes descriptor Mixed results or the existing direct scalar/string callback return ABI.
-fn box_callback_result(emitter: &mut Emitter) {
-    let ready = "__rt_array_map_boxed_output_ready";
-    let result = abi::int_result_reg(emitter);
-    abi::store_at_offset(emitter, result, RAW_RETURN);
-    let tag = abi::secondary_scratch_reg(emitter);
-    abi::load_at_offset(emitter, tag, RESULT_TAG);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED); // descriptor callbacks already return an owned Mixed cell
-            emitter.instruction(&format!("b.eq {ready}"));                      // transfer that owner without nesting another box
-            elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // string callbacks return their payload in x1/x2
-            emitter.instruction("b.eq __rt_array_map_boxed_box_output");        // preserve the existing string pair
-            emitter.instruction("mov x1, x0");                                  // move an integer or boolean into the box payload
-            emitter.instruction("mov x2, #0");                                  // scalar results have no high word
-            emitter.label("__rt_array_map_boxed_box_output");
-            emitter.instruction("mov x0, x10");                                 // use the direct callback's declared scalar or string tag
-        }
-        Arch::X86_64 => {
-            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // descriptor results already own their returned box
-            emitter.instruction(&format!("je {ready}"));                        // preserve that exact Mixed result owner
-            emitter.instruction("mov rdi, rax");                                // both scalars and strings use rax for their low word
-            emitter.instruction("xor esi, esi");                                // scalar results have no high word
-            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // strings also carry their length in rdx
-            emitter.instruction("jne __rt_array_map_boxed_box_output");         // skip string-only return registers for scalar callbacks
-            emitter.instruction("mov rsi, rdx");                                // preserve the returned string length
-            emitter.label("__rt_array_map_boxed_box_output");
-            emitter.instruction("mov rax, r10");                                // pass the scalar or string tag to Mixed construction
-        }
-    }
-    let string_pointer = abi::string_result_regs(emitter).0;
-    if emitter.target.arch == Arch::AArch64 {
-        abi::store_at_offset(emitter, string_pointer, RAW_RETURN);
-    }
-    mixed_boxing::emit_prepared(emitter);
-    abi::store_at_offset(emitter, result, OUTPUT);
-    abi::load_at_offset(emitter, result, RESULT_KIND);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("cmp x0, #2");                                  // owned direct strings must release their previous payload copy
-            emitter.instruction("b.ne __rt_array_map_boxed_reload_output");     // borrowed strings and scalar values have no owner to release
-        }
-        Arch::X86_64 => {
-            emitter.instruction("cmp rax, 2");                                  // kind two denotes an owned direct string pair
-            emitter.instruction("jne __rt_array_map_boxed_reload_output");      // borrowed strings and scalar results need no release
-        }
-    }
-    abi::load_at_offset(emitter, result, RAW_RETURN);
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
-    emitter.label("__rt_array_map_boxed_reload_output");
-    abi::load_at_offset(emitter, result, OUTPUT);
-    emitter.label(ready);
-}
-
-/// Transfers the mapped owner to its original source key, persisting string-key bytes in the hash.
-fn insert_mapped_value(emitter: &mut Emitter) {
-    for (index, offset) in [RESULT, KEY_LO, KEY_HI, OUTPUT].into_iter().enumerate() {
-        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
-    }
-    clear_slot(emitter, OUTPUT);
-    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 4), 0);
-    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 5), 7);
-    abi::emit_call_label(emitter, "__rt_hash_set");
-    abi::store_at_offset(emitter, abi::int_result_reg(emitter), RESULT);
 }
 
 /// Saves the caller's state and installs a local handler while all map-owned slots remain reachable.

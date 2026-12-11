@@ -252,3 +252,60 @@ fn emit_x86_64<E: Emitter>(
     emitter.emit_call_label("__rt_array_set_mixed");
     emitter.label(done_label);
 }
+
+/// Consumes a nullable scalar replacement without consuming or relocating its destination array.
+pub fn emit_tagged_mixed_key_write<E: Emitter>(
+    emitter: &mut E,
+    guard: impl FnOnce(&mut E, &str, &str, &str),
+    reject: impl FnOnce(&mut E),
+) {
+    let valid = "__rt_array_set_mixed_key_tagged_valid";
+    let invalid = "__rt_array_set_mixed_key_tagged_invalid";
+    let result = emitter.int_result_reg();
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x11, [x10, #16]");                         // inspect the physical shape before promotion consumes the source array
+            emitter.instruction(&format!("cmp x11, #{}", INVOKER_ARG_TAGGED_SCALAR_SOURCE)); // recognize inline nullable-integer storage
+            emitter.instruction("b.ne __rt_array_set_mixed_key_int_promote");   // other markers retain the existing hash-based writer
+            emitter.instruction("ldr x10, [x10, #8]");                          // address the caller's two-word nullable-integer slot
+            emitter.instruction("str x10, [sp, #24]");                          // preserve its address across replacement dereferencing
+            emitter.instruction("ldr x0, [sp, #16]");                           // borrow the consumed replacement box while decoding its PHP value
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp QWORD PTR [r10 + 16], {}", INVOKER_ARG_TAGGED_SCALAR_SOURCE)); // recognize inline nullable-integer storage
+            emitter.instruction("jne __rt_array_set_mixed_key_int_promote");    // other markers retain the existing hash-based writer
+            emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                // address the caller's two-word nullable-integer slot
+            emitter.instruction("mov QWORD PTR [rbp - 32], r10");               // preserve its address across replacement dereferencing
+            emitter.instruction("mov rax, QWORD PTR [rbp - 24]");               // borrow the consumed replacement box while decoding its PHP value
+        }
+    }
+    emitter.emit_call_label("__rt_mixed_unbox");
+    guard(emitter, result, valid, invalid);
+    emitter.label(invalid);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction("ldr x0, [sp, #16]"),              // consume the rejected box while the original array owner is still intact
+        Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [rbp - 24]"),   // consume the rejected box while the original array owner is still intact
+    }
+    reject(emitter);
+    emitter.label(valid);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x10, [sp, #24]");                          // reload the selected caller slot without touching the marker array
+            emitter.instruction("str x1, [x10]");                               // publish the decoded scalar payload
+            emitter.instruction("str x0, [x10, #8]");                           // publish its actual integer or null tag
+            emitter.instruction("ldr x0, [sp, #16]");                           // retire the complete box, including any persistent reference wrapper
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // reload the selected caller slot without touching the marker array
+            emitter.instruction("mov QWORD PTR [r10], rdi");                    // publish the decoded scalar payload
+            emitter.instruction("mov QWORD PTR [r10 + 8], rax");                // publish its actual integer or null tag
+            emitter.instruction("mov rax, QWORD PTR [rbp - 24]");               // retire the complete box, including any persistent reference wrapper
+        }
+    }
+    emitter.emit_call_label("__rt_decref_mixed");
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction("ldr x0, [sp]"),                   // transfer the unchanged destination owner back to its caller
+        Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [rbp - 8]"),    // transfer the unchanged destination owner back to its caller
+    }
+    emitter.emit_jump("__rt_array_set_mixed_key_done");
+}
