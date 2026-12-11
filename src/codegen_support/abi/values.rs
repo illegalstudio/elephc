@@ -9,14 +9,14 @@
 //! - Refcounted values require balanced retain/release behavior around borrowed and owned temporaries.
 //! - Local reference-cell retirement must finish freeing the cell before a payload destructor escapes.
 
-use crate::codegen_support::callable_descriptor;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::types::PhpType;
 
 pub use elephc_memoir::cleanup_preserve::emit_unary_cleanup_preserving_exception;
+use elephc_memoir::{cleanup::NativeOwnerRelease, incref, strings::str_persist};
 
-use super::calls::{emit_call_label, emit_pop_reg, emit_push_reg};
+use super::calls::emit_call_label;
 use super::frame::{load_at_offset, store_at_offset};
 use super::registers::{float_result_reg, int_result_reg, string_result_regs};
 use crate::codegen_support::sentinels::tagged_scalar_tag_reg;
@@ -36,10 +36,7 @@ pub fn emit_store(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
             store_at_offset(emitter, float_result_reg(emitter), offset); // store float to stack
         }
         PhpType::Str => {
-            emit_call_label(emitter, "__rt_str_persist"); // copy the current string payload into owned heap storage when needed
-            let (ptr_reg, len_reg) = string_result_regs(emitter);
-            store_at_offset(emitter, ptr_reg, offset); // store string pointer
-            store_at_offset(emitter, len_reg, offset - 8); // store string length
+            str_persist::emit_store_persisted_result(emitter, offset);
         }
         PhpType::Void | PhpType::Never => {
             store_at_offset(emitter, int_result_reg(emitter), offset); // store null sentinel
@@ -71,23 +68,8 @@ pub fn emit_store(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
 /// register preservation conventions: AArch64 uses a pre-decrement stack store, while
 /// x86_64 uses a 16-byte aligned push/pop pair to maintain SysV ABI alignment.
 pub fn emit_incref_if_refcounted(emitter: &mut Emitter, ty: &PhpType) {
-    if matches!(ty, PhpType::Callable) {
-        callable_descriptor::emit_retain_current_descriptor(emitter);
-        return;
-    }
-    if ty.is_refcounted() {
-        match emitter.target.arch {
-            Arch::AArch64 => {
-                emitter.instruction("str x0, [sp, #-16]!");                     // preserve heap pointer across incref helper call
-                emitter.instruction("bl __rt_incref");                          // retain shared heap value before creating a new owner
-                emitter.instruction("ldr x0, [sp], #16");                       // restore original heap pointer after incref
-            }
-            Arch::X86_64 => {
-                emit_push_reg(emitter, "rax"); // preserve the heap pointer in a 16-byte temporary slot to keep the SysV stack aligned across the helper call
-                emitter.instruction("call __rt_incref");                        // retain shared heap value before creating a new owner
-                emit_pop_reg(emitter, "rax"); // restore the original heap pointer after the aligned incref helper call
-            }
-        }
+    if matches!(ty, PhpType::Callable) || ty.is_refcounted() {
+        incref::emit_retain_result(emitter);
     }
 }
 
@@ -116,15 +98,16 @@ pub fn emit_decref_preserving_exception(emitter: &mut Emitter, ty: &PhpType) {
 
 /// Selects the unary release helper for one concrete or boxed heap representation.
 pub(crate) fn refcount_release_helper(ty: &PhpType) -> Option<&'static str> {
-    match ty {
-        PhpType::Mixed | PhpType::Union(_) => Some("__rt_decref_mixed"),
-        PhpType::Array(_) => Some("__rt_decref_array"),
-        PhpType::AssocArray { .. } => Some("__rt_decref_hash"),
-        PhpType::Object(_) => Some("__rt_decref_object"),
-        PhpType::Iterable => Some("__rt_decref_any"),
-        PhpType::Callable => Some("__rt_callable_descriptor_release"),
-        _ => None,
-    }
+    let storage = match ty {
+        PhpType::Mixed | PhpType::Union(_) => NativeOwnerRelease::Boxed,
+        PhpType::Array(_) => NativeOwnerRelease::IndexedArray,
+        PhpType::AssocArray { .. } => NativeOwnerRelease::Hash,
+        PhpType::Object(_) => NativeOwnerRelease::Object,
+        PhpType::Iterable => NativeOwnerRelease::Dynamic,
+        PhpType::Callable => NativeOwnerRelease::Callable,
+        _ => return None,
+    };
+    Some(storage.entry())
 }
 
 /// Releases one tracked local reference-cell owner and its payload when ownership ends.
@@ -147,7 +130,7 @@ pub fn emit_release_local_ref_cell_preserving_exception(
 /// Stages the release entry, cell owner and propagation mode for one bounded cell retirement.
 fn emit_local_ref_cell_cleanup(emitter: &mut Emitter, cell_reg: &str, value_ty: &PhpType, defer_throw: bool) {
     let entry = match value_ty.codegen_repr() {
-        PhpType::Str => Some("__rt_heap_free_safe"),
+        PhpType::Str => Some(NativeOwnerRelease::String.entry()),
         ty => refcount_release_helper(&ty),
     };
     elephc_memoir::reference_cells::local_release::emit_call(emitter, cell_reg, entry, defer_throw);

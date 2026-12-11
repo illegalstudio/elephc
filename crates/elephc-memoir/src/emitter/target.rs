@@ -85,10 +85,14 @@ pub trait TargetAbi {
     fn float_result_reg(&self) -> &'static str;
     /// Delegates load at offset to the authoritative target ABI.
     fn load_at_offset(&mut self, reg: &str, offset: usize);
+    /// Loads a frame slot with an explicit address scratch register for large offsets.
+    fn load_at_offset_scratch(&mut self, reg: &str, offset: usize, scratch: &str);
     /// Delegates secondary scratch reg to the authoritative target ABI.
     fn secondary_scratch_reg(&self) -> &'static str;
     /// Delegates store at offset to the authoritative target ABI.
     fn store_at_offset(&mut self, reg: &str, offset: usize);
+    /// Stores a frame slot with an explicit address scratch register for large offsets.
+    fn store_at_offset_scratch(&mut self, reg: &str, offset: usize, scratch: &str);
     /// Delegates string result regs to the authoritative target ABI.
     fn string_result_regs(&self) -> (&'static str, &'static str);
     /// Delegates emit cdylib exit escape to the established compiler ABI.

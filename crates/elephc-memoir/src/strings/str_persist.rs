@@ -445,6 +445,14 @@ fn emit_str_zero_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("ret");                                                 // return to the prelude helper
 }
 
+/// Persists the native string result before publishing its pointer and length into a frame slot.
+pub fn emit_store_persisted_result(emitter: &mut impl crate::TargetAbi, offset: usize) {
+    emitter.emit_call_label("__rt_str_persist");
+    let (pointer, length) = emitter.string_result_regs();
+    emitter.store_at_offset(pointer, offset);
+    emitter.store_at_offset(length, offset - 8);
+}
+
 /// Persists the string described by the two original frame words.
 pub fn emit_persist_from_frame(emitter: &mut impl Emitter, low: usize) {
     let high = low + 8;

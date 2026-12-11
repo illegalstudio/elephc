@@ -366,3 +366,137 @@ fn emit_save_owner(emitter: &mut impl Emitter, slot: usize) {
         Arch::X86_64 => emitter.instruction(&format!("mov QWORD PTR [rbp - {slot}], rax")), // publish the x86 frame owner
     }
 }
+
+
+/// Joins the three ownership branches into the argument hash's native insertion ABI.
+pub struct HashArgumentBranches<'a> {
+    /// Borrowed native string requiring persistence.
+    pub string: &'a str,
+    /// Reference-cell or refcounted payload requiring a new lease.
+    pub retained: &'a str,
+    /// Immediate scalar transferred without touching the heap.
+    pub scalar: &'a str,
+    /// Common insertion after the payload has an owner.
+    pub insert: &'a str,
+}
+
+/// Acquires the ownership required to insert a borrowed iterator entry in an argument hash.
+///
+/// The key and value offset pairs identify the already staged native words. The new table pointer
+/// is written back because insertion may relocate the destination hash.
+pub fn emit_insert_borrowed_argument_entry(
+    emitter: &mut impl Emitter,
+    hash_slot_off: usize,
+    [key_ptr_off, key_len_off]: [usize; 2],
+    [value_lo_off, value_hi_off, value_tag_off]: [usize; 3],
+    branches: HashArgumentBranches<'_>,
+) {
+    let HashArgumentBranches {
+        string: value_string_label,
+        retained: value_ref_label,
+        scalar: value_scalar_label,
+        insert: insert_call_label,
+    } = branches;
+    match emitter.arch() {
+        Arch::AArch64 => {
+            // -- dispatch on the entry value's runtime tag --
+            emitter.emit_load_temporary_stack_slot("x5", value_tag_off);
+            crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::STRING);                                  // is the entry value a string (runtime tag 1)?
+            emitter.instruction(&format!("b.eq {}", value_string_label));       // strings must be persisted before insertion
+            crate::emit_compare_value_tag(
+                emitter,
+                "x5",
+                crate::ValueTag::REFERENCE_CELL,
+            );                                                                  // managed PHP references must keep their shared cell
+            emitter.instruction(&format!("b.eq {}", value_ref_label));          // retain the cell for the variadic hash
+            crate::emit_compare_value_tag(
+                emitter,
+                "x5",
+                crate::ValueTag::INDEXED_ARRAY,
+            );                                                                  // tags below 4 are plain scalar payloads
+            emitter.instruction(&format!("b.lo {}", value_scalar_label));       // scalars are inserted unchanged
+            crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::MIXED);                                  // check the refcounted tag range's upper bound
+            emitter.instruction(&format!("b.hi {}", value_scalar_label));       // tags above 7 skip the retain and insert unchanged
+            emitter.instruction(&format!("b {}", value_ref_label));             // tags 4-7 are refcounted heap values: retain first
+            // -- string values: persist the bytes before they enter the hash --
+            emitter.label(value_string_label);
+            emitter.emit_load_temporary_stack_slot("x1", value_lo_off);
+            emitter.emit_load_temporary_stack_slot("x2", value_hi_off);
+            abi::emit_call_label(emitter, "__rt_str_persist");
+            emitter.instruction("mov x3, x1");                                  // persisted string pointer becomes the value low word
+            emitter.instruction("mov x4, x2");                                  // persisted string length becomes the value high word
+            emitter.emit_load_temporary_stack_slot("x5", value_tag_off);
+            emitter.instruction(&format!("b {}", insert_call_label));           // insert the persisted string entry
+            // -- refcounted values: retain before aliasing into the hash --
+            emitter.label(value_ref_label);
+            emitter.emit_load_temporary_stack_slot("x0", value_lo_off);
+            abi::emit_call_label(emitter, "__rt_incref");
+            emitter.emit_load_temporary_stack_slot("x3", value_lo_off);
+            emitter.emit_load_temporary_stack_slot("x4", value_hi_off);
+            emitter.emit_load_temporary_stack_slot("x5", value_tag_off);
+            emitter.instruction(&format!("b {}", insert_call_label));           // insert the retained heap entry
+            // -- scalar values: reload the saved payload unchanged --
+            emitter.label(value_scalar_label);
+            emitter.emit_load_temporary_stack_slot("x3", value_lo_off);
+            emitter.emit_load_temporary_stack_slot("x4", value_hi_off);
+            emitter.emit_load_temporary_stack_slot("x5", value_tag_off);
+            // -- common insert: hash, key, and value registers are staged --
+            emitter.label(insert_call_label);
+            emitter.emit_load_temporary_stack_slot("x0", hash_slot_off);
+            emitter.emit_load_temporary_stack_slot("x1", key_ptr_off);
+            emitter.emit_load_temporary_stack_slot("x2", key_len_off);
+            abi::emit_call_label(emitter, "__rt_hash_set");
+            abi::emit_store_to_address(emitter, "x0", "sp", hash_slot_off);
+        }
+        Arch::X86_64 => {
+            // -- dispatch on the entry value's runtime tag --
+            emitter.emit_load_temporary_stack_slot("r9", value_tag_off);
+            crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::STRING);                                   // is the entry value a string (runtime tag 1)?
+            emitter.instruction(&format!("je {}", value_string_label));         // strings must be persisted before insertion
+            crate::emit_compare_value_tag(
+                emitter,
+                "r9",
+                crate::ValueTag::REFERENCE_CELL,
+            );                                                                  // managed PHP references must keep their shared cell
+            emitter.instruction(&format!("je {}", value_ref_label));            // retain the cell for the variadic hash
+            crate::emit_compare_value_tag(
+                emitter,
+                "r9",
+                crate::ValueTag::INDEXED_ARRAY,
+            );                                                                  // tags below 4 are plain scalar payloads
+            emitter.instruction(&format!("jl {}", value_scalar_label));         // scalars are inserted unchanged
+            crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::MIXED);                                   // check the refcounted tag range's upper bound
+            emitter.instruction(&format!("jg {}", value_scalar_label));         // tags above 7 skip the retain and insert unchanged
+            emitter.instruction(&format!("jmp {}", value_ref_label));           // tags 4-7 are refcounted heap values: retain first
+            // -- string values: persist the bytes before they enter the hash --
+            emitter.label(value_string_label);
+            emitter.emit_load_temporary_stack_slot("rax", value_lo_off);
+            emitter.emit_load_temporary_stack_slot("rdx", value_hi_off);
+            abi::emit_call_label(emitter, "__rt_str_persist");
+            emitter.instruction("mov rcx, rax");                                // persisted string pointer becomes the value low word
+            emitter.instruction("mov r8, rdx");                                 // persisted string length becomes the value high word
+            emitter.emit_load_temporary_stack_slot("r9", value_tag_off);
+            emitter.instruction(&format!("jmp {}", insert_call_label));         // insert the persisted string entry
+            // -- refcounted values: retain before aliasing into the hash --
+            emitter.label(value_ref_label);
+            emitter.emit_load_temporary_stack_slot("rax", value_lo_off);
+            abi::emit_call_label(emitter, "__rt_incref");
+            emitter.emit_load_temporary_stack_slot("rcx", value_lo_off);
+            emitter.emit_load_temporary_stack_slot("r8", value_hi_off);
+            emitter.emit_load_temporary_stack_slot("r9", value_tag_off);
+            emitter.instruction(&format!("jmp {}", insert_call_label));         // insert the retained heap entry
+            // -- scalar values: reload the saved payload unchanged --
+            emitter.label(value_scalar_label);
+            emitter.emit_load_temporary_stack_slot("rcx", value_lo_off);
+            emitter.emit_load_temporary_stack_slot("r8", value_hi_off);
+            emitter.emit_load_temporary_stack_slot("r9", value_tag_off);
+            // -- common insert: hash, key, and value registers are staged --
+            emitter.label(insert_call_label);
+            emitter.emit_load_temporary_stack_slot("rdi", hash_slot_off);
+            emitter.emit_load_temporary_stack_slot("rsi", key_ptr_off);
+            emitter.emit_load_temporary_stack_slot("rdx", key_len_off);
+            abi::emit_call_label(emitter, "__rt_hash_set");
+            abi::emit_store_to_address(emitter, "rax", "rsp", hash_slot_off);
+        }
+    }
+}

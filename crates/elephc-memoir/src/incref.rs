@@ -8,9 +8,16 @@
 //! Key details:
 //! - Increment helpers must recognize runtime heap kinds and avoid touching persistent or null-like values.
 
-use crate::Emitter;
+use crate::{Emitter, TargetAbi};
 use crate::Arch;
 
+/// Acquires an independent lease on the pointer in the native result register.
+pub fn emit_retain_result(emitter: &mut impl TargetAbi) {
+    let result = emitter.int_result_reg();
+    emitter.emit_push_reg(result);
+    emitter.emit_call_label("__rt_incref");
+    emitter.emit_pop_reg(result);
+}
 
 /// Emits the `__rt_incref` runtime helper.
 ///

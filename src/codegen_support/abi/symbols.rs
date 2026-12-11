@@ -29,7 +29,7 @@ pub(crate) fn emit_drain_static_owner(
 ) {
     use elephc_memoir::symbol_owners::{PublishedDestructor, emit_drain_symbol_owner};
     let release = if *ty == PhpType::Str {
-        "__rt_heap_free_safe"
+        elephc_memoir::cleanup::NativeOwnerRelease::String.entry()
     } else if let Some(entry) = refcount_release_helper(ty) {
         entry
     } else {

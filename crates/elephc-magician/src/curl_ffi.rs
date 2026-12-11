@@ -269,18 +269,9 @@ unsafe extern "C" {
 fn read_sized(
     mut call: impl FnMut(*mut u8, usize, *mut usize) -> i32,
 ) -> Vec<u8> {
-    let mut len: usize = 0;
-    call(std::ptr::null_mut(), 0, &mut len);
-    if len == 0 {
-        return Vec::new();
-    }
-    let mut buffer = vec![0_u8; len];
-    let mut written = 0_usize;
-    if call(buffer.as_mut_ptr(), buffer.len(), &mut written) == 0 {
-        return Vec::new();
-    }
-    buffer.truncate(written.min(buffer.len()));
-    buffer
+    elephc_memoir::runtime_bytes::copy_sized_output(|pointer, capacity, written| {
+        call(pointer, capacity, written) != 0
+    })
 }
 
 /// Classifies a `curl_setopt()` option number. See `KIND_*` above.

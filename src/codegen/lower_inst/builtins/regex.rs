@@ -877,19 +877,10 @@ fn store_matches_array(ctx: &mut FunctionContext<'_>, slot: LocalSlotId, raw_cap
     let raw = dynamic.then(|| ctx.next_label("preg_matches_raw_slot"));
     let stored = dynamic.then(|| ctx.next_label("preg_matches_published"));
     if let Some(raw) = &raw {
-        let state = ctx.ref_cell_state_offset(slot).ok_or_else(||
+        let state = ctx.ref_cell_state(slot).ok_or_else(||
             CodegenIrError::invalid_module("dynamic regex capture slot has no representation flag"))?;
         let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, scratch, state);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cbz {scratch}, {raw}"));      // only raw storage uses ordinary local writeback
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("test {scratch}, {scratch}")); // inspect the slot's current representation
-                ctx.emitter.instruction(&format!("jz {raw}"));                  // only raw storage uses ordinary local writeback
-            }
-        }
+        state.emit_branch_if_raw(ctx.emitter, scratch, raw);
     }
     if ctx.local_stores_ref_cell_pointer(slot) {
         let payload = ctx.ref_cell_payload_type(slot)?.codegen_repr();

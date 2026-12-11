@@ -8,7 +8,7 @@
 //! - The caller supplies the class and message, and publishes the completed payload.
 //! - Recycled allocations require explicit initialization of each populated slot.
 
-use crate::{abi, Arch, Emitter, FrameOffset, TargetAbi};
+use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, TargetAbi};
 
 /// Native storage size for a complete compact Throwable payload.
 const PAYLOAD_BYTES: i64 = 56;
@@ -83,6 +83,59 @@ pub fn emit_message_pair(emitter: &mut impl TargetAbi, pointer: &str, length: &s
 pub fn emit_store_message_pair(emitter: &mut impl TargetAbi, payload: &str, pointer: &str, length: &str) {
     emitter.emit_store_to_address(pointer, payload, MESSAGE_POINTER);
     emitter.emit_store_to_address(length, payload, MESSAGE_LENGTH);
+}
+
+/// Native locations that can preserve a Throwable receiver across constructor helper calls.
+#[derive(Clone, Copy)]
+pub enum ConstructorReceiver {
+    /// An offset above the temporary stack base on AArch64.
+    Stack(RecordOffset),
+    /// An offset below the native frame pointer on x86-64.
+    Frame(FrameOffset),
+}
+
+impl ConstructorReceiver {
+    /// Loads the active receiver without disturbing the current result pair.
+    fn emit_load(self, emitter: &mut impl TargetAbi) -> &'static str {
+        match self {
+            Self::Stack(slot) => {
+                emitter.emit_load_temporary_stack_slot("x9", slot.bytes());
+                "x9"
+            }
+            Self::Frame(slot) => {
+                emitter.load_at_offset("r11", slot.bytes());
+                "r11"
+            }
+        }
+    }
+
+    /// Persists the borrowed native string pair before publishing it in the receiver.
+    pub fn emit_install_message(self, emitter: &mut impl TargetAbi) {
+        emitter.emit_call_label("__rt_str_persist");
+        let payload = self.emit_load(emitter);
+        let (pointer, length) = emitter.string_result_regs();
+        emit_store_message_pair(emitter, payload, pointer, length);
+    }
+
+    /// Installs a validated previous Throwable with the owner required by the receiver layout.
+    /// The unboxed object is still live in the native Mixed payload register. Ordinary receivers
+    /// retain the original boxed argument, while compact receivers retain the raw object.
+    pub fn emit_install_previous(self, emitter: &mut impl Emitter, argument: FrameOffset) {
+        let payload = self.emit_load(emitter);
+        let (metadata, select) = match emitter.arch() {
+            Arch::AArch64 => ("x10", "csel x0, x1, x0, eq"),
+            Arch::X86_64 => ("r10", "cmove rax, rdi"),
+        };
+        crate::heap_kind::emit_load_metadata(emitter, metadata, payload);
+        crate::heap_kind::emit_extract_kind_byte(emitter, metadata, metadata);
+        crate::heap_kind::emit_compare_kind(emitter, metadata, crate::layout::THROWABLE_KIND);
+        let result = emitter.int_result_reg();
+        emitter.load_at_offset(result, argument.bytes());
+        emitter.instruction(select);                                            // select the raw object only for a compact receiver
+        emitter.emit_call_label("__rt_incref");
+        let payload = self.emit_load(emitter);
+        emit_store_previous(emitter, payload, result);
+    }
 }
 
 /// Installs a prepared message with one paired AArch64 store.
