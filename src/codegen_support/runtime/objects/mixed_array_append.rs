@@ -12,6 +12,7 @@
 //! - Tag 8 and legacy tag-4/tag-5 null-container payloads autovivify through
 //!   `__rt_mixed_cell_autovivify_array` before the append.
 
+use elephc_memoir::values::attached_array::AttachedArrayOwner;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -71,8 +72,7 @@ fn emit_mixed_array_append_aarch64(emitter: &mut Emitter) {
         elephc_memoir::ValueTag::MIXED,
     );
     emitter.instruction("bl __rt_hash_append");                                 // insert at PHP's next automatic integer key
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the owning Mixed cell
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
+    AttachedArrayOwner(0).emit_publish(emitter, "x9");
     emitter.instruction("b __rt_mixed_array_append_done");                      // value ownership was consumed by hash_append
 
     emitter.label("__rt_mixed_array_append_autovivify");
@@ -157,8 +157,7 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
         elephc_memoir::ValueTag::MIXED,
     );
     emitter.instruction("call __rt_hash_append");                               // insert at PHP's next automatic integer key
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owning Mixed cell
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
+    AttachedArrayOwner(8).emit_publish(emitter, "r10");
     emitter.instruction("jmp __rt_mixed_array_append_done");                    // value ownership was consumed by hash_append
 
     emitter.label("__rt_mixed_array_append_autovivify");
