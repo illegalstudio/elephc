@@ -58,8 +58,7 @@ pub(in crate::interpreter) fn eval_builtin_array_chunk(
     if !(2..=3).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, context, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, context, _, values| {
         eval_array_chunk_declared_values_result(operands, context, values)
     })
 }

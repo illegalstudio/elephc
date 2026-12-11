@@ -19,8 +19,7 @@ pub(super) fn direct(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |args, context, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |args, context, _, values| {
         let borrowed = args.iter().map(|value| value.borrowed()).collect::<Vec<_>>();
         from_values(id, &borrowed, context, values)
     })

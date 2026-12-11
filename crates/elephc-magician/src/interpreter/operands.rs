@@ -403,11 +403,11 @@ pub(in crate::interpreter) fn with_eval_operands<V: RuntimeValueOps>(
         &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_prefixed_operands(None, args.iter().copied(), context, scope, values, consume)
+    with_eval_operand_iter(None, args.iter().copied(), context, scope, values, consume)
 }
 
 /// Runs a consumer of source operands with an optional transferred callback owner first.
-pub(in crate::interpreter) fn with_eval_prefixed_operands<'a, V: RuntimeValueOps>(
+pub(in crate::interpreter) fn with_eval_operand_iter<'a, V: RuntimeValueOps>(
     leading: Option<RuntimeCellHandle>,
     args: impl ExactSizeIterator<Item = &'a EvalExpr>,
     context: &mut ElephcEvalContext,
