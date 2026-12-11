@@ -32,24 +32,7 @@ pub(crate) fn emit_tagged_scalar_ref_assignment_pending_error(emitter: &mut Emit
 
 pub(crate) use elephc_memoir::reference_cells::invoker_marker::emit_tagged_scalar_ref_assignment_guard;
 
-/// Reads a tagged scalar's actual PHP tag, branching to boxing with an already-zero high word.
-pub(crate) fn emit_tagged_scalar_ref_source(
-    emitter: &mut Emitter, source_tag: &str, storage: &str, box_label: &str, ordinary_label: &str,
-) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {source_tag}, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // identify inline nullable-integer reference storage
-            emitter.instruction(&format!("b.ne {ordinary_label}"));             // other source layouts keep their existing decoding
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {source_tag}, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // identify inline nullable-integer reference storage
-            emitter.instruction(&format!("jne {ordinary_label}"));              // other source layouts keep their existing decoding
-        }
-    }
-    elephc_memoir::reference_cells::emit_load_high(emitter, source_tag, storage);
-    abi::emit_jump(emitter, box_label);
-    emitter.label(ordinary_label);
-}
+pub(crate) use elephc_memoir::reference_cells::invoker_marker::emit_tagged_scalar_ref_source;
 
 /// Clones a boxed runtime Mixed argument container into a normalized boxed Mixed container.
 pub(crate) fn emit_clone_runtime_mixed_invoker_arg_as_mixed(
