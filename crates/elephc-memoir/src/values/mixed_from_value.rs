@@ -25,6 +25,19 @@ pub fn emit_snapshot_borrowed_cell(emitter: &mut impl Emitter) {
     emit_rebox_unboxed_value(emitter);
 }
 
+/// Acquires an independent array snapshot and spills its payload for a borrowing iterator.
+pub fn emit_snapshot_with_payload(
+    emitter: &mut impl Emitter, source: crate::FrameOffset, payload: crate::FrameOffset,
+    owner: crate::FrameOffset,
+) {
+    let result = emitter.int_result_reg();
+    emitter.load_at_offset(result, source.bytes());
+    emitter.emit_call_label("__rt_mixed_unbox");
+    emitter.store_at_offset(super::mixed_boxing::payload_registers(emitter).low, payload.bytes());
+    emit_rebox_unboxed_value(emitter);
+    emitter.store_at_offset(result, owner.bytes());
+}
+
 /// Retains or persists a runtime value and boxes it into a Mixed cell.
 ///
 /// Container-shaped tags with a zero or null-sentinel payload are normalized to
