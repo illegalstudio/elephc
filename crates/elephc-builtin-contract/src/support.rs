@@ -586,6 +586,8 @@ mod tests {
         // allocator `__elephc_array_iterator_allocate`.
         // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr` and the `ArrayObject`
         // iterator allocator `__elephc_array_iterator_allocate`.
+        // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk` and the
+        // `ArrayObject` iterator allocator `__elephc_array_iterator_allocate`.
         assert_eq!(aot_registry, 1096);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
