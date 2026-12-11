@@ -1989,12 +1989,18 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_set_mixed_key.rs": {
         "required": (
-            "packed_slots::emit_load_indexed_word(",
-            "packed_marker_writeback::emit_tagged_mixed_key_write(",
-            "conditional_owner::emit_hash_set(",
+            "elephc_memoir::values::array_set_mixed_key::emit_array_set_mixed_key(",
+            "container_refusal_owner::emit_throw",
         ),
-        "production_forbidden": ('"__rt_hash_set_owned_refusal"', "fn emit_hash_set_with_refusal_owner("),
-        "forbidden": ('instruction("ldr x10, [x10, x1, lsl #3]")',),
+        "production_forbidden": (
+            "emitter.instruction(", "__rt_float_key_to_int", "conditional_owner::emit_hash_set(",
+        ),
+    },
+    "src/codegen/lower_inst/mixed_array_runtime.rs": {
+        "required": ("hashes::materialize_hash_key_for_stacked_array_value(",),
+    },
+    "src/codegen/lower_inst/mixed_property_runtime.rs": {
+        "required": ("GuardedArrayWriteValue::emit_stage(", "value_owner.emit_transfer("),
     },
     "src/codegen_support/runtime/arrays/array_get_mixed_key.rs": {
         "required": (

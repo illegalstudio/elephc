@@ -10,6 +10,56 @@
 
 use crate::support::*;
 
+/// A float-key diagnostic throw retires the staged replacement for boxed and packed writes.
+#[test]
+fn test_mixed_key_float_warning_releases_prepared_write_values() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function writeBoxedAt(array $array, mixed $key): array {
+    $array[$key] = str_repeat("boxed-", 12);
+    return $array;
+}
+function writePackedAt(mixed $key): int {
+    $array = [];
+    $array[$key] = str_repeat("packed-", 12);
+    return count($array);
+}
+function writeByReference(array &$array, mixed $key): void {
+    $array[$key] = str_repeat("reference-", 12);
+}
+function rejectFractionalKey(int $_level, string $_message): bool {
+    throw new RuntimeException("float key rejected");
+}
+function tryKeyWrites(array &$source): int {
+    $caught = 0;
+    try { writeBoxedAt($source, 1.5); } catch (RuntimeException $error) {
+        if ($error->getMessage() === "float key rejected") { $caught++; }
+    }
+    try { writePackedAt(0.5); } catch (RuntimeException $error) {
+        if ($error->getMessage() === "float key rejected") { $caught++; }
+    }
+    try { writeByReference($source, 1.5); } catch (RuntimeException $error) {
+        if ($error->getMessage() === "float key rejected") { $caught++; }
+    }
+    return $caught;
+}
+$source = [str_repeat("first-", 12), str_repeat("second-", 12)];
+set_error_handler('rejectFractionalKey');
+echo tryKeyWrites($source), "|";
+$live = memory_get_allocations() - memory_get_frees();
+$caught = 0;
+for ($i = 0; $i < 20; $i++) { $caught += tryKeyWrites($source); }
+echo $caught, "|";
+unset($caught);
+echo memory_get_allocations() - memory_get_frees() - $live, "|", count($source), "|";
+echo writePackedAt(0.0), "|", strlen(writeBoxedAt($source, 1.0)[1]), "|";
+restore_error_handler();
+echo strlen($source[1]);
+"#);
+    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "3|60|0|2|1|72|84", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// The concrete static hash path shares key cleanup with ordinary local hash stores.
 #[test]
 fn test_static_hash_writes_retire_owned_mixed_keys() {

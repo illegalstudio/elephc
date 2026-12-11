@@ -222,7 +222,7 @@ pub(super) fn lower_mixed_array_runtime_set_aarch64(
         emit_box_current_value_as_mixed(ctx.emitter, &ctx.mixed_box_type(value)?);
     }
     abi::emit_push_reg(ctx.emitter, "x0");
-    hashes::materialize_hash_key_aarch64_with(ctx, key, normalization)?;
+    hashes::materialize_hash_key_for_stacked_array_value(ctx, key, normalization)?;
     abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
     ctx.load_value_to_reg(receiver, "x0")?;
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
@@ -247,7 +247,7 @@ pub(super) fn lower_mixed_array_runtime_set_x86_64(
         emit_box_current_value_as_mixed(ctx.emitter, &ctx.mixed_box_type(value)?);
     }
     abi::emit_push_reg(ctx.emitter, "rax");
-    hashes::materialize_hash_key_x86_64_with(ctx, key, normalization)?;
+    hashes::materialize_hash_key_for_stacked_array_value(ctx, key, normalization)?;
     abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
     ctx.load_value_to_reg(receiver, "rdi")?;
     abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
