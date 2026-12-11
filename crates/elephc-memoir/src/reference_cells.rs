@@ -115,9 +115,6 @@ pub fn emit_allocate_managed(emitter: &mut impl Emitter, tag: crate::ValueTag) {
 pub struct ArgumentCellSlot(usize);
 
 impl ArgumentCellSlot {
-    /// Bytes between the cell lease and the beginning of its aligned unwind record.
-    const RECORD_OFFSET: usize = 16;
-
     /// Selects the slot by its offset from the native call's temporary stack base.
     pub fn new(offset: usize) -> Self {
         Self(offset)
@@ -142,12 +139,7 @@ impl ArgumentCellSlot {
 
     /// Removes the unwind record and moves its cell lease to the result register.
     pub fn emit_take(self, emitter: &mut impl Emitter) {
-        let head = crate::exception_state::CALL_FRAME_CHAIN.symbol();
-        let record = emitter.secondary_scratch_reg();
-        emitter.comment("detach temporary call operand owner");
-        emitter.emit_temporary_stack_address(record, self.0 + Self::RECORD_OFFSET);
-        crate::owner_records::unlink_record(emitter, head);
-        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.0);
+        crate::owner_records::StackOperandOwner::new(self.0).emit_take(emitter);
     }
 
     /// Detaches and releases this cell lease on normal return.
@@ -167,18 +159,7 @@ impl ArgumentCellSlot {
     /// Stores the lease before linking the unwind record to it.
     fn emit_publish(self, emitter: &mut impl Emitter, cell: &str) {
         emitter.emit_store_to_sp(cell, self.0);
-        let address = emitter.tertiary_scratch_reg();
-        emitter.emit_temporary_stack_address(address, self.0);
-        crate::owner_records::publish_stack(
-            emitter,
-            address,
-            self.0 + Self::RECORD_OFFSET,
-            crate::owner_records::Context {
-                head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
-                cleanup: "__rt_cleanup_call_operand_owner",
-                visitor: "__rt_gc_operand_frame_owners",
-            },
-        );
+        crate::owner_records::StackOperandOwner::new(self.0).emit_link(emitter);
     }
 }
 
