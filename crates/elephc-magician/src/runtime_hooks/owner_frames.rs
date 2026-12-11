@@ -80,10 +80,7 @@ pub(crate) fn retire_runtime_owner_batch<E>(
     errors: CleanupErrorPolicy,
     release: impl FnMut(RuntimeCellHandle) -> Result<(), E>,
 ) -> Result<(), E> {
-    #[cfg(not(test))]
-    let hooks = Some(OWNER_FRAME_HOOKS);
-    #[cfg(test)]
-    let hooks: Option<OwnerFrameHooks> = None;
+    let hooks = host_owner_frame_hooks();
     // The callbacks consume each detached owner and the native visitor only sees suspended frames.
     unsafe { retire_owner_batch(owners, hooks, order, errors, release) }
 }
@@ -96,10 +93,7 @@ pub(crate) fn finish_runtime_result<T: RuntimeOwners, E, S>(
     cleanup: impl FnOnce(&mut S) -> Result<(), E>,
     discard: impl FnOnce(&mut S, T) -> Result<(), E>,
 ) -> Result<T, E> {
-    #[cfg(not(test))]
-    let hooks = Some(OWNER_FRAME_HOOKS);
-    #[cfg(test)]
-    let hooks = None;
+    let hooks = host_owner_frame_hooks();
     // The native hooks use the live activation layout, and discard consumes the detached owner.
     unsafe { finish_result_with_cleanup(result, hooks, precedence, state, cleanup, discard) }
 }
@@ -111,10 +105,7 @@ pub(crate) fn with_consumed_runtime_cell<R, E, S>(
     consume: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<R, E>,
     release: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<(), E>,
 ) -> Result<R, E> {
-    #[cfg(not(test))]
-    let hooks = Some(OWNER_FRAME_HOOKS);
-    #[cfg(test)]
-    let hooks = None;
+    let hooks = host_owner_frame_hooks();
     // The host hooks use the live activation layout, and release consumes the detached owner.
     unsafe { consume_runtime_cell(cell, hooks, state, consume, release) }
 }
@@ -127,10 +118,7 @@ pub(crate) fn with_replaced_runtime_cell<E, S>(
     acquire: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<RuntimeCellHandle, E>,
     release: impl FnMut(&mut S, RuntimeCellHandle) -> Result<(), E>,
 ) -> Result<Option<RuntimeCellHandle>, E> {
-    #[cfg(not(test))]
-    let hooks = Some(OWNER_FRAME_HOOKS);
-    #[cfg(test)]
-    let hooks = None;
+    let hooks = host_owner_frame_hooks();
     // The host hooks use the live activation layout, and release consumes each detached cell.
     unsafe { replace_runtime_cell(source, hooks, state, transform, acquire, release) }
 }

@@ -149,6 +149,30 @@ return function_exists("strstr");"#,
     assert_eq!(values.output, "@example.com:hel:F:hello:bcabc:a:");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+/// Direct substring search retains only its result, with or without the prefix selector.
+#[test]
+fn substring_search_direct_hooks_retire_their_inputs() {
+    for (name, needle) in [("strstr", "World"), ("stristr", "wOrLd")] {
+        for prefix in [false, true] {
+            let hook = eval_declared_builtin_spec(name).unwrap().direct.unwrap();
+            let args = [
+                EvalExpr::Const(EvalConst::String("Hello World!".into())),
+                EvalExpr::Const(EvalConst::String(needle.into())),
+                EvalExpr::Const(EvalConst::Bool(true)),
+            ];
+            let arity = if prefix { 3 } else { 2 };
+            let mut context = ElephcEvalContext::new();
+            let mut scope = ElephcEvalScope::new();
+            let mut values = FakeOps::default();
+            let result = hook.call(name, &args[..arity], &mut context, &mut scope, &mut values).unwrap();
+            let expected: &[u8] = if prefix { b"Hello " } else { b"World!" };
+            assert_eq!(values.string_bytes(result).unwrap(), expected);
+            assert_eq!(values.releases.len(), arity, "{name}");
+            assert_eq!(values.cell_owners.values().sum::<usize>(), 1, "{name}");
+        }
+    }
+}
+
 /// Verifies eval prefix/suffix string search builtins use byte-string semantics.
 #[test]
 fn execute_program_dispatches_string_boundary_builtins() {
