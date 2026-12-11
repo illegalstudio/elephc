@@ -67,6 +67,7 @@ mod stripos;
 mod strripos;
 mod str_repeat;
 mod strrev;
+mod str_rot13;
 mod chr;
 mod strcmp;
 mod strcasecmp;
@@ -261,6 +262,7 @@ pub use strripos::emit_strripos;
 pub use str_repeat::emit_str_repeat;
 /// Emit string repeat helper.
 pub use strrev::emit_strrev;
+pub use str_rot13::emit_str_rot13;
 /// Emit string reverse helper.
 pub use grapheme_strrev::emit_grapheme_strrev;
 /// Emit grapheme-aware string reverse helper.

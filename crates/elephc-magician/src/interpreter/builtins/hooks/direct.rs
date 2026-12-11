@@ -147,6 +147,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     IsString,
     /// Dispatches `grapheme_strrev(...)`.
     GraphemeStrrev,
+    /// Dispatches `str_rot13(...)`.
+    StrRot13,
     /// Dispatches gzip/zlib string builtins.
     Gzip,
     /// Dispatches `hash_algos()`.
@@ -449,6 +451,7 @@ impl EvalDirectHook {
             Self::IsScalar => eval_builtin_is_scalar(args, context, scope, values),
             Self::IsString => eval_builtin_is_string(args, context, scope, values),
             Self::GraphemeStrrev => eval_builtin_grapheme_strrev(args, context, scope, values),
+            Self::StrRot13 => eval_builtin_str_rot13(args, context, scope, values),
             Self::Gzip => match name {
                 "gzcompress" => eval_builtin_gzcompress(args, context, scope, values),
                 "gzdeflate" => eval_builtin_gzdeflate(args, context, scope, values),
