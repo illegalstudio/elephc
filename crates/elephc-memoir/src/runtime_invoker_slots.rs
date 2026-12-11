@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - The staged pair has the same offsets as the generated native writer.
-//! - The caller owns and retires any PHP payload stored in the pair.
+//! - Failed marker registration retires the staged payload using the caller's release ABI.
 
 use core::{cell::{Cell, UnsafeCell}, ffi::c_void, marker::PhantomPinned, pin::Pin};
 
@@ -26,6 +26,23 @@ impl InvokerSlot {
     /// Initializes both words before the caller publishes a native marker.
     pub fn pin(words: InvokerSlotWords) -> PinnedInvokerSlot {
         Box::pin(Self { words: UnsafeCell::new(words), _pin: PhantomPinned })
+    }
+
+    /// Publishes an owned raw slot only after its native marker has been installed.
+    pub fn stage_owned<E, S>(
+        words: InvokerSlotWords,
+        state: &mut S,
+        register: impl FnOnce(&mut S, Pin<&Self>) -> Result<RuntimeCellHandle, E>,
+        release: impl FnOnce(&mut S, InvokerSlotWords) -> Result<(), E>,
+    ) -> Result<(RuntimeCellHandle, PinnedInvokerSlot), E> {
+        let slot = Self::pin(words);
+        match register(state, slot.as_ref()) {
+            Ok(marker) => Ok((marker, slot)),
+            Err(error) => {
+                let _ = release(state, slot.as_ref().take());
+                Err(error)
+            }
+        }
     }
 
     /// Lends the stable address to a native marker for this slot's lifetime.
@@ -56,6 +73,25 @@ impl InvokerMixedSlot {
     pub fn new(cell: RuntimeCellHandle) -> Self {
         debug_assert!(!cell.is_borrowed());
         Self(Box::new(UnsafeCell::new(cell.as_ptr())))
+    }
+
+    /// Publishes a boxed slot after marker registration and retires it if registration fails.
+    pub fn stage_owned<E, S>(
+        cell: RuntimeCellHandle,
+        state: &mut S,
+        register: impl FnOnce(&mut S, &Self) -> Result<RuntimeCellHandle, E>,
+        release: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<(), E>,
+    ) -> Result<(RuntimeCellHandle, Self), E> {
+        let slot = Self::new(cell);
+        match register(state, &slot) {
+            Ok(marker) => Ok((marker, slot)),
+            Err(error) => {
+                if let Some(cell) = slot.take() {
+                    let _ = release(state, cell);
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Lends the address of the actual owner field to the native writer.

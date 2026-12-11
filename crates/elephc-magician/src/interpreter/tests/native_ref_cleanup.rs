@@ -504,14 +504,19 @@ fn assert_argument_count_error(context: &mut ElephcEvalContext, values: &mut Fak
 /// Failed marker allocation rolls back both earlier slots and the current raw or boxed lease.
 #[test]
 fn native_function_staging_releases_partial_markers_and_payloads() {
-    for variant in [EvalParameterTypeVariant::String, EvalParameterTypeVariant::Array, EvalParameterTypeVariant::Mixed] {
+    for variant in [
+        EvalParameterTypeVariant::String,
+        EvalParameterTypeVariant::Iterable,
+        EvalParameterTypeVariant::Array,
+        EvalParameterTypeVariant::Mixed,
+    ] {
         let mut values = FakeOps::default();
         let mut context = ElephcEvalContext::new();
         let mut scope = ElephcEvalScope::new();
         let mut function = NativeFunction::new(std::ptr::null_mut(), fake_native_return_descriptor, 2);
         let mut arguments = Vec::new();
         for position in 0..2 {
-            let value = if matches!(variant, EvalParameterTypeVariant::Array) {
+            let value = if matches!(variant, EvalParameterTypeVariant::Array | EvalParameterTypeVariant::Iterable) {
                 values.array_new(0).unwrap()
             } else { values.string("keep").unwrap() };
             assert!(function.set_param_type(position, EvalParameterType::new(vec![variant.clone()], false)));
@@ -524,6 +529,7 @@ fn native_function_staging_releases_partial_markers_and_payloads() {
         }
         let caller_values: Vec<_> = arguments.iter().map(|argument| argument.value).collect();
         values.fail_invoker_marker_call = Some(1);
+        values.fail_release_call = Some(0);
         let outcome = bind_evaluated_native_function_args(&function, arguments, &mut context, &mut values);
         assert!(matches!(outcome, Err(EvalStatus::RuntimeFatal)));
         assert_eq!(values.invoker_marker_calls, 2);
