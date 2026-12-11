@@ -8,18 +8,9 @@
       "last_observed": 1796952771,
       "runs": [],
       "last_dispatch": 1796952771
-    },
-    "6170c295cd404a01f1577da3e4f153b6cdd33097": {
-      "first_seen": 1796952771,
-      "attempts": 0
     }
   },
   "completed": [
-    {
-      "sha": "2d78d2217af77c632c2ee5a83c9f80e27fc462b9",
-      "run_id": 46745649866,
-      "observed_at": 1796160744
-    },
     {
       "sha": "395910dbe5f4efb56d551faa8841845761c08004",
       "run_id": 46770378474,
@@ -264,6 +255,11 @@
       "sha": "c88d272d14b5d40fb4636a89aab7c5496cfc4aa4",
       "run_id": 48672863202,
       "observed_at": 1796950272
+    },
+    {
+      "sha": "6170c295cd404a01f1577da3e4f153b6cdd33097",
+      "run_id": 48687880453,
+      "observed_at": 1796952771
     }
   ]
 }
