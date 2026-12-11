@@ -20,9 +20,8 @@ pub(super) fn emit(ctx: &mut FunctionContext<'_>, entry: &str) {
         let ty = if ctx.numeric_local_slots.contains(&slot) { PhpType::Mixed } else { ty };
         if !graph_type(&ty) { continue; }
         let skip = ctx.next_label("gc_frame_raw_skip");
-        if let Some(state) = ctx.ref_cell_state_offset(slot) {
-            abi::load_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), state);
-            abi::emit_branch_if_int_result_nonzero(ctx.emitter, &skip);
+        if let Some(state) = ctx.ref_cell_state(slot) {
+            state.emit_branch_if_attached_result(ctx.emitter, &skip);
         }
         elephc_memoir::frame_owners::emit_visit_frame_slot(
             ctx.emitter,

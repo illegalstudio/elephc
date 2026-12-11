@@ -1966,11 +1966,24 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_drain_symbol_owner(",
         ),
     },
+    "src/codegen_support/abi/values.rs": {
+        "required": (
+            "incref::emit_retain_result(",
+            "str_persist::emit_store_persisted_result(",
+            "NativeOwnerRelease::",
+        ),
+        "production_forbidden": ('"__rt_incref"', '"__rt_str_persist"', '"__rt_decref_mixed"'),
+    },
     "src/codegen/context.rs": {
         "required": (
             "symbol_owners::emit_publish_owner(",
             "symbol_owners::emit_publish_frame_owner(",
+            "Option<LocalState>",
+            "state.emit_bind_counted(",
+            "target_state.emit_alias(",
+            "state.emit_release_counted(",
         ),
+        "production_forbidden": ("emit_release_counted_ref_binding(", "fn ref_cell_state_offset("),
     },
     "src/codegen/lower_inst/local_stores.rs": {
         "required": (
@@ -1987,11 +2000,16 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("symbol_owners::emit_publish_owner(",),
     },
     "src/codegen/lower_inst/builtins/eval/scope_reload.rs": {
-        "required": ("symbol_owners::emit_publish_staged_owner(",),
+        "required": ("symbol_owners::emit_publish_staged_owner(", "state.emit_branch_if_attached("),
+    },
+    "src/codegen/lower_inst/builtins/eval/scope_reload_checks.rs": {
+        "required": ("state.emit_take(", "LocalState::emit_branch_if_uncounted("),
     },
     "src/codegen/frame.rs": {
         "required": (
             "abi::emit_drain_static_owner(",
+            "LocalState::new(offset)",
+            "state.emit_mark_borrowed(",
             "terminal_cleanup::emit_fixed_point_pass(",
             "__elephc_eval_context_drain_owners_v1",
             "__elephc_eval_context_has_owners_v1",
@@ -2152,11 +2170,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "TryRecord::ArmFrameAbove(",
             "TryRecord::Frame(",
-            "throwable_storage::emit_store_message_pair(",
+            ".emit_install_message(",
             "throwable_storage::emit_store_code(",
-            "throwable_storage::emit_store_previous(",
+            ".emit_install_previous(",
         ),
         "forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "_exc_handler_top"),
+        "production_forbidden": ("heap_kind::emit_compare_kind(",),
     },
     "src/codegen_support/runtime/memoir/resources.rs": {
         "required": (
@@ -3493,6 +3512,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_publish_and_address_buffer(",
             "emit_retire_stacked_owned_box_preserving_result(",
             "emit_retire_stacked_owned_box_to_null(",
+            "argument_storage::emit_insert_borrowed_argument_entry(",
         ),
         "forbidden": (
             "fn restore_pushed_value_after_release(",
@@ -3500,7 +3520,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "24 + index * elem_size",
             "emit_add_usize(emitter, data_reg, 24)",
             "emit_add_usize(emitter, dest_reg, 24)",
+            "fn emit_insert_assoc_variadic_entry(",
         ),
+    },
+    "crates/elephc-magician/src/curl_ffi.rs": {
+        "required": ("runtime_bytes::copy_sized_output(", "runtime_bytes::copy_borrowed("),
     },
     "src/codegen/lower_inst/core_builtins/backtrace.rs": {
         "required": (

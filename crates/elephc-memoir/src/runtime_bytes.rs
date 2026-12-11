@@ -164,6 +164,24 @@ pub unsafe fn copy_owned(
     bytes
 }
 
+/// Copies output from a native writer that reports its size before filling a caller buffer.
+/// The null probe can report a nonzero size with a false status. Only a successful fill publishes
+/// bytes, and its reported count cannot extend the initialized allocation.
+pub fn copy_sized_output(mut fill: impl FnMut(*mut u8, usize, &mut usize) -> bool) -> Vec<u8> {
+    let mut capacity = 0;
+    fill(std::ptr::null_mut(), 0, &mut capacity);
+    if capacity == 0 {
+        return Vec::new();
+    }
+    let mut bytes = vec![0; capacity];
+    let mut written = 0;
+    if !fill(bytes.as_mut_ptr(), capacity, &mut written) {
+        return Vec::new();
+    }
+    bytes.truncate(written.min(capacity));
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +208,29 @@ mod tests {
         let copied = unsafe { copy_owned(pointer, -1i64, |pointer| released = Some(pointer)) };
         assert!(copied.is_none());
         assert_eq!(released, Some(pointer));
+    }
+
+    /// The null probe can fail with a capacity, and only a successful fill publishes bytes.
+    #[test]
+    #[allow(unsafe_code)]
+    fn sized_output_honors_the_probe_and_bounds_the_published_bytes() {
+        for (status, reported, expected) in [(true, 1, &b"m"[..]), (true, 9, &b"me"[..]), (false, 2, &b""[..])] {
+            let mut calls = 0;
+            let bytes = copy_sized_output(|pointer, capacity, length| {
+                calls += 1;
+                if pointer.is_null() {
+                    assert_eq!(capacity, 0);
+                    *length = 2;
+                    return false;
+                }
+                assert_eq!(capacity, 2);
+                assert!(unsafe { write(pointer, b"me") });
+                *length = reported;
+                status
+            });
+            assert_eq!(calls, 2);
+            assert_eq!(bytes, expected);
+        }
     }
 
     /// Replacing borrowed output updates both bytes and the published view together.
