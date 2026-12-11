@@ -107,29 +107,22 @@ static bool ep_is_host_exit(void)
 /* Move Zend's saved outer escape into adapter storage without chaining it under the callback. */
 static bool ep_park_saved_host_exception(ep_call *call, zend_object *saved)
 {
-    ep_parked_host_exception *parked = calloc(1, sizeof(*parked));
-    if (!parked) { return false; }
-    if (EG(prev_exception) == saved) {
-        ZVAL_OBJ(&parked->exception, saved);
-        EG(prev_exception) = NULL;
-    } else {
+    bool saved_by_zend = EG(prev_exception) == saved;
+    zend_object *attached_to = NULL;
+    if (!saved_by_zend) {
         zend_object *cursor = EG(exception);
         while (cursor) {
             zend_object *previous = ep_host_previous(cursor);
-            if (previous == saved) {
-                GC_ADDREF(saved);
-                ZVAL_OBJ(&parked->exception, saved);
-                zend_update_property_null(zend_get_exception_base(cursor), cursor,
-                    "previous", sizeof("previous") - 1);
-                break;
-            }
+            if (previous == saved) { attached_to = cursor; break; }
             cursor = previous;
         }
-        if (Z_ISUNDEF(parked->exception)) {
-            free(parked);
-            return false;
-        }
+        if (!attached_to) { return false; }
     }
+    ep_parked_host_exception *parked = ep_push_parked_host_exception(&call->parked_host_exceptions);
+    if (!parked) { return false; }
+    if (saved_by_zend) { EG(prev_exception) = NULL; }
+    else { GC_ADDREF(saved); }
+    ZVAL_OBJ(&parked->exception, saved);
     parked->previous_exceptions = call->previous_exceptions;
     parked->previous_exceptions_tail = call->previous_exceptions_tail;
     parked->previous_exception_anchor = call->previous_exception_anchor;
@@ -138,35 +131,34 @@ static bool ep_park_saved_host_exception(ep_call *call, zend_object *saved)
     call->previous_exceptions_tail = NULL;
     call->previous_exception_anchor = NULL;
     call->active_host_predecessor = NULL;
-    parked->next = call->parked_host_exceptions;
-    call->parked_host_exceptions = parked;
+    if (attached_to) {
+        zend_update_property_null(zend_get_exception_base(attached_to), attached_to,
+            "previous", sizeof("previous") - 1);
+    }
     return true;
 }
 
 /* Restore only the immediate outer host escape after the newest callback escape settles. */
 static bool ep_restore_parked_host_exception(ep_call *call)
 {
-    ep_parked_host_exception *parked = call->parked_host_exceptions;
-    if (!parked || EG(exception)) { return false; }
-    call->parked_host_exceptions = parked->next;
-    EG(exception) = Z_OBJ(parked->exception);
-    ZVAL_UNDEF(&parked->exception);
-    if (!parked->state_activated) {
-        call->previous_exceptions = parked->previous_exceptions;
-        call->previous_exceptions_tail = parked->previous_exceptions_tail;
-        call->previous_exception_anchor = parked->previous_exception_anchor;
-        call->active_host_predecessor = parked->active_host_predecessor;
+    if (!call->parked_host_exceptions || EG(exception)) { return false; }
+    ep_parked_host_exception parked = ep_take_parked_host_exception(&call->parked_host_exceptions);
+    EG(exception) = Z_OBJ(parked.exception);
+    if (!parked.state_activated) {
+        call->previous_exceptions = parked.previous_exceptions;
+        call->previous_exceptions_tail = parked.previous_exceptions_tail;
+        call->previous_exception_anchor = parked.previous_exception_anchor;
+        call->active_host_predecessor = parked.active_host_predecessor;
     } else if (call->discarded_host_exception_depth) {
         call->discarded_host_exception_depth--;
     }
-    free(parked);
     call->host_exception = true;
     return true;
 }
 
 /* Merge native copies from an outer host level after its exception leaves that finally. */
 static void ep_append_parked_exception_copies(ep_call *call,
-    ep_parked_host_exception *parked)
+    const ep_parked_host_exception *parked)
 {
     if (!parked->previous_exceptions) { return; }
     if (call->previous_exceptions_tail) {
@@ -180,26 +172,18 @@ static void ep_append_parked_exception_copies(ep_call *call,
 /* Consume one outer level after the newest exception crosses that level's finally. */
 static void ep_commit_parked_host_exception(ep_call *call)
 {
-    ep_parked_host_exception *parked = call->parked_host_exceptions;
-    if (!parked) { return; }
-    call->parked_host_exceptions = parked->next;
-    ep_append_parked_exception_copies(call, parked);
-    ep_host_predecessor *predecessor = parked->active_host_predecessor;
+    if (!call->parked_host_exceptions) { return; }
+    ep_parked_host_exception parked = ep_take_parked_host_exception(&call->parked_host_exceptions);
+    ep_append_parked_exception_copies(call, &parked);
+    ep_host_predecessor *predecessor = parked.active_host_predecessor;
     if (predecessor) {
-        if (!Z_ISUNDEF(predecessor->exception)) {
-            zval_ptr_dtor(&predecessor->exception);
-        }
-        predecessor->exception = parked->exception;
-        ZVAL_UNDEF(&parked->exception);
         predecessor->detach_pending = false;
+        ep_replace_host_exception(&predecessor->exception, parked.exception);
     } else if (EG(exception)) {
-        zend_exception_set_previous(EG(exception), Z_OBJ(parked->exception));
-        ZVAL_UNDEF(&parked->exception);
+        zend_exception_set_previous(EG(exception), Z_OBJ(parked.exception));
     } else {
-        EG(exception) = Z_OBJ(parked->exception);
-        ZVAL_UNDEF(&parked->exception);
+        EG(exception) = Z_OBJ(parked.exception);
     }
-    free(parked);
 }
 
 /* Commit only levels proven to have been crossed by the current native escape. */
@@ -469,17 +453,14 @@ static void ep_clear_discarded_host_exception(ep_call *call)
     size_t depth = call->discarded_host_exception_depth;
     if (EG(exception)) { zend_clear_exception(); }
     while (depth > 1 && call->parked_host_exceptions) {
-        ep_parked_host_exception *parked = call->parked_host_exceptions;
-        call->parked_host_exceptions = parked->next;
-        ep_host_predecessor *predecessor = parked->active_host_predecessor;
+        ep_host_predecessor *predecessor = call->parked_host_exceptions->active_host_predecessor;
         if (predecessor) {
             zval stored = predecessor->exception;
             ZVAL_UNDEF(&predecessor->exception);
             ep_reset_host_predecessor(predecessor);
             if (!Z_ISUNDEF(stored)) { zval_ptr_dtor(&stored); }
         }
-        zval exception = parked->exception;
-        free(parked);
+        zval exception = ep_take_parked_host_exception(&call->parked_host_exceptions).exception;
         zval_ptr_dtor(&exception);
         depth--;
         call->discarded_host_exception_depth--;
@@ -617,16 +598,20 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
     ep_host_output_resume_warning(&call->output);
     bool callback_exception = EG(exception) != NULL;
     if (saved_exception_parked) {
-        if (callback_exception && !call->host_bailout) {
-            if (!ep_park_saved_host_exception(call, saved_exception_object)) {
-                zend_exception_restore();
-                if (!call->error) {
-                    call->error = "PHP extension parked exception allocation failed";
+        zend_try {
+            if (callback_exception && !call->host_bailout) {
+                if (!ep_park_saved_host_exception(call, saved_exception_object)) {
+                    zend_exception_restore();
+                    if (!call->error) {
+                        call->error = "PHP extension parked exception allocation failed";
+                    }
                 }
+            } else {
+                zend_exception_restore();
             }
-        } else {
-            zend_exception_restore();
-        }
+        } zend_catch {
+            call->host_bailout = true;
+        } zend_end_try();
     }
     if (callback_exception) {
         call->previous_exception_anchor = saved_exception_can_anchor ? saved_exception_object : NULL;

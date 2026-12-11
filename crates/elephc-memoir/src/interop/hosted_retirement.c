@@ -31,14 +31,39 @@ static void ep_parked_host_exceptions_abandon(ep_parked_host_exception *parked)
     }
 }
 
+/* Publish zeroed storage before giving its exception owner to Zend. */
+static ep_parked_host_exception *ep_push_parked_host_exception(ep_parked_host_exception **head)
+{
+    ep_parked_host_exception *node = calloc(1, sizeof(*node));
+    if (!node) { return NULL; }
+    node->next = *head;
+    *head = node;
+    return node;
+}
+
+/* Give the caller the saved exception and metadata while retiring the native list node. */
+static ep_parked_host_exception ep_take_parked_host_exception(ep_parked_host_exception *volatile *head)
+{
+    ep_parked_host_exception *node = *head;
+    ep_parked_host_exception record = *node;
+    *head = record.next;
+    free(node);
+    return record;
+}
+
+/* Install the new owner before releasing the displaced one, which can run Zend code. */
+static void ep_replace_host_exception(zval *slot, zval replacement)
+{
+    zval old = *slot;
+    *slot = replacement;
+    if (!Z_ISUNDEF(old)) { zval_ptr_dtor(&old); }
+}
+
 /* Pop the record before invoking Zend, keeping the remaining records reachable on bailout. */
 static void ep_parked_host_exceptions_release(ep_parked_host_exception *volatile *head)
 {
     while (*head) {
-        ep_parked_host_exception *node = *head;
-        *head = node->next;
-        zval exception = node->exception;
-        free(node);
+        zval exception = ep_take_parked_host_exception(head).exception;
         zval_ptr_dtor(&exception);
     }
 }

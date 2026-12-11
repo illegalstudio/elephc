@@ -4804,6 +4804,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "ep_retired_host_exception *volatile retired", "ep_parked_host_exception *volatile parked",
             "ep_retired_host_exceptions_abandon(retired)", "ep_parked_host_exceptions_abandon(parked)",
+            "ep_push_parked_host_exception(", "ep_take_parked_host_exception(",
+            "ep_replace_host_exception(", "*slot = replacement;",
             "ep_parked_host_exceptions_release_or_abandon(", "zend_catch",
             "ep_transport_drop(", "ep_state_drop_image(", "ep_host_output_release(",
         ),
@@ -4814,10 +4816,14 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ep_state_drop_image(", "ep_host_output_capture(", "ep_host_output_park_warning(",
             "ep_host_output_resume_warning(",
             "ep_parked_host_exceptions_release_or_abandon(&call->parked_host_exceptions)",
+            "ep_push_parked_host_exception(&call->parked_host_exceptions)",
+            "ep_take_parked_host_exception(&call->parked_host_exceptions)",
+            "ep_replace_host_exception(&predecessor->exception, parked.exception)",
         ),
         "production_forbidden": (
             "elephc_state_begin", "elephc_state_zero_begin", "free(EP_GLOBAL(snapshot))",
             "free(@IDENT@_globals->snapshot)", "realloc(call->output", "parked_warning_buffer",
+            "free(parked)", "sizeof(*parked)",
         ),
     },
     "src/phpext/transport.c": {
