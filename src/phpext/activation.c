@@ -315,15 +315,7 @@ static void ep_restore_nested_prev_exception(ep_call *call)
 /* A return or infrastructure failure overrides every parked host escape in this invocation. */
 static void ep_clear_parked_host_exceptions(ep_call *call)
 {
-    ep_parked_host_exception *parked = call->parked_host_exceptions;
-    call->parked_host_exceptions = NULL;
-    while (parked) {
-        ep_parked_host_exception *next = parked->next;
-        zval exception = parked->exception;
-        free(parked);
-        zval_ptr_dtor(&exception);
-        parked = next;
-    }
+    ep_parked_host_exceptions_release_or_abandon(&call->parked_host_exceptions);
 }
 
 /* Infrastructure statuses remain authoritative across native finally return and throw. */

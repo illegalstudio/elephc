@@ -1,0 +1,114 @@
+/* Retires native hosted activation storage independently of Zend destructor reentry. */
+/* Also safe after a fatal has abandoned Zend frames and their request-owned values. */
+static void ep_call_free_storage(ep_call *call)
+{
+#ifdef ELEPHC_PHPEXT_OBJECTS
+    ep_objects_reset_transport(call);
+#endif
+    ep_transport_drop(&call->allocations);
+    ep_state_drop_image(&call->checkpoint);
+    ep_host_output_release(&call->output);
+    free(call);
+}
+
+/* Fatal teardown cannot invoke request-owned Zend destructors. */
+static void ep_retired_host_exceptions_abandon(ep_retired_host_exception *retired)
+{
+    while (retired) {
+        ep_retired_host_exception *next = retired->next;
+        free(retired);
+        retired = next;
+    }
+}
+
+/* Fatal teardown cannot invoke parked request-owned Zend destructors either. */
+static void ep_parked_host_exceptions_abandon(ep_parked_host_exception *parked)
+{
+    while (parked) {
+        ep_parked_host_exception *next = parked->next;
+        free(parked);
+        parked = next;
+    }
+}
+
+/* Pop the record before invoking Zend, keeping the remaining records reachable on bailout. */
+static void ep_parked_host_exceptions_release(ep_parked_host_exception *volatile *head)
+{
+    while (*head) {
+        ep_parked_host_exception *node = *head;
+        *head = node->next;
+        zval exception = node->exception;
+        free(node);
+        zval_ptr_dtor(&exception);
+    }
+}
+
+/* Once Zend bails out, retire the remaining parked records without invoking callbacks. */
+static void ep_parked_host_exceptions_release_or_abandon(ep_parked_host_exception **head)
+{
+    zend_try {
+        ep_parked_host_exceptions_release(head);
+    } zend_catch {
+        ep_parked_host_exception *remaining = *head;
+        *head = NULL;
+        ep_parked_host_exceptions_abandon(remaining);
+        zend_bailout();
+    } zend_end_try();
+}
+
+/* Retire every partial input/result copy after normal returns, exceptions and bailouts. */
+static void ep_call_destroy(ep_call *call)
+{
+    zval pending = call->pending_exception;
+    ep_retired_host_exception *volatile retired = call->retired_host_exceptions;
+    ep_parked_host_exception *volatile parked = call->parked_host_exceptions;
+    zval host_predecessors[EP_HOST_PREDECESSOR_LIMIT];
+    size_t host_predecessor_count = 0;
+    for (size_t i = 0; i < call->host_predecessor_count; i++) {
+        if (!Z_ISUNDEF(call->host_predecessors[i].exception)) {
+            host_predecessors[host_predecessor_count++] = call->host_predecessors[i].exception;
+        }
+    }
+#ifdef ELEPHC_PHPEXT_OBJECTS
+    uint64_t object_identity = call->object_identity;
+#endif
+    ep_call_free_storage(call);
+    /* A Zend destructor may bailout before the detached record lists are retired. */
+    zend_try {
+#ifdef ELEPHC_PHPEXT_OBJECTS
+        ep_objects_retire(object_identity);
+        ep_objects_finish_broken();
+#endif
+        if (!Z_ISUNDEF(pending)) { zval_ptr_dtor(&pending); }
+        for (size_t i = 0; i < host_predecessor_count; i++) {
+            zval_ptr_dtor(&host_predecessors[i]);
+        }
+        while (retired) {
+            ep_retired_host_exception *node = retired;
+            retired = node->next;
+            zval exception = node->exception;
+            free(node);
+            zval_ptr_dtor(&exception);
+        }
+        ep_parked_host_exceptions_release(&parked);
+#ifdef ELEPHC_PHPEXT_OBJECTS
+        ep_objects_shutdown();
+#endif
+    } zend_catch {
+        ep_retired_host_exceptions_abandon(retired);
+        ep_parked_host_exceptions_abandon(parked);
+        zend_bailout();
+    } zend_end_try();
+}
+
+/* Fatal request termination can skip Fiber destructors, leaving parked calls in this chain. */
+static void ep_call_abandon_chain(ep_call *call)
+{
+    while (call) {
+        ep_call *parent = call->parent;
+        ep_retired_host_exceptions_abandon(call->retired_host_exceptions);
+        ep_parked_host_exceptions_abandon(call->parked_host_exceptions);
+        ep_call_free_storage(call);
+        call = parent;
+    }
+}

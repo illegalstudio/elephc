@@ -158,10 +158,11 @@ pub fn render(name: &str, version: &str, exports: &[&ExportedFunction], constant
     };
     let activation_image = elephc_memoir::interop::HOSTED_ACTIVATION_IMAGE_SUPPORT;
     let transport_storage = elephc_memoir::interop::HOSTED_TRANSPORT_STORAGE_SUPPORT;
+    let retirement = elephc_memoir::interop::HOSTED_RETIREMENT_SUPPORT;
     registration = registration.replacen(
         "static const zend_function_entry",
         &format!(
-            "{}\n{activation_image}\n{transport_storage}\n{}\n{}\n{handlers}\n{class_registration}\n{objects}\nstatic const zend_function_entry",
+            "{}\n{activation_image}\n{transport_storage}\n{}\n{retirement}\n{}\n{handlers}\n{class_registration}\n{objects}\nstatic const zend_function_entry",
             super::class_registration::prelude(classes), include_str!("transport.c"), include_str!("activation.c"),
         ),
         1,
