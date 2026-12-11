@@ -51,7 +51,6 @@ mod array_flip;
 mod array_flip_boxed;
 mod array_flip_string;
 mod array_free_deep;
-mod array_get_mixed_key;
 mod array_grow;
 mod array_hash_union;
 mod array_internal_pointer;
@@ -386,7 +385,7 @@ pub use array_set_int::emit_array_set_int;
 pub use array_set_mixed::emit_array_set_mixed;
 /// Emit boxed-Mixed-key indexed/hash array set helper.
 pub use array_set_mixed_key::emit_array_set_mixed_key;
-pub use array_get_mixed_key::emit_array_get_mixed_key;
+pub use elephc_memoir::values::array_get_mixed_key::emit_array_get_mixed_key;
 /// Emit refcounted indexed-array set helper.
 pub use array_set_refcounted::emit_array_set_refcounted;
 /// Emit string indexed-array set helper.

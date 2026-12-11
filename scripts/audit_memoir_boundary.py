@@ -2002,7 +2002,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen/lower_inst/mixed_property_runtime.rs": {
         "required": ("GuardedArrayWriteValue::emit_stage(", "value_owner.emit_transfer("),
     },
-    "src/codegen_support/runtime/arrays/array_get_mixed_key.rs": {
+    "crates/elephc-memoir/src/values/array_get_mixed_key.rs": {
         "required": (
             "packed_slots::emit_load_indexed_word(",
             "packed_slots::emit_load_indexed_pair(",
@@ -3278,22 +3278,9 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ('label_global("__rt_array_iter_next")',),
     },
     "src/codegen_support/runtime/objects/mixed_array_fetch_for_write.rs": {
-        "required": (
-            "layout::emit_load_mixed_tag(",
-            "layout::emit_load_mixed_low(",
-            "selection.emit_prepare_mixed_write(",
-            ".emit_hash_for_fetch(",
-            ".emit_install_and_retain(",
-        ),
-        "forbidden": (
-            'instruction("ldr x11, [x0]")',
-            'instruction("mov r11, QWORD PTR [rax]")',
-            'instruction("ldr x0, [x9, #8]")',
-            'instruction("mov rdi, QWORD PTR [r10 + 8]")',
-        ),
+        "required": ("elephc_memoir::values::mixed_array_fetch_for_write::emit_mixed_array_fetch_for_write",),
         "production_forbidden": (
-            '"bl __rt_array_to_mixed"', '"call __rt_array_to_mixed"',
-            '"bl __rt_hash_ensure_unique"', '"call __rt_hash_ensure_unique"',
+            "emitter.instruction(", "__rt_decref_mixed", "selection.emit_prepare_mixed_write(",
         ),
     },
     "src/codegen_support/runtime/zval/zval_pack.rs": {

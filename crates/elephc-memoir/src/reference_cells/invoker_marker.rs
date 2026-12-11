@@ -60,6 +60,25 @@ pub fn emit_tagged_scalar_ref_assignment_guard(
     emitter.emit_jump(invalid);
 }
 
+/// Reads a tagged scalar's actual PHP tag, branching to boxing with an already-zero high word.
+pub fn emit_tagged_scalar_ref_source(
+    emitter: &mut impl Emitter, source_tag: &str, storage: &str, box_label: &str, ordinary_label: &str,
+) {
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {source_tag}, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // identify inline nullable-integer reference storage
+            emitter.instruction(&format!("b.ne {ordinary_label}"));             // other source layouts keep their existing decoding
+        }
+        crate::Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {source_tag}, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // identify inline nullable-integer reference storage
+            emitter.instruction(&format!("jne {ordinary_label}"));              // other source layouts keep their existing decoding
+        }
+    }
+    crate::reference_cells::emit_load_high(emitter, source_tag, storage);
+    emitter.emit_jump(box_label);
+    emitter.label(ordinary_label);
+}
+
 /// Loads one invoker marker source shape into a native integer register.
 pub fn emit_load_source_shape(
     emitter: &mut impl TargetAbi,
