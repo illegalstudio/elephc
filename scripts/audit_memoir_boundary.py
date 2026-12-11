@@ -179,6 +179,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "pub type PinnedInvokerSlot = Pin<Box<InvokerSlot>>",
             "pub fn pin(words: InvokerSlotWords) -> PinnedInvokerSlot",
+            "release(state, slot.as_ref().take())",
+            "if let Some(cell) = slot.take()",
             "pub unsafe fn read_word_at(address: usize) -> u64",
             "pub unsafe fn write_word_at(address: usize, word: u64)",
             "pub unsafe fn replace_word_at(address: usize, word: u64) -> u64",
@@ -2484,8 +2486,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerBatch",
             "Scalar { tag: elephc_memoir::ValueTag }",
             "tag.abi_u64()",
+            "InvokerSlot::stage_owned(",
+            "InvokerMixedSlot::stage_owned(",
         ),
         "forbidden": ("Scalar { tag: u64 }",),
+        "production_forbidden": ("let _ = values.release_raw_", "let _ = values.release(retained)"),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/function_binding.rs": {
         "required": ("with_mutable_runtime_owners",),
