@@ -53,8 +53,7 @@ pub(in crate::interpreter) fn eval_builtin_html_entity_named(
     if !matches!(args.len(), 1) && !(accepts_options && matches!(args.len(), 2 | 3)) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, _, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
         let flags = match operands.get(1) {
             Some(flags) => eval_int_value(*flags, values)?,
             None => ENT_DEFAULT_FLAGS,

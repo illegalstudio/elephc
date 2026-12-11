@@ -28,6 +28,14 @@ impl ResolvedEvalCallable {
         Self { callable, receiver_owner }
     }
 
+    /// Keeps the acquired receiver visible while validation or a probe can call the runtime.
+    pub(super) fn with_rooted_callback<R>(&self, inspect: impl FnOnce(&EvaluatedCallable) -> R) -> R {
+        if self.receiver_owner.is_empty() {
+            return inspect(&self.callable);
+        }
+        with_runtime_owners(&self.receiver_owner, || inspect(&self.callable))
+    }
+
     /// Runs a complete invocation region, then retires its acquired receiver on every status.
     pub(in crate::interpreter) fn with_values<V: RuntimeValueOps>(
         self,
@@ -73,7 +81,7 @@ impl ResolvedEvalCallable {
         self, context: &mut ElephcEvalContext, values: &mut V,
         probe: impl FnOnce(&EvaluatedCallable, &mut ElephcEvalContext, &mut V) -> Result<bool, EvalStatus>,
     ) -> Result<bool, EvalStatus> {
-        let result = probe(&self.callable, context, values);
+        let result = self.with_rooted_callback(|callback| probe(callback, context, values));
         let cleanup = self.release(context, values);
         result.and_then(|exists| cleanup.map(|()| exists))
     }

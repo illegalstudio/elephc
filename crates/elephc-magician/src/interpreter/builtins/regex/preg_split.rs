@@ -29,8 +29,7 @@ pub(in crate::interpreter) fn eval_builtin_preg_split(
     if !(2..=4).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, _, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
         eval_preg_split_values_result(operands, values)
     })
 }

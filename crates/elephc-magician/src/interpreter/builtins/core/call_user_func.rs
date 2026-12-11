@@ -47,7 +47,7 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func(
                 eval_builtin_call_by_value(name, &arguments, context, scope, values)
             });
         }
-        with_eval_prefixed_operands(Some(callback.take()), args[1..].iter(), context, scope, values,
+        with_eval_operand_iter(Some(callback.take()), args[1..].iter(), context, scope, values,
             |operands, context, scope, values| {
                 let borrowed = operands.iter().copied().map(RuntimeCellHandle::borrowed).collect();
                 eval_call_user_func_with_values_from_scope(borrowed, Some(scope), context, values)

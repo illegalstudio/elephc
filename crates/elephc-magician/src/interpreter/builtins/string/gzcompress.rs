@@ -46,8 +46,7 @@ pub(in crate::interpreter) fn eval_builtin_gzip_named(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, _, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
         eval_gzip_named_result(name, operands, values)
     })
 }

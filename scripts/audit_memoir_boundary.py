@@ -2636,7 +2636,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/interpreter/builtins/core/call_user_func.rs": {
         "required": (
-            "with_eval_callback_operand(", "with_eval_prefixed_operands(",
+            "with_eval_callback_operand(", "with_eval_operand_iter(",
             "callback.borrowed()", "callback.take_optional()",
         ),
         "production_forbidden": ("let mut operands = vec!",),
@@ -4313,11 +4313,17 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/interpreter/builtins/registry/callable/ownership.rs": {
         "required": (
             "receiver_owner: RuntimeOwnerSlot",
+            "with_runtime_owners(&self.receiver_owner, || inspect(&self.callable))",
+            "self.with_rooted_callback(|callback| probe(callback, context, values))",
             "let result = materialize(self.callable, context, values);",
         ),
         "forbidden": (
             "callable: EvaluatedCallable,\n    receiver_owner: Option<RuntimeCellHandle>",
         ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/symbols/is_callable.rs": {
+        "required": ("Some(receiver) => with_consumed_runtime_cell(",),
+        "production_forbidden": ("values.release(receiver)",),
     },
     "crates/elephc-magician/src/interpreter/bytecode/vm/activation.rs": {
         "required": (

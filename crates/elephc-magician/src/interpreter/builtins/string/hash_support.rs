@@ -406,8 +406,7 @@ pub(in crate::interpreter) fn eval_builtin_hash_extended(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, context, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, context, _, values| {
         eval_hash_extended_values_result(name, operands, context, values)
     })
 }

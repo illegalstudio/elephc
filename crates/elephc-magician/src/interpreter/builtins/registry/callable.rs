@@ -161,7 +161,10 @@ fn eval_call_user_func_callback(
 ) -> Result<ResolvedEvalCallable, EvalStatus> {
     match eval_callable_with_optional_scope(callback, context, lexical_scope, values) {
         Ok(callback) => {
-            if let Err(status) = eval_validate_call_user_func_callback(&callback.callable, function_name, context, values) {
+            let validation = callback.with_rooted_callback(|callable| {
+                eval_validate_call_user_func_callback(callable, function_name, context, values)
+            });
+            if let Err(status) = validation {
                 let _ = callback.release(context, values);
                 return Err(status);
             }

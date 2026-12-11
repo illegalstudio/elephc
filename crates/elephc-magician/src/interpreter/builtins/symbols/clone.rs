@@ -28,8 +28,7 @@ pub(in crate::interpreter) fn eval_clone_declared_call(
     if !(1..=2).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |args, context, scope, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |args, context, scope, values| {
         eval_clone_declared_values_result_with_scope(args, Some(scope), context, values)
     })
 }
