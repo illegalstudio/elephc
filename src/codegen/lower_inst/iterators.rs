@@ -24,6 +24,7 @@
 //!   compiler-internal fatal and exited 70; that helper now only serves the SPL and
 //!   `IteratorIterator` sites, where the shape really is unsupported.
 
+use elephc_memoir::reference_cells::local_state::LocalState;
 use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::{hash_layout::{self, EntryField}, values::packed_slots};
 
@@ -671,7 +672,7 @@ struct IterOrigin {
 enum IterOriginStorage {
     Raw,
     RefCell,
-    Dynamic { state_offset: usize },
+    Dynamic { state: LocalState },
 }
 
 /// Resolves the origin an `iter_start` instruction names, for use during initialization.
@@ -722,8 +723,8 @@ fn iter_origin_storage(
     }
     if ctx.local_ref_cell_representation_is_dynamic(slot) {
         return ctx
-            .ref_cell_state_offset(slot)
-            .map(|state_offset| IterOriginStorage::Dynamic { state_offset });
+            .ref_cell_state(slot)
+            .map(|state| IterOriginStorage::Dynamic { state });
     }
     Some(IterOriginStorage::Raw)
 }
@@ -740,31 +741,22 @@ fn emit_load_origin_container(
     scratch: &str,
 ) {
     abi::load_at_offset_scratch(ctx.emitter, dest, origin.value_offset, scratch);
-    let state_offset = match origin.storage {
+    let state = match origin.storage {
         IterOriginStorage::Raw => return,
         IterOriginStorage::RefCell => {
             let label = ctx.next_label("iter_reference_origin");
             native_origins::load(ctx.emitter, dest, &label);
             return;
         }
-        IterOriginStorage::Dynamic { state_offset } => state_offset,
+        IterOriginStorage::Dynamic { state } => state,
     };
     let direct = ctx.next_label("iter_origin_direct");
-    abi::load_at_offset_scratch(
+    state.emit_branch_if_raw_with_scratch(
         ctx.emitter,
         scratch,
-        state_offset,
         abi::int_result_reg(ctx.emitter),
+        &direct,
     );
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cbz {scratch}, {direct}"));       // a raw slot already holds the container itself
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("test {scratch}, {scratch}"));     // is this slot still in its raw representation?
-            ctx.emitter.instruction(&format!("jz {direct}"));                   // a raw slot already holds the container itself
-        }
-    }
     let label = ctx.next_label("iter_reference_origin");
     native_origins::load(ctx.emitter, dest, &label);
     ctx.emitter.label(&direct);

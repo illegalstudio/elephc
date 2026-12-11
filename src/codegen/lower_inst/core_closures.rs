@@ -258,7 +258,7 @@ pub(super) fn promote_local_slot_for_ref_capture(
         return Ok(());
     }
     if ctx.local_ref_cell_representation_is_dynamic(slot) {
-        let state_offset = ctx.ref_cell_state_offset(slot).ok_or_else(|| {
+        let state = ctx.ref_cell_state(slot).ok_or_else(|| {
             CodegenIrError::invalid_module(format!(
                 "dynamic ref-cell slot {} has no representation flag",
                 slot.as_raw()
@@ -266,26 +266,7 @@ pub(super) fn promote_local_slot_for_ref_capture(
         })?;
         let promote = ctx.next_label("promote_local_ref_cell");
         let done = ctx.next_label("promote_local_ref_cell_done");
-        let state_reg = abi::int_result_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, state_reg, state_offset);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(                                        // create the fallback cell only on the first runtime promotion
-                    &format!("cbz {}, {}", state_reg, promote)
-                );
-                ctx.emitter
-                    .instruction(&format!("b {}", done));                         // reuse the existing cell on later loop iterations
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(                                        // test whether this slot already stores a fallback cell
-                    &format!("test {}, {}", state_reg, state_reg)
-                );
-                ctx.emitter
-                    .instruction(&format!("je {}", promote));                       // create the fallback cell only on the first runtime promotion
-                ctx.emitter
-                    .instruction(&format!("jmp {}", done));                         // reuse the existing cell on later loop iterations
-            }
-        }
+        state.emit_branch_representation(ctx.emitter, &promote, &done);
         ctx.emitter.label(&promote);
         promote_local_slot_for_ref_capture_unchecked(
             ctx,

@@ -19,19 +19,10 @@ pub(in crate::codegen) fn publish_current_owned_output(
     let raw = dynamic.then(|| ctx.next_label("owned_output_raw"));
     let done = dynamic.then(|| ctx.next_label("owned_output_done"));
     if let Some(raw) = &raw {
-        let state = ctx.ref_cell_state_offset(slot).ok_or_else(||
+        let state = ctx.ref_cell_state(slot).ok_or_else(||
             CodegenIrError::invalid_module("dynamic output has no reference-state flag"))?;
         let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, scratch, state);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cbz {scratch}, {raw}"));      // publish raw storage only when no reference is attached
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("test {scratch}, {scratch}")); // inspect the output's current representation
-                ctx.emitter.instruction(&format!("jz {raw}"));                  // publish raw storage only when no reference is attached
-            }
-        }
+        state.emit_branch_if_raw(ctx.emitter, scratch, raw);
     }
     if ctx.local_stores_ref_cell_pointer(slot) {
         let payload = ctx.ref_cell_payload_type(slot)?.codegen_repr();

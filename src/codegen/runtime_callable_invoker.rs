@@ -3536,17 +3536,23 @@ fn emit_loaded_assoc_variadic_entries(
 
     // -- insert the surviving entry into the variadic hash --
     emitter.label(&insert_label);
-    emit_insert_assoc_variadic_entry(
-        SCRATCH_BYTES,
-        KEY_PTR_OFF,
-        KEY_LEN_OFF,
-        VALUE_LO_OFF,
-        VALUE_HI_OFF,
-        VALUE_TAG_OFF,
-        &loop_label,
+    let value_string_label = ctx.next_label("assoc_variadic_value_string");
+    let value_ref_label = ctx.next_label("assoc_variadic_value_ref");
+    let value_scalar_label = ctx.next_label("assoc_variadic_value_scalar");
+    let insert_call_label = ctx.next_label("assoc_variadic_insert_call");
+    elephc_memoir::callables::argument_storage::emit_insert_borrowed_argument_entry(
         emitter,
-        ctx,
+        SCRATCH_BYTES,
+        [KEY_PTR_OFF, KEY_LEN_OFF],
+        [VALUE_LO_OFF, VALUE_HI_OFF, VALUE_TAG_OFF],
+        elephc_memoir::callables::argument_storage::HashArgumentBranches {
+            string: &value_string_label,
+            retained: &value_ref_label,
+            scalar: &value_scalar_label,
+            insert: &insert_call_label,
+        },
     );
+    abi::emit_jump(emitter, &loop_label);
 
     emitter.label(&skip_label);
     abi::emit_jump(emitter, &loop_label);
@@ -3629,130 +3635,6 @@ fn emit_skip_if_key_matches_param(
             abi::emit_call_label(emitter, "__rt_hash_key_eq");
             emitter.instruction("test rax, rax");                               // did __rt_hash_key_eq report a name match?
             emitter.instruction(&format!("jne {}", skip_label));                // skip entries consumed by a named fixed parameter
-        }
-    }
-}
-
-/// Inserts the current saved hash iterator entry into the variadic hash.
-#[allow(clippy::too_many_arguments)]
-fn emit_insert_assoc_variadic_entry(
-    hash_slot_off: usize,
-    key_ptr_off: usize,
-    key_len_off: usize,
-    value_lo_off: usize,
-    value_hi_off: usize,
-    value_tag_off: usize,
-    loop_label: &str,
-    emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
-) {
-    let value_string_label = ctx.next_label("assoc_variadic_value_string");
-    let value_ref_label = ctx.next_label("assoc_variadic_value_ref");
-    let value_scalar_label = ctx.next_label("assoc_variadic_value_scalar");
-    let insert_call_label = ctx.next_label("assoc_variadic_insert_call");
-
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            // -- dispatch on the entry value's runtime tag --
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                  // is the entry value a string (runtime tag 1)?
-            emitter.instruction(&format!("b.eq {}", value_string_label));       // strings must be persisted before insertion
-            elephc_memoir::emit_compare_value_tag(
-                emitter,
-                "x5",
-                elephc_memoir::ValueTag::REFERENCE_CELL,
-            );                                                                  // managed PHP references must keep their shared cell
-            emitter.instruction(&format!("b.eq {}", value_ref_label));          // retain the cell for the variadic hash
-            elephc_memoir::emit_compare_value_tag(
-                emitter,
-                "x5",
-                elephc_memoir::ValueTag::INDEXED_ARRAY,
-            );                                                                  // tags below 4 are plain scalar payloads
-            emitter.instruction(&format!("b.lo {}", value_scalar_label));       // scalars are inserted unchanged
-            elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                  // check the refcounted tag range's upper bound
-            emitter.instruction(&format!("b.hi {}", value_scalar_label));       // tags above 7 skip the retain and insert unchanged
-            emitter.instruction(&format!("b {}", value_ref_label));             // tags 4-7 are refcounted heap values: retain first
-            // -- string values: persist the bytes before they enter the hash --
-            emitter.label(&value_string_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x1", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x2", value_hi_off);
-            abi::emit_call_label(emitter, "__rt_str_persist");
-            emitter.instruction("mov x3, x1");                                  // persisted string pointer becomes the value low word
-            emitter.instruction("mov x4, x2");                                  // persisted string length becomes the value high word
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            emitter.instruction(&format!("b {}", insert_call_label));           // insert the persisted string entry
-            // -- refcounted values: retain before aliasing into the hash --
-            emitter.label(&value_ref_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x0", value_lo_off);
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_load_temporary_stack_slot(emitter, "x3", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x4", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            emitter.instruction(&format!("b {}", insert_call_label));           // insert the retained heap entry
-            // -- scalar values: reload the saved payload unchanged --
-            emitter.label(&value_scalar_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x3", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x4", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x5", value_tag_off);
-            // -- common insert: hash, key, and value registers are staged --
-            emitter.label(&insert_call_label);
-            abi::emit_load_temporary_stack_slot(emitter, "x0", hash_slot_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x1", key_ptr_off);
-            abi::emit_load_temporary_stack_slot(emitter, "x2", key_len_off);
-            abi::emit_call_label(emitter, "__rt_hash_set");
-            abi::emit_store_to_address(emitter, "x0", "sp", hash_slot_off);
-            emitter.instruction(&format!("b {}", loop_label));                  // continue with the next source entry
-        }
-        Arch::X86_64 => {
-            // -- dispatch on the entry value's runtime tag --
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                   // is the entry value a string (runtime tag 1)?
-            emitter.instruction(&format!("je {}", value_string_label));         // strings must be persisted before insertion
-            elephc_memoir::emit_compare_value_tag(
-                emitter,
-                "r9",
-                elephc_memoir::ValueTag::REFERENCE_CELL,
-            );                                                                  // managed PHP references must keep their shared cell
-            emitter.instruction(&format!("je {}", value_ref_label));            // retain the cell for the variadic hash
-            elephc_memoir::emit_compare_value_tag(
-                emitter,
-                "r9",
-                elephc_memoir::ValueTag::INDEXED_ARRAY,
-            );                                                                  // tags below 4 are plain scalar payloads
-            emitter.instruction(&format!("jl {}", value_scalar_label));         // scalars are inserted unchanged
-            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                   // check the refcounted tag range's upper bound
-            emitter.instruction(&format!("jg {}", value_scalar_label));         // tags above 7 skip the retain and insert unchanged
-            emitter.instruction(&format!("jmp {}", value_ref_label));           // tags 4-7 are refcounted heap values: retain first
-            // -- string values: persist the bytes before they enter the hash --
-            emitter.label(&value_string_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rax", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "rdx", value_hi_off);
-            abi::emit_call_label(emitter, "__rt_str_persist");
-            emitter.instruction("mov rcx, rax");                                // persisted string pointer becomes the value low word
-            emitter.instruction("mov r8, rdx");                                 // persisted string length becomes the value high word
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            emitter.instruction(&format!("jmp {}", insert_call_label));         // insert the persisted string entry
-            // -- refcounted values: retain before aliasing into the hash --
-            emitter.label(&value_ref_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rax", value_lo_off);
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_load_temporary_stack_slot(emitter, "rcx", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r8", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            emitter.instruction(&format!("jmp {}", insert_call_label));         // insert the retained heap entry
-            // -- scalar values: reload the saved payload unchanged --
-            emitter.label(&value_scalar_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rcx", value_lo_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r8", value_hi_off);
-            abi::emit_load_temporary_stack_slot(emitter, "r9", value_tag_off);
-            // -- common insert: hash, key, and value registers are staged --
-            emitter.label(&insert_call_label);
-            abi::emit_load_temporary_stack_slot(emitter, "rdi", hash_slot_off);
-            abi::emit_load_temporary_stack_slot(emitter, "rsi", key_ptr_off);
-            abi::emit_load_temporary_stack_slot(emitter, "rdx", key_len_off);
-            abi::emit_call_label(emitter, "__rt_hash_set");
-            abi::emit_store_to_address(emitter, "rax", "rsp", hash_slot_off);
-            emitter.instruction(&format!("jmp {}", loop_label));                // continue with the next source entry
         }
     }
 }

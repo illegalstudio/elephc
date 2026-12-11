@@ -111,10 +111,18 @@ impl elephc_memoir::TargetAbi for Emitter {
     fn float_result_reg(&self) -> &'static str { abi::float_result_reg(self) }
     /// Uses the existing target ABI for load at offset.
     fn load_at_offset(&mut self, reg: &str, offset: usize) { abi::load_at_offset(self, reg, offset) }
+    /// Loads a frame slot while preserving another live register across address materialization.
+    fn load_at_offset_scratch(&mut self, reg: &str, offset: usize, scratch: &str) {
+        abi::load_at_offset_scratch(self, reg, offset, scratch);
+    }
     /// Uses the existing target ABI for secondary scratch reg.
     fn secondary_scratch_reg(&self) -> &'static str { abi::secondary_scratch_reg(self) }
     /// Uses the existing target ABI for store at offset.
     fn store_at_offset(&mut self, reg: &str, offset: usize) { abi::store_at_offset(self, reg, offset) }
+    /// Stores a frame slot while preserving another live register across address materialization.
+    fn store_at_offset_scratch(&mut self, reg: &str, offset: usize, scratch: &str) {
+        abi::store_at_offset_scratch(self, reg, offset, scratch);
+    }
     /// Uses the existing target ABI for string result regs.
     fn string_result_regs(&self) -> (&'static str, &'static str) { abi::string_result_regs(self) }
     /// Delegates emit cdylib exit escape to the established compiler ABI.

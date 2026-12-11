@@ -105,25 +105,17 @@ pub(super) fn guard_heap_replacement(
 pub(super) fn detach_missing_local(
     ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal, pending_throw: Option<usize>,
 ) -> Result<()> {
-    let Some(state) = ctx.ref_cell_state_offset(local.slot) else { return Ok(()); };
+    let Some(state) = ctx.ref_cell_state(local.slot) else { return Ok(()); };
     let offset = ctx.local_offset(local.slot)?;
     let result = abi::int_result_reg(ctx.emitter);
     let raw = ctx.next_label("eval_unset_raw_local");
     let owner = ctx.next_label("eval_unset_hidden_owner");
-    abi::load_at_offset(ctx.emitter, result, state);
-    abi::emit_store_zero_to_local_slot(ctx.emitter, state);
+    state.emit_take(ctx.emitter, result);
     abi::emit_branch_if_int_result_zero(ctx.emitter, &raw);
     abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, #1"));              // ordinary borrowed cells have no counted state-word lease
-            ctx.emitter.instruction(&format!("b.ls {owner}"));                  // leave the shared cell's payload intact
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, 1"));               // ordinary borrowed cells have no counted state-word lease
-            ctx.emitter.instruction(&format!("jbe {owner}"));                   // leave the shared cell's payload intact
-        }
-    }
+    elephc_memoir::reference_cells::local_state::LocalState::emit_branch_if_uncounted(
+        ctx.emitter, result, &owner,
+    );
     scope_reload::retire_eval_owner_with_entry(ctx.emitter, "__rt_decref_any", pending_throw);
     abi::emit_jump(ctx.emitter, &owner);
     ctx.emitter.label(&raw);
@@ -147,7 +139,7 @@ pub(super) fn detach_missing_local(
 pub(super) fn detach_rebound_local(
     ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal, pending_throw: Option<usize>,
 ) -> Result<()> {
-    if ctx.ref_cell_state_offset(local.slot).is_none() { return Ok(()); }
+    if ctx.ref_cell_state(local.slot).is_none() { return Ok(()); }
     let attached = ctx.next_label("eval_reload_still_attached");
     let flags = abi::secondary_scratch_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, flags, 8);

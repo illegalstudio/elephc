@@ -19,7 +19,7 @@
 //! - The CLI and `--web` process entries select PHP's startup `LC_CTYPE` (`C.UTF-8`, else
 //!   `C`) before any PHP code runs; library entries leave the host's locale alone.
 
-use elephc_memoir::{FrameOffset, strings::concat_cursor::SavedConcatCursor};
+use elephc_memoir::{FrameOffset, reference_cells::local_state::LocalState, strings::concat_cursor::SavedConcatCursor};
 use std::collections::{HashMap, HashSet};
 
 use crate::codegen::abi;
@@ -87,7 +87,7 @@ pub(super) struct FrameLayout {
     /// Numeric locals whose every writer uses physically selected frame storage.
     pub(super) numeric_frame_only_slots: HashSet<LocalSlotId>,
     pub(super) numeric_values: HashSet<ValueId>,
-    pub(super) ref_cell_state_offsets: HashMap<LocalSlotId, usize>,
+    pub(super) ref_cell_states: HashMap<LocalSlotId, LocalState>,
     pub(super) try_handler_offsets: HashMap<i64, usize>,
     pub(super) exception_guard_offsets: HashMap<ValueId, usize>,
     pub(super) return_owner_guard_offsets: HashMap<LocalSlotId, usize>,
@@ -171,12 +171,12 @@ pub(super) fn layout_for_function(
     let numeric_frame_only_slots = super::stack_numeric::frame_only_locals(
         function, &numeric.locals, &numeric_cell_offsets, &numeric_seed_offsets,
     );
-    let mut ref_cell_state_offsets = HashMap::new();
+    let mut ref_cell_states = HashMap::new();
     let mut ref_cell_slots = local_analysis.ref_cell_slots().collect::<Vec<_>>();
     ref_cell_slots.sort_by_key(|slot| slot.as_raw());
     for slot in ref_cell_slots {
         offset += 8;
-        ref_cell_state_offsets.insert(slot, offset);
+        ref_cell_states.insert(slot, LocalState::new(offset));
     }
     let mut try_handler_offsets = HashMap::new();
     for token in try_handler_tokens(function) {
@@ -242,7 +242,7 @@ pub(super) fn layout_for_function(
         numeric_local_slots: numeric.locals,
         numeric_frame_only_slots,
         numeric_values: numeric.proven_values,
-        ref_cell_state_offsets,
+        ref_cell_states,
         try_handler_offsets,
         exception_guard_offsets,
         return_owner_guard_offsets,
@@ -1543,23 +1543,22 @@ fn initialize_ref_cell_state_slots(ctx: &mut FunctionContext<'_>) {
         .locals
         .iter()
         .filter_map(|local| {
-            ctx.ref_cell_state_offset(local.id)
-                .map(|offset| (local.id, offset))
+            ctx.ref_cell_state(local.id)
+                .map(|state| (local.id, state))
         })
         .collect::<Vec<_>>();
-    slots.sort_by_key(|(_, offset)| *offset);
-    slots.dedup_by_key(|(_, offset)| *offset);
-    for (slot, offset) in slots {
+    slots.sort_by_key(|(_, state)| *state);
+    slots.dedup_by_key(|(_, state)| *state);
+    for (slot, state) in slots {
         let incoming_ref = ctx
             .function
             .params
             .get(slot.as_raw() as usize)
             .is_some_and(|param| param.by_ref);
         if incoming_ref {
-            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
-            abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
+            state.emit_mark_borrowed(ctx.emitter);
         } else {
-            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+            state.emit_mark_raw(ctx.emitter);
         }
     }
 }
@@ -2051,25 +2050,11 @@ pub(super) fn emit_owned_local_cleanup(
         return;
     }
     let done = ctx
-        .ref_cell_state_offset(slot)
+        .ref_cell_state(slot)
         .map(|_| ctx.next_label("raw_local_cleanup_done"));
-    if let (Some(state_offset), Some(done)) = (ctx.ref_cell_state_offset(slot), done.as_ref()) {
+    if let (Some(state_offset), Some(done)) = (ctx.ref_cell_state(slot), done.as_ref()) {
         let state_reg = abi::int_result_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, state_reg, state_offset);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(                                        // skip raw cleanup while this slot stores a ref-cell pointer
-                    &format!("cbnz {}, {}", state_reg, done)
-                );
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(                                        // test whether this slot currently stores a ref-cell pointer
-                    &format!("test {}, {}", state_reg, state_reg)
-                );
-                ctx.emitter
-                    .instruction(&format!("jne {}", done));                     // skip raw cleanup for the ref-cell representation
-            }
-        }
+        state_offset.emit_branch_if_attached(ctx.emitter, state_reg, done);
     }
     match ty {
         PhpType::Str => emit_main_string_cleanup(ctx, offset),
