@@ -10,6 +10,7 @@
 use crate::layout::x86_64_heap_kind_word;
 use crate::{Arch, Emitter, abi};
 pub mod argument_pins;
+pub mod frame_cells;
 pub mod invoker_marker;
 pub mod property;
 pub mod native_validation_publish;

@@ -335,190 +335,40 @@ fn promote_local_slot_for_ref_cell(
     property_metadata: Option<(&str, usize, elephc_memoir::PropertyReferenceType)>,
 ) -> Result<()> {
     reject_multiword_ref_param_local(capture_ty, "capture")?;
+    use elephc_memoir::{
+        cleanup::NativeOwnerRelease, reference_cells::frame_cells::{self, PromotionSlots, PropertyGuard},
+        values::mixed_transfer::ResultShape,
+    };
+
     let local_ty = ctx.local_php_type(slot)?;
     let offset = ctx.local_offset(slot)?;
-    abi::emit_load(ctx.emitter, &local_ty, offset);
-    retain_promoted_ref_cell_value(ctx, &local_ty);
-    abi::emit_push_result_value(ctx.emitter, &local_ty);
-    elephc_memoir::emit_load_value_tag(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 0),
-        crate::codegen_support::runtime::reference_cells::payload_tag(&local_ty),
-    );
-    if let Some((suffix_label, suffix_len, type_code)) = property_metadata {
-        abi::emit_symbol_address(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 1),
-            suffix_label,
-        );
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 2),
-            suffix_len as i64,
-        );
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 3),
-            type_code.abi_i64(),
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_property_reference_cell_new");
+    let owner_offset = owner_slot.map(|slot| ctx.local_offset(slot)).transpose()?;
+    let repr = local_ty.codegen_repr();
+    let payload = match repr {
+        PhpType::Float => Some(ResultShape::Float),
+        PhpType::Str => Some(ResultShape::String),
+        PhpType::TaggedScalar => Some(ResultShape::Pair(
+            abi::int_result_reg(ctx.emitter),
+            crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter),
+        )),
+        PhpType::Void | PhpType::Never => None,
+        _ => Some(ResultShape::Word),
+    };
+    let release = if repr == PhpType::Str {
+        Some(NativeOwnerRelease::String)
     } else {
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-    }
-    let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-    ctx.emitter.instruction(&format!(                                           // keep the promoted reference cell while restoring its value
-        "mov {}, {}",
-        cell_reg,
-        abi::int_result_reg(ctx.emitter)
-    ));
-    pop_result_value(ctx, &local_ty);
-    store_current_result_to_ref_cell(ctx, cell_reg, &local_ty);
-    if release_replaced_value {
-        release_replaced_promoted_local_value(ctx, &local_ty, offset, cell_reg);
-    }
-    abi::store_at_offset_scratch(
-        ctx.emitter,
-        cell_reg,
-        offset,
-        abi::tertiary_scratch_reg(ctx.emitter),
+        abi::refcount_release_storage(&repr)
+    };
+    abi::emit_load(ctx.emitter, &local_ty, offset);
+    frame_cells::emit_promote_local(
+        ctx.emitter, PromotionSlots { local: offset, owner: owner_offset }, payload,
+        crate::codegen_support::runtime::reference_cells::payload_tag(&local_ty),
+        release,
+        release_replaced_value,
+        property_metadata.map(|(suffix, suffix_len, type_code)| PropertyGuard { suffix, suffix_len, type_code }),
     );
-    if let Some(owner_slot) = owner_slot {
-        let owner_offset = ctx.local_offset(owner_slot)?;
-        abi::store_at_offset_scratch(
-            ctx.emitter,
-            cell_reg,
-            owner_offset,
-            abi::tertiary_scratch_reg(ctx.emitter),
-        );
-    }
     ctx.mark_promoted_ref_cell(slot);
     Ok(())
-}
-
-/// Releases the old local owner after its retained value has been copied into a ref-cell.
-pub(super) fn release_replaced_promoted_local_value(
-    ctx: &mut FunctionContext<'_>,
-    local_ty: &PhpType,
-    offset: usize,
-    cell_reg: &str,
-) {
-    let local_ty = local_ty.codegen_repr();
-    if !matches!(local_ty, PhpType::Str | PhpType::Callable) && !local_ty.is_refcounted() {
-        return;
-    }
-    abi::emit_push_reg(ctx.emitter, cell_reg);
-    match local_ty {
-        PhpType::Str => {
-            abi::load_at_offset_scratch(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                offset,
-                abi::secondary_scratch_reg(ctx.emitter),
-            );
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-        }
-        PhpType::Callable => {
-            abi::load_at_offset_scratch(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                offset,
-                abi::secondary_scratch_reg(ctx.emitter),
-            );
-            callable_descriptor::emit_release_current_descriptor(ctx.emitter);
-        }
-        ty if ty.is_refcounted() => {
-            abi::load_at_offset_scratch(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                offset,
-                abi::secondary_scratch_reg(ctx.emitter),
-            );
-            abi::emit_decref_if_refcounted(ctx.emitter, &ty);
-        }
-        _ => {}
-    }
-    abi::emit_pop_reg(ctx.emitter, cell_reg);
-}
-
-/// Retains or persists a value before it is moved into a promoted ref-cell.
-pub(super) fn retain_promoted_ref_cell_value(ctx: &mut FunctionContext<'_>, local_ty: &PhpType) {
-    match local_ty.codegen_repr() {
-        PhpType::Str => {
-            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-        }
-        PhpType::Callable => {
-            callable_descriptor::emit_retain_current_descriptor(ctx.emitter);
-        }
-        other if other.is_refcounted() => {
-            abi::emit_incref_if_refcounted(ctx.emitter, &other);
-        }
-        _ => {}
-    }
-}
-
-/// Pops a previously saved result value back into the target result registers.
-pub(super) fn pop_result_value(ctx: &mut FunctionContext<'_>, local_ty: &PhpType) {
-    match local_ty.codegen_repr() {
-        PhpType::Float => {
-            abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
-        }
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
-        }
-        PhpType::TaggedScalar => {
-            abi::emit_pop_reg_pair(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter),
-            );
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => {
-            abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        }
-    }
-}
-
-/// Stores the current result registers into a two-word heap ref-cell.
-pub(super) fn store_current_result_to_ref_cell(
-    ctx: &mut FunctionContext<'_>,
-    cell_reg: &str,
-    local_ty: &PhpType,
-) {
-    match local_ty.codegen_repr() {
-        PhpType::Float => {
-            abi::emit_store_to_address(
-                ctx.emitter,
-                abi::float_result_reg(ctx.emitter),
-                cell_reg,
-                0,
-            );
-            abi::emit_store_zero_to_address(ctx.emitter, cell_reg, 8);
-        }
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_store_to_address(ctx.emitter, ptr_reg, cell_reg, 0);
-            abi::emit_store_to_address(ctx.emitter, len_reg, cell_reg, 8);
-        }
-        PhpType::TaggedScalar => {
-            abi::emit_store_to_address(ctx.emitter, abi::int_result_reg(ctx.emitter), cell_reg, 0);
-            abi::emit_store_to_address(
-                ctx.emitter,
-                crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter),
-                cell_reg,
-                8,
-            );
-        }
-        PhpType::Void | PhpType::Never => {
-            abi::emit_store_zero_to_address(ctx.emitter, cell_reg, 0);
-            abi::emit_store_zero_to_address(ctx.emitter, cell_reg, 8);
-        }
-        _ => {
-            abi::emit_store_to_address(ctx.emitter, abi::int_result_reg(ctx.emitter), cell_reg, 0);
-            abi::emit_store_zero_to_address(ctx.emitter, cell_reg, 8);
-        }
-    }
 }
 
 pub(in crate::codegen) use crate::codegen::callable_signatures::{
