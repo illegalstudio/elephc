@@ -46,20 +46,34 @@ pub struct OffsetWriteOperands {
 }
 
 impl OffsetWriteOperands {
-    /// Links the owned operands, then materializes the three borrowed callback arguments.
-    pub fn emit_borrow_for_write(&self, emitter: &mut impl Emitter) {
+    /// Stages both operands, dispatches the borrowing setter and retires the key before the value.
+    pub fn emit_call<E: Emitter>(&self, emitter: &mut E, call: impl FnOnce(&mut E)) {
+        emit_store(emitter, emitter.int_result_reg(), self.key, 0);
         emit_publish(emitter, self.value, 0);
         emit_publish(emitter, self.key, RECORD_BYTES);
         emit_load_arguments(emitter, self.receiver, self.key, 2 * RECORD_BYTES);
         emit_load(emitter, emitter.int_arg_reg_name(2), self.value, 2 * RECORD_BYTES);
-    }
-
-    /// Retires the boxed key and then the boxed value after the callback returns.
-    pub fn emit_retire_after_write(&self, emitter: &mut impl Emitter) {
+        call(emitter);
         emit_detach(emitter);
         emit_release(emitter, self.key, RECORD_BYTES, "__rt_decref_mixed");
         emit_detach(emitter);
+        self.emit_release_value(emitter);
+    }
+
+    /// Retires the boxed write value when it was borrowed or rejected.
+    pub fn emit_release_value(&self, emitter: &mut impl Emitter) {
         emit_release(emitter, self.value, 0, "__rt_decref_mixed");
+    }
+
+    /// Publishes an independent owner in the existing reference and retires its displaced child.
+    pub fn emit_replace_reference_value(&self, emitter: &mut impl Emitter) {
+        let register = match emitter.arch() {
+            Arch::AArch64 => "x1",
+            Arch::X86_64 => "rdi",
+        };
+        emit_load(emitter, register, self.value, 0);
+        emitter.emit_call_label("__rt_reference_replace");
+        emitter.emit_call_label("__rt_decref_any");
     }
 }
 

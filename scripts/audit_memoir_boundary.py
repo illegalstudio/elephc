@@ -4149,7 +4149,9 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "slots.emit_discard_empty_cast(", "slots.emit_clear_cell_lease(",
             "slots.emit_retain_heap_cell(", "slots.emit_retire_after_publish(",
-            "OffsetWriteOperands {", "operands.emit_borrow_for_write(", "operands.emit_retire_after_write(",
+            "slots.emit_capture_cast(", "slots.emit_release_value(",
+            "OffsetWriteOperands {", "operands.emit_call(", "operands.emit_release_value(",
+            "operands.emit_replace_reference_value(",
             "selection.emit_prepare_mixed_write(", ".emit_unique_hash_for_set(", "AttachedHashChild {",
         ),
         "forbidden": (
@@ -4159,6 +4161,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": (
             '"bl __rt_array_to_mixed"', '"call __rt_array_to_mixed"',
             '"bl __rt_hash_ensure_unique"', '"call __rt_hash_ensure_unique"',
+            '"bl __rt_decref_mixed"', '"call __rt_decref_mixed"',
+            '"bl __rt_decref_any"', '"call __rt_decref_any"',
+            '"bl __rt_reference_replace"', '"call __rt_reference_replace"',
+            '"bl __rt_mixed_cast_string"', '"call __rt_mixed_cast_string"',
         ),
     },
     "src/codegen_support/runtime/objects/mixed_array_append.rs": {

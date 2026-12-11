@@ -52,6 +52,26 @@ pub fn emit_mixed_array_set(emitter: &mut Emitter) {
     emit_mixed_array_set_aarch64(emitter);
 }
 
+/// Looks up the ArrayAccess method while Memoir owns both boxed operands.
+fn emit_offset_set_call(emitter: &mut Emitter, operands: &OffsetWriteOperands) {
+    operands.emit_call(emitter, |emitter| {
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
+                abi::emit_symbol_address(emitter, "x12", "_class_offsetset_ptrs");
+                emitter.instruction("ldr x12, [x12, x11, lsl #3]");             // select the method for this receiver
+                abi::emit_call_reg(emitter, "x12");
+            }
+            Arch::X86_64 => {
+                elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
+                emitter.instruction("lea r12, [rip + _class_offsetset_ptrs]");  // locate the dense ArrayAccess method table
+                emitter.instruction("mov r12, QWORD PTR [r12 + r11 * 8]");      // select the method for this receiver
+                abi::emit_call_reg(emitter, "r12");
+            }
+        }
+    });
+}
+
 /// ARM64 implementation of the `__rt_mixed_array_set` runtime helper.
 ///
 /// Input registers:
@@ -70,6 +90,7 @@ pub fn emit_mixed_array_set(emitter: &mut Emitter) {
 /// - Extending the logical length zero-fills all gap slots before the written position.
 /// - The helper frame is 80 bytes; callee-saved registers `x29`/`x30` are preserved.
 fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
+    let operands = OffsetWriteOperands { receiver: 32, key: 8, value: 24 };
     emitter.blank();
     emitter.comment("--- runtime: mixed_array_set ---");
     emitter.label_global("__rt_mixed_array_set");
@@ -291,20 +312,12 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_php_box_key");
     // Allocate the boxed ArrayAccess offset
     mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("str x0, [sp, #8]");                                    // stash the box; key_lo has served its purpose
-    let operands = OffsetWriteOperands { receiver: 32, key: 8, value: 24 };
-    operands.emit_borrow_for_write(emitter);
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
-    abi::emit_symbol_address(emitter, "x12", "_class_offsetset_ptrs");
-    emitter.instruction("ldr x12, [x12, x11, lsl #3]");                         // re-resolve offsetSet for the same class
-    emitter.instruction("blr x12");                                             // write through PHP's ArrayAccess::offsetSet
-    operands.emit_retire_after_write(emitter);
+    emit_offset_set_call(emitter, &operands);
     emitter.instruction("b __rt_mixed_array_set_done");                         // both releases done: leave through the shared epilogue
 
     // PHP refuses to index an object that is not ArrayAccess, on writes exactly as on reads.
     emitter.label("__rt_mixed_array_set_not_indexable");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed value
-    emitter.instruction("bl __rt_decref_mixed");                                // release it before leaving through the Error
+    operands.emit_release_value(emitter);
     emitter.instruction("ldr x0, [sp, #32]");                                   // pass the receiver to name its class
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame before the tail-call
@@ -314,8 +327,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     // -- reject a Closure after retiring the consumed write value --
     // A callable descriptor has no class id to look up, but PHP still names it as Closure.
     emitter.label("__rt_mixed_array_set_closure_not_indexable");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the owned boxed value consumed by the rejected write
-    emitter.instruction("bl __rt_decref_mixed");                                // retire the unused value before constructing its Error
+    operands.emit_release_value(emitter);
     abi::emit_symbol_address(emitter, "x1", "_closure_class_name");
     abi::emit_load_int_immediate(emitter, "x2", CLOSURE_CLASS_NAME.len() as i64);
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore the caller frame before the named-error tail call
@@ -323,12 +335,9 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_throw_object_not_array_name");                  // throw a catchable Error using the literal Closure name
 
     emitter.label("__rt_mixed_array_set_reference");
-    emitter.instruction("ldr x1, [sp, #24]");                                   // borrow the incoming value for reference assignment
-    emitter.instruction("bl __rt_reference_replace");                           // publish an independent value in the existing shared wrapper
-    emitter.instruction("bl __rt_decref_any");                                  // release the replaced child after publication
+    operands.emit_replace_reference_value(emitter);
     emitter.label("__rt_mixed_array_set_drop");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the unused boxed value
-    emitter.instruction("bl __rt_decref_mixed");                                // release the boxed value when the write cannot be applied
+    operands.emit_release_value(emitter);
     emitter.label("__rt_mixed_array_set_done");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame
@@ -346,6 +355,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
 /// Behavior mirrors the ARM64 version with x86_64-specific register and instruction encoding.
 /// The helper frame is 64 bytes; callee-saved register `rbp` is preserved.
 fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
+    let operands = OffsetWriteOperands { receiver: 40, key: 16, value: 32 };
     emitter.blank();
     emitter.comment("--- runtime: mixed_array_set ---");
     emitter.label_global("__rt_mixed_array_set");
@@ -564,20 +574,12 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_php_box_key");
     // Allocate the boxed ArrayAccess offset
     mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // stash the box; key_lo has served its purpose
-    let operands = OffsetWriteOperands { receiver: 40, key: 16, value: 32 };
-    operands.emit_borrow_for_write(emitter);
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
-    emitter.instruction("lea r12, [rip + _class_offsetset_ptrs]");              // dense ArrayAccess::offsetSet table
-    emitter.instruction("mov r12, QWORD PTR [r12 + r11 * 8]");                  // re-resolve offsetSet for the same class
-    emitter.instruction("call r12");                                            // write through PHP's ArrayAccess::offsetSet
-    operands.emit_retire_after_write(emitter);
+    emit_offset_set_call(emitter, &operands);
     emitter.instruction("jmp __rt_mixed_array_set_done");                       // both releases done: leave through the shared epilogue
 
     // PHP refuses to index an object that is not ArrayAccess, on writes exactly as on reads.
     emitter.label("__rt_mixed_array_set_not_indexable");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed value
-    emitter.instruction("call __rt_decref_mixed");                              // release it before leaving through the Error
+    operands.emit_release_value(emitter);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass the receiver to name its class
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before the tail-call
@@ -587,8 +589,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     // -- reject a Closure after retiring the consumed write value --
     // A callable descriptor has no class id to look up, but PHP still names it as Closure.
     emitter.label("__rt_mixed_array_set_closure_not_indexable");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the owned boxed value consumed by the rejected write
-    emitter.instruction("call __rt_decref_mixed");                              // retire the unused value before constructing its Error
+    operands.emit_release_value(emitter);
     abi::emit_symbol_address(emitter, "rax", "_closure_class_name");
     abi::emit_load_int_immediate(emitter, "rdx", CLOSURE_CLASS_NAME.len() as i64);
     emitter.instruction("mov rsp, rbp");                                        // release the setter frame before the tail call
@@ -596,12 +597,9 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_throw_object_not_array_name");                // throw a catchable Error using the literal Closure name
 
     emitter.label("__rt_mixed_array_set_reference");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // borrow the incoming value for reference assignment
-    emitter.instruction("call __rt_reference_replace");                         // publish an independent value in the existing shared wrapper
-    emitter.instruction("call __rt_decref_any");                                // release the replaced child after publication
+    operands.emit_replace_reference_value(emitter);
     emitter.label("__rt_mixed_array_set_drop");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the unused boxed value
-    emitter.instruction("call __rt_decref_mixed");                              // release the boxed value when the write cannot be applied
+    operands.emit_release_value(emitter);
     emitter.label("__rt_mixed_array_set_done");
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -629,19 +627,16 @@ const STRING_OFFSET_TYPE_ERROR_MSG_LEN: usize =
 /// released, which is what php does. An empty value at a reachable offset throws before any
 /// warning, so that path takes no reference it could never give back.
 fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
-    let slots = OffsetWriteGuardSlots { cell: 0, retained: 16, cast: 32 };
+    let slots = OffsetWriteGuardSlots { cell: 0, retained: 16, cast: 32, value: 24 };
     emitter.label("__rt_mixed_array_set_string");
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload normalized key high word
     emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
     emitter.instruction("b.ne __rt_mixed_array_set_string_key_error");          // a string offset must be an integer
-    emitter.instruction("ldr x0, [sp, #24]");                                   // pass the boxed value to the string cast
-    emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = the value as a string
-    emitter.instruction("stp x1, x2, [sp, #32]");                               // keep the cast value for the write and its release
+    slots.emit_capture_cast(emitter);
     emitter.instruction("cbnz x2, __rt_mixed_array_set_string_write");          // a non-empty value cannot throw below
     slots.emit_discard_empty_cast(emitter);
     emitter.label("__rt_mixed_array_set_string_write");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed value
-    emitter.instruction("bl __rt_decref_mixed");                                // consume it now, before the helper may throw
+    slots.emit_release_value(emitter);
     slots.emit_clear_cell_lease(emitter);
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload the cast value length
     emitter.instruction("cbnz x9, __rt_mixed_array_set_string_retain");         // a non-empty value returns from the helper, maybe after a warning
@@ -668,8 +663,7 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
     slots.emit_retire_after_publish(emitter, "__rt_mixed_array_set_done");
 
     emitter.label("__rt_mixed_array_set_string_key_error");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed value
-    emitter.instruction("bl __rt_decref_mixed");                                // release it before leaving through the TypeError
+    slots.emit_release_value(emitter);
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame before throwing
     crate::codegen_support::runtime::arrays::value_error::emit_throw_static_message_aarch64(
@@ -685,23 +679,16 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
 /// Runs inside the setter's 64-byte frame: `[rbp - 8]` cell, `[rbp - 16]`/`[rbp - 24]` key
 /// words, `[rbp - 32]` boxed value; `[rbp - 40..-64]` are free on this path.
 fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
-    let slots = OffsetWriteGuardSlots { cell: 8, retained: 24, cast: 40 };
+    let slots = OffsetWriteGuardSlots { cell: 8, retained: 24, cast: 40, value: 32 };
     emitter.label("__rt_mixed_array_set_string");
     emitter.instruction("cmp QWORD PTR [rbp - 24], -1");                        // does key_hi carry the integer-key sentinel?
     emitter.instruction("jne __rt_mixed_array_set_string_key_error");           // a string offset must be an integer
-    // `__rt_mixed_cast_string` unboxes whatever `rax` holds (its `__rt_mixed_unbox` input), so
-    // the box goes in both registers; `rax` still holds the receiver cell from the deref above.
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // pass the boxed value to the string cast
-    emitter.instruction("mov rdi, rax");                                        // and in the documented argument register
-    emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = the value as a string
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // keep the cast value pointer
-    emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // keep the cast value length
+    slots.emit_capture_cast(emitter);
     emitter.instruction("test rdx, rdx");                                       // is the cast value empty?
     emitter.instruction("jnz __rt_mixed_array_set_string_write");               // a non-empty value cannot throw below
     slots.emit_discard_empty_cast(emitter);
     emitter.label("__rt_mixed_array_set_string_write");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed value
-    emitter.instruction("call __rt_decref_mixed");                              // consume it now, before the helper may throw
+    slots.emit_release_value(emitter);
     slots.emit_clear_cell_lease(emitter);
     emitter.instruction("cmp QWORD PTR [rbp - 48], 0");                         // is the cast value empty?
     emitter.instruction("jne __rt_mixed_array_set_string_retain");              // a non-empty value returns from the helper, maybe after a warning
@@ -728,8 +715,7 @@ fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
     slots.emit_retire_after_publish(emitter, "__rt_mixed_array_set_done");
 
     emitter.label("__rt_mixed_array_set_string_key_error");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed value
-    emitter.instruction("call __rt_decref_mixed");                              // release it before leaving through the TypeError
+    slots.emit_release_value(emitter);
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame before throwing
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     crate::codegen_support::runtime::arrays::value_error::emit_throw_static_message_x86_64(
