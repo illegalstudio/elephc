@@ -25,6 +25,15 @@ pub struct Layout {
     pub owner_bit: u8,
 }
 
+/// Shared native setter layout for a separately owned destination.
+pub const SETTER_LAYOUT: Layout = Layout {
+    aarch64_mode: RecordOffset::new(56),
+    aarch64_payload: RecordOffset::new(0),
+    x86_64_mode: FrameOffset::new(64),
+    x86_64_payload: FrameOffset::new(8),
+    owner_bit: 1,
+};
+
 /// Converts a host ownership flag into an immediate supported by both native encodings.
 fn owner_mask(bit: u8) -> u32 {
     assert!(bit < 31, "owner flag must fit a positive x86_64 test immediate");
