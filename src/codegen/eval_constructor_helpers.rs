@@ -35,7 +35,7 @@ use crate::types::{ClassInfo, FunctionSig, PhpType};
 use super::eval_ref_arg_helpers::{
     EvalRefArgSlot, eval_abi_param_types_for_refs, eval_arg_temp_slot_size,
     eval_normalized_ref_params, eval_ref_arg_slots, eval_signature_ref_params_supported,
-    emit_aarch64_write_back_ref_args, emit_acquire_mixed_ref_args, emit_x86_64_write_back_ref_args,
+    emit_acquire_mixed_ref_args, emit_write_back_ref_args,
 };
 use super::eval_callable_helpers::EvalCallableDescriptorSupport;
 use super::eval_argument_helpers::emit_borrowed_string_arg;
@@ -867,7 +867,7 @@ fn emit_aarch64_constructor_body(
     abi::emit_call_label(emitter, &callee);
     abi::emit_release_temporary_stack(emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(emitter, overflow_bytes);
-    emit_aarch64_write_back_ref_args(
+    emit_write_back_ref_args(
         emitter,
         &ref_slots,
         0,
@@ -879,7 +879,7 @@ fn emit_aarch64_constructor_body(
     emitter.label(&escape_label);
     abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
     let escape_writeback_label = format!("{}_throw", body_label);
-    emit_aarch64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+    emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
     abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
     emit_aarch64_constructor_exception_boundary_pop(emitter);
     emitter.instruction(&format!("b {}", fail_label));                          // return failure after preserving by-reference writes
@@ -933,7 +933,7 @@ fn emit_x86_64_constructor_body(
     abi::emit_call_label(emitter, &callee);
     abi::emit_release_temporary_stack(emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(emitter, overflow_bytes);
-    emit_x86_64_write_back_ref_args(
+    emit_write_back_ref_args(
         emitter,
         &ref_slots,
         0,
@@ -945,7 +945,7 @@ fn emit_x86_64_constructor_body(
     emitter.label(&escape_label);
     abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
     let escape_writeback_label = format!("{}_throw", body_label);
-    emit_x86_64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+    emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
     abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
     emit_x86_64_constructor_exception_boundary_pop(emitter);
     emitter.instruction(&format!("jmp {}", fail_label));                        // return failure after preserving by-reference writes

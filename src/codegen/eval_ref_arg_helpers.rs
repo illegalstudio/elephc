@@ -15,10 +15,11 @@
 //!   string, array, iterable, and object references use raw ABI storage that is
 //!   boxed again during writeback.
 
-use elephc_memoir::reference_cells::eval_writeback;
+use elephc_memoir::cleanup::NativeOwnerRelease;
+use elephc_memoir::reference_cells::eval_writeback::{self, ArgumentStorage, ArgumentWriteback};
 
 use crate::codegen::emit::Emitter;
-use crate::codegen::{abi, emit_box_current_value_as_mixed, runtime_value_tag};
+use crate::codegen::emit_box_current_value_as_mixed;
 use crate::types::{FunctionSig, PhpType};
 
 /// Describes the stack storage for one eval-supplied by-reference argument.
@@ -40,9 +41,7 @@ pub(crate) fn emit_acquire_mixed_ref_args(
     argument_temp_bytes: usize,
 ) {
     for slot in ref_slots.iter().filter(|slot| slot.param_ty.codegen_repr() == PhpType::Mixed) {
-        let result = abi::int_result_reg(emitter);
-        abi::emit_load_temporary_stack_slot(emitter, result, argument_temp_bytes + slot.raw_offset);
-        abi::emit_call_label(emitter, "__rt_incref");
+        slot.writeback(argument_temp_bytes).emit_acquire_mixed(emitter);
     }
 }
 
@@ -132,444 +131,47 @@ pub(crate) fn eval_arg_temp_slot_size(ty: &PhpType) -> usize {
     }
 }
 
-/// Writes changed ARM64 ref-argument cells back into the original eval cells.
-pub(crate) fn emit_aarch64_write_back_ref_args(
+impl EvalRefArgSlot {
+    /// Resolves the latest temporary stack base to Memoir's staged writeback words.
+    fn writeback(&self, stack_offset: usize) -> ArgumentWriteback {
+        ArgumentWriteback::new(
+            stack_offset + self.raw_offset,
+            stack_offset + self.original_offset,
+            self.param_index,
+        )
+    }
+}
+
+/// Writes changed native reference arguments back into their original eval cells.
+pub(crate) fn emit_write_back_ref_args(
     emitter: &mut Emitter,
     ref_slots: &[EvalRefArgSlot],
     stack_offset: usize,
     label_prefix: &str,
 ) {
     for slot in ref_slots {
-        if matches!(slot.param_ty.codegen_repr(), PhpType::Mixed) {
-            emit_aarch64_write_back_mixed_ref_arg(emitter, slot, stack_offset, label_prefix);
-        } else {
-            emit_aarch64_write_back_typed_ref_arg(emitter, slot, stack_offset, label_prefix);
-        }
-    }
-}
-
-/// Writes changed x86_64 ref-argument cells back into the original eval cells.
-pub(crate) fn emit_x86_64_write_back_ref_args(
-    emitter: &mut Emitter,
-    ref_slots: &[EvalRefArgSlot],
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    for slot in ref_slots {
-        if matches!(slot.param_ty.codegen_repr(), PhpType::Mixed) {
-            emit_x86_64_write_back_mixed_ref_arg(emitter, slot, stack_offset, label_prefix);
-        } else {
-            emit_x86_64_write_back_typed_ref_arg(emitter, slot, stack_offset, label_prefix);
-        }
-    }
-}
-
-/// Retires an ARM64 live-reference lease, or copies legacy replacements into the original value.
-fn emit_aarch64_write_back_mixed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    let done_label = format!("{}_ref_{}_done", label_prefix, slot.param_index);
-    let unchanged_label = format!("{}_ref_{}_unchanged", label_prefix, slot.param_index);
-    abi::emit_load_temporary_stack_slot(emitter, "x0", stack_offset + slot.original_offset);
-    abi::emit_call_label(emitter, "__rt_reference_is");
-    abi::emit_branch_if_int_result_nonzero(emitter, &unchanged_label);
-    abi::emit_load_temporary_stack_slot(emitter, "x9", stack_offset + slot.original_offset);
-    abi::emit_load_temporary_stack_slot(emitter, "x10", stack_offset + slot.raw_offset);
-    emitter.instruction("cmp x9, x10");                                         // skip writeback when the native call kept the same Mixed cell
-    emitter.instruction(&format!("b.eq {}", unchanged_label));                  // unchanged slots still own their native activation lease
-    eval_writeback::emit_replace(emitter, label_prefix, slot.param_index, "x9", "x10");
-    abi::emit_jump(emitter, &done_label);
-    emitter.label(&unchanged_label);
-    abi::emit_load_temporary_stack_slot(emitter, "x0", stack_offset + slot.raw_offset);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    emitter.label(&done_label);
-}
-
-/// Retires an x86_64 live-reference lease, or copies legacy replacements into the original value.
-fn emit_x86_64_write_back_mixed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    let done_label = format!("{}_ref_{}_done_x", label_prefix, slot.param_index);
-    let unchanged_label = format!("{}_ref_{}_unchanged_x", label_prefix, slot.param_index);
-    abi::emit_load_temporary_stack_slot(emitter, "rax", stack_offset + slot.original_offset);
-    abi::emit_call_label(emitter, "__rt_reference_is");
-    abi::emit_branch_if_int_result_nonzero(emitter, &unchanged_label);
-    abi::emit_load_temporary_stack_slot(emitter, "r10", stack_offset + slot.original_offset);
-    abi::emit_load_temporary_stack_slot(emitter, "r11", stack_offset + slot.raw_offset);
-    emitter.instruction("cmp r10, r11");                                        // skip writeback when the native call kept the same Mixed cell
-    emitter.instruction(&format!("je {}", unchanged_label));                    // unchanged slots still own their native activation lease
-    eval_writeback::emit_replace(emitter, label_prefix, slot.param_index, "r10", "r11");
-    abi::emit_jump(emitter, &done_label);
-    emitter.label(&unchanged_label);
-    abi::emit_load_temporary_stack_slot(emitter, "rax", stack_offset + slot.raw_offset);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    emitter.label(&done_label);
-}
-
-/// Boxes one ARM64 typed raw ref slot and replaces the original eval Mixed cell.
-fn emit_aarch64_write_back_typed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    if typed_ref_arg_is_refcounted_heap(&slot.param_ty) {
-        emit_aarch64_write_back_refcounted_typed_ref_arg(
-            emitter,
-            slot,
-            stack_offset,
-            label_prefix,
+        let writeback = slot.writeback(stack_offset);
+        let storage = match slot.param_ty.codegen_repr() {
+            PhpType::Mixed => {
+                writeback.emit_mixed(emitter, label_prefix);
+                continue;
+            }
+            PhpType::Int => ArgumentStorage::Int,
+            PhpType::Bool => ArgumentStorage::Bool,
+            PhpType::Float => ArgumentStorage::Float,
+            PhpType::Str => ArgumentStorage::String,
+            PhpType::TaggedScalar => ArgumentStorage::TaggedScalar,
+            PhpType::Array(_) => ArgumentStorage::Refcounted(NativeOwnerRelease::IndexedArray),
+            PhpType::AssocArray { .. } => ArgumentStorage::Refcounted(NativeOwnerRelease::Hash),
+            PhpType::Iterable => ArgumentStorage::Refcounted(NativeOwnerRelease::Dynamic),
+            PhpType::Object(_) => ArgumentStorage::Refcounted(NativeOwnerRelease::Object),
+            _ => continue,
+        };
+        writeback.emit_typed(
+            emitter, label_prefix, storage, slot.raw_refcounted_owned,
+            |emitter| emit_box_current_value_as_mixed(emitter, &slot.param_ty),
         );
-        return;
     }
-    let done_label = format!("{}_ref_{}_typed_done", label_prefix, slot.param_index);
-    emit_aarch64_skip_unchanged_typed_ref_arg(emitter, slot, stack_offset, &done_label);
-    emit_aarch64_load_typed_ref_slot(emitter, &slot.param_ty, stack_offset + slot.raw_offset);
-    emit_box_current_value_as_mixed(emitter, &slot.param_ty);
-    emitter.instruction("mov x10, x0");                                         // keep the newly boxed ref value available for cell replacement
-    abi::emit_load_temporary_stack_slot(emitter, "x9", stack_offset + slot.original_offset);
-    eval_writeback::emit_replace(emitter, label_prefix, slot.param_index, "x9", "x10");
-    emit_aarch64_release_typed_ref_slot(emitter, slot, stack_offset, label_prefix);
-    emitter.label(&done_label);
-}
-
-/// Boxes one x86_64 typed raw ref slot and replaces the original eval Mixed cell.
-fn emit_x86_64_write_back_typed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    if typed_ref_arg_is_refcounted_heap(&slot.param_ty) {
-        emit_x86_64_write_back_refcounted_typed_ref_arg(
-            emitter,
-            slot,
-            stack_offset,
-            label_prefix,
-        );
-        return;
-    }
-    let done_label = format!("{}_ref_{}_typed_done_x", label_prefix, slot.param_index);
-    emit_x86_64_skip_unchanged_typed_ref_arg(emitter, slot, stack_offset, &done_label);
-    emit_x86_64_load_typed_ref_slot(emitter, &slot.param_ty, stack_offset + slot.raw_offset);
-    emit_box_current_value_as_mixed(emitter, &slot.param_ty);
-    emitter.instruction("mov r11, rax");                                        // keep the newly boxed ref value available for cell replacement
-    abi::emit_load_temporary_stack_slot(emitter, "r10", stack_offset + slot.original_offset);
-    eval_writeback::emit_replace(emitter, label_prefix, slot.param_index, "r10", "r11");
-    emit_x86_64_release_typed_ref_slot(emitter, slot, stack_offset, label_prefix);
-    emitter.label(&done_label);
-}
-
-/// Writes one ARM64 refcounted raw ref slot back with borrowed/owned slot semantics.
-fn emit_aarch64_write_back_refcounted_typed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    let changed_label = format!(
-        "{}_ref_{}_typed_changed",
-        label_prefix, slot.param_index
-    );
-    let unchanged_label = format!(
-        "{}_ref_{}_typed_unchanged",
-        label_prefix, slot.param_index
-    );
-    let done_label = format!("{}_ref_{}_typed_done", label_prefix, slot.param_index);
-    eval_writeback::emit_branch_on_argument_change(
-        emitter,
-        stack_offset + slot.raw_offset,
-        stack_offset + slot.original_offset,
-        &changed_label,
-        &unchanged_label,
-    );
-    emitter.label(&changed_label);
-    emit_aarch64_load_typed_ref_slot(emitter, &slot.param_ty, stack_offset + slot.raw_offset);
-    emit_box_current_value_as_mixed(emitter, &slot.param_ty);
-    emitter.instruction("mov x10, x0");                                         // keep the boxed replacement while updating the eval ref cell
-    abi::emit_load_temporary_stack_slot(emitter, "x9", stack_offset + slot.original_offset);
-    if slot.raw_refcounted_owned {
-        eval_writeback::emit_replace(emitter, label_prefix, slot.param_index, "x9", "x10");
-    } else {
-        eval_writeback::emit_replace_retired(emitter, "x9", "x10");
-    }
-    emit_aarch64_release_refcounted_raw_slot_value(emitter, slot, stack_offset);
-    emitter.instruction(&format!("b {}", done_label));                          // finish after transferring the changed raw ref payload
-    emitter.label(&unchanged_label);
-    if slot.raw_refcounted_owned {
-        emit_aarch64_release_refcounted_raw_slot_value(emitter, slot, stack_offset);
-    }
-    emitter.label(&done_label);
-}
-
-/// Writes one x86_64 refcounted raw ref slot back with borrowed/owned slot semantics.
-fn emit_x86_64_write_back_refcounted_typed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    let changed_label = format!(
-        "{}_ref_{}_typed_changed_x",
-        label_prefix, slot.param_index
-    );
-    let unchanged_label = format!(
-        "{}_ref_{}_typed_unchanged_x",
-        label_prefix, slot.param_index
-    );
-    let done_label = format!("{}_ref_{}_typed_done_x", label_prefix, slot.param_index);
-    eval_writeback::emit_branch_on_argument_change(
-        emitter,
-        stack_offset + slot.raw_offset,
-        stack_offset + slot.original_offset,
-        &changed_label,
-        &unchanged_label,
-    );
-    emitter.label(&changed_label);
-    emit_x86_64_load_typed_ref_slot(emitter, &slot.param_ty, stack_offset + slot.raw_offset);
-    emit_box_current_value_as_mixed(emitter, &slot.param_ty);
-    emitter.instruction("mov r11, rax");                                        // keep the boxed replacement while updating the eval ref cell
-    abi::emit_load_temporary_stack_slot(emitter, "r10", stack_offset + slot.original_offset);
-    if slot.raw_refcounted_owned {
-        eval_writeback::emit_replace(emitter, label_prefix, slot.param_index, "r10", "r11");
-    } else {
-        eval_writeback::emit_replace_retired(emitter, "r10", "r11");
-    }
-    emit_x86_64_release_refcounted_raw_slot_value(emitter, slot, stack_offset);
-    emitter.instruction(&format!("jmp {}", done_label));                        // finish after transferring the changed raw ref payload
-    emitter.label(&unchanged_label);
-    if slot.raw_refcounted_owned {
-        emit_x86_64_release_refcounted_raw_slot_value(emitter, slot, stack_offset);
-    }
-    emitter.label(&done_label);
-}
-
-/// Releases the current ARM64 refcounted raw slot value.
-fn emit_aarch64_release_refcounted_raw_slot_value(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-) {
-    abi::emit_load_temporary_stack_slot(emitter, "x0", stack_offset + slot.raw_offset);
-    abi::emit_decref_if_refcounted(emitter, &slot.param_ty.codegen_repr());
-}
-
-/// Releases the current x86_64 refcounted raw slot value.
-fn emit_x86_64_release_refcounted_raw_slot_value(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-) {
-    abi::emit_load_temporary_stack_slot(emitter, "rax", stack_offset + slot.raw_offset);
-    abi::emit_decref_if_refcounted(emitter, &slot.param_ty.codegen_repr());
-}
-
-/// Skips ARM64 typed writeback when the raw slot still matches the original Mixed payload.
-fn emit_aarch64_skip_unchanged_typed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    done_label: &str,
-) {
-    let Some(expected_tag) = typed_ref_arg_unchanged_runtime_tag(&slot.param_ty) else {
-        return;
-    };
-    let changed_label = format!("{}_changed", done_label);
-    abi::emit_load_temporary_stack_slot(emitter, "x9", stack_offset + slot.original_offset);
-    abi::emit_load_temporary_stack_slot(emitter, "x10", stack_offset + slot.raw_offset);
-    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x9");
-    emitter.instruction(&format!("cmp x11, #{}", expected_tag));                // only skip when the eval cell already has the target scalar tag
-    emitter.instruction(&format!("b.ne {}", changed_label));                    // coerce or rewrite cells whose original tag differs
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "x11", "x9");
-    emitter.instruction("cmp x10, x11");                                        // did the native call leave the raw ref slot unchanged?
-    emitter.instruction(&format!("b.eq {}", done_label));                       // keep the existing Mixed cell when no replacement is needed
-    emitter.label(&changed_label);
-}
-
-/// Skips x86_64 typed writeback when the raw slot still matches the original Mixed payload.
-fn emit_x86_64_skip_unchanged_typed_ref_arg(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    done_label: &str,
-) {
-    let Some(expected_tag) = typed_ref_arg_unchanged_runtime_tag(&slot.param_ty) else {
-        return;
-    };
-    let changed_label = format!("{}_changed", done_label);
-    abi::emit_load_temporary_stack_slot(emitter, "r10", stack_offset + slot.original_offset);
-    abi::emit_load_temporary_stack_slot(emitter, "r11", stack_offset + slot.raw_offset);
-    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r10");
-    elephc_memoir::emit_compare_value_tag(emitter, "r9", expected_tag);         // only skip when the eval cell already has the target scalar tag
-    emitter.instruction(&format!("jne {}", changed_label));                     // coerce or rewrite cells whose original tag differs
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "r10");
-    emitter.instruction("cmp r11, r9");                                         // did the native call leave the raw ref slot unchanged?
-    emitter.instruction(&format!("je {}", done_label));                         // keep the existing Mixed cell when no replacement is needed
-    emitter.label(&changed_label);
-}
-
-/// Returns the runtime scalar tag that can skip writeback on exact tag and payload match.
-fn typed_ref_arg_unchanged_runtime_tag(ty: &PhpType) -> Option<elephc_memoir::ValueTag> {
-    match ty.codegen_repr() {
-        ty @ (PhpType::Int | PhpType::Bool | PhpType::Float) => Some(runtime_value_tag(&ty)),
-        _ => None,
-    }
-}
-
-/// Returns true when a typed raw ref slot stores a refcounted heap payload pointer.
-fn typed_ref_arg_is_refcounted_heap(ty: &PhpType) -> bool {
-    matches!(
-        ty.codegen_repr(),
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_)
-    )
-}
-
-/// Loads one ARM64 typed raw ref slot into the canonical result registers.
-fn emit_aarch64_load_typed_ref_slot(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
-    match ty.codegen_repr() {
-        PhpType::Str => {
-            abi::emit_load_temporary_stack_slot(emitter, "x1", offset);
-            abi::emit_load_temporary_stack_slot(emitter, "x2", offset + 8);
-        }
-        PhpType::Float => {
-            abi::emit_load_temporary_stack_slot(emitter, "d0", offset);
-        }
-        PhpType::TaggedScalar => {
-            abi::emit_load_temporary_stack_slot(emitter, "x0", offset);
-            abi::emit_load_temporary_stack_slot(emitter, "x1", offset + 8);
-        }
-        PhpType::Int | PhpType::Bool => {
-            abi::emit_load_temporary_stack_slot(emitter, "x0", offset);
-        }
-        PhpType::Array(_)
-        | PhpType::AssocArray { .. }
-        | PhpType::Iterable
-        | PhpType::Object(_) => {
-            abi::emit_load_temporary_stack_slot(emitter, "x0", offset);
-        }
-        _ => {}
-    }
-}
-
-/// Loads one x86_64 typed raw ref slot into the canonical result registers.
-fn emit_x86_64_load_typed_ref_slot(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
-    match ty.codegen_repr() {
-        PhpType::Str => {
-            abi::emit_load_temporary_stack_slot(emitter, "rax", offset);
-            abi::emit_load_temporary_stack_slot(emitter, "rdx", offset + 8);
-        }
-        PhpType::Float => {
-            abi::emit_load_temporary_stack_slot(emitter, "xmm0", offset);
-        }
-        PhpType::TaggedScalar => {
-            abi::emit_load_temporary_stack_slot(emitter, "rax", offset);
-            abi::emit_load_temporary_stack_slot(emitter, "rdx", offset + 8);
-        }
-        PhpType::Int | PhpType::Bool => {
-            abi::emit_load_temporary_stack_slot(emitter, "rax", offset);
-        }
-        PhpType::Array(_)
-        | PhpType::AssocArray { .. }
-        | PhpType::Iterable
-        | PhpType::Object(_) => {
-            abi::emit_load_temporary_stack_slot(emitter, "rax", offset);
-        }
-        _ => {}
-    }
-}
-
-/// Releases any owned ARM64 payload left in one typed raw ref slot after writeback.
-fn emit_aarch64_release_typed_ref_slot(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    let raw_offset = stack_offset + slot.raw_offset;
-    match slot.param_ty.codegen_repr() {
-        PhpType::Str => {
-            abi::emit_load_temporary_stack_slot(emitter, "x0", raw_offset);
-            abi::emit_call_label(emitter, "__rt_heap_free_safe");
-        }
-        ty @ (PhpType::Array(_)
-            | PhpType::AssocArray { .. }
-            | PhpType::Iterable
-            | PhpType::Object(_)) => {
-            emit_aarch64_release_refcounted_raw_slot(emitter, slot, stack_offset, label_prefix, &ty);
-        }
-        _ => {}
-    }
-}
-
-/// Releases any owned x86_64 payload left in one typed raw ref slot after writeback.
-fn emit_x86_64_release_typed_ref_slot(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-) {
-    let raw_offset = stack_offset + slot.raw_offset;
-    match slot.param_ty.codegen_repr() {
-        PhpType::Str => {
-            abi::emit_load_temporary_stack_slot(emitter, "rax", raw_offset);
-            abi::emit_call_label(emitter, "__rt_heap_free_safe");
-        }
-        ty @ (PhpType::Array(_)
-            | PhpType::AssocArray { .. }
-            | PhpType::Iterable
-            | PhpType::Object(_)) => {
-            emit_x86_64_release_refcounted_raw_slot(emitter, slot, stack_offset, label_prefix, &ty);
-        }
-        _ => {}
-    }
-}
-
-/// Releases an ARM64 raw refcounted slot when it owns a value not retained by the eval cell.
-fn emit_aarch64_release_refcounted_raw_slot(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-    ty: &PhpType,
-) {
-    let release_label = format!("{}_ref_{}_release_raw", label_prefix, slot.param_index);
-    let done_label = format!("{}_ref_{}_release_raw_done", label_prefix, slot.param_index);
-    eval_writeback::emit_retire_argument_value(
-        emitter,
-        stack_offset + slot.raw_offset,
-        stack_offset + slot.original_offset,
-        slot.raw_refcounted_owned,
-        &release_label,
-        &done_label,
-        |emitter| abi::emit_decref_if_refcounted(emitter, ty),
-    );
-}
-
-/// Releases an x86_64 raw refcounted slot when it owns a value not retained by the eval cell.
-fn emit_x86_64_release_refcounted_raw_slot(
-    emitter: &mut Emitter,
-    slot: &EvalRefArgSlot,
-    stack_offset: usize,
-    label_prefix: &str,
-    ty: &PhpType,
-) {
-    let release_label = format!("{}_ref_{}_release_raw_x", label_prefix, slot.param_index);
-    let done_label = format!("{}_ref_{}_release_raw_done_x", label_prefix, slot.param_index);
-    eval_writeback::emit_retire_argument_value(
-        emitter,
-        stack_offset + slot.raw_offset,
-        stack_offset + slot.original_offset,
-        slot.raw_refcounted_owned,
-        &release_label,
-        &done_label,
-        |emitter| abi::emit_decref_if_refcounted(emitter, ty),
-    );
 }
 
 #[cfg(test)]
@@ -595,10 +197,7 @@ mod tests {
             };
             assert!(acquisition.contains(expected), "{name}: {acquisition}");
             let mut emitter = Emitter::new(target);
-            match target.arch {
-                Arch::AArch64 => emit_aarch64_write_back_ref_args(&mut emitter, &slots, 0, "refs"),
-                Arch::X86_64 => emit_x86_64_write_back_ref_args(&mut emitter, &slots, 0, "refs"),
-            }
+            emit_write_back_ref_args(&mut emitter, &slots, 0, "refs");
             let writeback = emitter.output();
             let reference_probe = writeback.find("__rt_reference_is").unwrap();
             let legacy_copyback = writeback.find("refs_ref_0_release_string").unwrap();
@@ -606,6 +205,22 @@ mod tests {
                 "{name}: live references must bypass legacy payload replacement");
             let unchanged = writeback.find("refs_ref_0_unchanged").unwrap();
             assert!(writeback[unchanged..].contains("__rt_decref_mixed"), "{name}");
+        }
+    }
+
+    /// An unchanged refcounted argument is retired only when the staging slot owns its lease.
+    #[test]
+    fn typed_reference_writeback_retires_only_the_staged_owners_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            for owned in [false, true] {
+                let slots = eval_ref_arg_slots(&[PhpType::Array(Box::new(PhpType::Int))], &[true], owned);
+                let mut emitter = Emitter::new(target);
+                emit_write_back_ref_args(&mut emitter, &slots, 0, "refs");
+                let assembly = emitter.output();
+                assert_eq!(assembly.matches("__rt_decref_array").count(), 1 + usize::from(owned), "{name}: {assembly}");
+                assert_eq!(assembly.matches("__rt_decref_any").count(), usize::from(owned), "{name}: {assembly}");
+            }
         }
     }
 }
