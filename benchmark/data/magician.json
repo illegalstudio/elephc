@@ -3,7 +3,7 @@
   "suite": "magician",
   "branch": "main",
   "sampling": "latest-per-UTC-day-and-platform",
-  "points": 136,
+  "points": 137,
   "series": [
     {
       "date": "2026-07-14",
@@ -128469,7 +128469,7 @@
       "timestamp": "2026-12-09T15:52:09Z"
     },
     {
-      "artifact_id": 16462332691,
+      "artifact_id": 16467184559,
       "cases": [
         {
           "case": "algebra_heavy",
@@ -128494,41 +128494,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 5.080625000005057,
+              "median_ms": 3.6131669999974747,
               "samples_ms": [
-                4.356042000011939,
-                7.152082999994036,
-                5.080625000005057
+                3.939958000003685,
+                3.6131669999974747,
+                3.5517499999997426
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 4.815833000009206,
+              "median_ms": 2.0529999999894244,
               "samples_ms": [
-                7.333124999973961,
-                4.815833000009206,
-                3.580374999984315
+                2.0512500000080536,
+                2.0950840000040216,
+                2.0529999999894244
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 64.43766699999287,
+              "median_ms": 50.460791999995536,
               "samples_ms": [
-                64.43766699999287,
-                58.13720900002295,
-                81.22408400001291
+                49.87833299999522,
+                50.460791999995536,
+                55.91254200000151
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 91.53812499999958,
+              "median_ms": 51.36029099999462,
               "samples_ms": [
-                90.32149999998751,
-                91.53812499999958,
-                93.19679199998632
+                52.6129170000047,
+                51.36029099999462,
+                50.72783299999628
               ],
               "skipped": false
             }
@@ -128557,41 +128557,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 22.815500000007205,
+              "median_ms": 17.50645900000336,
               "samples_ms": [
-                22.815500000007205,
-                18.62058300000058,
-                28.02524999998468
+                16.040541000023723,
+                17.50645900000336,
+                18.2986249999999
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 3.1968330000040623,
+              "median_ms": 2.0071250000057717,
               "samples_ms": [
-                3.1968330000040623,
-                2.9039590000081716,
-                4.779541999994308
+                2.0071250000057717,
+                2.034209000001397,
+                1.951082999994469
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 58.15566699999408,
+              "median_ms": 57.832499999989295,
               "samples_ms": [
-                56.727416000001085,
-                58.15566699999408,
-                89.63341599999808
+                58.198709000009785,
+                54.32370899998773,
+                57.832499999989295
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 57.613250000002836,
+              "median_ms": 56.449165999993056,
               "samples_ms": [
-                57.613250000002836,
-                57.19299999998384,
-                81.33958300001609
+                56.449165999993056,
+                54.466958000006116,
+                62.88312500001325
               ],
               "skipped": false
             }
@@ -128620,41 +128620,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 24.83891700001095,
+              "median_ms": 22.494874999978265,
               "samples_ms": [
-                25.525083999980325,
-                24.83891700001095,
-                24.457374999997228
+                22.494874999978265,
+                24.605959000012945,
+                22.147500000016862
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 8.48037500000487,
+              "median_ms": 3.258749999986321,
               "samples_ms": [
-                8.48037500000487,
-                7.222750000011047,
-                9.463082999985772
+                3.258749999986321,
+                2.78491700001382,
+                3.5718329999951948
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 77.21904199999585,
+              "median_ms": 59.26879200001167,
               "samples_ms": [
-                69.6806249999895,
-                88.89108400001078,
-                77.21904199999585
+                59.40795800000842,
+                59.26879200001167,
+                57.30562499999792
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 60.91437500001007,
+              "median_ms": 54.761208999991595,
               "samples_ms": [
-                62.28854099998671,
-                55.41979099999139,
-                60.91437500001007
+                55.021000000010645,
+                53.48841700001117,
+                54.761208999991595
               ],
               "skipped": false
             }
@@ -128683,41 +128683,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 41.906874999995125,
+              "median_ms": 51.33491600000184,
               "samples_ms": [
-                40.56912500001886,
-                41.906874999995125,
-                42.072999999987815
+                41.32508400002166,
+                51.88654200000542,
+                51.33491600000184
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 3.8595000000043456,
+              "median_ms": 2.251916000005849,
               "samples_ms": [
-                3.5347079999894504,
-                5.331041000005143,
-                3.8595000000043456
+                2.251916000005849,
+                2.1902089999912278,
+                2.271957999994356
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 56.560249999989765,
+              "median_ms": 73.38204199999154,
               "samples_ms": [
-                56.560249999989765,
-                56.55075000001375,
-                57.42162499998926
+                73.38204199999154,
+                77.45145799998454,
+                60.72341699999129
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 56.209875000007514,
+              "median_ms": 58.27337499999885,
               "samples_ms": [
-                56.209875000007514,
-                52.31191600000784,
-                57.13579100000743
+                56.62175000000502,
+                58.27337499999885,
+                62.701332999978376
               ],
               "skipped": false
             }
@@ -128754,41 +128754,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 48.34612500002322,
+              "median_ms": 40.27279100000669,
               "samples_ms": [
-                47.21324999997023,
-                68.32608399997753,
-                48.34612500002322
+                40.27279100000669,
+                40.388708999984146,
+                39.914749999979904
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 2.2986250000087693,
+              "median_ms": 4.638584000019819,
               "samples_ms": [
-                2.272375000018201,
-                2.2986250000087693,
-                2.320249999996804
+                4.638584000019819,
+                4.405167000015808,
+                5.711083999983657
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 92.96470800001089,
+              "median_ms": 55.9314170000107,
               "samples_ms": [
-                87.10145800000646,
-                92.96470800001089,
-                96.31033300001945
+                55.16270900000109,
+                55.9314170000107,
+                56.65337499999623
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 75.19520900001453,
+              "median_ms": 51.49958399999832,
               "samples_ms": [
-                75.19520900001453,
-                67.64241599995557,
-                91.31929199998012
+                49.81879100000697,
+                51.49958399999832,
+                57.550334000012526
               ],
               "skipped": false
             }
@@ -128825,41 +128825,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 51.186458000017865,
+              "median_ms": 37.51845799996545,
               "samples_ms": [
-                55.122499999981756,
-                51.186458000017865,
-                45.388083000034385
+                36.8973340000025,
+                37.51845799996545,
+                38.48587499999212
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 6.55125000002954,
+              "median_ms": 3.3630000000073323,
               "samples_ms": [
-                6.55125000002954,
-                5.317415999968489,
-                10.120374999985415
+                3.3630000000073323,
+                3.0549589999964155,
+                7.187166999983674
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 95.88145800000802,
+              "median_ms": 50.857082999982595,
               "samples_ms": [
-                95.88145800000802,
-                95.2154170000199,
-                118.81174999996347
+                50.857082999982595,
+                53.969457999983206,
+                49.74299999997811
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 82.84900000001016,
+              "median_ms": 49.36212499995918,
               "samples_ms": [
-                70.43004199999814,
-                82.84900000001016,
-                378.0232499999556
+                49.36212499995918,
+                48.93841699998802,
+                56.75137499997618
               ],
               "skipped": false
             }
@@ -128888,41 +128888,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 32.92774999999892,
+              "median_ms": 32.51420899999857,
               "samples_ms": [
-                33.38000000002239,
-                32.92774999999892,
-                32.700374999990345
+                33.64133299999139,
+                31.257499999981064,
+                32.51420899999857
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 3.4885830000348506,
+              "median_ms": 2.178291999996418,
               "samples_ms": [
-                3.4885830000348506,
-                4.037999999980002,
-                2.6612499999600914
+                2.570208999998158,
+                2.1290829999998095,
+                2.178291999996418
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 72.9362920000085,
+              "median_ms": 50.28237499999477,
               "samples_ms": [
-                72.9362920000085,
-                63.96575000002258,
-                101.53183300002411
+                49.925625000014406,
+                50.28237499999477,
+                56.53829200002747
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 56.83541700000205,
+              "median_ms": 51.40533299999106,
               "samples_ms": [
-                54.263084000012896,
-                56.83541700000205,
-                62.60316599997395
+                51.40533299999106,
+                55.04537500002016,
+                50.86883299998135
               ],
               "skipped": false
             }
@@ -128951,41 +128951,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 3.0171669999958795,
+              "median_ms": 3.719999999987067,
               "samples_ms": [
-                3.5017080000443457,
-                3.0171669999958795,
-                3.01104100003613
+                4.113499999959913,
+                3.719999999987067,
+                3.632791000029556
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 2.7861250000000837,
+              "median_ms": 4.7384169999986625,
               "samples_ms": [
-                2.4980000000027758,
-                2.7861250000000837,
-                2.7991670000346858
+                5.821749999995518,
+                4.7384169999986625,
+                3.072416999998495
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 70.33604200000809,
+              "median_ms": 59.11824999998316,
               "samples_ms": [
-                71.85233400002744,
-                70.33604200000809,
-                59.283042000004116
+                59.11824999998316,
+                99.28558400002885,
+                56.58099999999422
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 62.76833300000817,
+              "median_ms": 59.49091700000508,
               "samples_ms": [
-                59.63345800000752,
-                62.76833300000817,
-                66.27541599999631
+                59.73179199997958,
+                55.501000000049316,
+                59.49091700000508
               ],
               "skipped": false
             }
@@ -129014,41 +129014,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 4.973167000002832,
+              "median_ms": 2.4999170000228332,
               "samples_ms": [
-                4.973167000002832,
-                5.330167000010988,
-                3.3440420000374615
+                2.4999170000228332,
+                2.523790999987341,
+                2.482041999996909
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 2.6593329999968773,
+              "median_ms": 2.944749999983287,
               "samples_ms": [
-                3.2613340000011704,
-                2.6593329999968773,
-                2.612291999980698
+                2.710207999996328,
+                2.944749999983287,
+                3.938000000005104
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 67.85691700002872,
+              "median_ms": 54.79250000001912,
               "samples_ms": [
-                67.85691700002872,
-                65.43408400000317,
-                76.96241600001485
+                57.51624999999194,
+                53.812375000006796,
+                54.79250000001912
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 59.413041999960114,
+              "median_ms": 54.97933300000568,
               "samples_ms": [
-                58.27704199998607,
-                59.413041999960114,
-                62.380625000002965
+                53.276999999980035,
+                60.464542000033816,
+                54.97933300000568
               ],
               "skipped": false
             }
@@ -129077,41 +129077,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 3.651290999982848,
+              "median_ms": 3.0811660000154006,
               "samples_ms": [
-                3.651290999982848,
-                3.7927079999917623,
-                3.6490829999706875
+                3.232957999955488,
+                3.0811660000154006,
+                3.0532920000041486
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 2.9189169999881415,
+              "median_ms": 2.792541000019355,
               "samples_ms": [
-                2.9189169999881415,
-                2.8986250000002656,
-                3.3545420000109516
+                2.78062500001397,
+                2.792541000019355,
+                2.9169590000037715
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 56.837833999964005,
+              "median_ms": 61.235291999992114,
               "samples_ms": [
-                56.837833999964005,
-                52.17325000000983,
-                57.77308399996173
+                61.235291999992114,
+                62.414416000024175,
+                60.43733299998166
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 55.59216599999672,
+              "median_ms": 59.49858299999278,
               "samples_ms": [
-                57.061125000018365,
-                55.59216599999672,
-                54.6763750000423
+                59.49858299999278,
+                62.541583000040646,
+                58.34437499999012
               ],
               "skipped": false
             }
@@ -129140,41 +129140,41 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 14.534625000010237,
+              "median_ms": 16.521291999993082,
               "samples_ms": [
-                14.890583000010338,
-                14.534625000010237,
-                14.427083000043694
+                18.935250000026826,
+                16.521291999993082,
+                16.32116700000097
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 3.429917000005389,
+              "median_ms": 1.9348330000070746,
               "samples_ms": [
-                3.5887500000058026,
-                3.429917000005389,
-                2.9188340000132484
+                2.1944169999983387,
+                1.9348330000070746,
+                1.9077090000223507
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 55.001333999996405,
+              "median_ms": 71.73458299996582,
               "samples_ms": [
-                55.001333999996405,
-                54.58829200000537,
-                63.495708000004925
+                71.73458299996582,
+                66.83591700004854,
+                79.39287499999637
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 50.64670900003421,
+              "median_ms": 78.24550000003683,
               "samples_ms": [
-                50.288082999998096,
-                50.64670900003421,
-                58.54116699998713
+                78.24550000003683,
+                80.73125000004211,
+                70.71999999999434
               ],
               "skipped": false
             }
@@ -129203,48 +129203,48 @@
           "variants": {
             "elephc-eval": {
               "detail": "3 runs",
-              "median_ms": 13.944541999990179,
+              "median_ms": 19.571208000002116,
               "samples_ms": [
-                15.350916999977926,
-                13.944541999990179,
-                13.780250000024807
+                19.571208000002116,
+                21.628082999995968,
+                17.687790999957542
               ],
               "skipped": false
             },
             "elephc-native": {
               "detail": "3 runs",
-              "median_ms": 3.666000000009717,
+              "median_ms": 5.967166999994333,
               "samples_ms": [
-                3.4059579999734524,
-                3.857750000008764,
-                3.666000000009717
+                6.5301249999834,
+                5.967166999994333,
+                3.219875000013417
               ],
               "skipped": false
             },
             "php-eval": {
               "detail": "3 runs",
-              "median_ms": 59.87812500001155,
+              "median_ms": 131.62054100001797,
               "samples_ms": [
-                59.87812500001155,
-                56.2926669999797,
-                61.079042000017125
+                149.96462499999552,
+                131.62054100001797,
+                106.92104100002098
               ],
               "skipped": false
             },
             "php-native": {
               "detail": "3 runs",
-              "median_ms": 53.42966699998897,
+              "median_ms": 102.60183400004053,
               "samples_ms": [
-                51.41620899996724,
-                53.42966699998897,
-                58.8366659999906
+                102.60183400004053,
+                140.22212499997977,
+                99.39366599996902
               ],
               "skipped": false
             }
           }
         }
       ],
-      "commit": "b4dd903d477000c9f5a411380b880020b63d8d9f",
+      "commit": "2f971b2e97cda72cd234b287836e3d5ed71e0eaf",
       "date": "2026-12-10",
       "environment": {
         "architecture": "arm64",
@@ -129258,10 +129258,805 @@
         "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
         "warmup": 1
       },
-      "measurement_timestamp": "2026-12-10T22:03:15Z",
+      "measurement_timestamp": "2026-12-10T23:16:51Z",
       "run_attempt": 1,
-      "run_id": 48655292132,
-      "timestamp": "2026-12-10T22:08:54Z"
+      "run_id": 48667426357,
+      "timestamp": "2026-12-10T23:22:01Z"
+    },
+    {
+      "artifact_id": 16562584695,
+      "cases": [
+        {
+          "case": "algebra_heavy",
+          "fixture_sha256": "e184e9a5470a4db22481a949a05e10e6d1b3a3efe005f43b345dafb8dc66929b",
+          "metadata": {
+            "description": "Single literal eval fragment running an algebraically heavy integer recurrence loop.",
+            "eval_fragments": [
+              {
+                "invocations": 1,
+                "label": "algebra-loop",
+                "parse_cache_should_hit": false,
+                "size_bytes": 328,
+                "source": "$acc = 17; $x = 3; $y = 5; $z = 7; $i = 0; while ($i < 5000) { $x = ($x * 31 + $y * 17 + $i) % 1000003; $y = ($y * 13 + $z * 19 + $x) % 1000033; $z = ($z * 7 + $x * 11 - $y + 100003700) % 1000037; $acc = ($acc + $x * $x + $y * 3 - $z * 2 + $i + 10000019) % 10000019; $i += 1; } echo $acc . \":\" . $x . \":\" . $y . \":\" . $z . \"\\n\";",
+                "source_kind": "literal"
+              }
+            ],
+            "eval_invocations": 1,
+            "literal_or_dynamic": "literal",
+            "max_fragment_size_bytes": 328,
+            "parse_cache": "no hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 4.094459000000938,
+              "samples_ms": [
+                4.094459000000938,
+                3.7556249999965985,
+                4.9594580000018595
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 4.090124999990508,
+              "samples_ms": [
+                4.384541999996827,
+                4.090124999990508,
+                3.379374999994411
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 62.24591600000906,
+              "samples_ms": [
+                66.77016599999774,
+                61.00679200000059,
+                62.24591600000906
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 54.41879100000335,
+              "samples_ms": [
+                62.60758300000191,
+                54.034166999997524,
+                54.41879100000335
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "arithmetic_loop",
+          "fixture_sha256": "6ad1b588d5d5921f724d21ba5876fc29cbcd83c6e70be8f697751fa38a40763b",
+          "metadata": {
+            "description": "Arithmetic-only loop through a repeated dynamic eval fragment.",
+            "eval_fragments": [
+              {
+                "invocations": 4000,
+                "label": "arithmetic-step",
+                "parse_cache_should_hit": true,
+                "size_bytes": 37,
+                "source": "$value = ($value * 3 + $i) % 1000003;",
+                "source_kind": "dynamic"
+              }
+            ],
+            "eval_invocations": 4000,
+            "literal_or_dynamic": "dynamic",
+            "max_fragment_size_bytes": 37,
+            "parse_cache": "hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 22.817457999991575,
+              "samples_ms": [
+                16.25283399999944,
+                22.817457999991575,
+                27.034499999984973
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 2.8036669999949027,
+              "samples_ms": [
+                2.8036669999949027,
+                2.7416249999987485,
+                3.345667000004937
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 68.26779099998248,
+              "samples_ms": [
+                68.26779099998248,
+                75.10050000001911,
+                59.76000000001136
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 71.9163750000007,
+              "samples_ms": [
+                60.62649999998371,
+                71.9163750000007,
+                80.42037499998855
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "array_reads_writes",
+          "fixture_sha256": "51a57bf8137967aa02d2d51aede0ede4f1086e929088464aa22d63629c5c2f83",
+          "metadata": {
+            "description": "Array appends and indexed reads inside one literal eval fragment.",
+            "eval_fragments": [
+              {
+                "invocations": 1,
+                "label": "array-loop",
+                "parse_cache_should_hit": false,
+                "size_bytes": 144,
+                "source": "$data = []; $i = 0; while ($i < 100) { $data[] = $i % 31; $i += 1; } $sum = 0; $i = 0; while ($i < count($data)) { $sum += $data[$i]; $i += 1; }",
+                "source_kind": "literal"
+              }
+            ],
+            "eval_invocations": 1,
+            "literal_or_dynamic": "literal",
+            "max_fragment_size_bytes": 144,
+            "parse_cache": "no hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 23.447541999985333,
+              "samples_ms": [
+                23.624582999985932,
+                23.447541999985333,
+                23.377207999999428
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 3.206332999980077,
+              "samples_ms": [
+                3.0894999999873107,
+                3.370166999985713,
+                3.206332999980077
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 62.56133400000863,
+              "samples_ms": [
+                62.56133400000863,
+                72.92070899998748,
+                61.16270800001189
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 64.17166699998234,
+              "samples_ms": [
+                77.3044579999862,
+                55.86604100000159,
+                64.17166699998234
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "builtin_calls",
+          "fixture_sha256": "434d2c15af571056ef2b8cdff091df7a78cca4f403dcaa76b6080f18409fe3f9",
+          "metadata": {
+            "description": "Repeated eval-side calls to common scalar builtins.",
+            "eval_fragments": [
+              {
+                "invocations": 3000,
+                "label": "builtin-step",
+                "parse_cache_should_hit": true,
+                "size_bytes": 39,
+                "source": "$sum += strlen(\"abcdef\") + intval(\"7\");",
+                "source_kind": "dynamic"
+              }
+            ],
+            "eval_invocations": 3000,
+            "literal_or_dynamic": "dynamic",
+            "max_fragment_size_bytes": 39,
+            "parse_cache": "hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 55.370541999991474,
+              "samples_ms": [
+                55.370541999991474,
+                43.05983399999036,
+                68.33029200001306
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 4.145417000017915,
+              "samples_ms": [
+                4.146582999993598,
+                4.145417000017915,
+                3.756709000015235
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 63.842665999999326,
+              "samples_ms": [
+                59.65299999999729,
+                63.842665999999326,
+                77.71866600000976
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 56.90208300001132,
+              "samples_ms": [
+                56.90208300001132,
+                56.894457999987935,
+                57.04033300000333
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "callable_dispatch",
+          "fixture_sha256": "3da99f99118b11572c46c04be8ce35db0dcef660c242de825cf4d9ab16695ebd",
+          "metadata": {
+            "description": "Repeated eval-side callable dispatch through call_user_func.",
+            "eval_fragments": [
+              {
+                "invocations": 1,
+                "label": "declaration",
+                "parse_cache_should_hit": false,
+                "size_bytes": 53,
+                "source": "function magician_callback_add($x) { return $x + 2; }",
+                "source_kind": "literal"
+              },
+              {
+                "invocations": 2500,
+                "label": "callable-dispatch",
+                "parse_cache_should_hit": true,
+                "size_bytes": 38,
+                "source": "$sum += call_user_func($callback, $i);",
+                "source_kind": "dynamic"
+              }
+            ],
+            "eval_invocations": 2501,
+            "literal_or_dynamic": "mixed",
+            "max_fragment_size_bytes": 53,
+            "parse_cache": "hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 39.464709000014864,
+              "samples_ms": [
+                46.936125000030415,
+                39.464709000014864,
+                38.32675000001018
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 4.275167000002966,
+              "samples_ms": [
+                5.00587499999483,
+                4.275167000002966,
+                4.2356250000068485
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 59.985917000005884,
+              "samples_ms": [
+                59.985917000005884,
+                56.759417000023404,
+                60.91966600001797
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 61.493249999955424,
+              "samples_ms": [
+                65.02545799997961,
+                61.493249999955424,
+                54.40316699997538
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "eval_declared_function",
+          "fixture_sha256": "510badfd93fab50aab3a170a3c90b26011d03a42c6dbfae5198ea51e3f3e868a",
+          "metadata": {
+            "description": "Function declaration through eval followed by repeated eval-side calls to the declared symbol.",
+            "eval_fragments": [
+              {
+                "invocations": 1,
+                "label": "declaration",
+                "parse_cache_should_hit": false,
+                "size_bytes": 53,
+                "source": "function magician_declared_add($x) { return $x + 4; }",
+                "source_kind": "literal"
+              },
+              {
+                "invocations": 3000,
+                "label": "call",
+                "parse_cache_should_hit": true,
+                "size_bytes": 34,
+                "source": "$sum += magician_declared_add($i);",
+                "source_kind": "dynamic"
+              }
+            ],
+            "eval_invocations": 3001,
+            "literal_or_dynamic": "mixed",
+            "max_fragment_size_bytes": 53,
+            "parse_cache": "hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 47.36462500000016,
+              "samples_ms": [
+                47.36462500000016,
+                43.47987500000272,
+                51.170707999972365
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 3.2692499999598112,
+              "samples_ms": [
+                3.2832090000169956,
+                3.15187500001457,
+                3.2692499999598112
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 67.54283300000452,
+              "samples_ms": [
+                67.54283300000452,
+                76.98270800000273,
+                61.35279099999025
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 61.84974999996484,
+              "samples_ms": [
+                57.780958000023475,
+                61.84974999996484,
+                73.87108400001807
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "include_repeated",
+          "fixture_sha256": "448ed62a09b5f5af5eb5f9b69bd64d5f3cd47675477cc2b180c780c201301999",
+          "metadata": {
+            "description": "Repeated eval fragments that include the same PHP code block from disk.",
+            "eval_fragments": [
+              {
+                "invocations": 1000,
+                "label": "include",
+                "parse_cache_should_hit": true,
+                "size_bytes": 20,
+                "source": "include \"piece.php\";",
+                "source_kind": "dynamic"
+              }
+            ],
+            "eval_invocations": 1000,
+            "literal_or_dynamic": "dynamic",
+            "max_fragment_size_bytes": 20,
+            "parse_cache": "hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 36.71770800002605,
+              "samples_ms": [
+                36.71770800002605,
+                40.14425000002575,
+                35.08087500000556
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 3.6558749999926476,
+              "samples_ms": [
+                3.6558749999926476,
+                3.3542080000188434,
+                4.225749999989148
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 53.92020799996544,
+              "samples_ms": [
+                53.92020799996544,
+                53.52816699996765,
+                54.05533300000798
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 67.09174999997458,
+              "samples_ms": [
+                58.42933299999231,
+                67.09174999997458,
+                70.45858300000418
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "large_eval_loop",
+          "fixture_sha256": "5b0c7cc815241bcc03b47a6ef0e76668e7687a78a5bbc751adb14be52ff1e96e",
+          "metadata": {
+            "description": "One literal eval fragment containing a compute-heavy loop, isolating interpreter dispatch after a single parse.",
+            "eval_fragments": [
+              {
+                "invocations": 1,
+                "label": "loop",
+                "parse_cache_should_hit": false,
+                "size_bytes": 71,
+                "source": "$sum = 0; $i = 0; while ($i < 6000) { $sum += ($i % 17) * 3; $i += 1; }",
+                "source_kind": "literal"
+              }
+            ],
+            "eval_invocations": 1,
+            "literal_or_dynamic": "literal",
+            "max_fragment_size_bytes": 71,
+            "parse_cache": "no hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 4.638417000023765,
+              "samples_ms": [
+                4.853249999996478,
+                4.638417000023765,
+                4.5312089999924865
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 2.4556249999818647,
+              "samples_ms": [
+                2.5907080000138194,
+                2.4556249999818647,
+                2.4024159999953554
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 74.28483299997879,
+              "samples_ms": [
+                74.28483299997879,
+                74.79995799997141,
+                73.61750000001166
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 69.01241700001037,
+              "samples_ms": [
+                68.35925000001453,
+                69.01241700001037,
+                73.9832499999693
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "literal_scalar_aot",
+          "fixture_sha256": "d41aa5e1abaca51924e7348c9e548c0489454c428ff2112679173f93e31449ad",
+          "metadata": {
+            "description": "Repeated literal scalar eval returns that are eligible for direct AOT emission.",
+            "eval_fragments": [
+              {
+                "invocations": 5000,
+                "label": "return-constant",
+                "parse_cache_should_hit": false,
+                "size_bytes": 9,
+                "source": "return 3;",
+                "source_kind": "literal"
+              }
+            ],
+            "eval_invocations": 5000,
+            "literal_or_dynamic": "literal",
+            "max_fragment_size_bytes": 9,
+            "parse_cache": "no hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 4.857041999969169,
+              "samples_ms": [
+                5.351334000010866,
+                4.857041999969169,
+                3.5687499999994543
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 4.303292000031433,
+              "samples_ms": [
+                6.26337500000318,
+                4.303292000031433,
+                3.983958000048915
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 69.93991699999924,
+              "samples_ms": [
+                69.93991699999924,
+                65.19979199998716,
+                70.3310840000313
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 68.98095799999737,
+              "samples_ms": [
+                85.04949999996825,
+                68.98095799999737,
+                63.55483400000139
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "literal_scope_read_write_aot",
+          "fixture_sha256": "060d091d46f18d255d85226ce8eccb114022fc38e34d1a2074f08ccb98f011cb",
+          "metadata": {
+            "description": "Repeated literal eval scope reads and writes eligible for AOT scope lowering.",
+            "eval_fragments": [
+              {
+                "invocations": 5000,
+                "label": "read-write",
+                "parse_cache_should_hit": false,
+                "size_bytes": 16,
+                "source": "$sum = $sum + 3;",
+                "source_kind": "literal"
+              }
+            ],
+            "eval_invocations": 5000,
+            "literal_or_dynamic": "literal",
+            "max_fragment_size_bytes": 16,
+            "parse_cache": "no hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 5.705167000030542,
+              "samples_ms": [
+                5.705167000030542,
+                6.620084000019233,
+                4.56829199998765
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 14.006457999983013,
+              "samples_ms": [
+                20.74933400001555,
+                12.21549999996796,
+                14.006457999983013
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 83.2643330000451,
+              "samples_ms": [
+                89.84479200000806,
+                83.2643330000451,
+                77.05920799998012
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 85.75224999998454,
+              "samples_ms": [
+                71.80791600001157,
+                96.93549999997231,
+                85.75224999998454
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "repeated_small_eval",
+          "fixture_sha256": "fc8e814841e34063815d5d604201ee236dc06b10e0b17de3229a6a36279acae4",
+          "metadata": {
+            "description": "Repeated identical small dynamic eval fragments that should hit the parse cache after the first invocation.",
+            "eval_fragments": [
+              {
+                "invocations": 5000,
+                "label": "increment",
+                "parse_cache_should_hit": true,
+                "size_bytes": 10,
+                "source": "$sum += 3;",
+                "source_kind": "dynamic"
+              }
+            ],
+            "eval_invocations": 5000,
+            "literal_or_dynamic": "dynamic",
+            "max_fragment_size_bytes": 10,
+            "parse_cache": "hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 16.74449999995886,
+              "samples_ms": [
+                17.55466700001307,
+                16.74449999995886,
+                16.657500000007985
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 5.772833000037281,
+              "samples_ms": [
+                6.514374999994743,
+                5.686582999999246,
+                5.772833000037281
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 62.08120899998448,
+              "samples_ms": [
+                58.21429200000239,
+                62.08120899998448,
+                78.682624999999
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 59.56795899999179,
+              "samples_ms": [
+                62.604125000007116,
+                57.0521660000054,
+                59.56795899999179
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "string_output",
+          "fixture_sha256": "8031a03558dee2bd16c4274daae546cf722d2d67e003a58fae519faeb3a14d73",
+          "metadata": {
+            "description": "String concatenation in a repeated eval fragment with a final output check.",
+            "eval_fragments": [
+              {
+                "invocations": 1200,
+                "label": "concat",
+                "parse_cache_should_hit": true,
+                "size_bytes": 19,
+                "source": "$out = $out . \"ab\";",
+                "source_kind": "dynamic"
+              }
+            ],
+            "eval_invocations": 1200,
+            "literal_or_dynamic": "dynamic",
+            "max_fragment_size_bytes": 19,
+            "parse_cache": "hit expected"
+          },
+          "variants": {
+            "elephc-eval": {
+              "detail": "3 runs",
+              "median_ms": 15.181332999986807,
+              "samples_ms": [
+                16.717167000024347,
+                15.181332999986807,
+                14.918458000011015
+              ],
+              "skipped": false
+            },
+            "elephc-native": {
+              "detail": "3 runs",
+              "median_ms": 4.735041000003548,
+              "samples_ms": [
+                4.072790999998688,
+                4.735041000003548,
+                6.390249999981279
+              ],
+              "skipped": false
+            },
+            "php-eval": {
+              "detail": "3 runs",
+              "median_ms": 67.04529099999945,
+              "samples_ms": [
+                60.83062499999414,
+                67.04529099999945,
+                78.29837499997438
+              ],
+              "skipped": false
+            },
+            "php-native": {
+              "detail": "3 runs",
+              "median_ms": 59.185458000001745,
+              "samples_ms": [
+                56.75445800000034,
+                59.185458000001745,
+                94.07591699999784
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "b4b298b7a5099bc1287dd0422ae89e0ea7f6862e",
+      "date": "2026-12-11",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-11T19:35:32Z",
+      "run_attempt": 1,
+      "run_id": 48856718304,
+      "timestamp": "2026-12-11T19:41:14Z"
     }
   ]
 }

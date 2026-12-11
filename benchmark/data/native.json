@@ -3,7 +3,7 @@
   "suite": "native",
   "branch": "main",
   "sampling": "latest-per-UTC-day-and-platform",
-  "points": 206,
+  "points": 207,
   "series": [
     {
       "date": "2026-04-24",
@@ -27852,7 +27852,7 @@
       "timestamp": "2026-12-09T15:52:09Z"
     },
     {
-      "artifact_id": 16462332691,
+      "artifact_id": 16467184559,
       "cases": [
         {
           "case": "array_sum",
@@ -27861,31 +27861,31 @@
           "variants": {
             "c": {
               "detail": "3 runs",
-              "median_ms": 2.7493750000076034,
+              "median_ms": 2.1024159999996073,
               "samples_ms": [
-                2.6492909999831227,
-                2.7493750000076034,
-                3.7123330000099486
+                2.0075830000081396,
+                2.144874999999047,
+                2.1024159999996073
               ],
               "skipped": false
             },
             "elephc": {
               "detail": "3 runs",
-              "median_ms": 6.829791999990675,
+              "median_ms": 2.4901249999942365,
               "samples_ms": [
-                7.520999999997002,
-                3.694499999994605,
-                6.829791999990675
+                2.4901249999942365,
+                2.7779170000030717,
+                2.4256669999971336
               ],
               "skipped": false
             },
             "php": {
               "detail": "3 runs",
-              "median_ms": 81.68029199998728,
+              "median_ms": 52.33241700000235,
               "samples_ms": [
-                81.68029199998728,
-                86.66016700001933,
-                75.99929099998803
+                52.33241700000235,
+                51.577249999994024,
+                55.57500000000459
               ],
               "skipped": false
             }
@@ -27898,31 +27898,31 @@
           "variants": {
             "c": {
               "detail": "3 runs",
-              "median_ms": 4.808583999988514,
+              "median_ms": 2.801415999996948,
               "samples_ms": [
-                5.058290999983228,
-                4.808583999988514,
-                4.530584000008275
+                2.801415999996948,
+                2.718582999989394,
+                2.856916999988357
               ],
               "skipped": false
             },
             "elephc": {
               "detail": "3 runs",
-              "median_ms": 4.120874999983926,
+              "median_ms": 2.67720799999438,
               "samples_ms": [
-                3.305624999995871,
-                4.120874999983926,
-                6.067667000024812
+                3.1894169999873156,
+                2.67720799999438,
+                2.3634169999979804
               ],
               "skipped": false
             },
             "php": {
               "detail": "3 runs",
-              "median_ms": 63.79025000001093,
+              "median_ms": 48.68887500001051,
               "samples_ms": [
-                89.24558399999682,
-                63.4003749999863,
-                63.79025000001093
+                49.5708330000042,
+                48.68887500001051,
+                48.05883400000255
               ],
               "skipped": false
             }
@@ -27935,38 +27935,38 @@
           "variants": {
             "c": {
               "detail": "3 runs",
-              "median_ms": 2.6662920000148915,
+              "median_ms": 1.7772910000104503,
               "samples_ms": [
-                2.6662920000148915,
-                2.8569160000131433,
-                2.5087089999829004
+                1.8251249999963193,
+                1.7772910000104503,
+                1.7322080000070628
               ],
               "skipped": false
             },
             "elephc": {
               "detail": "3 runs",
-              "median_ms": 4.5680419999882815,
+              "median_ms": 2.8937080000019932,
               "samples_ms": [
-                4.5680419999882815,
-                4.341459000016812,
-                7.787999999976591
+                3.507374999998092,
+                2.8937080000019932,
+                2.3589999999984457
               ],
               "skipped": false
             },
             "php": {
               "detail": "3 runs",
-              "median_ms": 83.59091599999147,
+              "median_ms": 48.16866699999878,
               "samples_ms": [
-                83.59091599999147,
-                91.60470899999495,
-                68.7462079999932
+                50.55920799999569,
+                48.16866699999878,
+                47.77295899999956
               ],
               "skipped": false
             }
           }
         }
       ],
-      "commit": "b4dd903d477000c9f5a411380b880020b63d8d9f",
+      "commit": "2f971b2e97cda72cd234b287836e3d5ed71e0eaf",
       "date": "2026-12-10",
       "environment": {
         "architecture": "arm64",
@@ -27980,10 +27980,144 @@
         "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
         "warmup": 1
       },
-      "measurement_timestamp": "2026-12-10T22:03:15Z",
+      "measurement_timestamp": "2026-12-10T23:16:51Z",
       "run_attempt": 1,
-      "run_id": 48655292132,
-      "timestamp": "2026-12-10T22:08:54Z"
+      "run_id": 48667426357,
+      "timestamp": "2026-12-10T23:22:01Z"
+    },
+    {
+      "artifact_id": 16562584695,
+      "cases": [
+        {
+          "case": "array_sum",
+          "fixture_sha256": "cd5f78e52ebe065976e53310982085e4ac0a2e8ca6dbaedf48bde4a6ff258ec3",
+          "metadata": {},
+          "variants": {
+            "c": {
+              "detail": "3 runs",
+              "median_ms": 2.597667000003412,
+              "samples_ms": [
+                3.2004159999985404,
+                2.512541999990958,
+                2.597667000003412
+              ],
+              "skipped": false
+            },
+            "elephc": {
+              "detail": "3 runs",
+              "median_ms": 3.7799579999955313,
+              "samples_ms": [
+                3.725541999997972,
+                5.956374999996683,
+                3.7799579999955313
+              ],
+              "skipped": false
+            },
+            "php": {
+              "detail": "3 runs",
+              "median_ms": 80.80408299998965,
+              "samples_ms": [
+                66.25954100000797,
+                80.80408299998965,
+                83.5945829999929
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "string_concat",
+          "fixture_sha256": "8eefa2984accdf0bdfb8f70f0feb7f18e1b1015dc42d175b7cea52e5c4abdfaf",
+          "metadata": {},
+          "variants": {
+            "c": {
+              "detail": "3 runs",
+              "median_ms": 4.053500000011923,
+              "samples_ms": [
+                3.825500000004922,
+                4.053500000011923,
+                4.152957999991713
+              ],
+              "skipped": false
+            },
+            "elephc": {
+              "detail": "3 runs",
+              "median_ms": 4.52304200000242,
+              "samples_ms": [
+                5.512959000000706,
+                4.52304200000242,
+                3.7114170000052127
+              ],
+              "skipped": false
+            },
+            "php": {
+              "detail": "3 runs",
+              "median_ms": 81.51987499999791,
+              "samples_ms": [
+                83.8821660000093,
+                81.51987499999791,
+                69.04204199999242
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "sum_loop",
+          "fixture_sha256": "f86fcb87f6a1fdbe99506038a7d8d3507d1fa7cfc8f9721311907ecc917a9986",
+          "metadata": {},
+          "variants": {
+            "c": {
+              "detail": "3 runs",
+              "median_ms": 3.1995410000007496,
+              "samples_ms": [
+                4.124124999989931,
+                3.1995410000007496,
+                2.8254169999968326
+              ],
+              "skipped": false
+            },
+            "elephc": {
+              "detail": "3 runs",
+              "median_ms": 4.223792000004778,
+              "samples_ms": [
+                6.11658399999726,
+                4.13745899999185,
+                4.223792000004778
+              ],
+              "skipped": false
+            },
+            "php": {
+              "detail": "3 runs",
+              "median_ms": 61.33683299999859,
+              "samples_ms": [
+                61.358999999995945,
+                56.005582999986814,
+                61.33683299999859
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "b4b298b7a5099bc1287dd0422ae89e0ea7f6862e",
+      "date": "2026-12-11",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-11T19:35:32Z",
+      "run_attempt": 1,
+      "run_id": 48856718304,
+      "timestamp": "2026-12-11T19:41:14Z"
     }
   ],
   "legacy_source": {
