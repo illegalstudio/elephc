@@ -580,6 +580,8 @@ mod tests {
         // so are `escapeshellarg`, `escapeshellcmd` and `str_rot13`.
         // so are `escapeshellarg` and `escapeshellcmd`.
         // so is the `ArrayObject` iterator allocator `__elephc_array_iterator_allocate`.
+        // so are `escapeshellarg`, `escapeshellcmd` and the `ArrayObject` iterator allocator
+        // `__elephc_array_iterator_allocate`.
         assert_eq!(aot_registry, 1096);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
@@ -685,12 +687,13 @@ mod tests {
         // have no eval execution route either. Nor do `uniqid`, `get_debug_type` and
         // `array_find_key`, nor `array_change_key_case`, the eight keyed callback set
         // operations, the twenty-seven ext/standard string functions from `strrchr` to
-        // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor
-        // `error_get_last`, `error_clear_last` and `dl`, nor `register_shutdown_function`.
-        // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd`.
-        // operations and the twenty-seven ext/standard string functions from `strrchr` to
-        // `get_html_translation_table`, nor `__elephc_array_iterator_allocate`, which eval
-        // reaches through compiled ArrayObject.
+        // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor `error_get_last`,
+        // `error_clear_last` and `dl`, nor `register_shutdown_function`.
+        // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd`. operations and the
+        // twenty-seven ext/standard string functions from `strrchr` to
+        // `get_html_translation_table`, nor `__elephc_array_iterator_allocate`, which eval reaches
+        // through compiled ArrayObject, nor `__elephc_array_iterator_allocate`, which eval reaches
+        // through compiled ArrayObject.
         assert_eq!(unsupported, 804);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
