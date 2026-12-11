@@ -195,7 +195,7 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the consumed boxed Mixed value
     emitter.instruction("mov x4, #0");                                          // boxed Mixed hash payloads leave the high value word empty
     elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);
-    emit_hash_set_with_refusal_owner(emitter, true);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, true);
     emitter.instruction("b __rt_array_set_mixed_key_done");                     // finish after a promoted hash write
 
     // -- already-hash destination: materialize the key and set directly --
@@ -233,7 +233,7 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the consumed boxed Mixed value
     emitter.instruction("mov x4, #0");                                          // boxed Mixed hash payloads leave the high value word empty
     elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);
-    emit_hash_set_with_refusal_owner(emitter, false);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, false);
 
     emitter.label("__rt_array_set_mixed_key_done");
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
@@ -389,7 +389,7 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // reload the consumed boxed Mixed value
     emitter.instruction("xor r8, r8");                                          // boxed Mixed hash payloads leave the high value word empty
     elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);
-    emit_hash_set_with_refusal_owner(emitter, true);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, true);
     emitter.instruction("jmp __rt_array_set_mixed_key_done");                   // finish after a promoted hash write
 
     // -- already-hash destination: materialize the key and set directly --
@@ -430,7 +430,7 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // reload the consumed boxed Mixed value
     emitter.instruction("xor r8, r8");                                          // boxed Mixed hash payloads leave the high value word empty
     elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);
-    emit_hash_set_with_refusal_owner(emitter, false);
+    elephc_memoir::conditional_owner::emit_hash_set(emitter, super::container_refusal_owner::SETTER_LAYOUT, false);
 
     emitter.label("__rt_array_set_mixed_key_done");
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
@@ -438,83 +438,13 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the final array/hash pointer in rax
 }
 
-/// Forwards the extra owner into the hash setter while retaining ordinary COW semantics.
-fn emit_hash_set_with_refusal_owner(emitter: &mut Emitter, promoted: bool) {
-    if promoted {
-        abi::emit_call_label(emitter, "__rt_hash_set_owned_refusal");
-        return;
-    }
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x9, [sp, #56]");                           // forward the mixed-key caller's separate helper-owner contract
-            emitter.instruction("tbz x9, #1, 987f");                            // raw-local transfers keep their destination owner on refusal
-        }
-        Arch::X86_64 => {
-            emitter.instruction("test QWORD PTR [rbp - 64], 2");                // preserve the ownership distinction for already-hash destinations
-            emitter.instruction("jz 987f");                                     // raw locals use the ordinary non-consuming refusal path
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_hash_set_owned_refusal");
-    emitter.instruction(if emitter.target.arch == Arch::AArch64 { "b 988f" }
-        else { "jmp 988f" });                                                   // preserve the resulting owned hash pointer
-    emitter.label("987");
-    abi::emit_call_label(emitter, "__rt_hash_set");
-    emitter.label("988");
-}
-
-/// Consumes a nullable scalar replacement without consuming or relocating its destination array.
+/// Selects the PHP error adapter for a tagged scalar write through a mixed key.
 fn emit_tagged_marker_write_or_promote(emitter: &mut Emitter) {
-    let valid = "__rt_array_set_mixed_key_tagged_valid";
-    let invalid = "__rt_array_set_mixed_key_tagged_invalid";
-    let result = abi::int_result_reg(emitter);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x11, [x10, #16]");                         // inspect the physical shape before promotion consumes the source array
-            emitter.instruction(&format!("cmp x11, #{}", crate::codegen_support::callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE)); // recognize inline nullable-integer storage
-            emitter.instruction("b.ne __rt_array_set_mixed_key_int_promote");   // other markers retain the existing hash-based writer
-            emitter.instruction("ldr x10, [x10, #8]");                          // address the caller's two-word nullable-integer slot
-            emitter.instruction("str x10, [sp, #24]");                          // preserve its address across replacement dereferencing
-            emitter.instruction("ldr x0, [sp, #16]");                           // borrow the consumed replacement box while decoding its PHP value
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp QWORD PTR [r10 + 16], {}", crate::codegen_support::callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE)); // recognize inline nullable-integer storage
-            emitter.instruction("jne __rt_array_set_mixed_key_int_promote");    // other markers retain the existing hash-based writer
-            emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                // address the caller's two-word nullable-integer slot
-            emitter.instruction("mov QWORD PTR [rbp - 32], r10");               // preserve its address across replacement dereferencing
-            emitter.instruction("mov rax, QWORD PTR [rbp - 24]");               // borrow the consumed replacement box while decoding its PHP value
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        emitter, result, valid, invalid,
+    elephc_memoir::reference_cells::packed_marker_writeback::emit_tagged_mixed_key_write(
+        emitter,
+        crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard,
+        super::container_refusal_owner::emit_throw,
     );
-    emitter.label(invalid);
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("ldr x0, [sp, #16]"),              // consume the rejected box while the original array owner is still intact
-        Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [rbp - 24]"),   // consume the rejected box while the original array owner is still intact
-    }
-    super::container_refusal_owner::emit_throw(emitter);
-    emitter.label(valid);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x10, [sp, #24]");                          // reload the selected caller slot without touching the marker array
-            emitter.instruction("str x1, [x10]");                               // publish the decoded scalar payload
-            emitter.instruction("str x0, [x10, #8]");                           // publish its actual integer or null tag
-            emitter.instruction("ldr x0, [sp, #16]");                           // retire the complete box, including any persistent reference wrapper
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // reload the selected caller slot without touching the marker array
-            emitter.instruction("mov QWORD PTR [r10], rdi");                    // publish the decoded scalar payload
-            emitter.instruction("mov QWORD PTR [r10 + 8], rax");                // publish its actual integer or null tag
-            emitter.instruction("mov rax, QWORD PTR [rbp - 24]");               // retire the complete box, including any persistent reference wrapper
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("ldr x0, [sp]"),                   // transfer the unchanged destination owner back to its caller
-        Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [rbp - 8]"),    // transfer the unchanged destination owner back to its caller
-    }
-    abi::emit_jump(emitter, "__rt_array_set_mixed_key_done");
 }
 
 #[cfg(test)]

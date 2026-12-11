@@ -31,20 +31,45 @@ fn owner_mask(bit: u8) -> u32 {
     1_u32 << bit
 }
 
-/// Emits conditional retirement while preserving the host's already pending exception.
-pub fn emit(emitter: &mut impl Emitter, layout: Layout) {
+/// Branches to the host continuation when the helper owns no independent lease.
+fn emit_branch_if_absent(emitter: &mut impl Emitter, layout: Layout, absent: &str) {
     let mask = owner_mask(layout.owner_bit);
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldr x9, [sp, #{}]", layout.aarch64_mode.bytes())); // recover the host mode flags
-            emitter.instruction(&format!("tbz x9, #{}, 986f", layout.owner_bit)); // keep the original storage owner when no extra owner was acquired
+            emitter.instruction(&format!("tbz x9, #{}, {absent}", layout.owner_bit)); // leave the original storage owner active
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test QWORD PTR [rbp - {}], {mask}", layout.x86_64_mode.bytes())); // isolate the independent lease bit
+            emitter.instruction(&format!("jz {absent}"));                       // leave the original storage owner active
+        }
+    }
+}
+
+/// Routes a hash write to the consuming refusal path only when it owns the destination.
+pub fn emit_hash_set(emitter: &mut impl Emitter, layout: Layout, promoted: bool) {
+    if promoted {
+        emitter.emit_call_label("__rt_hash_set_owned_refusal");
+        return;
+    }
+    emit_branch_if_absent(emitter, layout, "987f");
+    emitter.emit_call_label("__rt_hash_set_owned_refusal");
+    emitter.emit_jump("988f");
+    emitter.label("987");
+    emitter.emit_call_label("__rt_hash_set");
+    emitter.label("988");
+}
+
+/// Emits conditional retirement while preserving the host's already pending exception.
+pub fn emit(emitter: &mut impl Emitter, layout: Layout) {
+    emit_branch_if_absent(emitter, layout, "986f");
+    match emitter.arch() {
+        Arch::AArch64 => {
             let payload = if layout.aarch64_payload.bytes() == 0 { "[sp]".to_owned() }
                 else { format!("[sp, #{}]", layout.aarch64_payload.bytes()) };
             emitter.instruction(&format!("ldr x0, {payload}"));                 // retire only the separately acquired payload owner
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("test QWORD PTR [rbp - {}], {mask}", layout.x86_64_mode.bytes())); // inspect independent ownership without changing other mode bits
-            emitter.instruction("jz 986f");                                     // leave the caller's surviving owner untouched
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", layout.x86_64_payload.bytes())); // load the independently owned payload
         }
     }
