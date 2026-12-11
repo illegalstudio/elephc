@@ -27,6 +27,7 @@
 use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::strings::offset_write_guard::{self, OffsetWriteGuardSlots};
 use elephc_memoir::temporary_owners::OffsetWriteOperands;
+use elephc_memoir::values::attached_array::{AttachedArrayOwner, AttachedHashChild};
 use elephc_memoir::values::packed_slots::{self, AttachedPackedSlots};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -111,20 +112,9 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x12", "x10"); // inspect the packed array's current logical length
     emitter.instruction("cmp x9, x12");                                         // only overwrites and contiguous appends stay packed
     emitter.instruction("b.hi __rt_mixed_array_set_promote");                   // preserve absent positive keys by promoting sparse writes
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x12", "x10");
-    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x1", "x12");
-    emitter.instruction("mov x0, x10");                                         // pass the indexed array to the Mixed conversion helper
-    emitter.instruction("bl __rt_array_to_mixed");                              // split shared arrays and normalize slots before writing Mixed values
-    emitter.instruction("str x0, [sp, #32]");                                   // save the unique array pointer
-    emitter.instruction("ldr x10, [sp, #0]");                                   // reload the target Mixed cell after the helper call
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x10");
-    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x11", "x0");
-    emitter.instruction("str x11, [sp, #48]");                                  // preserve the original length for overwrite and extension checks
-    emitter.instruction("ldr x9, [sp, #8]");                                    // reload the requested integer index
-    emitter.instruction("str x9, [sp, #40]");                                   // preserve the target index across growth and release helpers
-
-    AttachedPackedSlots { array: 32, index: 40, owner: 0 }
-        .emit_grow_to_index(emitter, "__rt_mixed_array_set");
+    let selection = AttachedPackedSlots { array: 32, index: 40, owner: 0 };
+    selection.emit_prepare_mixed_write(emitter, 8, 48, None);
+    selection.emit_grow_to_index(emitter, "__rt_mixed_array_set");
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload the final array pointer
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload the target index
     emitter.instruction("ldr x11, [sp, #48]");                                  // reload the original logical length
@@ -174,11 +164,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_set_assoc");                        // finish the write through the associative path
 
     emitter.label("__rt_mixed_array_set_assoc");
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
-    emitter.instruction("bl __rt_hash_ensure_unique");                          // detach shared hash storage before examining reference slots
-    emitter.instruction("ldr x9, [sp, #0]");                                    // recover the concrete owning cell
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
-    emitter.instruction("mov x0, x9");                                          // restore the owning cell for associative dispatch
+    AttachedArrayOwner(0).emit_unique_hash_for_set(emitter);
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(emitter, "x10", "x9", "__rt_mixed_array_set_autovivify");
     emitter.instruction("mov x0, x10");                                         // look up the existing hash slot before replacement
@@ -197,17 +183,8 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, #1");                                          // recognize shared PHP reference storage
     emitter.instruction("b.eq __rt_mixed_array_set_reference");                 // write through the existing reference identity
     emitter.label("__rt_mixed_array_set_assoc_store");
-    emitter.instruction("ldr x10, [sp, #0]");                                   // recover the concrete owning cell
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x10");
-    emitter.instruction("mov x0, x10");                                         // pass the current hash table to the hash-set helper
-    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the normalized key low word
-    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
-    emitter.instruction("ldr x3, [sp, #24]");                                   // reload the boxed Mixed value pointer
-    emitter.instruction("mov x4, xzr");                                         // boxed Mixed hash values only use the low payload word
-    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);
-    emitter.instruction("bl __rt_hash_set");                                    // insert or update the hash entry, preserving PHP key semantics
-    emitter.instruction("ldr x10, [sp, #0]");                                   // reload the owning Mixed cell after hash mutation
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x10");
+    AttachedHashChild { owner: AttachedArrayOwner(0), key_low: 8, key_high: 16, child: 24 }
+        .emit_store(emitter);
     emitter.instruction("b __rt_mixed_array_set_done");                         // finish after mutating the associative array
 
     emitter.label("__rt_mixed_array_set_object");
@@ -414,21 +391,9 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "r10");
     emitter.instruction("cmp r9, r11");                                         // compare the requested key with the packed logical length
     emitter.instruction("ja __rt_mixed_array_set_promote");                     // sparse writes require hashes so gaps remain absent
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "r8", "r10");
-    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r8", "r8");
-    emitter.instruction("mov rsi, r8");                                         // pass the source value_type tag to the Mixed conversion helper
-    emitter.instruction("mov rdi, r10");                                        // pass the indexed array to the Mixed conversion helper
-    emitter.instruction("call __rt_array_to_mixed");                            // split shared arrays and normalize slots before writing Mixed values
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the unique array pointer
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell after the helper call
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
-    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rax");
-    emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // preserve the original length for overwrite and extension checks
-    emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
-    emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // preserve the target index across growth and release helpers
-
-    AttachedPackedSlots { array: 40, index: 48, owner: 8 }
-        .emit_grow_to_index(emitter, "__rt_mixed_array_set");
+    let selection = AttachedPackedSlots { array: 40, index: 48, owner: 8 };
+    selection.emit_prepare_mixed_write(emitter, 16, 56, None);
+    selection.emit_grow_to_index(emitter, "__rt_mixed_array_set");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the final array pointer
     emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // reload the target index
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the original logical length
@@ -475,10 +440,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_set_assoc");                      // finish the write through the associative path
 
     emitter.label("__rt_mixed_array_set_assoc");
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
-    emitter.instruction("call __rt_hash_ensure_unique");                        // detach shared hash storage before examining reference slots
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // recover the concrete owning cell
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "rdi");
+    AttachedArrayOwner(8).emit_unique_hash_for_set(emitter);
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_array_set_autovivify");
     emitter.instruction("mov rdi, r10");                                        // look up the existing hash slot before replacement
@@ -499,17 +461,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r11, 1");                                          // inspect the persistent reference marker
     emitter.instruction("je __rt_mixed_array_set_reference");                   // write through the existing reference identity
     emitter.label("__rt_mixed_array_set_assoc_store");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the concrete owning cell
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "r10");
-    emitter.instruction("mov rdi, r10");                                        // pass the current hash table to the hash-set helper
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the normalized key low word
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the boxed Mixed value pointer
-    emitter.instruction("xor r8, r8");                                          // boxed Mixed hash values only use the low payload word
-    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);
-    emitter.instruction("call __rt_hash_set");                                  // insert or update the hash entry, preserving PHP key semantics
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owning Mixed cell after hash mutation
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
+    AttachedHashChild { owner: AttachedArrayOwner(8), key_low: 16, key_high: 24, child: 32 }
+        .emit_store(emitter);
     emitter.instruction("jmp __rt_mixed_array_set_done");                       // finish after mutating the associative array
 
     emitter.label("__rt_mixed_array_set_object");

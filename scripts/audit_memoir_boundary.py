@@ -2015,13 +2015,19 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen/lower_inst/local_stores.rs": {
         "required": (
-            "symbol_owners::emit_publish_address_owner(",
             "cleanup_fast_paths::scalar_mixed::emit_local_retirement_gate(",
             "frame_cells::emit_bind_local_or_null(",
             "frame_cells::emit_bind_local(",
             "frame_cells::emit_acquire_return_lease(",
+            "frame_cells::emit_retain_local(",
+            "frame_cells::emit_release_local(",
+            "LocalReplacement {",
         ),
-        "production_forbidden": ('"__rt_reference_cell_new"',),
+        "production_forbidden": ('"__rt_reference_cell_new"', '"__rt_reference_parameter_acquire"'),
+    },
+    "src/codegen/lower_inst/local_stores/owned_output.rs": {
+        "required": ("frame_cells::emit_publish_raw_output(", "publish_current_ref_cell_value("),
+        "production_forbidden": ('"__rt_heap_free_safe"', '"__rt_decref_any"'),
     },
     "src/codegen/lower_inst/objects/property_stores.rs": {
         "required": ("symbol_owners::emit_publish_address_owner(", "property::emit_bind_property("),
@@ -3186,13 +3192,19 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "layout::emit_load_mixed_tag(",
             "layout::emit_load_mixed_low(",
-            "packed_slots::emit_load_length(",
+            "selection.emit_prepare_mixed_write(",
+            ".emit_hash_for_fetch(",
+            ".emit_install_and_retain(",
         ),
         "forbidden": (
             'instruction("ldr x11, [x0]")',
             'instruction("mov r11, QWORD PTR [rax]")',
             'instruction("ldr x0, [x9, #8]")',
             'instruction("mov rdi, QWORD PTR [r10 + 8]")',
+        ),
+        "production_forbidden": (
+            '"bl __rt_array_to_mixed"', '"call __rt_array_to_mixed"',
+            '"bl __rt_hash_ensure_unique"', '"call __rt_hash_ensure_unique"',
         ),
     },
     "src/codegen_support/runtime/zval/zval_pack.rs": {
@@ -4059,11 +4071,20 @@ MIGRATED_SOURCE_CONTRACTS = {
             "slots.emit_discard_empty_cast(", "slots.emit_clear_cell_lease(",
             "slots.emit_retain_heap_cell(", "slots.emit_retire_after_publish(",
             "OffsetWriteOperands {", "operands.emit_borrow_for_write(", "operands.emit_retire_after_write(",
+            "selection.emit_prepare_mixed_write(", ".emit_unique_hash_for_set(", "AttachedHashChild {",
         ),
         "forbidden": (
             'instruction("bl __rt_heap_free_safe")', 'instruction("call __rt_heap_free_safe")',
             "emit_push_call_operand_owner(",
         ),
+        "production_forbidden": (
+            '"bl __rt_array_to_mixed"', '"call __rt_array_to_mixed"',
+            '"bl __rt_hash_ensure_unique"', '"call __rt_hash_ensure_unique"',
+        ),
+    },
+    "src/codegen_support/runtime/objects/mixed_array_append.rs": {
+        "required": ("AttachedArrayOwner(0).emit_publish(", "AttachedArrayOwner(8).emit_publish("),
+        "production_forbidden": ("layout::emit_store_mixed_low(",),
     },
     "src/codegen_support/runtime/io/notification.rs": {
         "required": (

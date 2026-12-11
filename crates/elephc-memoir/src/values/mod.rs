@@ -105,6 +105,7 @@ pub mod spl_storage;
 pub mod stack_cell;
 
 pub mod packed_slots;
+pub mod attached_array;
 pub mod property_descriptor;
 pub mod scalar_storage;
 pub mod reflection_metadata;

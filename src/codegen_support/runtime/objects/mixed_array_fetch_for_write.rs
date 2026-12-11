@@ -41,6 +41,7 @@
 //!   callback. Ordinary nested writes retain the normal cell and payload COW boundaries.
 
 use elephc_memoir::values::mixed_boxing;
+use elephc_memoir::values::attached_array::{AttachedArrayOwner, AttachedHashChild, SelectedPayload};
 use elephc_memoir::values::packed_slots::{self, AttachedPackedSlots};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -129,23 +130,10 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the requested integer index
     emitter.instruction("cmp x9, #0");                                          // negative indexes are not representable in dense storage
     emitter.instruction("b.lt __rt_mixed_array_gfw_promote");                   // negative integer keys require associative PHP-array storage
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x12", "x10");
-    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x1", "x12");
-    emitter.instruction("mov x0, x10");                                         // pass the indexed array to the Mixed conversion helper
-    emitter.instruction("ldr x14, [sp, #48]");                                  // select ordinary COW or the pre-callback payload identity
-    emitter.instruction("cbnz x14, __rt_mixed_array_gfw_indexed_shared");       // payload-only survivors must remain observable through their copy
-    emitter.instruction("bl __rt_array_to_mixed");                              // COW-split ordinary shared arrays and box stored slots
-    emitter.instruction("b __rt_mixed_array_gfw_indexed_ready");                // join after conversion
-    emitter.label("__rt_mixed_array_gfw_indexed_shared");
-    emitter.instruction("bl __rt_array_to_mixed_shared");                       // box slots in the already selected shared payload
-    emitter.label("__rt_mixed_array_gfw_indexed_ready");
-    emitter.instruction("str x0, [sp, #24]");                                   // save the unique array pointer
-    emitter.instruction("ldr x10, [sp, #0]");                                   // reload the receiver cell after the helper call
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x10");
-    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x11", "x0");
-    emitter.instruction("str x11, [sp, #40]");                                  // preserve the original length for the extension path
-    emitter.instruction("ldr x9, [sp, #8]");                                    // reload the requested integer index
-    emitter.instruction("str x9, [sp, #32]");                                   // preserve the target index across helper calls
+    let selection = AttachedPackedSlots { array: 24, index: 32, owner: 0 };
+    selection.emit_prepare_mixed_write(emitter, 8, 40, Some(SelectedPayload {
+        flag: 48, shared: "__rt_mixed_array_gfw_indexed_shared", ready: "__rt_mixed_array_gfw_indexed_ready",
+    }));
     emitter.instruction("cmp x9, x11");                                         // is the requested index beyond the logical length?
     emitter.instruction("b.hs __rt_mixed_array_gfw_extend");                    // missing elements extend the array and autovivify
     elephc_memoir::values::packed_slots::emit_load_indexed_word(
@@ -155,7 +143,6 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x0");
     elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::NULL);                                         // does the slot hold a boxed Mixed(null)?
     emitter.instruction("b.eq __rt_mixed_array_gfw_replace_null");              // PHP autovivifies null elements: replace the slot cell
-    let selection = AttachedPackedSlots { array: 24, index: 32, owner: 0 };
     selection.emit_detach_child(emitter, 40);
     emitter.instruction("b __rt_mixed_array_gfw_return");                       // return the cell now installed in the unique parent
     emitter.label("__rt_mixed_array_gfw_replace_null");
@@ -193,13 +180,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
         "x9",
         "__rt_mixed_array_gfw_autovivify_receiver",
     );
-    emitter.instruction("mov x0, x10");                                         // pass the hash pointer to its ownership boundary
-    emitter.instruction("ldr x9, [sp, #48]");                                   // was this payload selected before the callback retained it?
-    emitter.instruction("cbnz x9, __rt_mixed_array_gfw_assoc_ready");           // yes, mutate that survivor rather than splitting it
-    emitter.instruction("bl __rt_hash_ensure_unique");                          // separate ordinary shared hashes before replacing a child cell
-    emitter.label("__rt_mixed_array_gfw_assoc_ready");
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the owning receiver cell after COW
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
+    AttachedArrayOwner(0).emit_hash_for_fetch(emitter, 48, "__rt_mixed_array_gfw_assoc_ready");
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload the normalized key low word
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=value_lo, x2=value_hi, x3=value_tag
@@ -221,25 +202,10 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_gfw_assoc_create");
     emitter.instruction("bl __rt_mixed_new_empty_array_cell");                  // allocate the autovivified empty-array cell
     emitter.label("__rt_mixed_array_gfw_assoc_install");
-    emitter.instruction("str x0, [sp, #32]");                                   // save the fresh child cell across the hash insertion
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the receiver cell
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x9");
-    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the normalized key low word
-    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
-    emitter.instruction("ldr x3, [sp, #32]");                                   // pass the fresh child cell (ownership consumed by the insert)
-    emitter.instruction("mov x4, xzr");                                         // boxed Mixed hash values only use the low payload word
-    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // runtime value tag 7 = boxed Mixed
-    emitter.instruction("ldr x9, [sp, #48]");                                   // preserve a callback-retained selected hash through insertion
-    emitter.instruction("cbnz x9, __rt_mixed_array_gfw_assoc_set_shared");      // bypass the hash_set COW boundary only for that survivor
-    emitter.instruction("bl __rt_hash_set");                                    // insert through ordinary associative-array COW
-    emitter.instruction("b __rt_mixed_array_gfw_assoc_set_done");               // join after insertion
-    emitter.label("__rt_mixed_array_gfw_assoc_set_shared");
-    emitter.instruction("bl __rt_hash_set_shared");                             // mutate the exact pre-callback selected payload
-    emitter.label("__rt_mixed_array_gfw_assoc_set_done");
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the receiver cell after hash mutation
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the installed child cell
-    emitter.instruction("bl __rt_incref");                                      // retain the installed cell so the caller owns the returned result
+    AttachedHashChild { owner: AttachedArrayOwner(0), key_low: 8, key_high: 16, child: 32 }
+        .emit_install_and_retain(emitter, SelectedPayload {
+            flag: 48, shared: "__rt_mixed_array_gfw_assoc_set_shared", ready: "__rt_mixed_array_gfw_assoc_set_done",
+        });
     emitter.instruction("b __rt_mixed_array_gfw_return");                       // finish after installing the autovivified element
 
     emitter.label("__rt_mixed_array_gfw_detached_null");
@@ -345,24 +311,10 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
     emitter.instruction("cmp r9, 0");                                           // negative indexes are not representable in dense storage
     emitter.instruction("jl __rt_mixed_array_gfw_promote");                     // negative integer keys require associative PHP-array storage
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "r8", "r10");
-    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r8", "r8");
-    emitter.instruction("mov rsi, r8");                                         // pass the source value_type tag to the Mixed conversion helper
-    emitter.instruction("mov rdi, r10");                                        // pass the indexed array to the Mixed conversion helper
-    emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // select ordinary COW or the pre-callback payload identity
-    emitter.instruction("jne __rt_mixed_array_gfw_indexed_shared");             // payload-only survivors must remain observable through their copy
-    emitter.instruction("call __rt_array_to_mixed");                            // COW-split ordinary shared arrays and box stored slots
-    emitter.instruction("jmp __rt_mixed_array_gfw_indexed_ready");              // join after conversion
-    emitter.label("__rt_mixed_array_gfw_indexed_shared");
-    emitter.instruction("call __rt_array_to_mixed_shared");                     // box slots in the already selected shared payload
-    emitter.label("__rt_mixed_array_gfw_indexed_ready");
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the unique array pointer
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the receiver cell after the helper call
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
-    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rax");
-    emitter.instruction("mov QWORD PTR [rbp - 48], r11");                       // preserve the original length for the extension path
-    emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
-    emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // preserve the target index across helper calls
+    let selection = AttachedPackedSlots { array: 32, index: 40, owner: 8 };
+    selection.emit_prepare_mixed_write(emitter, 16, 48, Some(SelectedPayload {
+        flag: 56, shared: "__rt_mixed_array_gfw_indexed_shared", ready: "__rt_mixed_array_gfw_indexed_ready",
+    }));
     emitter.instruction("cmp r9, r11");                                         // is the requested index beyond the logical length?
     emitter.instruction("jae __rt_mixed_array_gfw_extend");                     // missing elements extend the array and autovivify
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the unique array pointer
@@ -372,7 +324,6 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rax");
     elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::NULL);                                          // does the slot hold a boxed Mixed(null)?
     emitter.instruction("je __rt_mixed_array_gfw_replace_null");                // PHP autovivifies null elements: replace the slot cell
-    let selection = AttachedPackedSlots { array: 32, index: 40, owner: 8 };
     selection.emit_detach_child(emitter, 48);
     emitter.instruction("jmp __rt_mixed_array_gfw_return");                     // return the cell now installed in the unique parent
     emitter.label("__rt_mixed_array_gfw_replace_null");
@@ -408,15 +359,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
         "r11",
         "__rt_mixed_array_gfw_autovivify_receiver",
     );
-    emitter.instruction("mov rdi, r10");                                        // pass the hash pointer to its ownership boundary
-    emitter.instruction("mov rax, r10");                                        // preserve the selected hash as the no-COW result
-    emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // was this payload selected before the callback retained it?
-    emitter.instruction("jne __rt_mixed_array_gfw_assoc_ready");                // yes, mutate that survivor rather than splitting it
-    emitter.instruction("call __rt_hash_ensure_unique");                        // separate ordinary shared hashes before replacing a child cell
-    emitter.label("__rt_mixed_array_gfw_assoc_ready");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owning receiver cell after COW
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
-    emitter.instruction("mov rdi, rax");                                        // pass the unique hash to key lookup
+    AttachedArrayOwner(8).emit_hash_for_fetch(emitter, 56, "__rt_mixed_array_gfw_assoc_ready");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the normalized key low word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
     emitter.instruction("call __rt_hash_get");                                  // rax=found, rdi=value_lo, rsi=value_hi, rcx=value_tag
@@ -440,27 +383,10 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_gfw_assoc_create");
     emitter.instruction("call __rt_mixed_new_empty_array_cell");                // allocate the autovivified empty-array cell
     emitter.label("__rt_mixed_array_gfw_assoc_install");
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the fresh child cell across the hash insertion
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the receiver cell
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "r10");
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the normalized key low word
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // pass the fresh child cell (ownership consumed by the insert)
-    emitter.instruction("xor r8, r8");                                          // boxed Mixed hash values only use the low payload word
-    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // runtime value tag 7 = boxed Mixed
-    emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // preserve a callback-retained selected hash through insertion
-    emitter.instruction("jne __rt_mixed_array_gfw_assoc_set_shared");           // bypass the hash_set COW boundary only for that survivor
-    emitter.instruction("call __rt_hash_set");                                  // insert through ordinary associative-array COW
-    emitter.instruction("jmp __rt_mixed_array_gfw_assoc_set_done");             // join after insertion
-    emitter.label("__rt_mixed_array_gfw_assoc_set_shared");
-    emitter.instruction("call __rt_hash_set_shared");                           // mutate the exact pre-callback selected payload
-    emitter.label("__rt_mixed_array_gfw_assoc_set_done");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the receiver cell after hash mutation
-    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the installed child cell
-    abi::emit_push_reg(emitter, "rax");
-    emitter.instruction("call __rt_incref");                                    // retain the installed cell so the caller owns the returned result
-    abi::emit_pop_reg(emitter, "rax");
+    AttachedHashChild { owner: AttachedArrayOwner(8), key_low: 16, key_high: 24, child: 40 }
+        .emit_install_and_retain(emitter, SelectedPayload {
+            flag: 56, shared: "__rt_mixed_array_gfw_assoc_set_shared", ready: "__rt_mixed_array_gfw_assoc_set_done",
+        });
     emitter.instruction("jmp __rt_mixed_array_gfw_return");                     // finish after installing the autovivified element
 
     emitter.label("__rt_mixed_array_gfw_detached_null");
