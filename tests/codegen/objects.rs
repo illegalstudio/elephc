@@ -55,6 +55,8 @@ mod nested_arrays;
 mod nullable_dispatch;
 #[path = "objects/mixed_sourced_typed_param_limitation.rs"]
 mod mixed_sourced_typed_param_limitation;
+#[path = "objects/untyped_constructor_params.rs"]
+mod untyped_constructor_params;
 
 #[path = "objects/computed_incdec.rs"]
 mod computed_incdec;

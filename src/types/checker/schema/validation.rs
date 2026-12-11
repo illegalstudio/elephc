@@ -50,7 +50,15 @@ pub(crate) fn build_method_sig(
                 // constructor parameter cannot rely on call-site specialization while the
                 // body runs. PHP's untyped parameter is `mixed`; `$f->new(...)` in ext/ffi's
                 // `addr_in_lval.phpt` depends on that runtime dispatch.
-                None if method_key == "__construct" => PhpType::Mixed,
+                //
+                // Only a parameter WITHOUT a default takes that route: it has no other
+                // evidence, and its `Int` placeholder typed nothing. A default keeps typing
+                // the parameter like every other untyped method parameter: `mixed` there
+                // turned the common `parent::__construct($message, $code, $previous)`
+                // forward into a compile error (issue #2701), and the checker still refuses
+                // `mixed` at boundaries it cannot check at run time, such as an `array`
+                // property or the raw array parameter of a compiler-injected class.
+                None if method_key == "__construct" && default.is_none() => PhpType::Mixed,
                 None => default
                     .as_ref()
                     .map(super::super::infer_expr_type_syntactic)
