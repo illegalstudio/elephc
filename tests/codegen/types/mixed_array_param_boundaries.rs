@@ -371,3 +371,44 @@ probe($argc);
 2
 "#);
 }
+
+/// A private method is bound to the calling scope, never to the runtime class: `$this->f()` and
+/// `static::s()` keep the `array` check when a subclass exists, and when a subclass declares
+/// its own private method of the same name with a wider parameter.
+#[test]
+fn test_mixed_reaches_array_parameters_of_private_methods_with_subclasses() {
+    let out = compile_and_run(
+        r#"<?php
+function msg(TypeError $e): string { return str_replace(__FILE__, "F", $e->getMessage()); }
+class A {
+    private function f(array $a): string { return "A::f " . count($a); }
+    private static function s(array $a): string { return "A::s " . count($a); }
+    public function go(mixed $v): string { return $this->f($v); }
+    public static function gos(mixed $v): string { return static::s($v); }
+}
+class B extends A {}
+class C extends A {
+    private function f(mixed $a): string { return "C::f " . gettype($a); }
+    private static function s(mixed $a): string { return "C::s " . gettype($a); }
+    public function own(mixed $v): string { return $this->f($v); }
+}
+foreach ([new A(), new B(), new C()] as $o) {
+    echo $o->go([1, 2]), "\n";
+    try { echo $o->go("str"), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+}
+echo (new C())->own("str"), "\n";
+echo B::gos([1]), "\n";
+try { echo B::gos(7), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+"#,
+    );
+    assert_eq!(out, r#"A::f 2
+A::f(): Argument #1 ($a) must be of type array, string given, called in F on line 6
+A::f 2
+A::f(): Argument #1 ($a) must be of type array, string given, called in F on line 6
+A::f 2
+A::f(): Argument #1 ($a) must be of type array, string given, called in F on line 6
+C::f string
+A::s 1
+A::s(): Argument #1 ($a) must be of type array, int given, called in F on line 7
+"#);
+}

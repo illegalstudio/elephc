@@ -1071,10 +1071,21 @@ impl Checker {
 
     /// Returns the parameter-binding rules of a call PHP dispatches on the runtime class of a
     /// receiver statically typed `class_name`: [`CalleeParamBinding::CoerciveLateBound`] when a
-    /// class below it has its own implementation of `method_key`.
+    /// class below it has its own implementation of `method_key` and the method is not private.
     fn late_bound_callee_param_binding(&mut self, class_name: &str, method_key: &str) -> CalleeParamBinding {
         let binding = self.class_callee_param_binding(class_name);
         if binding != CalleeParamBinding::Coercive {
+            return binding;
+        }
+        // A private method is never dispatched on the runtime class: PHP runs the one the
+        // calling scope declares, whatever its subclasses declare under the same name.
+        let private = self.classes.get(class_name).is_some_and(|info| {
+            info.method_visibilities
+                .get(method_key)
+                .or_else(|| info.static_method_visibilities.get(method_key))
+                == Some(&crate::parser::ast::Visibility::Private)
+        });
+        if private {
             return binding;
         }
         let implementation = |info: &crate::types::ClassInfo| {
