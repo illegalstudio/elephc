@@ -19,6 +19,7 @@
 use elephc_memoir::strings::concat_window::{
     self, ReadAhead, StreamReadWindow, STREAM_INITIAL_CAPACITY, STREAM_READ_CHUNK_BYTES,
 };
+use elephc_memoir::strings::concat_scratch;
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -48,11 +49,11 @@ pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x9, #{}", STREAM_INITIAL_CAPACITY));      // start from the initial accumulation capacity
     emitter.instruction("str x9, [sp, #48]");                                   // save the current accumulation capacity
     emitter.instruction("mov x0, x9");                                          // request the initial capacity from the reservation front end
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the accumulated result
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the accumulated result
     emitter.instruction("str x0, [sp, #16]");                                   // save the accumulation buffer pointer
     emitter.instruction("mov x1, x0");                                          // publish the reservation start pointer
     emitter.instruction("ldr x2, [sp, #48]");                                   // publish the full reserved capacity
-    emitter.instruction("bl __rt_concat_publish");                              // claim the whole window so each chunk read appends after it
+    concat_scratch::emit_publish_reservation(emitter);  // claim the whole window so each chunk read appends after it
     owners.emit_publish(emitter);
     emitter.instruction("str xzr, [sp, #24]");                                  // initialize the running byte total to zero
 
@@ -103,7 +104,7 @@ pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     emitter.label("__rt_stream_get_contents_done");
     emitter.instruction("ldr x1, [sp, #16]");                                   // return the accumulation buffer pointer
     emitter.instruction("ldr x2, [sp, #24]");                                   // return the accumulated result length
-    emitter.instruction("bl __rt_concat_publish");                              // shrink the claimed window down to the bytes actually accumulated
+    concat_scratch::emit_publish_reservation(emitter);  // shrink the claimed window down to the bytes actually accumulated
     owners.emit_detach(emitter);
     abi::emit_frame_restore(emitter, owners.frame_bytes());
     abi::emit_return(emitter);
@@ -135,11 +136,11 @@ fn emit_stream_get_contents_bounded_aarch64(emitter: &mut Emitter) {
     emitter.instruction("csel x9, xzr, x9, lt");                                // clamp a negative cap to a zero-byte reservation
     emitter.instruction("str x9, [sp, #56]");                                   // save the current accumulation capacity
     emitter.instruction("mov x0, x9");                                          // request the initial capacity from the reservation front end
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the accumulated result
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the accumulated result
     emitter.instruction("str x0, [sp, #24]");                                   // save the accumulation buffer pointer
     emitter.instruction("mov x1, x0");                                          // publish the reservation start pointer
     emitter.instruction("ldr x2, [sp, #56]");                                   // publish the full reserved capacity
-    emitter.instruction("bl __rt_concat_publish");                              // claim the whole window so each chunk read appends after it
+    concat_scratch::emit_publish_reservation(emitter);  // claim the whole window so each chunk read appends after it
     owners.emit_publish(emitter);
     emitter.instruction("str xzr, [sp, #32]");                                  // running result length = 0
 
@@ -201,7 +202,7 @@ fn emit_stream_get_contents_bounded_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_stream_get_contents_bounded_done");
     emitter.instruction("ldr x1, [sp, #24]");                                   // return the accumulation buffer pointer
     emitter.instruction("ldr x2, [sp, #32]");                                   // return the accumulated result length
-    emitter.instruction("bl __rt_concat_publish");                              // shrink the claimed window down to the bytes actually accumulated
+    concat_scratch::emit_publish_reservation(emitter);  // shrink the claimed window down to the bytes actually accumulated
     owners.emit_detach(emitter);
     abi::emit_frame_restore(emitter, owners.frame_bytes());
     abi::emit_return(emitter);
@@ -223,10 +224,10 @@ fn emit_stream_get_contents_linux_x86_64(emitter: &mut Emitter) {
     // -- reserve the accumulation buffer and claim its whole window --
     emitter.instruction(&format!("mov QWORD PTR [rbp - 56], {}", STREAM_INITIAL_CAPACITY));// start from the initial accumulation capacity
     emitter.instruction(&format!("mov rax, {}", STREAM_INITIAL_CAPACITY));      // request the initial capacity from the reservation front end
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the accumulated result
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the accumulated result
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // publish the full reserved capacity
-    emitter.instruction("call __rt_concat_publish");                            // claim the whole window so each chunk read appends after it
+    concat_scratch::emit_publish_reservation(emitter);  // claim the whole window so each chunk read appends after it
     owners.emit_publish(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // initialize the running byte total to zero
 
@@ -275,7 +276,7 @@ fn emit_stream_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_stream_get_contents_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // return the accumulated result length
-    emitter.instruction("call __rt_concat_publish");                            // shrink the claimed window down to the bytes actually accumulated
+    concat_scratch::emit_publish_reservation(emitter);  // shrink the claimed window down to the bytes actually accumulated
     owners.emit_detach(emitter);
     abi::emit_frame_restore(emitter, owners.frame_bytes());
     abi::emit_return(emitter);
@@ -305,10 +306,10 @@ fn emit_stream_get_contents_bounded_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // is the clamped capacity negative?
     emitter.instruction("cmovl rax, r8");                                       // clamp a negative cap to a zero-byte reservation
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the current accumulation capacity
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the accumulated result
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the accumulated result
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // publish the full reserved capacity
-    emitter.instruction("call __rt_concat_publish");                            // claim the whole window so each chunk read appends after it
+    concat_scratch::emit_publish_reservation(emitter);  // claim the whole window so each chunk read appends after it
     owners.emit_publish(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // running result length = 0
 
@@ -371,7 +372,7 @@ fn emit_stream_get_contents_bounded_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_stream_get_contents_bounded_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // return the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // return the accumulated result length
-    emitter.instruction("call __rt_concat_publish");                            // shrink the claimed window down to the bytes actually accumulated
+    concat_scratch::emit_publish_reservation(emitter);  // shrink the claimed window down to the bytes actually accumulated
     owners.emit_detach(emitter);
     abi::emit_frame_restore(emitter, owners.frame_bytes());
     abi::emit_return(emitter);

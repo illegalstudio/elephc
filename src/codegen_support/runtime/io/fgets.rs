@@ -20,6 +20,7 @@ use elephc_memoir::buffers::io_scratch;
 use elephc_memoir::strings::concat_window::{
     self, LINE_INITIAL_CAPACITY, ReadAhead, WindowSlots,
 };
+use elephc_memoir::strings::concat_scratch;
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -71,11 +72,11 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x9, #{}", LINE_INITIAL_CAPACITY));        // start from the initial line capacity
     emitter.instruction("str x9, [sp, #24]");                                   // save the current line capacity
     emitter.instruction("mov x0, x9");                                          // request the initial capacity from the reservation front end
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the line
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the line
     emitter.instruction("str x0, [sp, #16]");                                   // save start pointer for return value
     emitter.instruction("mov x1, x0");                                          // publish the reservation start pointer
     emitter.instruction("ldr x2, [sp, #24]");                                   // publish the full reserved capacity
-    emitter.instruction("bl __rt_concat_publish");                              // claim the whole window so nested reads append after it
+    concat_scratch::emit_publish_reservation(emitter);  // claim the whole window so nested reads append after it
     emitter.instruction("str xzr, [sp, #8]");                                   // the line starts empty
 
     // -- user-wrapper fd: read the line through stream_read instead of read() --
@@ -141,7 +142,7 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.label("__rt_fgets_wrapper_entry");
     emitter.instruction("ldr x1, [sp, #16]");                                   // the wrapper path accumulates elsewhere, so give the reservation back
     emitter.instruction("mov x2, #0");                                          // release the whole claimed window
-    emitter.instruction("bl __rt_concat_publish");                              // hand the unused line window back to the shared scratch buffer
+    concat_scratch::emit_publish_reservation(emitter);  // hand the unused line window back to the shared scratch buffer
     emitter.instruction("str xzr, [sp, #8]");                                   // line length = 0
     emitter.label("__rt_fgets_wrapper_loop");
     emitter.instruction("ldr x10, [sp, #40]");                                  // reload the byte budget
@@ -194,7 +195,7 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.label("__rt_fgets_done");
     emitter.instruction("ldr x1, [sp, #16]");                                   // return string start pointer
     emitter.instruction("ldr x2, [sp, #8]");                                    // return the accumulated line length
-    emitter.instruction("bl __rt_concat_publish");                              // shrink the claimed window down to the bytes actually read
+    concat_scratch::emit_publish_reservation(emitter);  // shrink the claimed window down to the bytes actually read
 
     // -- restore frame and return --
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
@@ -231,10 +232,10 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], rsi");                       // preserve the byte budget (0 = unbounded) across the read loop
     emitter.instruction(&format!("mov QWORD PTR [rbp - 40], {}", LINE_INITIAL_CAPACITY)); // start from the initial line capacity
     emitter.instruction(&format!("mov rax, {}", LINE_INITIAL_CAPACITY));        // request the initial capacity from the reservation front end
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the line
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the line
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the line start pointer for the final elephc string result
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // publish the full reserved capacity
-    emitter.instruction("call __rt_concat_publish");                            // claim the whole window so nested reads append after it
+    concat_scratch::emit_publish_reservation(emitter);  // claim the whole window so nested reads append after it
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // the line starts empty
 
     // -- user-wrapper fd: read the line through stream_read instead of read() --
@@ -279,7 +280,7 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fgets_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer for the fgets() line
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // return the accumulated line length in the x86_64 elephc string-length result register
-    emitter.instruction("call __rt_concat_publish");                            // shrink the claimed window down to the bytes actually read
+    concat_scratch::emit_publish_reservation(emitter);  // shrink the claimed window down to the bytes actually read
     emitter.instruction("add rsp, 64");                                         // release the fgets() spill slots before returning the line slice
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the x86_64 fgets() helper completes
     emitter.instruction("ret");                                                 // return the fgets() line slice to the caller
@@ -294,7 +295,7 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fgets_wrapper_entry_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // the wrapper path accumulates elsewhere, so give the reservation back
     emitter.instruction("xor edx, edx");                                        // release the whole claimed window
-    emitter.instruction("call __rt_concat_publish");                            // hand the unused line window back to the shared scratch buffer
+    concat_scratch::emit_publish_reservation(emitter);  // hand the unused line window back to the shared scratch buffer
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // line length = 0
     emitter.label("__rt_fgets_wrapper_loop_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload the byte budget

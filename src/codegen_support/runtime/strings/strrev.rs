@@ -13,6 +13,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_strrev` which reverses a PHP byte-string into fresh mutable storage.
 ///
@@ -40,7 +41,7 @@ pub fn emit_strrev(emitter: &mut Emitter) {
 
     // -- reserve exactly the source length before writing anything --
     emitter.instruction("mov x0, x2");                                          // the reversed result has exactly the source length
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage
     emitter.instruction("str x0, [sp, #16]");                                   // save the result start for the published pointer
     emitter.instruction("mov x9, x0");                                          // destination cursor
 
@@ -79,7 +80,7 @@ pub fn emit_strrev(emitter: &mut Emitter) {
     emitter.label("__rt_strrev_done");
     emitter.instruction("ldr x1, [sp, #16]");                                   // return pointer to reversed string
     emitter.instruction("ldr x2, [sp, #8]");                                    // return the unchanged string length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the strrev frame
     emitter.instruction("ret");                                                 // return to caller
@@ -105,7 +106,7 @@ fn emit_strrev_linux_x86_64(emitter: &mut Emitter) {
 
     // -- reserve exactly the source length before writing anything --
     emitter.instruction("mov rax, rdx");                                        // the reversed result has exactly the source length
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the result start for the published pointer
     emitter.instruction("mov r11, rax");                                        // destination cursor
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // reload the source string pointer
@@ -141,7 +142,7 @@ fn emit_strrev_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_strrev_done_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reversed-string start pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // restore the original source-string length into the result-length register
-    emitter.instruction("call __rt_concat_publish");                            // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 48");                                         // release the strrev spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the reversed string in the standard x86_64 string result registers

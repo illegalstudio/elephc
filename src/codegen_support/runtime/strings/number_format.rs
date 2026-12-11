@@ -28,6 +28,7 @@ use elephc_memoir::strings::format_windows::{
     NUMBER_FORMAT_GROUPED_RESULT_BYTES as GROUPED_RESULT_BYTES,
     NUMBER_FORMAT_RAW_BUFFER_BYTES as RAW_BUFFER_BYTES,
 };
+use elephc_memoir::strings::concat_scratch;
 
 /// Highest `$decimals` value `snprintf` is asked for.
 ///
@@ -162,7 +163,7 @@ pub fn emit_number_format(emitter: &mut Emitter) {
 
     // -- reserve bounded destination storage (48 raw bytes plus grouping separators) --
     emitter.instruction(&format!("mov x0, #{}", GROUPED_RESULT_BYTES));         // the raw snprintf buffer plus its thousands separators can never exceed this
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the grouped number
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the grouped number
     emitter.instruction("mov x10, x0");                                         // compute destination pointer
     emitter.instruction("str x10, [sp, #72]");                                  // save result start pointer
 
@@ -245,7 +246,7 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.label("__rt_nf_done");
     emitter.instruction("ldr x1, [sp, #72]");                                   // load result start pointer
     emitter.instruction("sub x2, x10, x1");                                     // result length = dest_end - dest_start
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
 
     // -- restore frame and return --
     emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
@@ -341,7 +342,7 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_nf_raw_len_ok_linux_x86_64");
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // preserve the raw snprintf byte count before the thousands-separator pass consumes caller-saved registers
     emitter.instruction(&format!("mov rax, {}", GROUPED_RESULT_BYTES));         // the raw snprintf buffer plus its thousands separators can never exceed this
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the grouped number
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the grouped number
     emitter.instruction("mov rbx, rax");                                        // compute the destination cursor where the formatted output will begin
     emitter.instruction("mov r12, rbx");                                        // preserve the reserved start pointer for the final x86_64 string return pair
     emitter.instruction("lea r10, [rbp - 512]");                                // point at the raw snprintf output buffer before scanning for a leading minus sign and decimal point
@@ -422,7 +423,7 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r12");                                        // return the reserved start pointer of the formatted number in the primary x86_64 string result register
     emitter.instruction("mov rdx, rbx");                                        // copy the destination end cursor so the final formatted-string length can be derived
     emitter.instruction("sub rdx, rax");                                        // derive the formatted-string length from the destination start and end cursors
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 488");                                        // release the local raw-buffer and mini-format scratch space before restoring callee-saved registers
     emitter.instruction("pop r13");                                             // restore the callee-saved register kept only to preserve the frame's 16-byte alignment
     emitter.instruction("pop r12");                                             // restore the saved concat-buffer start register after the x86_64 number_format() helper finishes

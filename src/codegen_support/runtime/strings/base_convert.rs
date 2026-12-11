@@ -25,6 +25,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Bit pattern of IEEE-754 positive infinity, used to reject an overflowed parse result.
 const F64_INFINITY_BITS: i64 = 0x7ff0_0000_0000_0000;
@@ -142,7 +143,7 @@ pub fn emit_base_convert(emitter: &mut Emitter) {
     emitter.label("__rt_base_convert_emit");
     emitter.instruction("stp x11, x12, [sp, #64]");                             // save the first-digit pointer and the digit count across the reservation
     emitter.instruction("mov x0, x12");                                         // reserve exactly as many bytes as the rendered result needs
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the rendered digits
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the rendered digits
     emitter.instruction("ldp x11, x12, [sp, #64]");                             // reload the first-digit pointer and digit count after the reservation
     emitter.instruction("mov x1, x0");                                          // the reservation start is the published result pointer
     emitter.instruction("mov x2, x12");                                         // the digit count is the published result length
@@ -157,7 +158,7 @@ pub fn emit_base_convert(emitter: &mut Emitter) {
     emitter.instruction("b __rt_base_convert_copy");                            // copy the next rendered digit
 
     emitter.label("__rt_base_convert_copied");
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the base_convert helper frame
     emitter.instruction("ret");                                                 // return the rendered digits as a PHP string pair
@@ -165,10 +166,10 @@ pub fn emit_base_convert(emitter: &mut Emitter) {
     // -- infinite parse result: php-src warns and returns an empty string --
     emitter.label("__rt_base_convert_too_large");
     emitter.instruction("mov x0, #0");                                          // an empty result needs no storage
-    emitter.instruction("bl __rt_concat_reserve");                              // still take a valid zero-length reservation
+    concat_scratch::emit_reserve(emitter);              // still take a valid zero-length reservation
     emitter.instruction("mov x1, x0");                                          // the reservation start is the published result pointer
     emitter.instruction("mov x2, #0");                                          // the empty result has zero length
-    emitter.instruction("bl __rt_concat_publish");                              // publish the empty result without moving the scratch offset
+    concat_scratch::emit_publish_reservation(emitter);  // publish the empty result without moving the scratch offset
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the base_convert helper frame
     emitter.instruction("ret");                                                 // return the empty string as a PHP string pair
@@ -270,7 +271,7 @@ fn emit_base_convert_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // save the first-digit pointer across the reservation call
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the digit count across the reservation call
     emitter.instruction("mov rax, r10");                                        // reserve exactly as many bytes as the rendered result needs
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the rendered digits
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the rendered digits
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the first-digit pointer after the reservation
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the digit count after the reservation
     emitter.instruction("xor ecx, ecx");                                        // start copying at the first rendered digit
@@ -285,7 +286,7 @@ fn emit_base_convert_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_base_convert_copied_linux_x86_64");
     emitter.instruction("mov rdx, r10");                                        // the digit count is the published result length
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 144");                                        // release the base_convert helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the rendered digits as a PHP string pair
@@ -293,9 +294,9 @@ fn emit_base_convert_linux_x86_64(emitter: &mut Emitter) {
     // -- infinite parse result: php-src warns and returns an empty string --
     emitter.label("__rt_base_convert_too_large_linux_x86_64");
     emitter.instruction("xor eax, eax");                                        // an empty result needs no storage
-    emitter.instruction("call __rt_concat_reserve");                            // still take a valid zero-length reservation
+    concat_scratch::emit_reserve(emitter);              // still take a valid zero-length reservation
     emitter.instruction("xor edx, edx");                                        // the empty result has zero length
-    emitter.instruction("call __rt_concat_publish");                            // publish the empty result without moving the scratch offset
+    concat_scratch::emit_publish_reservation(emitter);  // publish the empty result without moving the scratch offset
     emitter.instruction("add rsp, 144");                                        // release the base_convert helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the empty string as a PHP string pair

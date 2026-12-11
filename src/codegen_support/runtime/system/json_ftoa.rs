@@ -39,6 +39,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::abi;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_json_ftoa`, the shortest-round-trip float formatter shared by
 /// `json_encode` and `serialize`.
@@ -136,7 +137,7 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
     emitter.instruction("ldr x2, [sp, #0]");                                    // result length = bytes written
     emitter.instruction("ldr x1, [sp, #128]");                                  // result pointer = the window
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the digits when the window is the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the digits when the window is the scratch
     emitter.instruction("b __rt_json_ftoa_done");                               // finished decimal layout
 
     // -- zero-padded integer form: the shortest digits followed by (E - p) zeros --
@@ -175,7 +176,7 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("b __rt_json_ftoa_intpad_zloop");                       // continue padding
     emitter.label("__rt_json_ftoa_intpad_end");
     emitter.instruction("sub x2, x12, x1");                                     // result length = cursor - start
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the emitted bytes when the window is the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the emitted bytes when the window is the scratch
     emitter.instruction("b __rt_json_ftoa_done");                               // finished zero-padded integer layout
 
     // -- exponential form: d.dddde[+-]E with json conventions, byte by byte --
@@ -241,7 +242,7 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("add w13, w17, #48");                                   // ones digit to ASCII
     emitter.instruction("strb w13, [x12], #1");                                 // emit ones digit
     emitter.instruction("sub x2, x12, x1");                                     // result length = cursor - start
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the emitted bytes when the window is the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the emitted bytes when the window is the scratch
 
     emitter.label("__rt_json_ftoa_done");
     emitter.instruction("ldr x21, [sp, #88]");                                  // restore callee-saved register x21
@@ -338,7 +339,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
     emitter.instruction("mov rdx, QWORD PTR [rsp]");                            // result length = bytes written
     emitter.instruction("mov rax, QWORD PTR [rsp + 88]");                       // result pointer = the window
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the digits when the window is the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the digits when the window is the scratch
     emitter.instruction("jmp __rt_json_ftoa_done_x");                           // finished decimal layout
 
     // -- zero-padded integer form: the shortest digits followed by (E - p) zeros --
@@ -379,7 +380,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r14");                                        // result pointer = start
     emitter.instruction("mov rdx, r10");                                        // cursor (one past the last byte)
     emitter.instruction("sub rdx, rax");                                        // result length = cursor - start
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the emitted bytes when the window is the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the emitted bytes when the window is the scratch
     emitter.instruction("jmp __rt_json_ftoa_done_x");                           // finished zero-padded integer layout
 
     emitter.label("__rt_json_ftoa_exp_x");
@@ -458,7 +459,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r14");                                        // result pointer = start
     emitter.instruction("mov rdx, r10");                                        // cursor (one past the last byte)
     emitter.instruction("sub rdx, rax");                                        // result length = cursor - start
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the emitted bytes when the window is the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the emitted bytes when the window is the scratch
 
     emitter.label("__rt_json_ftoa_done_x");
     emitter.instruction("add rsp, 96");                                         // release the scratch frame

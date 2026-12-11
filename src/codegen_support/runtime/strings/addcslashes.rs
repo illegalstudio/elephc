@@ -17,6 +17,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// The runtime warning PHP emits when a range marker has no character on its left.
 pub(crate) const ADDCSLASHES_LEFT_WARNING: &str =
@@ -152,7 +153,7 @@ fn emit_addcslashes_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.cs __rt_addcslashes_size_overflow");                 // reject a wrapped destination size
     emitter.instruction("adds x0, x9, x9");                                     // compute the four-bytes-per-byte worst case
     emitter.instruction("b.cs __rt_addcslashes_size_overflow");                 // reject a wrapped destination size
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the escaped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the escaped result
     emitter.instruction("mov x9, x0");                                          // use the reservation start as the write cursor
     emitter.instruction("mov x10, x0");                                         // remember the result start for the final slice
     emitter.instruction("ldr x1, [sp, #256]");                                  // reload the input pointer
@@ -228,7 +229,7 @@ fn emit_addcslashes_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_addcslashes_done");
     emitter.instruction("mov x1, x10");                                         // return the escaped result pointer
     emitter.instruction("sub x2, x9, x10");                                     // return the escaped result length
-    emitter.instruction("bl __rt_concat_publish");                              // publish the written length for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // publish the written length for scratch-backed results
     emitter.instruction("ldr x19, [sp, #320]");                                 // restore the callee-saved character-list cursor
     emitter.instruction("ldp x29, x30, [sp, #336]");                            // restore the caller frame pointer and return address
     emitter.instruction("add sp, sp, #352");                                    // release the helper frame
@@ -337,7 +338,7 @@ fn emit_addcslashes_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jc __rt_addcslashes_size_overflow");                   // reject a wrapped destination size
     emitter.instruction("add rax, rax");                                        // compute the four-bytes-per-byte worst case
     emitter.instruction("jc __rt_addcslashes_size_overflow");                   // reject a wrapped destination size
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the escaped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the escaped result
     emitter.instruction("mov r9, rax");                                         // use the reservation start as the write cursor
     emitter.instruction("mov r10, rax");                                        // remember the result start for the final slice
     emitter.instruction("mov r11, QWORD PTR [rsp + 256]");                      // reload the input pointer
@@ -423,7 +424,7 @@ fn emit_addcslashes_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r10");                                        // return the escaped result pointer
     emitter.instruction("mov rdx, r9");                                         // return the escaped result length start
     emitter.instruction("sub rdx, r10");                                        // compute the escaped result length
-    emitter.instruction("call __rt_concat_publish");                            // publish the written length for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // publish the written length for scratch-backed results
     emitter.instruction("add rsp, 352");                                        // release the byte lookup table and argument spills
     emitter.instruction("pop r13");                                             // restore the callee-saved character-list pointer
     emitter.instruction("pop r12");                                             // restore the callee-saved character-list cursor

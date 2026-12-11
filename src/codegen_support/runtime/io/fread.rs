@@ -18,6 +18,7 @@
 //!   cached per fd because a cache would need clearing on every close path, like the tag.
 
 use elephc_memoir::buffers::stream_scratch;
+use elephc_memoir::strings::concat_scratch;
 
 use crate::codegen_support::abi;
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -86,7 +87,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.label("__rt_fread_size_ready");
     emitter.instruction("mov x0, x1");                                          // reserve exactly the caller's requested read size
     emitter.label("__rt_fread_reserve");
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the incoming bytes
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the incoming bytes
     emitter.instruction("mov x12, x0");                                         // destination pointer for the read
     emitter.instruction("b __rt_fread_dest_ready");                             // the destination window is reserved
     emitter.label("__rt_fread_dest_scratch");
@@ -145,7 +146,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #24]");                                   // save actual bytes read
     emitter.instruction("ldr x1, [sp, #16]");                                   // reload the reserved destination pointer
     emitter.instruction("mov x2, x0");                                          // pass the number of bytes actually read
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed reads
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed reads
 
     // -- set eof flag if read returned 0 --
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload bytes read
@@ -177,7 +178,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #24]");                                   // recover the original number of bytes read
     emitter.instruction("cmp x2, x9");                                          // did the filter extend the published range?
     emitter.instruction("b.ls __rt_fread_ret");                                 // preserve historical cursor placement for shrinking results
-    emitter.instruction("bl __rt_concat_publish");                              // protect every byte of the length-growing result
+    concat_scratch::emit_publish_reservation(emitter);  // protect every byte of the length-growing result
 
     // -- restore frame and return --
     emitter.label("__rt_fread_ret");
@@ -224,7 +225,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fread_size_ready_x86");
     emitter.instruction("mov rax, rsi");                                        // reserve exactly the caller's requested read size
     emitter.label("__rt_fread_reserve_x86");
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the incoming bytes
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the incoming bytes
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the reserved destination pointer for the final elephc string result
     emitter.instruction("jmp __rt_fread_dest_ready_x86");                       // the destination window is reserved
     emitter.label("__rt_fread_dest_scratch_x86");
@@ -264,7 +265,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the original read count across filtering
     emitter.instruction("mov rdx, rax");                                        // return the successful byte count in the x86_64 elephc string-length result register
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer in the x86_64 elephc string-pointer result register
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed reads
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed reads
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor for the read-filter lookup
     fd_tables::emit_load_fd_byte(emitter, FdTable::ReadFilters, "r10", "ecx", "r11", "rcx");
     emitter.instruction("test rcx, rcx");                                       // is a read filter attached to this stream?
@@ -281,7 +282,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_apply_stream_filter");                       // transform the read bytes in place; rdx = (possibly compacted) length on return
     emitter.instruction("cmp rdx, QWORD PTR [rbp - 32]");                       // did the filter extend the published range?
     emitter.instruction("jbe __rt_fread_ret_x86");                              // preserve historical cursor placement for shrinking results
-    emitter.instruction("call __rt_concat_publish");                            // protect every byte of the length-growing result
+    concat_scratch::emit_publish_reservation(emitter);  // protect every byte of the length-growing result
     emitter.label("__rt_fread_ret_x86");
     emitter.instruction("add rsp, 32");                                         // release the fread() spill slots before returning the successful string slice
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the successful fread() path

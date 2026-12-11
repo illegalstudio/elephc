@@ -11,6 +11,7 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 pub(crate) use elephc_memoir::object_handles::emit_acquire_object_handle;
 #[cfg(test)]
 use elephc_memoir::object_handles::{object_handle_index_slots, object_handle_free_slots};
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the memory pool followed by the PHP hash formatter in the original order.
 pub(crate) fn emit_object_handles(emitter: &mut Emitter) {
@@ -73,7 +74,7 @@ fn emit_spl_object_hash_arm64(emitter: &mut Emitter) {
 
     emitter.instruction("ldr x1, [sp, #8]");                                    // return the reservation base
     emitter.instruction("mov x2, #32");                                         // return the initialized length
-    emitter.instruction("bl __rt_concat_publish");                              // publish only a scratch-backed result
+    concat_scratch::emit_publish_reservation(emitter);  // publish only a scratch-backed result
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore the caller linkage
     emitter.instruction("add sp, sp, #32");                                     // release the formatter frame
     emitter.instruction("ret");                                                 // return the (ptr, len) string pair
@@ -128,7 +129,7 @@ fn emit_spl_object_hash_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("lea rax, [rbx - 32]");                                 // return the reservation base after 32 written bytes
     emitter.instruction("mov rdx, 32");                                         // return the initialized length
-    emitter.instruction("call __rt_concat_publish");                            // publish only a scratch-backed result
+    concat_scratch::emit_publish_reservation(emitter);  // publish only a scratch-backed result
     emitter.instruction("add rsp, 8");                                          // release the alignment pad
     emitter.instruction("pop rbx");                                             // restore the callee-saved cursor register
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
