@@ -9,6 +9,40 @@
 
 use crate::{abi, Arch, Emitter};
 
+/// Selects retirement for the actual native shape of an owned result or storage slot.
+#[derive(Clone, Copy)]
+pub enum NativeOwnerRelease {
+    /// Nullable persistent string pointer.
+    String,
+    /// Boxed Mixed owner.
+    Boxed,
+    /// Indexed array owner.
+    IndexedArray,
+    /// Associative array owner.
+    Hash,
+    /// Object owner.
+    Object,
+    /// A container whose heap kind is resolved at runtime.
+    Dynamic,
+    /// Callable descriptor owner.
+    Callable,
+}
+
+impl NativeOwnerRelease {
+    /// Returns the unary native entry for a protected release or emitted call.
+    pub const fn entry(self) -> &'static str {
+        match self {
+            Self::String => "__rt_heap_free_safe",
+            Self::Boxed => "__rt_decref_mixed",
+            Self::IndexedArray => "__rt_decref_array",
+            Self::Hash => "__rt_decref_hash",
+            Self::Object => "__rt_decref_object",
+            Self::Dynamic => "__rt_decref_any",
+            Self::Callable => "__rt_callable_descriptor_release",
+        }
+    }
+}
+
 /// Offsets of a sixteen-byte cleanup record in the enclosing native frame.
 #[derive(Clone, Copy)]
 pub struct Scope { pub arm: usize, pub x86: usize }

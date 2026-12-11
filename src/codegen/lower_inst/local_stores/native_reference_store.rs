@@ -32,10 +32,9 @@ pub(super) fn emit_if_canonical(
     let done = ctx.next_label("native_reference_store_done");
     let result = abi::int_result_reg(ctx.emitter);
     if ctx.local_ref_cell_representation_is_dynamic(slot) {
-        let state = ctx.ref_cell_state_offset(slot).ok_or_else(||
+        let state = ctx.ref_cell_state(slot).ok_or_else(||
             CodegenIrError::invalid_module("dynamic native reference store has no representation flag"))?;
-        abi::load_at_offset(ctx.emitter, result, state);
-        abi::emit_branch_if_int_result_zero(ctx.emitter, &raw);
+        state.emit_branch_if_raw_result(ctx.emitter, &raw);
     }
     let offset = ctx.local_offset(slot)?;
     abi::load_at_offset(ctx.emitter, result, offset);

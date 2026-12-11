@@ -459,10 +459,12 @@ fn publish_declared_property(
     base_reg: &str,
     publish: impl FnOnce(&mut crate::codegen::emit::Emitter),
 ) {
+    use elephc_memoir::cleanup::NativeOwnerRelease;
+
     let prop_ty = slot.php_type.codegen_repr();
     let release = match &prop_ty {
-        PhpType::Str => Some("__rt_heap_free_safe"),
-        PhpType::Array(_) | PhpType::AssocArray { .. } => Some("__rt_decref_any"),
+        PhpType::Str => Some(NativeOwnerRelease::String.entry()),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => Some(NativeOwnerRelease::Dynamic.entry()),
         ty => abi::refcount_release_helper(ty),
     };
     let Some(release) = release else {

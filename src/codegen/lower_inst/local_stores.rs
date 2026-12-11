@@ -235,7 +235,7 @@ pub(super) fn store_value_through_ref_cell_slot(
     if !ctx.local_ref_cell_representation_is_dynamic(slot) {
         return ctx.store_value_to_raw_local(slot, value);
     }
-    let state_offset = ctx.ref_cell_state_offset(slot).ok_or_else(|| {
+    let state_offset = ctx.ref_cell_state(slot).ok_or_else(|| {
         CodegenIrError::invalid_module(format!(
             "dynamic ref-cell slot {} has no representation flag",
             slot.as_raw()
@@ -244,20 +244,7 @@ pub(super) fn store_value_through_ref_cell_slot(
     let ref_cell = ctx.next_label("dynamic_store_ref_cell");
     let done = ctx.next_label("dynamic_store_ref_cell_done");
     let state_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, state_reg, state_offset);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(                                            // select ref-cell storage after a runtime promotion
-                &format!("cbnz {}, {}", state_reg, ref_cell)
-            );
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(                                            // test the slot's runtime representation flag
-                &format!("test {}, {}", state_reg, state_reg)
-            );
-            ctx.emitter.instruction(&format!("jne {}", ref_cell));              // select ref-cell storage after a runtime promotion
-        }
-    }
+    state_offset.emit_branch_if_attached(ctx.emitter, state_reg, &ref_cell);
     ctx.store_value_to_raw_local(slot, value)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -580,7 +567,7 @@ pub(super) fn lower_release_local_slot(
         // A loop back-edge can promote the slot after this store was lowered.
         // Retire the replaced payload on both runtime representations without
         // releasing the reference cell that closures and local owners still share.
-        if ctx.ref_cell_state_offset(slot).is_some() {
+        if ctx.ref_cell_state(slot).is_some() {
             if matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted() {
                 ctx.release_local_before_refcounted_writeback(slot)?;
             }

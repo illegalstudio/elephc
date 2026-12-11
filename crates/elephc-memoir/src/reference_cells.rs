@@ -323,6 +323,7 @@ pub mod unmanaged_borrows;
 pub use unmanaged_borrows::emit_unmanaged_borrow_lookup;
 
 pub mod local_release;
+pub mod local_state;
 
 pub mod parameter_bindings;
 

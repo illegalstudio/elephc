@@ -52,7 +52,7 @@ impl RecordOffset {
 }
 
 /// An aligned byte offset of a pointer-sized spill relative to the active frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct FrameOffset(usize);
 

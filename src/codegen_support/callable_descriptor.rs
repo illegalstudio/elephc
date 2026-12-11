@@ -352,17 +352,11 @@ pub(crate) fn emit_load_name_length_from_descriptor(
     );
 }
 
-/// Retains the callable descriptor pointer currently held in the integer result register.
-pub(crate) fn emit_retain_current_descriptor(emitter: &mut Emitter) {
-    let result_reg = abi::int_result_reg(emitter);
-    abi::emit_push_reg(emitter, result_reg);
-    abi::emit_call_label(emitter, "__rt_incref");
-    abi::emit_pop_reg(emitter, result_reg);
-}
+pub(crate) use elephc_memoir::incref::emit_retain_result as emit_retain_current_descriptor;
 
 /// Releases the callable descriptor pointer currently held in the integer result register.
 pub(crate) fn emit_release_current_descriptor(emitter: &mut Emitter) {
-    abi::emit_call_label(emitter, "__rt_callable_descriptor_release");
+    abi::emit_call_label(emitter, elephc_memoir::cleanup::NativeOwnerRelease::Callable.entry());
 }
 
 /// Branches to `label` when `descriptor_reg` holds no descriptor: a zero pointer or the in-band
