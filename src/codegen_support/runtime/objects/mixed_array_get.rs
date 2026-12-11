@@ -21,6 +21,7 @@
 //!   step a synthetic `ArrayObject` read as `$m["a"]` answered null while `$m->offsetGet("a")` on
 //!   the SAME object answered correctly.
 
+use elephc_memoir::temporary_owners::OffsetReadOperands;
 use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::values::packed_slots;
 
@@ -77,6 +78,20 @@ fn emit_offset_get_table(emitter: &mut Emitter, stack_bias: usize) {
         }
     }
     emitter.label("977");
+}
+
+/// Resolves the getter while Memoir keeps its boxed key alive through dispatch.
+fn emit_offset_get_call(emitter: &mut Emitter, operands: OffsetReadOperands) {
+    operands.emit_call(emitter, |emitter, stack_bias| {
+        let (class, method) = match emitter.target.arch {
+            Arch::AArch64 => ("x11", "x12"),
+            Arch::X86_64 => ("r11", "r12"),
+        };
+        let receiver = abi::int_arg_reg_name(emitter.target, 0);
+        elephc_memoir::values::object_storage::emit_load_class_id(emitter, class, receiver);
+        emit_offset_get_table(emitter, stack_bias);
+        abi::emit_call_reg(emitter, method);
+    });
 }
 
 /// Emits `__rt_mixed_array_get` for ARM64 (AAPCS64 ABI).
@@ -227,7 +242,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_get_indexed_boxed");
     packed_slots::emit_load_indexed_word(emitter, "x10", "x12", "x0", "x14");
     emitter.instruction("cbz x0, __rt_mixed_array_get_indexed_missing");        // zero-filled gaps are undefined keys, not present null values
-    emitter.instruction("bl __rt_incref");                                      // retain the stored Mixed cell so the caller owns the returned result
+    packed_slots::emit_retain_loaded_slot(emitter);
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -280,7 +295,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // is the hash entry already a boxed Mixed?
     emitter.instruction("b.ne __rt_mixed_array_get_assoc_box");                 // no → box (lo, hi, tag) into a fresh Mixed cell
     emitter.instruction("mov x0, x1");                                          // yes → move the stored Mixed cell into the return register
-    emitter.instruction("bl __rt_incref");                                      // retain the stored Mixed cell so the caller owns the returned result
+    packed_slots::emit_retain_loaded_slot(emitter);
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -412,20 +427,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_get_php_box_key");
     // Allocate the boxed ArrayAccess offset
     mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("str x0, [sp, #8]");                                    // stash the box; key_lo has served its purpose
-    // -- retain the boxed key across normal and exceptional getter exits --
-    emitter.instruction("add x11, sp, #8");                                     // address the owning key slot before reserving its cleanup record
-    abi::emit_push_call_operand_owner(emitter, "x11", false);
-    emitter.instruction("ldr x1, [sp, #56]");                                   // pass boxed offset above the 48-byte cleanup record
-    emitter.instruction("ldr x0, [sp, #48]");                                   // pass the receiver above the same cleanup record
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
-    emit_offset_get_table(emitter, 48);
-    emitter.instruction("blr x12");                                             // read through PHP's ArrayAccess::offsetGet
-    emitter.instruction("str x0, [sp, #48]");                                   // stash the owned result in the original receiver slot
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed offset
-    emitter.instruction("bl __rt_decref_mixed");                                // a PHP method BORROWS its argument, so this frame frees the box
-    emitter.instruction("ldr x0, [sp, #0]");                                    // recover the owned result
+    emit_offset_get_call(emitter, OffsetReadOperands { receiver: 0, key: 8 });
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -590,9 +592,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     packed_slots::emit_load_indexed_word(emitter, "r10", "r8", "rax", "r11");
     emitter.instruction("test rax, rax");                                       // empty slot → null
     emitter.instruction("je __rt_mixed_array_get_indexed_missing");             // zero-filled gaps are undefined keys, not present null values
-    abi::emit_push_reg(emitter, "rax");
-    emitter.instruction("call __rt_incref");                                    // retain the stored Mixed cell so the caller owns the returned result
-    abi::emit_pop_reg(emitter, "rax");
+    elephc_memoir::incref::emit_retain_result(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
@@ -644,9 +644,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                          // is the hash entry already a boxed Mixed?
     emitter.instruction("jne __rt_mixed_array_get_assoc_box");                  // no → box (lo, hi, tag) into a fresh Mixed cell
     emitter.instruction("mov rax, rdi");                                        // yes → move the stored Mixed cell into the return register
-    abi::emit_push_reg(emitter, "rax");
-    emitter.instruction("call __rt_incref");                                    // retain the stored Mixed cell so the caller owns the returned result
-    abi::emit_pop_reg(emitter, "rax");
+    elephc_memoir::incref::emit_retain_result(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
@@ -767,20 +765,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_get_php_box_key");
     // Allocate the boxed ArrayAccess offset
     mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // stash the box; key_lo has served its purpose
-    // -- retain the boxed key across normal and exceptional getter exits --
-    emitter.instruction("lea r11, [rbp - 16]");                                 // address the owning key slot before reserving its cleanup record
-    abi::emit_push_call_operand_owner(emitter, "r11", false);
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the boxed offset after publishing its cleanup record
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass unboxed receiver as argument 0
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
-    emit_offset_get_table(emitter, 48);
-    emitter.instruction("call r12");                                            // read through PHP's ArrayAccess::offsetGet
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // stash the owned result; the receiver is done
-    abi::emit_pop_call_operand_owner(emitter);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed offset
-    emitter.instruction("call __rt_decref_mixed");                              // a PHP method BORROWS its argument, so this frame frees the box
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // recover the owned result
+    emit_offset_get_call(emitter, OffsetReadOperands { receiver: 8, key: 16 });
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax

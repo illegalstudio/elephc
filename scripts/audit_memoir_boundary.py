@@ -1839,12 +1839,30 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "packed_slots::emit_load_indexed_word(",
             "packed_slots::emit_load_indexed_pair(",
+            "packed_slots::emit_retain_loaded_slot(",
+            "incref::emit_retain_result(",
+            "operands.emit_call(",
         ),
         "forbidden": (
             'instruction("ldr x0, [x10, x12, lsl #3]")',
             'instruction("mov rax, QWORD PTR [r10 + r8 * 8]")',
             'instruction("ldr x2, [x10, #8]")',
             'instruction("mov rsi, QWORD PTR [r10 + 8]")',
+        ),
+        "production_forbidden": (
+            "emit_push_call_operand_owner(", "emit_pop_call_operand_owner(",
+            'instruction("bl __rt_incref")', 'instruction("call __rt_incref")',
+            'instruction("bl __rt_decref_mixed")', 'instruction("call __rt_decref_mixed")',
+        ),
+    },
+    "src/codegen_support/runtime/objects/mixed_object_offset_unset.rs": {
+        "required": (
+            "OffsetUnsetOperands::for_target(", "operands.emit_acquire_receiver(",
+            "operands.emit_call_borrowing_key(", "operands.emit_transfer_key(",
+            "operands.emit_release_rejected_key(", "operands.emit_retire_receiver(",
+        ),
+        "production_forbidden": (
+            "guards::guard(", "guards::unguard(", "__rt_decref_object", "__rt_decref_mixed", "__rt_incref",
         ),
     },
     "src/codegen_support/runtime/io/fputcsv.rs": {

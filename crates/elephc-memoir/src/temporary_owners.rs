@@ -10,69 +10,8 @@
 
 use crate::{abi, Arch, Emitter};
 
-/// Native frame slots for an ArrayAccess write whose callback borrows its key and value.
-pub struct OffsetWriteOperands {
-    /// Borrowed native receiver.
-    pub receiver: usize,
-    /// Owned boxed offset.
-    pub key: usize,
-    /// Owned boxed replacement value.
-    pub value: usize,
-}
-
-impl OffsetWriteOperands {
-    /// Links the owned operands, then materializes the three borrowed callback arguments.
-    pub fn emit_borrow_for_write(&self, emitter: &mut impl Emitter) {
-        use crate::owner_records::{self, RECORD_BYTES};
-
-        let context = owner_records::Context {
-            head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
-            cleanup: "__rt_cleanup_call_operand_owner",
-            visitor: "__rt_gc_operand_frame_owners",
-        };
-        for (slot, pushed) in [(self.value, 0), (self.key, RECORD_BYTES)] {
-            let scratch = match emitter.arch() {
-                Arch::AArch64 => {
-                    emitter.instruction(&format!("add x11, sp, #{}", slot + pushed)); // address the setter slot below active owner records
-                    "x11"
-                }
-                Arch::X86_64 => {
-                    emitter.emit_frame_slot_address("r11", slot);
-                    "r11"
-                }
-            };
-            emitter.emit_reserve_temporary_stack(RECORD_BYTES);
-            owner_records::publish_stack(emitter, scratch, 0, context);
-        }
-        self.emit_load(emitter, abi::int_arg_reg_name(emitter, 1), self.key, 2 * RECORD_BYTES);
-        self.emit_load(emitter, abi::int_arg_reg_name(emitter, 0), self.receiver, 2 * RECORD_BYTES);
-        self.emit_load(emitter, abi::int_arg_reg_name(emitter, 2), self.value, 2 * RECORD_BYTES);
-    }
-
-    /// Retires the boxed key and then the boxed value after the callback returns.
-    pub fn emit_retire_after_write(&self, emitter: &mut impl Emitter) {
-        use crate::owner_records::{self, RECORD_BYTES};
-
-        let result = emitter.int_result_reg();
-        for (slot, remaining) in [(self.key, RECORD_BYTES), (self.value, 0)] {
-            let record = emitter.secondary_scratch_reg();
-            emitter.comment("detach temporary call operand owner");
-            emitter.emit_temporary_stack_address(record, 0);
-            owner_records::unlink_record(emitter, crate::exception_state::CALL_FRAME_CHAIN.symbol());
-            emitter.emit_release_temporary_stack(RECORD_BYTES);
-            self.emit_load(emitter, result, slot, remaining);
-            emitter.emit_call_label("__rt_decref_mixed");
-        }
-    }
-
-    /// Loads a caller slot while accounting for the ARM64 stack-based owner records.
-    fn emit_load(&self, emitter: &mut impl Emitter, register: &str, slot: usize, pushed: usize) {
-        match emitter.arch() {
-            Arch::AArch64 => emitter.emit_load_temporary_stack_slot(register, slot + pushed),
-            Arch::X86_64 => emitter.load_at_offset(register, slot),
-        }
-    }
-}
+mod array_access;
+pub use array_access::{OffsetReadOperands, OffsetUnsetOperands, OffsetWriteOperands};
 
 /// Retires the owner in the caller's top aligned stack slot while preserving the current result.
 pub fn emit_retire_stacked_owner_preserving_result<E: Emitter>(
