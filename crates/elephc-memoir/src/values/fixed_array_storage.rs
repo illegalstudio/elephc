@@ -142,11 +142,6 @@ pub fn emit_unset_slot(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_decref_mixed");
 }
 
-/// Retains the non-null Mixed owner already loaded in the native result register.
-pub fn emit_retain_loaded_slot(emitter: &mut impl Emitter) {
-    emitter.emit_call_label("__rt_incref");
-}
-
 /// Replaces a fixed-array slot with an independently retained borrowed Mixed owner.
 pub fn emit_replace_with_borrowed_mixed<E: Emitter>(
     emitter: &mut E,
