@@ -504,6 +504,10 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         }
         ExprKind::ArrayLiteral(items) => Some(array_literal_type_for_ir(ctx, items, array)),
         ExprKind::ArrayLiteralAssoc(pairs) => Some(assoc_array_literal_type_for_ir(ctx, pairs, array)),
+        ExprKind::ScopedConstantAccess { receiver, name } => {
+            scoped_constant_array_type_for_ir(ctx, receiver, name, array)
+        }
+        ExprKind::ConstRef(name) => global_constant_array_type_for_ir(ctx, name.as_str(), array),
         // Any other receiver that loads a buffer (`make()[0]`, `($b ?? $c)[0]`) is typed from
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
@@ -537,6 +541,46 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         },
         _ => None,
     }
+}
+
+/// Returns the array type a class or interface constant holds, for an element read of it.
+///
+/// Without it a read such as `Q::X['a']` fell to the syntactic answer, `int`, so a ternary or
+/// match whose arms all read constant arrays stored each string arm through `str_to_i`. A
+/// `static::` receiver answers `Mixed`, since a subclass may override the constant, and an
+/// unresolved constant keeps the previous answer (`None`).
+fn scoped_constant_array_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    name: &str,
+    array: &Expr,
+) -> Option<PhpType> {
+    if matches!(receiver, StaticReceiver::Static) {
+        return Some(PhpType::Mixed);
+    }
+    let class_name = scoped_constant_receiver_name(ctx, receiver);
+    ctx.scoped_constant_value(&class_name, name)?;
+    Some(scoped_constant_value_type_for_ir(ctx, receiver, name, array))
+}
+
+/// Returns the array type a global constant holds, for an element read of it.
+///
+/// A `const` statement registers its value with a syntactic type, `int` for an array literal,
+/// so the literal is typed by the same helpers that lower it, as a class constant is.
+fn global_constant_array_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    array: &Expr,
+) -> Option<PhpType> {
+    let (value, ty) = ctx.constant_value(name)?;
+    Some(match &value {
+        ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, array),
+        ExprKind::ArrayLiteralAssoc(pairs) => assoc_array_literal_type_for_ir(ctx, pairs, array),
+        ExprKind::ArrayLiteralMixed(entries) => {
+            assoc_array_literal_type_from_entries(ctx, entries, array)
+        }
+        _ => ty,
+    })
 }
 
 /// Returns the buffer type a receiver expression loads, or `None` when it is not a buffer.

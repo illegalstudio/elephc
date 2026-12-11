@@ -23,5 +23,7 @@ mod predicates;
 mod math_builtins;
 #[path = "casts_and_constants/constants.rs"]
 mod constants;
+#[path = "casts_and_constants/constant_array_merges.rs"]
+mod constant_array_merges;
 #[path = "casts_and_constants/core_constants.rs"]
 mod core_constants;
