@@ -201,6 +201,25 @@ impl FramedArguments {
         abi::store_at_offset(emitter, abi::int_result_reg(emitter), self.0.bytes());
     }
 
+    /// Builds a boxed pair, retaining the first cell and consuming the second cell's owner.
+    pub fn emit_box_pair(self, emitter: &mut impl Emitter, first: FrameOffset, second: FrameOffset) {
+        self.emit_allocate(emitter, 2);
+        self.emit_append_borrowed(emitter, first);
+        self.emit_append_owned(emitter, second);
+        self.emit_box(emitter);
+    }
+
+    /// Calls a descriptor with the vector, clearing the owned slot before ownership transfers.
+    pub fn emit_invoke_consuming(
+        self, emitter: &mut impl Emitter, descriptor: FrameOffset, lexical_scope: FrameOffset,
+    ) {
+        for (index, slot) in [descriptor, self.0, lexical_scope].into_iter().enumerate() {
+            abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, index), slot.bytes());
+        }
+        frame_owners::emit_clear(emitter, self.0);
+        abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
+    }
+
     /// Retains a framed borrow and appends the new owner to the vector.
     pub fn emit_append_borrowed(self, emitter: &mut impl Emitter, cell: FrameOffset) {
         let result = abi::int_result_reg(emitter);

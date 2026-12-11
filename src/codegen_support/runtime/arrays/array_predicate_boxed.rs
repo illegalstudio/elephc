@@ -87,15 +87,10 @@ pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, CALLBACK);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_predicate_boxed_no_callback");
     prepare_arguments(emitter);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), CALLBACK);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
-    abi::load_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 2),
-        INVOCATION_SCOPE,
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_invoke_consuming(
+        emitter, FrameOffset::new(CALLBACK), FrameOffset::new(INVOCATION_SCOPE),
     );
-    clear_slot(emitter, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
     abi::store_at_offset(emitter, result, NEXT);
     abi::emit_call_label(emitter, "__rt_mixed_cast_bool");
     abi::store_at_offset(emitter, result, TRUTH);

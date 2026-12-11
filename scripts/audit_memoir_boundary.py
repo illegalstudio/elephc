@@ -3318,9 +3318,11 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_udiff_uintersect.rs": {
         "required": (
-            "CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box(",
-            "array_iteration::emit_frame_entry(", "emit_stage_cast_owner(",
+            "CleanupBoundary::new(", "arguments.emit_box_pair(", "arguments.emit_invoke_consuming(",
+            "array_iteration::emit_frame_entry(", "TEXTS.emit_compare(", "TEXTS.emit_release(",
+            "mixed_from_value::emit_snapshot_with_payload(",
         ),
+        "production_forbidden": ('"__rt_callable_invoke_owned_args"', '"__rt_mixed_cast_string"', "emit_stage_cast_owner("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_change_key_case.rs": {
@@ -3329,16 +3331,18 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_reduce_boxed.rs": {
         "required": (
-            "CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box(",
-            "frame_owners::emit_promote_after_release(",
+            "CleanupBoundary::new(", "arguments.emit_box_pair(", "arguments.emit_invoke_consuming(",
+            "frame_owners::emit_promote_after_release(", "mixed_from_value::emit_snapshot_with_payload(",
         ),
+        "production_forbidden": ('"__rt_callable_invoke_owned_args"',),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_predicate_boxed.rs": {
         "required": (
             "CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box(",
-            "array_iteration::emit_frame_entry(",
+            "array_iteration::emit_frame_entry(", "arguments.emit_invoke_consuming(",
         ),
+        "production_forbidden": ('"__rt_callable_invoke_owned_args"',),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/strings/strcoll.rs": {

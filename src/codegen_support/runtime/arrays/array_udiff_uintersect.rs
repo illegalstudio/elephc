@@ -24,7 +24,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use crate::types::PhpType;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
-use elephc_memoir::strings::owned_handoff::emit_stage_cast_owner;
+use elephc_memoir::strings::owned_handoff::FramedStringComparison;
 
 const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 304;
 const HANDLER: usize = FRAME - 16;
@@ -55,10 +55,11 @@ const KEY_CALLBACK: usize = 208;
 const OTHER_KEY: usize = 216;
 const OTHER_KEY_LO: usize = 224;
 const OTHER_KEY_HI: usize = 232;
-const TEXT_PTR: usize = 240;
-const TEXT_LEN: usize = 248;
-const TEXT_OWNER: usize = 256;
-const OTHER_TEXT_OWNER: usize = 264;
+const TEXTS: FramedStringComparison = FramedStringComparison {
+    left_bytes: [FrameOffset::new(240), FrameOffset::new(248)],
+    owners: [FrameOffset::new(256), FrameOffset::new(264)],
+    result: FrameOffset::new(COMPARISON),
+};
 
 /// Mode bit: keep the entries that have a match instead of those that have none.
 pub const SET_INTERSECT: i64 = 1;
@@ -94,19 +95,17 @@ pub fn emit_array_udiff_uintersect(emitter: &mut Emitter) {
     );
     for offset in [
         FIRST, SECOND, INPUT, OTHER, KEY, OTHER_KEY, ARGUMENTS, NEXT, ANSWER, FIRST_CURSOR, PENDING,
-        TEXT_OWNER, OTHER_TEXT_OWNER,
     ] {
         clear_slot(emitter, offset);
     }
+    TEXTS.emit_clear(emitter);
     install_boundary(emitter);
     for (borrowed, payload, owner) in [
         (BORROWED_FIRST, FIRST_PAYLOAD, FIRST), (BORROWED_SECOND, SECOND_PAYLOAD, SECOND),
     ] {
-        abi::load_at_offset(emitter, result, borrowed);
-        abi::emit_call_label(emitter, "__rt_mixed_unbox");
-        abi::store_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, payload);
-        elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
-        abi::store_at_offset(emitter, result, owner);
+        elephc_memoir::values::mixed_from_value::emit_snapshot_with_payload(
+            emitter, FrameOffset::new(borrowed), FrameOffset::new(payload), FrameOffset::new(owner),
+        );
     }
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 4);
     abi::emit_call_label(emitter, "__rt_hash_new");
@@ -141,7 +140,7 @@ pub fn emit_array_udiff_uintersect(emitter: &mut Emitter) {
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_udiff_uintersect_inner");
     abi::emit_jump(emitter, "__rt_array_udiff_uintersect_keys");
     emitter.label("__rt_array_udiff_uintersect_texts");
-    compare_as_strings(emitter);
+    TEXTS.emit_compare(emitter, FrameOffset::new(INPUT), FrameOffset::new(OTHER));
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_inner");
 
     // -- match the keys through the key comparator when the form has one --
@@ -255,64 +254,15 @@ fn branch_unless_same_key(emitter: &mut Emitter, differ: &str) {
 /// leaves its result, cast to int, in the result register.
 fn invoke(emitter: &mut Emitter, descriptor: usize, left: usize, right: usize) {
     let result = abi::int_result_reg(emitter);
-    prepare_arguments(emitter, left, right);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), descriptor);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
-    abi::load_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 2),
-        INVOCATION_SCOPE,
+    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
+    arguments.emit_box_pair(emitter, FrameOffset::new(left), FrameOffset::new(right));
+    arguments.emit_invoke_consuming(
+        emitter, FrameOffset::new(descriptor), FrameOffset::new(INVOCATION_SCOPE),
     );
-    clear_slot(emitter, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
     abi::store_at_offset(emitter, result, NEXT);
     abi::emit_call_label(emitter, "__rt_mixed_cast_int");
     abi::store_at_offset(emitter, result, COMPARISON);
     release_slot(emitter, NEXT, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, result, COMPARISON);
-}
-
-/// Compares the candidate and the other value by PHP string cast, releases the other value,
-/// and leaves one for identical strings or zero in the result register.
-///
-/// `__rt_mixed_cast_string` takes the box in the integer result register and reports in
-/// `x15` / `r11` whether the text it returns is a fresh owned copy (a string payload, an
-/// object's `__toString()` result) or borrowed scratch. An owned text is parked in its owner
-/// slot, so the cleanup frees it as well when a `__toString()` throws between the two casts.
-fn compare_as_strings(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let (pointer, length) = if emitter.target.arch == Arch::AArch64 {
-        ("x1", "x2")
-    } else {
-        ("rax", "rdx")
-    };
-    abi::load_at_offset(emitter, result, INPUT);
-    abi::emit_call_label(emitter, "__rt_mixed_cast_string");
-    emit_stage_cast_owner(emitter, FrameOffset::new(TEXT_OWNER));
-    abi::store_at_offset(emitter, pointer, TEXT_PTR);
-    abi::store_at_offset(emitter, length, TEXT_LEN);
-    abi::load_at_offset(emitter, result, OTHER);
-    abi::emit_call_label(emitter, "__rt_mixed_cast_string");
-    emit_stage_cast_owner(emitter, FrameOffset::new(OTHER_TEXT_OWNER));
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("mov x3, x1");                                  // the other string is the right operand
-            emitter.instruction("mov x4, x2");                                  // with its length
-            abi::load_at_offset(emitter, "x1", TEXT_PTR);
-            abi::load_at_offset(emitter, "x2", TEXT_LEN);
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov rcx, rdx");                                // the other string's length, right operand
-            emitter.instruction("mov rdx, rax");                                // the other string, right operand
-            abi::load_at_offset(emitter, "rdi", TEXT_PTR);
-            abi::load_at_offset(emitter, "rsi", TEXT_LEN);
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_str_eq");
-    abi::store_at_offset(emitter, result, COMPARISON);
-    release_slot(emitter, TEXT_OWNER, "__rt_heap_free_safe");
-    release_slot(emitter, OTHER_TEXT_OWNER, "__rt_heap_free_safe");
-    release_slot(emitter, OTHER, "__rt_decref_mixed");
     abi::load_at_offset(emitter, result, COMPARISON);
 }
 
@@ -347,15 +297,6 @@ fn box_key(emitter: &mut Emitter, key: [usize; 2], string_key: &str) {
     mixed_boxing::emit_prepared(emitter);
 }
 
-/// Builds a two-cell argument array, retaining the left cell and transferring the right one.
-fn prepare_arguments(emitter: &mut Emitter, left: usize, right: usize) {
-    let arguments = FramedArguments(FrameOffset::new(ARGUMENTS));
-    arguments.emit_allocate(emitter, 2);
-    arguments.emit_append_borrowed(emitter, FrameOffset::new(left));
-    arguments.emit_append_owned(emitter, FrameOffset::new(right));
-    arguments.emit_box(emitter);
-}
-
 /// Clears owner slots before release and resumes cleanup if a callback or destructor throws.
 fn emit_cleanup(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
@@ -363,8 +304,8 @@ fn emit_cleanup(emitter: &mut Emitter) {
     for (offset, helper) in [
         (INPUT, "__rt_decref_mixed"), (OTHER, "__rt_decref_mixed"), (KEY, "__rt_decref_mixed"),
         (OTHER_KEY, "__rt_decref_mixed"), (ARGUMENTS, "__rt_decref_any"), (NEXT, "__rt_decref_mixed"),
-        (TEXT_OWNER, "__rt_heap_free_safe"), (OTHER_TEXT_OWNER, "__rt_heap_free_safe"),
     ] { release_slot(emitter, offset, helper); }
+    TEXTS.emit_release(emitter);
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_release_sources");
     release_slot(emitter, ANSWER, "__rt_decref_mixed");
