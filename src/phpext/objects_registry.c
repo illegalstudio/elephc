@@ -87,15 +87,8 @@ static ep_object_change *ep_object_change_for(ep_call *call, ep_object_lease *le
 /* Sync copies are retired at every host boundary rather than growing with output volume. */
 static void ep_objects_reset_transport(ep_call *call)
 {
-    ep_allocation *allocation = call->object_allocations;
-    while (allocation) {
-        ep_allocation *next = allocation->next;
-        free(allocation);
-        allocation = next;
-    }
-    call->object_allocations = NULL;
-    call->transport_bytes -= call->object_transport_bytes;
-    call->object_transport_bytes = 0;
+    ep_transport_drop_charged(&call->object_allocations,
+        &call->transport_bytes, &call->object_transport_bytes);
     call->object_changes = NULL;
 }
 

@@ -27,12 +27,6 @@ void elephc_php_native_object_root(const void *object, bool rooted)
 
 #define EP_HOST_PREDECESSOR_LIMIT 64
 
-typedef struct ep_allocation {
-    struct ep_allocation *next;
-    max_align_t alignment;
-    unsigned char bytes[];
-} ep_allocation;
-
 typedef struct ep_host_predecessor {
     const uintptr_t *root;
     const uintptr_t *tail;
@@ -131,39 +125,33 @@ typedef struct ep_call {
 #endif
 } ep_call;
 
-/* Set once at MINIT, before requests can allocate transport or native snapshots. */
-static size_t ep_state_size;
-
-/* Allocate independently of emalloc: native code cannot cross a Zend bailout frame. */
+/* Keeps host error reporting and transport group selection in the Zend adapter. */
 static void *ep_alloc(ep_call *call, size_t size)
 {
-    if (size > SIZE_MAX - offsetof(ep_allocation, bytes)) {
-        call->error = "PHP extension transport allocation overflow";
-        return NULL;
-    }
-    size_t bytes = offsetof(ep_allocation, bytes) + size;
-    if (call->transport_bytes > ep_state_size || bytes > ep_state_size - call->transport_bytes) {
-        call->error = "PHP extension transport allocation budget exceeded";
-        return NULL;
-    }
-    ep_allocation *allocation = calloc(1, bytes);
-    if (!allocation) {
-        call->error = "PHP extension transport allocation failed";
-        return NULL;
-    }
+    ep_allocation **owners = &call->allocations;
+    size_t *group_bytes = NULL;
 #ifdef ELEPHC_PHPEXT_OBJECTS
     if (call->object_transport) {
-        allocation->next = call->object_allocations;
-        call->object_allocations = allocation;
-        call->object_transport_bytes += bytes;
-    } else
-#endif
-    {
-        allocation->next = call->allocations;
-        call->allocations = allocation;
+        owners = &call->object_allocations;
+        group_bytes = &call->object_transport_bytes;
     }
-    call->transport_bytes += bytes;
-    return allocation->bytes;
+#endif
+    void *result;
+    switch (ep_transport_allocate(size, ep_state_size, &call->transport_bytes,
+        owners, group_bytes, &result)) {
+        case EP_TRANSPORT_OK:
+            return result;
+        case EP_TRANSPORT_SIZE_OVERFLOW:
+            call->error = "PHP extension transport allocation overflow";
+            break;
+        case EP_TRANSPORT_BUDGET_EXCEEDED:
+            call->error = "PHP extension transport allocation budget exceeded";
+            break;
+        case EP_TRANSPORT_ALLOCATION_FAILED:
+            call->error = "PHP extension transport allocation failed";
+            break;
+    }
+    return NULL;
 }
 
 /* Also safe after a fatal has abandoned Zend frames and their request-owned values. */
@@ -172,13 +160,8 @@ static void ep_call_free_storage(ep_call *call)
 #ifdef ELEPHC_PHPEXT_OBJECTS
     ep_objects_reset_transport(call);
 #endif
-    ep_allocation *allocation = call->allocations;
-    while (allocation) {
-        ep_allocation *next = allocation->next;
-        free(allocation);
-        allocation = next;
-    }
-    free(call->checkpoint);
+    ep_transport_drop(&call->allocations);
+    ep_state_drop_image(&call->checkpoint);
     free(call->parked_warning_buffer);
     free(call->output);
     free(call);
