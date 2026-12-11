@@ -294,6 +294,7 @@ routing and web transport verification remain open.
 | `str_getcsv()` | `str_getcsv($string, $separator = ",", $enclosure = "\"", $escape = "\\"): array` | Parse one CSV record into an array of strings with the same parser as `fgetcsv()`. A quoted field may span lines. A separator or enclosure that is not one byte, or an escape longer than one byte, throws `\ValueError`. Omitting `$escape` raises PHP 8.4's deprecation. An empty string gives `[""]` (PHP: `[null]`). |
 | `str_split()` | `str_split($str [, $len]): array` | Split into chunks. A `$len` of `0` or less throws `\ValueError`. |
 | `strrev()` | `strrev($str): string` | Reverse a string |
+| `str_rot13()` | `str_rot13(string $string): string` | Rotate ASCII letters by 13 places; punctuation and other bytes are unchanged. Applying it twice restores the original string. |
 | `strrchr()` | `strrchr($haystack, $needle, $before_needle = false): string\|false` | Portion of `$haystack` from the last occurrence of the first byte of `$needle`, or the part before it |
 | `strspn()` | `strspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment made only of bytes from `$characters` |
 | `strcspn()` | `strcspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment with no byte from `$characters` |

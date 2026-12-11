@@ -6999,6 +6999,21 @@ echo ":"; echo function_exists("strrev");');
     assert_eq!(out, "olleH:321:CBA:fed:1");
 }
 
+/// Verifies eval `str_rot13()` handles direct, named, and callable forms.
+#[test]
+fn test_eval_str_rot13_builtin_call() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo str_rot13("Hello"), ":";
+echo str_rot13(string: "Abc"), ":";
+echo call_user_func("str_rot13", "PHP"), ":";
+echo bin2hex(str_rot13("\x00\xffz")), ":";
+echo function_exists("str_rot13");');
+"#,
+    );
+    assert_eq!(out, "Uryyb:Nop:CUC:00ff6d:1");
+}
+
 /// Verifies eval `chr()` returns single-byte strings directly and by callable dispatch.
 #[test]
 fn test_eval_dispatches_chr_builtin_call() {

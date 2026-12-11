@@ -113,6 +113,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_strripos(emitter);
     strings::emit_str_repeat(emitter);
     strings::emit_strrev(emitter);
+    strings::emit_str_rot13(emitter);
     strings::emit_grapheme_strrev(emitter);
     strings::emit_chr(emitter);
     strings::emit_strcmp(emitter);
