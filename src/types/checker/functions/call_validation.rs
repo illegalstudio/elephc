@@ -35,6 +35,12 @@ enum CalleeParamBinding {
     /// `?Throwable $previous`, or at the generic `array` parameter a declared `array` is
     /// unboxed into (`ArrayIterator::__construct`).
     InjectedClass,
+    /// A user-declared method PHP selects from the receiver's runtime class (`$o->m()`,
+    /// `static::m()`), with another implementation below the receiver's static class.
+    /// `Coercive`, except that a runtime-typed argument is refused at an `array` parameter:
+    /// the caller-side array check reads the static signature, while the override PHP runs may
+    /// declare a wider parameter and accept the value.
+    CoerciveLateBound,
 }
 
 /// Maps a `CallArgPlanError` from the shared call-argument planner to a typed `CompileError`
@@ -1052,12 +1058,73 @@ impl Checker {
     }
 
     /// Returns the parameter-binding rules of a method declared by `class_name`.
+    ///
+    /// A name that is not a registered class (an interface, an unresolved receiver) is
+    /// `Strict`: its call names no single callee whose lowering the checker could rely on.
     fn class_callee_param_binding(&self, class_name: &str) -> CalleeParamBinding {
-        if self.class_is_user_declared(class_name) {
-            CalleeParamBinding::Coercive
-        } else {
-            CalleeParamBinding::InjectedClass
+        match self.classes.get(class_name) {
+            Some(_) if self.class_is_user_declared(class_name) => CalleeParamBinding::Coercive,
+            Some(_) => CalleeParamBinding::InjectedClass,
+            None => CalleeParamBinding::Strict,
         }
+    }
+
+    /// Returns the parameter-binding rules of a call PHP dispatches on the runtime class of a
+    /// receiver statically typed `class_name`: [`CalleeParamBinding::CoerciveLateBound`] when a
+    /// class below it has its own implementation of `method_key`.
+    fn late_bound_callee_param_binding(&mut self, class_name: &str, method_key: &str) -> CalleeParamBinding {
+        let binding = self.class_callee_param_binding(class_name);
+        if binding != CalleeParamBinding::Coercive {
+            return binding;
+        }
+        let implementation = |info: &crate::types::ClassInfo| {
+            info.method_impl_classes
+                .get(method_key)
+                .or_else(|| info.static_method_impl_classes.get(method_key))
+                .cloned()
+        };
+        let selected = self.classes.get(class_name).and_then(implementation);
+        let overridden = self.class_and_descendants(class_name).iter().any(|descendant| {
+            self.classes.get(descendant).and_then(implementation) != selected
+        });
+        if overridden {
+            CalleeParamBinding::CoerciveLateBound
+        } else {
+            binding
+        }
+    }
+
+    /// `check_user_declared_call` for a method call PHP dispatches on the receiver's runtime
+    /// class (`$o->m()`, `static::m()`), where `owner_class` is only the receiver's static
+    /// class. `method_key` is the method's symbol key.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check_late_bound_method_call(
+        &mut self,
+        sig: &FunctionSig,
+        args: &[Expr],
+        span: crate::span::Span,
+        caller_env: &TypeEnv,
+        callee_desc: &str,
+        owner_class: &str,
+        method_key: &str,
+        allow_by_ref_spread: bool,
+    ) -> Result<PhpType, CompileError> {
+        let binding = self.late_bound_callee_param_binding(owner_class, method_key);
+        let tidy_sig = self.prelude_strict_adapter_signature(None, Some(owner_class), Some(callee_desc), sig);
+        let internal_sig = self.internal_operand_binding_signature(owner_class, sig);
+        let sig = tidy_sig.as_ref().or(internal_sig.as_ref()).unwrap_or(sig);
+        self.check_known_callable_call_with_options(
+            sig,
+            args,
+            span,
+            caller_env,
+            callee_desc,
+            allow_by_ref_spread,
+            binding,
+            allow_by_ref_spread,
+            true,
+            false,
+        )
     }
 
     /// Returns true when `class_name` is a class-like symbol declared in user source.
@@ -1440,8 +1507,24 @@ impl Checker {
                     if !proven_callable_array && !runtime_descriptor_projection
                         && !literal_str_replace_search
                     {
-                        if (param_binding == CalleeParamBinding::Coercive
-                            && sig.declared_params.get(param_idx).copied().unwrap_or(false))
+                        if param_binding == CalleeParamBinding::CoerciveLateBound
+                            && !supplied_reference
+                            && sig.declared_params.get(param_idx).copied().unwrap_or(false)
+                            && crate::types::object_boundary::runtime_param_boundary(expected_ty, &actual_ty)
+                                .is_some_and(|boundary| boundary.array)
+                        {
+                            // The array check would read this signature, not the override's.
+                            self.require_compatible_arg_type(
+                                expected_ty,
+                                &actual_ty,
+                                arg.span,
+                                &format!("{} parameter ${}", callee_desc, param_name),
+                            )?;
+                        }
+                        if (matches!(
+                            param_binding,
+                            CalleeParamBinding::Coercive | CalleeParamBinding::CoerciveLateBound
+                        ) && sig.declared_params.get(param_idx).copied().unwrap_or(false))
                             || (supplied_reference && matches!(expected_ty, PhpType::Object(_)))
                             || (supplied_reference
                                 && expected_ty.codegen_repr() == PhpType::Mixed

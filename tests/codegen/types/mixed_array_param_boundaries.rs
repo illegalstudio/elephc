@@ -264,3 +264,110 @@ try { take(m("1")); } catch (TypeError $e) { echo explode(", called in", $e->get
 take(): Argument #1 ($a) must be of type array, string given
 "#);
 }
+
+/// The `TypeError` of an `array` or class-typed parameter names the line where the call starts,
+/// as PHP's `called in` does, not the line of the refused argument.
+#[test]
+fn test_boundary_type_errors_name_the_line_of_the_call() {
+    let out = compile_and_run(
+        r#"<?php
+class X {}
+class Box { public function __construct(public array $items = []) {} public function put(array $a, int $n = 0): int { return count($a) + $n; } }
+function total(array $a): int { return count($a); }
+function pick(?X $x): int { return 1; }
+function msg(TypeError $e): string { return str_replace(__FILE__, "F", $e->getMessage()); }
+function go(mixed $v): void {
+    try {
+        total(
+            $v
+        );
+    } catch (TypeError $e) { echo msg($e), "\n"; }
+    try {
+        pick(
+            $v
+        );
+    } catch (TypeError $e) { echo msg($e), "\n"; }
+    try {
+        $b = new Box(
+            $v
+        );
+    } catch (TypeError $e) { echo msg($e), "\n"; }
+    try {
+        (new Box())->put(
+            n: 1,
+            a: $v
+        );
+    } catch (TypeError $e) { echo msg($e), "\n"; }
+}
+go("str");
+"#,
+    );
+    assert_eq!(out, r#"total(): Argument #1 ($a) must be of type array, string given, called in F on line 9
+pick(): Argument #1 ($x) must be of type ?X, string given, called in F on line 14
+Box::__construct(): Argument #1 ($items) must be of type array, string given, called in F on line 19
+Box::put(): Argument #1 ($a) must be of type array, string given, called in F on line 24
+"#);
+}
+
+/// A method no class below the receiver overrides, and a call PHP binds without virtual dispatch
+/// (`parent::m()`, `C::m()`), check a `mixed` argument at their `array` parameter even when a
+/// subclass widens the parameter elsewhere: the method named is the method that runs.
+#[test]
+fn test_mixed_reaches_array_parameters_of_exactly_bound_methods() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    public function f(array $a): string { return "A::f " . count($a); }
+    public function plain(array $a): string { return "A::plain " . count($a); }
+    public static function s(array $a): string { return "A::s " . count($a); }
+}
+class B extends A {
+    public function f(mixed $a): string { return "B::f " . gettype($a); }
+    public static function s(mixed $a): string { return "B::s " . gettype($a); }
+    public function up(mixed $v): string { return parent::f($v); }
+    public static function ups(mixed $v): string { return parent::s($v); }
+}
+function msg(TypeError $e): string { return explode(", called in", $e->getMessage())[0]; }
+function plain(A $a, mixed $v): string { return $a->plain($v); }
+echo plain(new B(), [1, 2]), "\n";
+try { echo plain(new A(), "str"), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+echo (new B())->up([1]), "\n";
+try { echo (new B())->up("str"), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+echo B::ups([1, 2, 3]), "\n";
+try { echo B::ups(7), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+function direct(mixed $v): string { return A::s($v); }
+echo direct([1]), "\n";
+try { echo direct(null), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+"#,
+    );
+    assert_eq!(out, r#"A::plain 2
+A::plain(): Argument #1 ($a) must be of type array, string given
+A::f 1
+A::f(): Argument #1 ($a) must be of type array, string given
+A::s 3
+A::s(): Argument #1 ($a) must be of type array, int given
+A::s 1
+A::s(): Argument #1 ($a) must be of type array, null given
+"#);
+}
+
+/// An untyped parameter whose type was inferred as an array from one call site keeps accepting
+/// any value from another: it declares no `array` contract, so no check runs (found by the
+/// differential fuzzer).
+#[test]
+fn test_untyped_parameter_inferred_as_array_accepts_other_values() {
+    let out = compile_and_run(
+        r#"<?php
+function depth($a): int { if (!is_array($a)) { return 0; } $m = 0; foreach ($a as $v) { $m = max($m, depth($v)); } return $m + 1; }
+function probe(int $n): void {
+    $v0 = [$n, ['a' => 's', ($n + 1), 'k' => [['a' => ($n + 1), 's', 255], ['a' => $n, 'b' => ($n + 1), 's']]]];
+    echo depth($v0), "\n";
+    echo depth([[$n], 's']), "\n";
+}
+probe($argc);
+"#,
+    );
+    assert_eq!(out, r#"4
+2
+"#);
+}

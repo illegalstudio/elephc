@@ -1188,7 +1188,9 @@ fn param_error_text(
     if super::scalar_param_guards::is_internal_class_callee(ctx, &callable) {
         return (prefix, " given".to_string());
     }
-    (prefix, format!(" given, called in {source} on line {}", span.line))
+    // PHP's "called in" names the line where the call starts, not the argument's line.
+    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
+    (prefix, format!(" given, called in {source} on line {line}"))
 }
 
 /// The check a caller runs for a `mixed` local bound to a by-reference parameter.
@@ -1542,7 +1544,10 @@ fn guard_unproven_array_argument(
 ) -> LoweredValue {
     let proven_array = matches!(operand_ty, PhpType::Union(members)
         if members.iter().all(|member| matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. })));
-    if proven_array || ctx.call_description.is_none() {
+    // An undeclared parameter has no `array` contract to report: its type was inferred from
+    // other call sites, and PHP accepts any value there.
+    let declared = sig.declared_params.get(index).copied().unwrap_or(false);
+    if proven_array || !declared || ctx.call_description.is_none() {
         return value;
     }
     let Some((_, param_ty)) = sig.params.get(index) else {

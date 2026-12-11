@@ -511,7 +511,7 @@ A method of a class the compiler provides (`Exception`, SPL, reflection) accepts
 
 **Differences from PHP.** `ArrayIterator` and `ArrayObject` refuse an object with that `TypeError`, where PHP wraps the object's properties (deprecated since PHP 8.5).
 
-**Not covered yet.** A `mixed` value is still rejected at compile time at an `array` return, at an `array` parameter of a closure invoked through a `callable` value, and at a non-nullable class parameter of a compiler-provided class (`$storage->attach($mixed)`). Narrow the value first (`is_array($v)`, `instanceof`) or assign it to a typed local.
+**Not covered yet.** A `mixed` value is still rejected at compile time at an `array` return, at a variadic `array ...$xs` parameter, at an `array` parameter of a closure invoked through a `callable` value, at the parameters of an interface method, and at a non-nullable class parameter of a compiler-provided class (`$storage->attach($mixed)`). It is also rejected at the `array` parameter of a method that a subclass overrides when PHP selects the method at run time (`$object->m($mixed)`, `static::m($mixed)`): the check would read the declared signature, while the override may accept more. `parent::m()`, `self::m()` and `ClassName::m()` name the method that runs and are checked. Narrow the value first (`is_array($v)`, `instanceof`) or assign it to a typed local.
 
 ### Strict types
 
