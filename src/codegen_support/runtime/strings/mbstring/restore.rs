@@ -10,6 +10,7 @@
 //! - Only scalar/array values reach these callbacks, so ownership release cannot execute PHP.
 //! - Optional per-entry INI tokens bind copied strings before their wire leases are consumed.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 
 #[cfg(test)]
@@ -106,7 +107,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mbstring_build_list_value");
     emitter.instruction("mov x1, x0");                                          // pass the borrowed scalar or child payload to boxing
     emitter.instruction("mov x0, x10");                                         // preserve the concrete descriptor tag
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     bind_string(emitter, true);
     emitter.instruction("ldr x9, [sp, #32]");                                   // recover the unique indexed destination
     emitter.instruction("ldr x10, [sp, #24]");                                  // recover the next initialized element index
@@ -195,7 +196,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // pass the borrowed low payload to boxing
     emitter.instruction("mov rsi, rdx");                                        // preserve the binary string length or unused high payload
     emitter.instruction("mov rax, r11");                                        // select the concrete runtime tag
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     bind_string(emitter, true);
     emitter.instruction("mov r10, QWORD PTR [rsp + 32]");                       // recover the unique indexed destination
     emitter.instruction("mov r11, QWORD PTR [rsp + 24]");                       // recover the next element index

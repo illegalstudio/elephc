@@ -7,6 +7,7 @@
 //! Key details:
 //! - Key normalization and boxed Mixed ownership remain runtime-compatible.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use super::*;
 use elephc_memoir::ValueTag;
 use elephc_memoir::hash_layout::{self, HeaderField};
@@ -207,9 +208,8 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // report false for misses and unsupported receivers
     emitter.label("__elephc_eval_value_array_key_exists_box");
     emitter.instruction("mov rdi, rax");                                        // move the C bool result into mixed value_lo
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
-    emitter.instruction("xor esi, esi");                                        // boolean payloads do not use a high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the bool result for Rust
+    // Box the bool result for Rust
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32, ZeroEncoding::Register);
     emitter.instruction("add rsp, 32");                                         // release the key-exists wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed bool result to Rust
@@ -234,9 +234,8 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_null");         // scalar values have no foreach-visible key
     emitter.label("__elephc_eval_value_array_iter_key_indexed");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // use the requested foreach position as the integer key payload
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key
-    emitter.instruction("xor esi, esi");                                        // integer keys do not use a high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the indexed foreach key as an owned Mixed cell
+    // Box the indexed foreach key as an owned Mixed cell
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32, ZeroEncoding::Register);
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_done");         // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_assoc");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
@@ -265,14 +264,13 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_array_iter_key_assoc_box");
     emitter.instruction("cmp rdx, -1");                                         // integer hash keys carry key_hi = -1
     emitter.instruction("jne __elephc_eval_value_array_iter_key_assoc_string"); // string hash keys need string-tag boxing
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key
-    emitter.instruction("xor esi, esi");                                        // integer keys do not use a high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the associative integer key as Mixed
+    // Box the associative integer key as Mixed
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32, ZeroEncoding::Register);
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_done");         // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_assoc_string");
     emitter.instruction("mov rsi, rdx");                                        // move the string key length into the boxing high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string key
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the associative string key as Mixed
+    // Persist and box the associative string key as Mixed
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_value_array_iter_key_done");         // return the boxed key to Rust
     emitter.label("__elephc_eval_value_array_iter_key_null");
     elephc_memoir::values::mixed_boxing::emit_null(emitter);
@@ -414,14 +412,13 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_object_property_iter_key_box");
     emitter.instruction("cmp rdx, -1");                                         // integer hash keys carry key_hi = -1
     emitter.instruction("jne __elephc_eval_value_object_property_iter_key_string"); // string property keys need string-tag boxing
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer key fallback
-    emitter.instruction("xor esi, esi");                                        // integer keys do not use a high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the integer property key as Mixed
+    // Box the integer property key as Mixed
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32, ZeroEncoding::Register);
     emitter.instruction("jmp __elephc_eval_value_object_property_iter_key_done"); // return the boxed key to Rust
     emitter.label("__elephc_eval_value_object_property_iter_key_string");
     emitter.instruction("mov rsi, rdx");                                        // move the string key length into the boxing high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string property key
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the string property key as Mixed
+    // Persist and box the string property key as Mixed
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_value_object_property_iter_key_done"); // return the boxed key to Rust
     emitter.label("__elephc_eval_value_object_property_iter_key_null");
     elephc_memoir::values::mixed_boxing::emit_null(emitter);

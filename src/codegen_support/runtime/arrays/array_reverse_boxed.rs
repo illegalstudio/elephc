@@ -9,6 +9,7 @@
 //! - String keys survive reversal; integer keys are renumbered only when preservation is false.
 //! - Each result value owns a retained cell or a freshly boxed payload. Source links never change.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use elephc_memoir::hash_layout::{self, EntryField};
 use elephc_memoir::values::container_header;
@@ -100,7 +101,8 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_incref");                                      // acquire the result's independent owner without nesting boxes
     emitter.instruction("b __rt_array_reverse_boxed_key");                      // insert the retained cell
     emitter.label("__rt_array_reverse_boxed_box");
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist strings and retain heap-backed raw payloads
+    // Persist strings and retain heap-backed raw payloads
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_array_reverse_boxed_key");
     emitter.instruction("mov x3, x0");                                          // transfer the owned Mixed pointer as the entry value
     emitter.instruction("ldp x1, x2, [sp, #48]");                               // reload the source key
@@ -236,7 +238,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_incref");                                    // acquire a result owner without nesting Mixed cells
     emitter.instruction("jmp __rt_array_reverse_boxed_key");                    // insert the retained cell
     emitter.label("__rt_array_reverse_boxed_box");
-    emitter.instruction("call __rt_mixed_from_value");                          // persist strings and retain heap-backed raw payloads
+    // Persist strings and retain heap-backed raw payloads
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_array_reverse_boxed_key");
     emitter.instruction("mov rcx, rax");                                        // transfer the owned Mixed pointer as the entry value
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // reload the source key's low word

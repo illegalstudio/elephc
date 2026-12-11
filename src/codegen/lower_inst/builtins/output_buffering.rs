@@ -17,6 +17,7 @@
 //!   (runtime tag 5), mirroring `getdate`/`localtime`; `ob_list_handlers`
 //!   returns the raw string-array handle like `hash_algos`.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -568,29 +569,19 @@ fn box_int_or_false_result(ctx: &mut FunctionContext<'_>, label_prefix: &str) {
             ctx.emitter.instruction(&format!("b.eq {}", false_label));          // box PHP false when no buffer was active
             ctx.emitter.instruction("mov x1, x0");                              // pass the length as the Mixed integer payload
             ctx.emitter.instruction("mov x2, #0");                              // integer Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // select runtime tag 0 for an integer Mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the integer result
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the Mixed bool box
-            ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("cmp rax, -1");                             // compare the raw result against the -1 failure sentinel
             ctx.emitter.instruction(&format!("je {}", false_label));            // box PHP false when no buffer was active
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the length as the Mixed integer payload
-            ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the integer result
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the Mixed bool box
-            ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word32);
             ctx.emitter.label(&done_label);
         }
     }

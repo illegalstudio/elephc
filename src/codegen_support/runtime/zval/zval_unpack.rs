@@ -14,6 +14,7 @@
 //! - Array zvals are rebuilt into elephc arrays by `__rt_zval_unpack_array`
 //!   (wired per stage) so the resulting cell holds runtime-managed storage.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -143,7 +144,8 @@ pub fn emit_zval_unpack(emitter: &mut Emitter) {
 
     // -- build the mixed cell from the recovered (tag, lo, hi) triple --
     emitter.label("__rt_zval_unpack_build");
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed cell pointer
+    // X0 = boxed Mixed cell pointer
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the stack frame
     emitter.instruction("ret");                                                 // return the Mixed cell pointer in x0
@@ -268,7 +270,8 @@ fn emit_zval_unpack_linux_x86_64(emitter: &mut Emitter) {
 
     // -- build the mixed cell from the recovered (tag, lo, hi) triple --
     emitter.label("__rt_zval_unpack_build");
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed cell pointer
+    // Rax = boxed Mixed cell pointer
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("add rsp, 32");                                         // release the local slot
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the Mixed cell pointer in rax

@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 
 /// Emits the AArch64 body for `stream_bucket_new`.
@@ -16,8 +17,7 @@ pub(super) fn lower_stream_bucket_new_aarch64(ctx: &mut FunctionContext<'_>) {
     abi::emit_push_reg(ctx.emitter, "x0");
     ctx.emitter.instruction("ldr x1, [sp, #16]");                               // reload the bucket data string pointer
     ctx.emitter.instruction("ldr x2, [sp, #24]");                               // reload the bucket data string length
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_string(ctx.emitter);
     ctx.emitter.instruction("mov x3, x0");                                      // pass boxed data as the stdClass property value
     abi::emit_pop_reg(ctx.emitter, "x0");
     abi::emit_push_reg(ctx.emitter, "x0");
@@ -27,8 +27,7 @@ pub(super) fn lower_stream_bucket_new_aarch64(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_stdclass_set");
     ctx.emitter.instruction("ldr x1, [sp, #24]");                               // use the original string length as datalen
     ctx.emitter.instruction("mov x2, #0");                                      // integer Mixed payloads do not use the high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = int
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     ctx.emitter.instruction("mov x3, x0");                                      // pass boxed datalen as the property value
     abi::emit_pop_reg(ctx.emitter, "x0");
     let (datalen_sym, datalen_len) = ctx.data.add_string(b"datalen");
@@ -40,8 +39,7 @@ pub(super) fn lower_stream_bucket_new_aarch64(ctx: &mut FunctionContext<'_>) {
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     ctx.emitter.instruction("mov x1, x0");                                      // pass the bucket object pointer as the Mixed payload
     ctx.emitter.instruction("mov x2, #0");                                      // object Mixed payloads do not use the high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                      // runtime tag 6 = object
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word64);
     // -- boxing retained the bucket; retire the constructor's original object owner --
     abi::emit_push_reg(ctx.emitter, "x0");
     elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x0");
@@ -56,8 +54,7 @@ pub(super) fn lower_stream_bucket_new_x86_64(ctx: &mut FunctionContext<'_>) {
     abi::emit_push_reg(ctx.emitter, "rax");
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");                   // reload the bucket data string pointer
     ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 24]");                   // reload the bucket data string length
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     ctx.emitter.instruction("mov rcx, rax");                                    // pass boxed data as the stdClass property value
     abi::emit_pop_reg(ctx.emitter, "rax");
     abi::emit_push_reg(ctx.emitter, "rax");
@@ -68,8 +65,7 @@ pub(super) fn lower_stream_bucket_new_x86_64(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_stdclass_set");
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 24]");                   // use the original string length as datalen
     ctx.emitter.instruction("xor esi, esi");                                    // integer Mixed payloads do not use the high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = int
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     ctx.emitter.instruction("mov rcx, rax");                                    // pass boxed datalen as the property value
     abi::emit_pop_reg(ctx.emitter, "rdi");
     abi::emit_push_reg(ctx.emitter, "rdi");
@@ -80,8 +76,7 @@ pub(super) fn lower_stream_bucket_new_x86_64(ctx: &mut FunctionContext<'_>) {
     abi::emit_pop_reg(ctx.emitter, "rdi");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     ctx.emitter.instruction("xor esi, esi");                                    // object Mixed payloads do not use the high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                      // runtime tag 6 = object
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word64);
     // -- boxing retained the bucket; retire the constructor's original object owner --
     abi::emit_push_reg(ctx.emitter, "rax");
     elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "rax");
@@ -152,8 +147,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
     }
     ctx.emitter.instruction("mov x1, x0");                                      // pass the bucket array as the Mixed payload
     ctx.emitter.instruction("mov x2, #0");                                      // indexed-array Mixed payloads do not use the high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // runtime tag 4 = indexed array
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
     // -- keep the box while consuming the now-shared array lease and its unwind record --
     abi::emit_push_reg(ctx.emitter, "x0");
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 64);
@@ -239,8 +233,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
     }
     ctx.emitter.instruction("mov rdi, rax");                                    // pass the bucket array as the Mixed payload
     ctx.emitter.instruction("xor esi, esi");                                    // indexed-array Mixed payloads do not use the high word
-    elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // runtime tag 4 = indexed array
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
     // -- keep the box while consuming the now-shared array lease and its unwind record --
     abi::emit_push_reg(ctx.emitter, "rax");
     abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 64);

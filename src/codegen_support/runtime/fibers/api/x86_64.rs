@@ -8,6 +8,7 @@
 //! Key details:
 //! - Runtime labels, registers, and data symbols here are ABI shared with generated assembly call sites.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::coroutine_storage;
 
 use crate::codegen_support::abi;
@@ -286,7 +287,8 @@ pub(super) fn emit_get_current_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_fiber_get_current_null");                      // main-thread calls return boxed PHP null
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("xor esi, esi");                                        // object payloads use only the low word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxer so the caller's return address is preserved
+    // Tail-call the boxer so the caller's return address is preserved
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_fiber_get_current_null");
     elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }

@@ -34,6 +34,7 @@
 //! - Exception firewall + caller-saved-only register discipline: identical to the
 //!   scalar / step adapters (the prologue saves only x29/x30 / rbp).
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::{cleanup::Scope, foreign_release::ForeignCleanup, values::array_header, FrameOffset};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -110,7 +111,8 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #256]");                                  // value_lo = row count
     emitter.instruction("mov x2, #0");                                          // value_hi unused
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed(int) row count
+    // X0 = boxed Mixed(int) row count
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldr x10, [sp, #272]");                                 // args array pointer
     emitter.instruction("str x0, [x10, #32]");                                  // store the row count into slot 1
     emitter.instruction("mov x11, #2");                                         // running element count = 2
@@ -119,8 +121,8 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("ldr x1, [sp, #272]");                                  // raw args array pointer → payload lo
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
+    // X0 = boxed Mixed argument cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #280]");                                  // save the boxed Mixed argument cell
 
     // -- normal path: invoke the finalize callback through its descriptor (offset 56) --
@@ -258,8 +260,8 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     // -- slot 1: the row count boxed as a Mixed int --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // value_lo = row count
     emitter.instruction("xor esi, esi");                                        // value_hi unused
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed(int) row count
+    // Rax = boxed Mixed(int) row count
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // args array pointer
     emitter.instruction("mov QWORD PTR [r10 + 32], rax");                       // store the row count into slot 1
     elephc_memoir::values::packed_slots::emit_publish_length_immediate(emitter, "r10", 2); // update the array length field to 2
@@ -267,8 +269,8 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // raw args array pointer → payload lo
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
+    // Rax = boxed Mixed argument cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed Mixed argument cell
 
     // -- normal path: invoke the finalize callback through its descriptor (offset 56) --

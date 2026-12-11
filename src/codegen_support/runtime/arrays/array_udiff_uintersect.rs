@@ -18,6 +18,7 @@
 //! - The O(n*m) scan preserves first-array keys, duplicate values and value ownership.
 //! - A resumable native exception boundary owns all intermediate cells.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -103,8 +104,8 @@ pub fn emit_array_udiff_uintersect(emitter: &mut Emitter) {
     ] {
         abi::load_at_offset(emitter, result, borrowed);
         abi::emit_call_label(emitter, "__rt_mixed_unbox");
-        abi::store_at_offset(emitter, value_low_reg(emitter), payload);
-        box_unboxed_value(emitter);
+        abi::store_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, payload);
+        elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
         abi::store_at_offset(emitter, result, owner);
     }
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 4);
@@ -319,15 +320,15 @@ fn compare_as_strings(emitter: &mut Emitter) {
 fn box_entry(emitter: &mut Emitter, owner: usize) {
     abi::emit_frame_slot_address(emitter, abi::int_result_reg(emitter), ENTRY);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    box_unboxed_value(emitter);
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
     abi::store_at_offset(emitter, abi::int_result_reg(emitter), owner);
 }
 
 /// Keeps string key bytes alive while comparator callbacks mutate or retire original sources.
 /// `key` names the saved key words and `string_key` the label this use binds.
 fn box_key(emitter: &mut Emitter, key: [usize; 2], string_key: &str) {
-    abi::load_at_offset(emitter, value_low_reg(emitter), key[0]);
-    abi::load_at_offset(emitter, value_high_reg(emitter), key[1]);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, key[0]);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).high, key[1]);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
     let result = abi::int_result_reg(emitter);
     elephc_memoir::emit_select_value_tag(
@@ -341,9 +342,9 @@ fn box_key(emitter: &mut Emitter, key: [usize; 2], string_key: &str) {
     );
     elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
     abi::emit_branch_if_equal_wide(emitter, string_key);
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
+    abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
     emitter.label(string_key);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
 }
 
 /// Builds a two-cell argument array, retaining the left cell and transferring the right one.
@@ -401,14 +402,6 @@ fn emit_cleanup(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_array_udiff_uintersect_cleanup");
 }
 
-/// Adapts the iterator's unboxed high word to the retaining Mixed constructor's x86_64 ABI.
-fn box_unboxed_value(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("mov rsi, rdx");                                    // preserve paired payloads before constructing an owned cell
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
-}
-
 /// Registers a native handler before acquiring snapshots or constructing the result.
 fn install_boundary(emitter: &mut Emitter) {
     CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_install_with_previous(
@@ -431,16 +424,6 @@ fn clear_slot(emitter: &mut Emitter, offset: usize) {
 /// Retires a previously published owner exactly once, including resumable exceptional cleanup.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
     elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
-
-/// Returns the unboxed low-word and older-exception argument register.
-fn value_low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }
-}
-
-/// Returns the high-word register expected by the retaining Mixed constructor.
-fn value_high_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x2" } else { "rsi" }
 }
 
 /// Emits equivalent storage-neutral comparator control flow for each native architecture.

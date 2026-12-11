@@ -28,6 +28,7 @@
 //!   parenthesized body and the recursion guard, and is reached both from here
 //!   (base indent 0) and from the tag-6 branch of `__rt_print_r_value`.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen::abi;
 use crate::codegen::data_section::DataSection;
 use crate::codegen::emit::Emitter;
@@ -141,8 +142,7 @@ fn lower_print_r_runtime_flag(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("str x1, [sp, #-16]!");                     // spill the capture string pointer across the boxing call
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string for the captured bytes
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_string(ctx.emitter);
             ctx.emitter.instruction("ldr x1, [sp]");                            // reload the capture string pointer
             ctx.emitter.instruction("str x0, [sp]");                            // park the boxed Mixed result across the free helper
             ctx.emitter.instruction("mov x0, x1");                              // pass the capture string to the validating heap-free helper
@@ -154,8 +154,7 @@ fn lower_print_r_runtime_flag(
             ctx.emitter.instruction("mov rsi, rdx");                            // captured string length → Mixed high payload word
             ctx.emitter.instruction("sub rsp, 16");                             // reserve an aligned spill slot pair
             ctx.emitter.instruction("mov QWORD PTR [rsp], rdi");                // spill the capture string pointer across the boxing call
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string for the captured bytes
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
             ctx.emitter.instruction("mov QWORD PTR [rsp+8], rax");              // park the boxed Mixed result across the free helper
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // pass the capture string to the validating heap-free helper
             abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
@@ -178,7 +177,7 @@ fn lower_print_r_runtime_flag(
             elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }

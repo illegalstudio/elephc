@@ -4899,10 +4899,19 @@ def without_cfg_test_items(source: str) -> str:
             index += 1
             continue
         cursor = index + len(marker)
-        while cursor < len(tokens) and tokens[cursor].text != "{":
+        nested_header = 0
+        while cursor < len(tokens):
+            token = tokens[cursor].text
+            if nested_header == 0 and token in ("{", ";"):
+                break
+            nested_header += (token in ("(", "[")) - (token in (")", "]"))
             cursor += 1
         if cursor == len(tokens):
             break
+        if tokens[cursor].text == ";":
+            ranges.append((tokens[index].line - 1, tokens[cursor].line - 1))
+            index = cursor + 1
+            continue
         depth = 0
         end = cursor
         while end < len(tokens):
@@ -5243,8 +5252,9 @@ PRIVATE_HASH_LIFETIME_SYMBOLS = frozenset({
     "__rt_hash_write_guard_pop",
     "__rt_hash_grow_owned",
 })
-RAW_HEAP_CALL_SYMBOLS = frozenset({"__rt_heap_alloc", "__rt_heap_free"})
+RAW_HEAP_CALL_SYMBOLS = frozenset({"__rt_heap_alloc", "__rt_heap_free", "__rt_mixed_from_value"})
 RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(")
+RAW_MIXED_TEMPLATE_CALL = re.compile(r"[ \t]*(?:bl|call|b|jmp)[ \t]+__rt_mixed_from_value\b")
 
 
 def audit_centralized_memory_access(
@@ -5329,6 +5339,16 @@ def audit_mutable_storage_declarations(location: str, source: str) -> list[Findi
             "non-scalar common storage must use a Memoir StaticStorage or DynamicStorage shape",
         ))
     return findings
+
+
+def audit_mixed_assembly_template(location: str, source: str) -> list[Finding]:
+    """Keep the Mixed constructor ABI out of handwritten native assembly templates."""
+    return [
+        Finding("raw-heap-call", f"{location}:{number}",
+                "the Mixed constructor in an assembly template must use a Memoir fragment")
+        for number, line in enumerate(source.splitlines(), start=1)
+        if RAW_MIXED_TEMPLATE_CALL.match(line)
+    ]
 
 
 def audit_exception_abi_symbols(location: str, source: str) -> list[Finding]:
@@ -5746,6 +5766,10 @@ def audit_checkout(root: Path) -> list[Finding]:
             continue
         findings.extend(audit_migrated_source_contract(location, path.read_text(), contract))
     for source_root in (root / "src", root / "crates/elephc-magician/src"):
+        for path in sorted(source_root.rglob("*")):
+            if path.suffix in (".s", ".S", ".asm"):
+                location = path.relative_to(root).as_posix()
+                findings.extend(audit_mixed_assembly_template(location, path.read_text()))
         for path in sorted(source_root.rglob("*.rs")):
             location = path.relative_to(root).as_posix()
             source = path.read_text()

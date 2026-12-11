@@ -523,6 +523,27 @@ impl RuntimeOwnerSlot {
     #[inline]
     pub fn borrowed(&self) -> RuntimeCellHandle { self.0.get().borrowed() }
 
+    /// Reports the stored cleanup obligation without acquiring another runtime reference.
+    pub fn ownership(&self) -> RuntimeCellOwnership {
+        if self.0.get().is_borrowed() {
+            RuntimeCellOwnership::Borrowed
+        } else {
+            RuntimeCellOwnership::Owned
+        }
+    }
+
+    /// Moves a lease to an existing observer of the same cell without changing its refcount.
+    pub fn transfer_to_observer(&self, observer: &Self) -> bool {
+        if self.ownership() != RuntimeCellOwnership::Owned
+            || observer.ownership() != RuntimeCellOwnership::Borrowed
+            || observer.borrowed() != self.borrowed()
+        {
+            return false;
+        }
+        observer.0.set(self.take());
+        true
+    }
+
     /// Detaches the owner before release can execute PHP or suspend again.
     #[inline]
     pub fn take(&self) -> RuntimeCellHandle {

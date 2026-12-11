@@ -7,6 +7,7 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
 use elephc_memoir::values::{
@@ -153,9 +154,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldrb w9, [x12, #2]");                                  // load the bool digit at offset 2
     emitter.instruction("sub w9, w9, #48");                                     // ASCII '0'/'1' -> 0/1
     emitter.instruction("and x1, x9, #1");                                      // clamp to a single bool bit
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // value tag = bool
-    emitter.instruction("mov x2, #0");                                          // bool high payload unused
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the bool value
+    // Box the bool value
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload position
     emitter.instruction("add x1, x1, #4");                                      // newpos skips "b:X;"
     emitter.instruction("b __rt_unser_at_ret");                                 // return the box and new position
@@ -191,9 +191,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.label("__rt_unser_at_int_box");
     emitter.instruction("str x10, [sp, #64]");                                  // save the cursor (at ';') across the box call
     emitter.instruction("mov x1, x11");                                         // value payload = parsed int
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // value tag = int
-    emitter.instruction("mov x2, #0");                                          // int high payload unused
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the int value
+    // Box the int value
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload the cursor
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload base
     emitter.instruction("sub x1, x10, x9");                                     // newpos = cursor - base
@@ -225,9 +224,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_unser_at_fail");                             // reject partial conversions such as `1x;`
     emitter.instruction("fmov x9, d0");                                         // move the parsed double into a GPR
     emitter.instruction("mov x1, x9");                                          // value payload = float bits
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // value tag = float
-    emitter.instruction("mov x2, #0");                                          // float high payload unused
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the float value
+    // Box the float value
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload the strtod endptr
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload base
     emitter.instruction("sub x1, x10, x9");                                     // newpos = endptr - base
@@ -259,8 +257,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #64]");                                   // save raw end across the box call
     emitter.instruction("mov x1, x10");                                         // string payload pointer = raw bytes
     emitter.instruction("mov x2, x11");                                         // string payload length
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // value tag = string (mixed_from_value persists it)
-    emitter.instruction("bl __rt_mixed_from_value");                            // box an owned copy of the string
+    // Box an owned copy of the string
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload raw end
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload base
     emitter.instruction("sub x1, x10, x9");                                     // newpos = raw end - base

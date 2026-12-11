@@ -8,6 +8,7 @@
 //! Key details:
 //! - The SysV decoder path must mirror the AArch64 parser contract and shared JSON state slots.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::abi;
 
@@ -152,7 +153,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // lo = decoded ptr
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // hi = decoded len
-    emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_json_decode_mixed_done");                     // continue in the JSON decoder control path
 
     // -- array dispatch: depth-check, then decode empty or recursive array --
@@ -280,7 +281,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // tag = bool
     emitter.instruction("mov rdi, 1");                                          // lo = 1
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
-    emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_json_decode_mixed_done");                     // continue in the JSON decoder control path
 
     emitter.label("__rt_json_decode_mixed_false");
@@ -303,7 +304,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // tag = bool
     emitter.instruction("xor rdi, rdi");                                        // lo = 0
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
-    emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_json_decode_mixed_done");                     // continue in the JSON decoder control path
 
     emitter.label("__rt_json_decode_mixed_null");
@@ -415,7 +416,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // ptr = trimmed raw slice (original digits)
     emitter.instruction("mov rsi, QWORD PTR [rbp - 88]");                       // len = trimmed raw slice
-    emitter.instruction("call __rt_mixed_from_value");                          // box & persist the digits as a Mixed(string) cell
+    // Box & persist the digits as a Mixed(string) cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_json_decode_mixed_done");                     // continue in the JSON decoder control path
 
     // Integer path: __rt_atoi expects rax=ptr, rdx=len → returns rax
@@ -424,9 +426,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // trimmed raw len
     emitter.instruction("call __rt_atoi");                                      // parse the decimal slice as a 64-bit integer
     emitter.instruction("mov rdi, rax");                                        // payload = parsed integer
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // tag = int
-    emitter.instruction("xor rsi, rsi");                                        // mixed_from_value high word unused for int payload
-    emitter.instruction("call __rt_mixed_from_value");                          // box as Mixed(int)
+    // Box as Mixed(int)
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Register);
     emitter.instruction("jmp __rt_json_decode_mixed_done");                     // continue in the JSON decoder control path
 
     // Float path: convert the full trimmed token through the growable C-string helper so
@@ -438,9 +439,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // pass the C-string pointer to atof
     emitter.bl_c("atof");                                                       // libc atof → xmm0 = double
     emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the integer payload register
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // tag = float
-    emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
-    emitter.instruction("call __rt_mixed_from_value");                          // call the mixed from value helper
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64, ZeroEncoding::Register);
 
     emitter.label("__rt_json_decode_mixed_done");
     emitter.instruction("mov rsp, rbp");                                        // unwind the scratch frame

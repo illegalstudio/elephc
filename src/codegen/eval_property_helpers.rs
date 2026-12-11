@@ -12,6 +12,7 @@
 //!   properties when the active eval class scope satisfies PHP visibility.
 //! - Setters borrow their boxed input; property hashes acquire independent references.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::layout::object_declared_slot_offset;
 use std::collections::BTreeMap;
 
@@ -1075,20 +1076,19 @@ fn emit_aarch64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot
             emitter.instruction(&format!("ldr x1, [x9, #{}]", slot.offset));    // load the property payload low word
             emitter.instruction("mov x2, xzr");                                 // heap/scalar property payloads do not use a high word here
             elephc_memoir::emit_load_value_tag(emitter, "x0", runtime_value_tag(&slot.ty));
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the property payload as a Mixed cell
+            // Box the property payload as a Mixed cell
+            mixed_boxing::emit_prepared(emitter);
         }
         PhpType::Float => {
             emitter.instruction(&format!("ldr d0, [x9, #{}]", slot.offset));    // load the floating property payload
-            emitter.instruction("fmov x1, d0");                                 // move float bits into the Mixed low payload word
-            emitter.instruction("mov x2, xzr");                                 // float payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                  // runtime tag 2 = float
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the floating property payload as Mixed
+            // Box the floating property payload as Mixed
+            mixed_boxing::emit_float(emitter);
         }
         PhpType::Str => {
             emitter.instruction(&format!("ldr x1, [x9, #{}]", slot.offset));    // load the string property pointer
             emitter.instruction(&format!("ldr x2, [x9, #{}]", slot.offset + 8)); // load the string property length
-            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                  // runtime tag 1 = string
-            emitter.instruction("bl __rt_mixed_from_value");                    // persist and box the string property payload
+            // Persist and box the string property payload
+            mixed_boxing::emit_string(emitter);
         }
         PhpType::Pointer(_) => {
             emitter.instruction(&format!("ldr x0, [x9, #{}]", slot.offset));    // load the ?ptr property word
@@ -1141,16 +1141,15 @@ fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot)
             );
             emitter.instruction("xor esi, esi");                                // heap/scalar property payloads do not use a high word here
             elephc_memoir::emit_load_value_tag(emitter, "rax", runtime_value_tag(&slot.ty));
-            emitter.instruction("call __rt_mixed_from_value");                  // box the property payload as a Mixed cell
+            // Box the property payload as a Mixed cell
+            mixed_boxing::emit_prepared(emitter);
         }
         PhpType::Float => {
             emitter.instruction(                                                // load the floating property payload
                 &format!("movsd xmm0, QWORD PTR [r11 + {}]", slot.offset)
             );
-            emitter.instruction("movq rdi, xmm0");                              // move float bits into the Mixed low payload word
-            emitter.instruction("xor esi, esi");                                // float payloads do not use a high word
-            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                  // runtime tag 2 = float
-            emitter.instruction("call __rt_mixed_from_value");                  // box the floating property payload as Mixed
+            // Box the floating property payload as Mixed
+            mixed_boxing::emit_float_with_width(emitter, TagWidth::Word32);
         }
         PhpType::Str => {
             emitter.instruction(                                                // load the string property pointer
@@ -1159,8 +1158,8 @@ fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot)
             emitter.instruction(                                                // load the string property length
                 &format!("mov rsi, QWORD PTR [r11 + {}]", slot.offset + 8)
             );
-            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                  // runtime tag 1 = string
-            emitter.instruction("call __rt_mixed_from_value");                  // persist and box the string property payload
+            // Persist and box the string property payload
+            mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
         }
         PhpType::Pointer(_) => {
             emitter.instruction(                                                // load the ?ptr property word

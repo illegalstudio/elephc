@@ -543,17 +543,11 @@ Lparse_url_component_string_x86:
     jmp Lparse_url_return_x86
 
 Lparse_url_component_port_x86:
-    xor eax, eax
-    mov rdi, QWORD PTR [rbp - 72]
-    xor esi, esi
-    call __rt_mixed_from_value
+{{PORT_BOX}}
     jmp Lparse_url_return_x86
 
 Lparse_url_null_x86:
-    mov rax, 8
-    xor edi, edi
-    xor esi, esi
-    call __rt_mixed_from_value
+{{NULL_BOX}}
     jmp Lparse_url_return_x86
 
 Lparse_url_invalid_x86:
@@ -563,10 +557,7 @@ Lparse_url_invalid_x86:
     xor edx, edx
     jmp Lparse_url_return_x86
 Lparse_url_invalid_build_x86:
-    mov rax, 3
-    xor edi, edi
-    xor esi, esi
-    call __rt_mixed_from_value
+{{FALSE_BOX}}
     jmp Lparse_url_return_x86
 
 Lparse_url_component_error_x86:

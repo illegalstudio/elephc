@@ -34,6 +34,7 @@
 //! - Known deviations: arrays, objects, resources and callables only rank above the
 //!   scalar tags and compare equal to each other.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::strings::concat_cursor::SavedConcatCursor;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -134,11 +135,13 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_pcmp_internal_object");
     emitter.instruction("ldp x0, x1, [sp, #0]");                                // borrow the saved left tag and payload word
     emitter.instruction("ldr x2, [sp, #16]");                                   // borrow the saved left high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the left operand for the typed comparator
+    // Box the left operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #56]");                                   // park the left box across the right boxing
     emitter.instruction("ldr x0, [sp, #24]");                                   // borrow the saved right tag
     emitter.instruction("ldp x1, x2, [sp, #32]");                               // borrow the saved right payload words
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the right operand for the typed comparator
+    // Box the right operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #64]");                                   // park the right box across the comparator call
     emitter.instruction("ldr x0, [sp, #56]");                                   // pass the left boxed operand
     emitter.instruction("ldr x1, [sp, #64]");                                   // pass the right boxed operand
@@ -470,12 +473,14 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // borrow the saved left tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // borrow the saved left payload word
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // borrow the saved left high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the left operand for the typed comparator
+    // Box the left operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // park the left box across the right boxing
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // borrow the saved right tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // borrow the saved right payload word
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // borrow the saved right high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the right operand for the typed comparator
+    // Box the right operand for the typed comparator
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // park the right box across the comparator call
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // pass the left boxed operand
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // pass the right boxed operand

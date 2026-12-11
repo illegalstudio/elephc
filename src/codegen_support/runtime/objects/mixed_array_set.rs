@@ -24,6 +24,7 @@
 //! - Packed invoker-marker overwrites promote to the shared hash setter to retain caller identity.
 //! - Callable payloads are Closure objects, not class-table pointers; rejected writes name them directly.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::strings::offset_write_guard::{self, OffsetWriteGuardSlots};
 use elephc_memoir::temporary_owners::OffsetWriteOperands;
 use elephc_memoir::values::packed_slots::{self, AttachedPackedSlots};
@@ -249,7 +250,8 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
     emitter.instruction("ldr x0, [sp, #32]");                                   // pass unboxed SplFixedArray receiver as argument 0
     emitter.instruction("ldr x2, [sp, #24]");                                   // pass owned Mixed value as argument 2
@@ -273,7 +275,8 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_spl_dll_null_key");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_dll_box_key");
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
     emitter.instruction("ldr x0, [sp, #32]");                                   // pass unboxed SPL list receiver as argument 0
     emitter.instruction("ldr x2, [sp, #24]");                                   // pass owned Mixed value as argument 2
@@ -309,7 +312,8 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_php_null_key");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_php_box_key");
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #8]");                                    // stash the box; key_lo has served its purpose
     let operands = OffsetWriteOperands { receiver: 32, key: 8, value: 24 };
     operands.emit_borrow_for_write(emitter);
@@ -544,7 +548,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass unboxed SplFixedArray receiver as argument 0
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // pass owned Mixed value as argument 2
@@ -568,7 +573,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_spl_dll_null_key");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_spl_dll_box_key");
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass unboxed SPL list receiver as argument 0
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // pass owned Mixed value as argument 2
@@ -603,7 +609,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_php_null_key");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_mixed_array_set_php_box_key");
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // stash the box; key_lo has served its purpose
     let operands = OffsetWriteOperands { receiver: 40, key: 16, value: 32 };
     operands.emit_borrow_for_write(emitter);

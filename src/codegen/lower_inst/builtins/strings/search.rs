@@ -7,6 +7,7 @@
 //! Key details:
 //! - Search sentinels and optional bounds are materialized consistently for both targets.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 use crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL;
 
@@ -1284,31 +1285,21 @@ pub(super) fn box_search_result(ctx: &mut FunctionContext<'_>, label_prefix: &st
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #0");                              // distinguish a valid non-negative match offset from the not-found sentinel
             ctx.emitter.instruction(&format!("b.ge {}", found_label));          // box a found offset as an integer result
-            ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the mixed bool box
-            ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool mixed boxes
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
             ctx.emitter.instruction(&format!("b {}", end_label));               // skip integer boxing after producing the false result
             ctx.emitter.label(&found_label);
             ctx.emitter.instruction("mov x1, x0");                              // move the found offset into the mixed helper payload register
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for integer mixed boxes
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // select runtime tag 0 for an integer mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
             ctx.emitter.label(&end_label);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("cmp rax, 0");                              // distinguish a valid non-negative match offset from the not-found sentinel
             ctx.emitter.instruction(&format!("jge {}", found_label));           // box a found offset as an integer result
-            ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the mixed bool box
-            ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool mixed boxes
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false mixed value
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word32);
             ctx.emitter.instruction(&format!("jmp {}", end_label));             // skip integer boxing after producing the false result
             ctx.emitter.label(&found_label);
-            ctx.emitter.instruction("mov rdi, rax");                            // move the found offset into the mixed helper payload register
-            ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for integer mixed boxes
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
             ctx.emitter.label(&end_label);
         }
     }

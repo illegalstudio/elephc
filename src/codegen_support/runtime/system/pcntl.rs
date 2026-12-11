@@ -8,6 +8,7 @@
 //! - The resource-usage input is the 17-word `ElephcPcntlRUsage` C ABI, not libc's
 //!   target-specific `rusage` layout.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::callables::{
     argument_storage,
     layout::{self as callable_layout, DescriptorField},
@@ -247,16 +248,16 @@ fn emit_pcntl_invoke_descriptor_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x0, x1, [sp, #0]");                                // preserve descriptor and signal number
     emitter.instruction("str x2, [sp, #16]");                                   // preserve the stable siginfo record pointer
     emitter.instruction("mov x2, #0");                                          // clear the unused high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // Mixed source tag = Int
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the signal number
+    // Box the signal number
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #24]");                                   // preserve the boxed signal owner
     emitter.instruction("ldr x0, [sp, #16]");                                   // pass the stable siginfo record
     emitter.instruction("bl __rt_pcntl_siginfo_array");                         // materialize the PHP siginfo array
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the raw siginfo array owner
     emitter.instruction("mov x1, x0");                                          // Mixed payload = siginfo array pointer
     emitter.instruction("mov x2, #0");                                          // clear the unused high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // Mixed source tag = associative array
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the siginfo array
+    // Box the siginfo array
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #40]");                                   // preserve the boxed siginfo owner
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the raw siginfo array owner
     emitter.instruction("bl __rt_decref_any");                                  // transfer ownership to its Mixed box
@@ -302,16 +303,14 @@ fn emit_pcntl_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the stable siginfo record pointer
     emitter.instruction("mov rdi, rsi");                                        // Mixed payload = signal number
     emitter.instruction("xor esi, esi");                                        // clear the unused high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("call __rt_mixed_from_value");                          // box the signal number
+    // Box the signal number
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the boxed signal owner
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // pass the stable siginfo record
     emitter.instruction("call __rt_pcntl_siginfo_array");                       // materialize the PHP siginfo array
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the raw siginfo array owner
-    emitter.instruction("mov rdi, rax");                                        // Mixed payload = siginfo array pointer
-    emitter.instruction("xor esi, esi");                                        // clear the unused high payload word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // Mixed source tag = associative array
-    emitter.instruction("call __rt_mixed_from_value");                          // box the siginfo array
+    // Box the siginfo array
+    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the boxed siginfo owner
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the raw siginfo array owner
     emitter.instruction("call __rt_decref_any");                                // transfer ownership to its Mixed box

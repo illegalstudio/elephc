@@ -28,6 +28,7 @@
 //!   struct itself is intentionally not freed on close (small documented leak,
 //!   matching the zlib filter).
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::buffers::stream_state;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -205,8 +206,8 @@ pub(crate) fn emit_compress_arm64(
     emitter.instruction("add sp, sp, #16");                                     // release the initialization frame
     emitter.instruction("mov x1, x0");                                          // resource payload = the descriptor
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word64);
 }
 
 /// Emits the x86_64 compress helpers, then the bz_stream initialization.
@@ -353,6 +354,6 @@ pub(crate) fn emit_compress_x86_64(
     emitter.instruction("add rsp, 24");                                         // release the initialization frame (matches the aligned sub rsp, 24)
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word32);
 }

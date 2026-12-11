@@ -9,6 +9,7 @@
 //! - Slots store owned boxed `Mixed` cells or null pointers for unset/null entries.
 //! - Resize and overwrite paths release replaced Mixed cells before losing ownership.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::ValueTag;
 use elephc_memoir::values::packed_mixed_copy::PackedMixedCopy;
 use elephc_memoir::values::{packed_slots, throwable_storage};
@@ -551,7 +552,8 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov {result}, x5"));                  // pass runtime tag to mixed boxing helper
             emitter.instruction("ldr x1, [sp, #56]");                           // pass value low payload to mixed boxing helper
             emitter.instruction("ldr x2, [sp, #64]");                           // pass value high payload to mixed boxing helper
-            emitter.instruction("bl __rt_mixed_from_value");                    // box and retain/persist the hash value for fixed storage
+            // Box and retain/persist the hash value for fixed storage
+            mixed_boxing::emit_prepared(emitter);
             emitter.instruction("b __rt_spl_fixed_copy_hash_store_box");        // skip existing-box retain path
             emitter.label("__rt_spl_fixed_copy_hash_retain_mixed");
             emitter.instruction(&format!("ldr {result}, [sp, #56]"));           // load existing boxed Mixed value
@@ -1089,7 +1091,8 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov {result}, QWORD PTR [rbp - 80]")); // pass runtime tag to mixed boxing helper
             emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");               // pass value low payload to mixed boxing helper
             emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");               // pass value high payload to mixed boxing helper
-            emitter.instruction("call __rt_mixed_from_value");                  // box and retain/persist the hash value for fixed storage
+            // Box and retain/persist the hash value for fixed storage
+            mixed_boxing::emit_prepared(emitter);
             emitter.instruction("jmp __rt_spl_fixed_copy_hash_store_box_x86");  // skip existing-box retain path
             emitter.label("__rt_spl_fixed_copy_hash_retain_mixed_x86");
             emitter.instruction(&format!("mov {result}, QWORD PTR [rbp - 64]")); // load existing boxed Mixed value

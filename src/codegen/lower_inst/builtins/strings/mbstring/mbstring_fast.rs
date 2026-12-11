@@ -12,6 +12,7 @@
 //! - Every fallback stores its result through the same `store_if_result()` path, so the fast
 //!   and bridge branches converge on one SSA destination.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 use elephc_builtin_contract::RuntimeBuiltinId;
 
@@ -442,16 +443,14 @@ fn try_lower_ord(
             ctx.emitter.instruction(&format!("cbz x2, {fallback}"));            // an empty subject raises the bridge's ValueError
             ctx.emitter.instruction("ldrb w1, [x1]");                           // the first ASCII byte is the codepoint
             ctx.emitter.instruction("mov x2, xzr");                             // integer payloads have no high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("test rdx, rdx");                           // is the subject empty?
             ctx.emitter.instruction(&format!("jz {fallback}"));                 // an empty subject raises the bridge's ValueError
             ctx.emitter.instruction("movzx edi, BYTE PTR [rax]");               // the first ASCII byte is the codepoint
             ctx.emitter.instruction("xor esi, esi");                            // integer payloads have no high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
         }
     }
     finish_fast_path(ctx, inst, operation, fallback)
@@ -618,16 +617,10 @@ fn try_lower_string_setting_bool(
     // The setting functions return bool|string, so the accepted boolean becomes one Mixed cell.
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, x0");                              // pass the boolean payload
-            ctx.emitter.instruction("mov x2, xzr");                             // boolean payloads have no high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar(ctx.emitter, elephc_memoir::ValueTag::BOOL);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the boolean payload
-            ctx.emitter.instruction("xor esi, esi");                            // boolean payloads have no high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
         }
     }
     abi::emit_jump(ctx.emitter, &done);
@@ -675,16 +668,10 @@ fn try_lower_substitute_character(
     // The setting functions return bool|string, so the accepted boolean becomes one Mixed cell.
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, x0");                              // pass the boolean payload
-            ctx.emitter.instruction("mov x2, xzr");                             // boolean payloads have no high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar(ctx.emitter, elephc_memoir::ValueTag::BOOL);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the boolean payload
-            ctx.emitter.instruction("xor esi, esi");                            // boolean payloads have no high word
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
         }
     }
     abi::emit_jump(ctx.emitter, &done);
@@ -1220,16 +1207,10 @@ pub(super) fn lower_detect_order_single(
     } else {
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("mov x1, x0");                          // pass the boolean payload
-                ctx.emitter.instruction("mov x2, xzr");                         // boolean payloads have no high word
-                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                          // runtime tag 3 = boolean
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+                mixed_boxing::emit_scalar(ctx.emitter, elephc_memoir::ValueTag::BOOL);
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction("mov rdi, rax");                        // pass the boolean payload
-                ctx.emitter.instruction("xor esi, esi");                        // boolean payloads have no high word
-                elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                          // runtime tag 3 = boolean
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+                mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
             }
         }
     }

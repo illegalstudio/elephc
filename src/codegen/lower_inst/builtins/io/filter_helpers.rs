@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 use crate::codegen_support::fd_tables::{self, FdTable};
 
@@ -263,8 +264,7 @@ pub(super) fn emit_boxed_stream_resource(ctx: &mut FunctionContext<'_>) {
                 "x2",
                 elephc_memoir::ResourceKind::STREAM_FILTER,
             );
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // runtime tag 9 = resource
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word64);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // use the descriptor as the resource payload
@@ -273,8 +273,7 @@ pub(super) fn emit_boxed_stream_resource(ctx: &mut FunctionContext<'_>) {
                 "esi",
                 elephc_memoir::ResourceKind::STREAM_FILTER,
             );
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                              // runtime tag 9 = resource
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word32);
         }
     }
 }

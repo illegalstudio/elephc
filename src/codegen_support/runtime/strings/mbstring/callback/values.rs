@@ -8,6 +8,7 @@
 //! - No PHP code runs while these fresh arrays are constructed.
 //! - Every acquired child transfers through the standard refcounted array and Mixed helpers.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 
 /// Emits the one-argument capture container and the two-element callable-array adapter.
@@ -97,5 +98,5 @@ fn box_container(emitter: &mut Emitter, dynamic: bool) {
         }
         emitter.instruction("xor edx, edx");                                    // clear the unused payload word
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
 }

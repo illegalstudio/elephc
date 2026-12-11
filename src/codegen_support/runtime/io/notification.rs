@@ -27,6 +27,7 @@
 //!   protocol message code); a null `$message` is passed when `msg_ptr` is 0.
 //! - A Memoir activation owns the arguments and keeps the selected callback alive during dispatch.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::{buffers::notification_owners::NotificationOwners, values::packed_slots};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -80,7 +81,8 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #0]");                                    // value_lo = code
     emitter.instruction("mov x2, #0");                                          // value_hi = 0 for an integer scalar
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) code
+    // X0 = boxed Mixed(int) code
+    mixed_boxing::emit_prepared(emitter);
     owners.emit_load_array(emitter, "x9");
     packed_slots::emit_publish_word_at(emitter, "x9", "x0", "x10", 0);
 
@@ -88,7 +90,8 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #8]");                                    // value_lo = severity
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) severity
+    // X0 = boxed Mixed(int) severity
+    mixed_boxing::emit_prepared(emitter);
     owners.emit_load_array(emitter, "x9");
     packed_slots::emit_publish_word_at(emitter, "x9", "x0", "x10", 1);
 
@@ -102,7 +105,8 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     emitter.label("__rt_hfn_msg_null");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_hfn_msg_box");
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(string|null) message
+    // X0 = boxed Mixed(string|null) message
+    mixed_boxing::emit_prepared(emitter);
     owners.emit_load_array(emitter, "x9");
     packed_slots::emit_publish_word_at(emitter, "x9", "x0", "x10", 2);
 
@@ -110,7 +114,8 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("mov x1, #0");                                          // value_lo = 0 (HTTP surfaces no message code)
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) message_code
+    // X0 = boxed Mixed(int) message_code
+    mixed_boxing::emit_prepared(emitter);
     owners.emit_load_array(emitter, "x9");
     packed_slots::emit_publish_word_at(emitter, "x9", "x0", "x10", 3);
 
@@ -118,7 +123,8 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #32]");                                   // value_lo = bytes_transferred
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) bytes_transferred
+    // X0 = boxed Mixed(int) bytes_transferred
+    mixed_boxing::emit_prepared(emitter);
     owners.emit_load_array(emitter, "x9");
     packed_slots::emit_publish_word_at(emitter, "x9", "x0", "x10", 4);
 
@@ -126,7 +132,8 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #40]");                                   // value_lo = bytes_max
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) bytes_max
+    // X0 = boxed Mixed(int) bytes_max
+    mixed_boxing::emit_prepared(emitter);
     owners.emit_load_array(emitter, "x9");
     packed_slots::emit_publish_word_at(emitter, "x9", "x0", "x10", 5);
 
@@ -136,8 +143,8 @@ fn emit_fire_notification_aarch64(emitter: &mut Emitter, owners: &NotificationOw
     // the elements (exactly the call_user_func_array invoker contract).
     owners.emit_load_array(emitter, "x1");
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array (this increfs the array)
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed cell wrapping the args array
+    // X0 = boxed Mixed cell wrapping the args array
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
 
     // -- invoke the callback through its descriptor's invoker (offset 56) --
     owners.emit_prepare_call(emitter);
@@ -184,16 +191,16 @@ fn emit_fire_notification_linux_x86_64(emitter: &mut Emitter, owners: &Notificat
     // -- arg 0: code (int) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // value_lo = code
     emitter.instruction("xor esi, esi");                                        // value_hi = 0 for an integer scalar
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) code
+    // Rax = boxed Mixed(int) code
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     owners.emit_load_array(emitter, "r10");
     packed_slots::emit_publish_word_at(emitter, "r10", "rax", "r11", 0);
 
     // -- arg 1: severity (int) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // value_lo = severity
     emitter.instruction("xor esi, esi");                                        // value_hi = 0
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) severity
+    // Rax = boxed Mixed(int) severity
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     owners.emit_load_array(emitter, "r10");
     packed_slots::emit_publish_word_at(emitter, "r10", "rax", "r11", 1);
 
@@ -208,31 +215,32 @@ fn emit_fire_notification_linux_x86_64(emitter: &mut Emitter, owners: &Notificat
     emitter.label("__rt_hfn_msg_null_x86");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_hfn_msg_box_x86");
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(string|null) message
+    // Rax = boxed Mixed(string|null) message
+    mixed_boxing::emit_prepared(emitter);
     owners.emit_load_array(emitter, "r10");
     packed_slots::emit_publish_word_at(emitter, "r10", "rax", "r11", 2);
 
     // -- arg 3: message_code (always 0 in v1) --
     emitter.instruction("xor edi, edi");                                        // value_lo = 0 (HTTP surfaces no message code)
     emitter.instruction("xor esi, esi");                                        // value_hi = 0
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) message_code
+    // Rax = boxed Mixed(int) message_code
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     owners.emit_load_array(emitter, "r10");
     packed_slots::emit_publish_word_at(emitter, "r10", "rax", "r11", 3);
 
     // -- arg 4: bytes_transferred (int) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // value_lo = bytes_transferred
     emitter.instruction("xor esi, esi");                                        // value_hi = 0
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) bytes_transferred
+    // Rax = boxed Mixed(int) bytes_transferred
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     owners.emit_load_array(emitter, "r10");
     packed_slots::emit_publish_word_at(emitter, "r10", "rax", "r11", 4);
 
     // -- arg 5: bytes_max (int) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // value_lo = bytes_max
     emitter.instruction("xor esi, esi");                                        // value_hi = 0
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) bytes_max
+    // Rax = boxed Mixed(int) bytes_max
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     owners.emit_load_array(emitter, "r10");
     packed_slots::emit_publish_word_at(emitter, "r10", "rax", "r11", 5);
 
@@ -242,8 +250,8 @@ fn emit_fire_notification_linux_x86_64(emitter: &mut Emitter, owners: &Notificat
     // the elements (exactly the call_user_func_array invoker contract).
     owners.emit_load_array(emitter, "rdi");
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array (this increfs the array)
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed cell wrapping the args array
+    // Rax = boxed Mixed cell wrapping the args array
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word32);
 
     // -- invoke the callback through its descriptor's invoker (offset 56) --
     owners.emit_prepare_call(emitter);

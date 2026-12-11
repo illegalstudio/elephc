@@ -19,6 +19,7 @@
 //! - Array-to-string and object-to-number warnings flow through the standard warning helper,
 //!   preserving suppression and dynamic eval class names on every supported target.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::strings::owned_handoff::{EvalStringResult, FramedStringResult};
 use elephc_memoir::values::throwable_storage;
 use crate::codegen_support::runtime::data::{
@@ -229,7 +230,8 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
         elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                      // runtime object tag
         emitter.instruction("ldr x1, [sp, #8]");                                // borrowed raw receiver
         emitter.instruction("mov x2, #0");                                      // objects have no high payload
-        emitter.instruction("bl __rt_mixed_from_value");                        // retain receiver in a temporary box
+        // Retain receiver in a temporary box
+        mixed_boxing::emit_prepared(emitter);
         emitter.instruction("str x0, [sp, #48]");                               // save the owned box
         emitter.instruction("mov x9, x0");                                      // bridge object argument
         emitter.instruction("mov x10, #1");                                     // mark the temporary input box as owned
@@ -470,7 +472,8 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
         elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                      // runtime object tag
         emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // borrowed raw receiver
         emitter.instruction("xor esi, esi");                                    // objects have no high payload
-        emitter.instruction("call __rt_mixed_from_value");                      // retain receiver in a temporary box
+        // Retain receiver in a temporary box
+        mixed_boxing::emit_prepared(emitter);
         emitter.instruction("mov QWORD PTR [rbp - 56], rax");                   // save owned input box
         emitter.instruction("mov r9, rax");                                     // pass the temporary box to the eval bridge
         emitter.instruction("mov QWORD PTR [rbp - 64], 1");                     // helper owns this box

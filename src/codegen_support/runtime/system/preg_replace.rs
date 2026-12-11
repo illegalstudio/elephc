@@ -13,6 +13,7 @@
 //!   is probed too, and no subject byte is skipped. Offsets are absolute, so `^`, `\b`
 //!   and lookbehind see the original subject.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::buffers::offset_pairs;
 use elephc_memoir::strings::scratch_window::ScratchWindow;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -303,8 +304,8 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x1, x9");                                          // did the replacement fail and produce PHP null?
     emitter.instruction("b.eq __rt_preg_replace_box_null");                     // box a null Mixed cell on the failure path
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the replacement string for the Mixed result contract
+    // Box the replacement string for the Mixed result contract
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("b __rt_preg_replace_boxed");                           // return the boxed result
     emitter.label("__rt_preg_replace_box_null");
     elephc_memoir::values::mixed_boxing::emit_null(emitter);
@@ -576,10 +577,8 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r8");
     emitter.instruction("cmp rax, r8");                                         // did the replacement fail and produce PHP null?
     emitter.instruction("je __rt_preg_replace_box_null_linux_x86_64");          // box a null Mixed cell on the failure path
-    emitter.instruction("mov rdi, rax");                                        // low payload = string pointer
-    emitter.instruction("mov rsi, rdx");                                        // high payload = string length
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // box the replacement string for the Mixed result contract
+    // Box the replacement string for the Mixed result contract
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("jmp __rt_preg_replace_boxed_linux_x86_64");            // return the boxed result
     emitter.label("__rt_preg_replace_box_null_linux_x86_64");
     elephc_memoir::values::mixed_boxing::emit_null(emitter);

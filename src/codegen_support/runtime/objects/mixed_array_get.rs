@@ -21,6 +21,7 @@
 //!   step a synthetic `ArrayObject` read as `$m["a"]` answered null while `$m->offsetGet("a")` on
 //!   the SAME object answered correctly.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen_support::abi;
@@ -158,8 +159,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_mixed_array_get_string_missing");            // offsets at or beyond length are absent
     emitter.instruction("add x1, x1, x12");                                     // point the boxed result at the selected byte
     emitter.instruction("mov x2, #1");                                          // an in-bounds string offset contains one byte
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the selected byte
+    // Persist and box the selected byte
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return the owned Mixed string in x0
@@ -171,7 +172,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction("mov x1, #0");                                          // an ordinary missing read returns the empty string
     emitter.instruction("mov x2, #0");                                          // the empty string contains no bytes
-    emitter.instruction("bl __rt_mixed_from_value");                            // box an owned empty-string result
+    // Box an owned empty-string result
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return the owned Mixed empty string in x0
@@ -217,7 +219,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     packed_slots::emit_load_indexed_word(emitter, "x10", "x12", "x1", "x14");
     emitter.instruction("mov x2, #0");                                          // typed indexed slots use one payload word except strings
     emitter.instruction("mov x0, x13");                                         // x0 = runtime value_type tag for the boxed result
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the typed indexed-array element into a Mixed cell
+    // Box the typed indexed-array element into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -230,8 +233,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
     emitter.label("__rt_mixed_array_get_indexed_string");
     packed_slots::emit_load_indexed_pair(emitter, "x10", "x12", "x1", "x2", "x14");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // x0 = string runtime value_type tag
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the string indexed-array element into a Mixed cell
+    // Box the string indexed-array element into a Mixed cell
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -300,7 +303,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     // mixed_from_value(tag, lo, hi). Move (x1, x2, x3) into (x1, x2, x0).
     emitter.instruction("mov x0, x3");                                          // x0 = value_tag (mixed_from_value first arg)
     // x1 already holds value_lo; x2 already holds value_hi.
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the typed entry into a Mixed cell
+    // Box the typed entry into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -347,7 +351,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.label("__rt_mixed_array_get_spl_fixed_box_key");
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
     emitter.instruction("ldr x0, [sp, #0]");                                    // pass unboxed SplFixedArray receiver as argument 0
     emitter.instruction("bl __rt_spl_fixed_offset_get");                        // read through SplFixedArray::offsetGet
@@ -368,7 +373,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.label("__rt_mixed_array_get_spl_dll_box_key");
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
     emitter.instruction("ldr x0, [sp, #0]");                                    // pass unboxed SPL list receiver as argument 0
     emitter.instruction("bl __rt_spl_dll_offset_get");                          // read through the shared SPL list offsetGet helper
@@ -404,7 +410,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.label("__rt_mixed_array_get_php_box_key");
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #8]");                                    // stash the box; key_lo has served its purpose
     // -- retain the boxed key across normal and exceptional getter exits --
     emitter.instruction("add x11, sp, #8");                                     // address the owning key slot before reserving its cleanup record
@@ -516,8 +523,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_mixed_array_get_string_missing");             // offsets at or beyond length are absent
     emitter.instruction("add rdi, r8");                                         // point the boxed result at the selected byte
     emitter.instruction("mov rsi, 1");                                          // an in-bounds string offset contains one byte
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the selected byte
+    // Persist and box the selected byte
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return the owned Mixed string in rax
@@ -529,7 +536,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction("xor edi, edi");                                        // an ordinary missing read returns the empty string
     emitter.instruction("xor esi, esi");                                        // the empty string contains no bytes
-    emitter.instruction("call __rt_mixed_from_value");                          // box an owned empty-string result
+    // Box an owned empty-string result
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return the owned Mixed empty string in rax
@@ -573,7 +581,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r9");                                         // rax = runtime value_type tag for mixed_from_value
     packed_slots::emit_load_indexed_word(emitter, "r10", "r8", "rdi", "r11");
     emitter.instruction("xor esi, esi");                                        // typed indexed slots use one payload word except strings
-    emitter.instruction("call __rt_mixed_from_value");                          // box the typed indexed-array element into a Mixed cell
+    // Box the typed indexed-array element into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
@@ -590,7 +599,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_get_indexed_string");
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // rax = string runtime value_type tag
     packed_slots::emit_load_indexed_pair(emitter, "r10", "r8", "rdi", "rsi", "r11");
-    emitter.instruction("call __rt_mixed_from_value");                          // box the string indexed-array element into a Mixed cell
+    // Box the string indexed-array element into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
@@ -658,7 +668,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     // mixed_from_value(tag, lo, hi). Helper expects rax=tag, rdi=lo, rsi=hi.
     emitter.instruction("mov rax, rcx");                                        // rax = value_tag
     // rdi and rsi already hold value_lo and value_hi.
-    emitter.instruction("call __rt_mixed_from_value");                          // box the typed entry into a Mixed cell
+    // Box the typed entry into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
@@ -699,7 +710,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.label("__rt_mixed_array_get_spl_fixed_box_key");
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass unboxed SplFixedArray receiver as argument 0
     emitter.instruction("call __rt_spl_fixed_offset_get");                      // read through SplFixedArray::offsetGet
@@ -720,7 +732,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.label("__rt_mixed_array_get_spl_dll_box_key");
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass unboxed SPL list receiver as argument 0
     emitter.instruction("call __rt_spl_dll_offset_get");                        // read through the shared SPL list offsetGet helper
@@ -752,7 +765,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.label("__rt_mixed_array_get_php_box_key");
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
+    // Allocate the boxed ArrayAccess offset
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // stash the box; key_lo has served its purpose
     // -- retain the boxed key across normal and exceptional getter exits --
     emitter.instruction("lea r11, [rbp - 16]");                                 // address the owning key slot before reserving its cleanup record

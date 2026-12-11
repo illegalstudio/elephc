@@ -8,6 +8,7 @@
 //! Key details:
 //! - The key is boxed through `__rt_mixed_from_value` (tail call); empty containers yield a boxed null.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen_support::runtime::arrays::hash_layout;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -45,14 +46,14 @@ pub fn emit_array_edge_key(emitter: &mut Emitter) {
     emitter.instruction("cbz x1, __rt_array_edge_key_idx_first");               // which == 0 selects the first index
     emitter.instruction("sub x10, x10, #1");                                    // last index = element count - 1
     emitter.instruction("mov x1, x10");                                         // value_lo = last index
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);
-    emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.label("__rt_array_edge_key_idx_first");
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);
     emitter.instruction("mov x1, #0");                                          // value_lo = first index 0
     emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_array_edge_key_hash");
     emitter.instruction("cbz x1, __rt_array_edge_key_hash_head");               // which == 0 selects the insertion-order head
     hash_layout::emit_load_header_field(emitter, "x11", "x0", hash_layout::HeaderField::Tail);
@@ -70,12 +71,14 @@ pub fn emit_array_edge_key(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);
     emitter.instruction("mov x1, x14");                                         // value_lo = key string pointer
     emitter.instruction("mov x2, x13");                                         // value_hi = key string length
-    emitter.instruction("b __rt_mixed_from_value");                             // box (and persist) the string key and return it
+    // Box (and persist) the string key and return it
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_array_edge_key_int");
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);
     emitter.instruction("mov x1, x14");                                         // value_lo = integer key
     emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_array_edge_key_mixed");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
@@ -115,13 +118,13 @@ fn emit_array_edge_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r10, 1");                                          // last index = element count - 1
     emitter.instruction("mov rdi, r10");                                        // value_lo = last index
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_idx_first");
     emitter.instruction("xor edi, edi");                                        // value_lo = first index 0
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_hash");
     emitter.instruction("test rsi, rsi");                                       // which == 0 selects the insertion-order head?
     emitter.instruction("je __rt_array_edge_key_hash_head");                    // load the head slot
@@ -139,13 +142,13 @@ fn emit_array_edge_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_edge_key_int");                          // integer keys box with tag 0
     emitter.instruction("mov rdi, r9");                                         // value_lo = key string pointer
     emitter.instruction("mov rsi, r8");                                         // value_hi = key string length
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box (and persist) the string key and return it
+    // Box (and persist) the string key and return it
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_int");
     emitter.instruction("mov rdi, r9");                                         // value_lo = integer key
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_mixed");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rdi");
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);

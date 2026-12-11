@@ -564,17 +564,11 @@ Lparse_url_component_string:
     b Lparse_url_return
 
 Lparse_url_component_port:
-    mov x0, #0
-    ldr x1, [sp, #64]
-    mov x2, #0
-    bl __rt_mixed_from_value
+{{PORT_BOX}}
     b Lparse_url_return
 
 Lparse_url_null:
-    mov x0, #8
-    mov x1, #0
-    mov x2, #0
-    bl __rt_mixed_from_value
+{{NULL_BOX}}
     b Lparse_url_return
 
 Lparse_url_invalid:
@@ -584,10 +578,7 @@ Lparse_url_invalid:
     mov x1, #0
     b Lparse_url_return
 Lparse_url_invalid_build:
-    mov x0, #3
-    mov x1, #0
-    mov x2, #0
-    bl __rt_mixed_from_value
+{{FALSE_BOX}}
     b Lparse_url_return
 
 Lparse_url_component_error:

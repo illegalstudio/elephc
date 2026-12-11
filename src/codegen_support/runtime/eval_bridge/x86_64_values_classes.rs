@@ -7,6 +7,7 @@
 //! Key details:
 //! - Wrapper order and SysV C ABI labels match the bridge contract.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use super::*;
 use elephc_memoir::values::class_metadata::{self, ClassLookupField};
 
@@ -20,9 +21,8 @@ pub(super) fn emit_x86_64_values_classes(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // treat any non-zero C bool argument as true
     emitter.instruction("setne r10b");                                          // bool payload is 1 for true and 0 for false
     emitter.instruction("mov rdi, r10");                                        // move the normalized bool into mixed value_lo
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = bool
-    emitter.instruction("xor esi, esi");                                        // bool payloads do not use a high word
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the bool payload and return to Rust
+    // Box the bool payload and return to Rust
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32, ZeroEncoding::Register);
 
     label_c_global(emitter, "__elephc_eval_value_new_object");
     emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer across runtime calls
@@ -57,9 +57,8 @@ pub(super) fn emit_x86_64_values_classes(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_new_object_box_x86");
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the raw object owner before boxing it for eval
     emitter.instruction("mov rdi, rax");                                        // move the allocated object pointer into the Mixed payload
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
-    emitter.instruction("xor esi, esi");                                        // object payloads do not use a high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the allocated object for Rust
+    // Box the allocated object for Rust
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word32, ZeroEncoding::Register);
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the boxed Mixed while consuming the raw object owner
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the raw object owner created by the allocator
     elephc_memoir::heap_refcount::emit_drop_after_boxing(emitter);
@@ -247,8 +246,8 @@ pub(super) fn emit_x86_64_values_classes(emitter: &mut Emitter) {
     class_metadata::emit_load_class_name_pair(emitter, "rdi", "rsi", "rdx");
     emitter.instruction("test rsi, rsi");                                       // table holes use a zero-length name
     emitter.instruction("jz __elephc_eval_value_object_class_name_miss_x86");   // reject table holes with empty names
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("jmp __rt_mixed_from_value");                           // persist and box the class-name string for Rust
+    // Persist and box the class-name string for Rust
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.label("__elephc_eval_value_object_class_name_miss_x86");
     emitter.instruction("xor eax, eax");                                        // report failure as a null C pointer to Rust
     emitter.instruction("ret");                                                 // return the failure sentinel
@@ -321,14 +320,15 @@ pub(super) fn emit_x86_64_values_classes(emitter: &mut Emitter) {
     class_metadata::emit_load_class_name_pair(emitter, "rdi", "rsi", "rdx");
     emitter.instruction("test rsi, rsi");                                       // table holes represent missing parent names
     emitter.instruction("jz __elephc_eval_value_parent_class_name_empty_x86");  // missing parent names produce an empty string
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the parent class-name string
+    // Persist and box the parent class-name string
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_value_parent_class_name_done_x86");  // restore the wrapper frame before returning to Rust
     emitter.label("__elephc_eval_value_parent_class_name_empty_x86");
     elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("xor edi, edi");                                        // missing parent names use an empty string pointer
     emitter.instruction("xor esi, esi");                                        // missing parent names use an empty string length
-    emitter.instruction("call __rt_mixed_from_value");                          // box the empty parent class-name string
+    // Box the empty parent class-name string
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__elephc_eval_value_parent_class_name_done_x86");
     emitter.instruction("mov rsp, rbp");                                        // discard helper spill slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

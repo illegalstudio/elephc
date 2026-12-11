@@ -18,6 +18,7 @@
 //! - `preg_split()` forces boxed Mixed element slots so dynamic flags cannot mismatch layout.
 //! - Every call clears and then updates the `preg_last_error()` state (`regex_errors`).
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, callable_descriptor};
 use crate::codegen::{CodegenIrError, Result};
@@ -719,7 +720,7 @@ fn emit_box_false(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("xor esi, esi");                            // bool has no high payload word
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
 }
 
 /// Boxes the `preg_split` array result as PHP `array|false`.

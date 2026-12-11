@@ -8,6 +8,7 @@
 //! Key details:
 //! - Runtime labels, registers, and data symbols here are ABI shared with generated assembly call sites.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::coroutine_storage;
 
 use crate::codegen_support::abi;
@@ -368,9 +369,8 @@ pub(super) fn emit_get_current(emitter: &mut Emitter) {
     emitter.label_global("__rt_fiber_get_current");
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x1");           // x1 = pointer to the currently running fiber (NULL = main thread)
     emitter.instruction("cbz x1, __rt_fiber_get_current_null");                 // main-thread calls return boxed PHP null
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
-    emitter.instruction("mov x2, #0");                                          // object payloads use only the low word
-    emitter.instruction("b __rt_mixed_from_value");                             // tail-call the boxer so the caller's link register is preserved
+    // Tail-call the boxer so the caller's link register is preserved
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::OBJECT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.label("__rt_fiber_get_current_null");
     elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }

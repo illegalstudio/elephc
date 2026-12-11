@@ -28,6 +28,7 @@
 //! - Growth publishes the new output base into its stack slot before returning, so
 //!   the throw path releases that block rather than a register `setjmp` restored.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::buffers::offset_pairs;
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::strings::regex_callback_storage::{CallbackOwners, OwnedOutputWindow};
@@ -353,8 +354,8 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x1, x9");                                          // did pattern validation fail and produce the null sentinel?
     emitter.instruction("b.eq __rt_preg_replace_callback_box_null");            // box tag 8 instead of a null-sentinel string
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the replacement string
+    // Persist and box the replacement string
+    mixed_boxing::emit_string(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", boxed_result_off));       // keep the boxed cell across the output-buffer release
     output.emit_retire(emitter);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", boxed_result_off));       // restore the boxed string cell
@@ -684,10 +685,8 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r8");
     emitter.instruction("cmp rax, r8");                                         // did pattern validation fail and produce the null sentinel?
     emitter.instruction("je __rt_preg_replace_callback_box_null_linux_x86_64"); // box tag 8 instead of a null-sentinel string
-    emitter.instruction("mov rdi, rax");                                        // low payload = string pointer
-    emitter.instruction("mov rsi, rdx");                                        // high payload = string length
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the replacement string
+    // Persist and box the replacement string
+    mixed_boxing::emit_string(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", boxed_result_off)); // keep the boxed cell across the output-buffer release
     output.emit_retire(emitter);
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", boxed_result_off)); // restore the boxed string cell

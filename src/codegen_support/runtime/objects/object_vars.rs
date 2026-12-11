@@ -17,6 +17,7 @@
 //! - Incomplete objects use class id `-2` and own their original class name at
 //!   offsets 8/16 plus an opaque boxed-Mixed property hash at offset 24.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::values::incomplete_object::{self, CLASS_ID};
 use elephc_memoir::values::property_descriptor::{self, SerializedField};
 use elephc_memoir::values::object_storage;
@@ -304,7 +305,8 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_object_to_hash_null_slot");
     elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.label("__rt_object_to_hash_box");
-    emitter.instruction("bl __rt_mixed_from_value");                            // call `__rt_mixed_from_value` with the prepared projection arguments
+    // Call `__rt_mixed_from_value` with the prepared projection arguments
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_object_to_hash_value_ready");
     emitter.instruction("mov x3, x0");                                          // prepare the projection argument or result with `mov x3, x0`
     emitter.instruction("ldr x0, [sp, #16]");                                   // load the result-hash slot for `ldr x0, [sp, #16]`
@@ -350,7 +352,8 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #1");                                          // prepare the projection argument or result with `mov x0, #1`
     incomplete_object::emit_load_name_ptr(emitter, "x1", "x9");
     incomplete_object::emit_load_name_len(emitter, "x2", "x9");
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the synthetic name
+    // Persist and box the synthetic name
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x3, x0");                                          // prepare the projection argument or result with `mov x3, x0`
     emitter.instruction("ldr x0, [sp, #16]");                                   // load the result-hash slot for `ldr x0, [sp, #16]`
     abi::emit_symbol_address(emitter, "x1", "_incomplete_class_property_name");
@@ -607,7 +610,8 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_object_to_hash_null_slot_x");
     elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.label("__rt_object_to_hash_box_x");
-    emitter.instruction("call __rt_mixed_from_value");                          // call `__rt_mixed_from_value` with the prepared projection arguments
+    // Call `__rt_mixed_from_value` with the prepared projection arguments
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_object_to_hash_value_ready_x");
     emitter.instruction("mov rcx, rax");                                        // prepare the projection argument or result with `mov rcx, rax`
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // load the result-hash slot for `mov rdi, QWORD PTR [rbp - 24]`
@@ -652,7 +656,8 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, 1");                                          // prepare the projection argument or result with `mov rax, 1`
     incomplete_object::emit_load_name_ptr(emitter, "rdi", "r10");
     incomplete_object::emit_load_name_len(emitter, "rsi", "r10");
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the synthetic name
+    // Persist and box the synthetic name
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov rcx, rax");                                        // prepare the projection argument or result with `mov rcx, rax`
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // load the result-hash slot for `mov rdi, QWORD PTR [rbp - 24]`
     emitter.instruction("lea rsi, [rip + _incomplete_class_property_name]");    // materialize the metadata symbol used by `lea rsi, [rip + _incomplete_class_property_name]`

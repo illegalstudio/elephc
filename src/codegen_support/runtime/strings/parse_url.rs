@@ -10,8 +10,10 @@
 //! - Component strings are copied before ASCII control bytes are replaced, so the input string is never mutated.
 
 use elephc_memoir::strings::concat_owners;
+use elephc_memoir::values::mixed_boxing::{TemplateScalar, render_template_scalar};
 use elephc_memoir::values::owned_payload::{StagedBox, render_staged_box};
 use elephc_memoir::values::throwable_storage;
+use elephc_memoir::ValueTag;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -37,16 +39,19 @@ pub fn emit_parse_url(emitter: &mut Emitter) {
     emitter.comment("--- runtime: parse_url ---");
     emitter.label_global("__rt_parse_url");
     let arch = emitter.target.arch;
-    let (template, hash_slot) = match arch {
-        Arch::AArch64 => (include_str!("parse_url/aarch64.s"), 184),
-        Arch::X86_64 => (include_str!("parse_url/x86_64.s"), 192),
+    let (template, hash_slot, port_slot) = match arch {
+        Arch::AArch64 => (include_str!("parse_url/aarch64.s"), 184, 64),
+        Arch::X86_64 => (include_str!("parse_url/x86_64.s"), 192, 72),
     };
     let boxed_string = render_staged_box(arch, StagedBox::StringPair(176));
     let boxed_hash = render_staged_box(
-        arch, StagedBox::Pointer { slot: hash_slot, tag: elephc_memoir::ValueTag::ASSOC_ARRAY },
+        arch, StagedBox::Pointer { slot: hash_slot, tag: ValueTag::ASSOC_ARRAY },
     );
     emitter.raw(&template.replace("{{OWNED_STRING_BOX}}", &boxed_string)
-        .replace("{{OWNED_HASH_BOX}}", &boxed_hash));
+        .replace("{{OWNED_HASH_BOX}}", &boxed_hash)
+        .replace("{{PORT_BOX}}", &render_template_scalar(arch, TemplateScalar::StagedInt(port_slot)))
+        .replace("{{NULL_BOX}}", &render_template_scalar(arch, TemplateScalar::Empty(ValueTag::NULL)))
+        .replace("{{FALSE_BOX}}", &render_template_scalar(arch, TemplateScalar::Empty(ValueTag::BOOL))));
     emit_parse_url_key_address(emitter);
     emit_parse_url_throw_component(emitter);
 }

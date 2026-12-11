@@ -39,6 +39,7 @@
 //!   a callee-saved register would corrupt a value the bridge's `x_agg_step` caller
 //!   holds live across the call.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::values::packed_mixed_prefix;
 use elephc_memoir::{cleanup::Scope, foreign_release::ForeignCleanup, values::array_header, FrameOffset};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -123,7 +124,8 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #256]");                                  // value_lo = row number
     emitter.instruction("mov x2, #0");                                          // value_hi unused
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed(int) row number
+    // X0 = boxed Mixed(int) row number
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("ldr x10, [sp, #288]");                                 // args array pointer
     emitter.instruction("str x0, [x10, #32]");                                  // store the row number into slot 1
     emitter.instruction("mov x11, #2");                                         // running element count = 2
@@ -170,7 +172,8 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [x11, #32]");                                  // value_hi = ElephcVal.len
     emitter.instruction("b __rt_pdo_call_agg_step_box_call");                   // box the string via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_call");
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed row value
+    // X0 = owned boxed Mixed row value
+    mixed_boxing::emit_prepared(emitter);
     packed_mixed_prefix::emit_append_from_frame(emitter, 288, 312, 2);
     emitter.instruction("b __rt_pdo_call_agg_step_loop");                       // box the next row value
     emitter.label("__rt_pdo_call_agg_step_loop_done");
@@ -178,8 +181,8 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("ldr x1, [sp, #288]");                                  // raw args array pointer → payload lo
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
+    // X0 = boxed Mixed argument cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #296]");                                  // save the boxed Mixed argument cell
 
     // -- normal path: invoke the step callback through its descriptor (offset 56) --
@@ -282,8 +285,8 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     // -- slot 1: the row number boxed as a Mixed int --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // value_lo = row number
     emitter.instruction("xor esi, esi");                                        // value_hi unused
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed(int) row number
+    // Rax = boxed Mixed(int) row number
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // args array pointer
     emitter.instruction("mov QWORD PTR [r10 + 32], rax");                       // store the row number into slot 1
     elephc_memoir::values::packed_slots::emit_publish_length_immediate(emitter, "r10", 2); // update the array length field to 2
@@ -328,7 +331,8 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [r11 + 32]");                       // value_hi = ElephcVal.len
     emitter.instruction("jmp __rt_pdo_call_agg_step_box_call_x86");             // box the string via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_call_x86");
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed row value
+    // Rax = owned boxed Mixed row value
+    mixed_boxing::emit_prepared(emitter);
     packed_mixed_prefix::emit_append_from_frame(emitter, 56, 80, 2);
     emitter.instruction("jmp __rt_pdo_call_agg_step_loop_x86");                 // box the next row value
     emitter.label("__rt_pdo_call_agg_step_loop_done_x86");
@@ -336,8 +340,8 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // raw args array pointer → payload lo
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
+    // Rax = boxed Mixed argument cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word32);
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the boxed Mixed argument cell
 
     // -- normal path: invoke the step callback through its descriptor (offset 56) --

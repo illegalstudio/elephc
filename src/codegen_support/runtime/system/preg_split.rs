@@ -15,6 +15,7 @@
 //!   `PREG_SPLIT_NO_EMPTY` drops does not use it up. A limit of -1 or 0 is unlimited; any
 //!   other limit below 2 returns the subject as one piece.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::buffers::native_words;
 use elephc_memoir::buffers::offset_pairs;
 use elephc_memoir::values::boxed_offset_row::{BoxedOffsetRow, emit_mixed_header};
@@ -353,7 +354,8 @@ fn emit_box_saved_piece_string_arm64(
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_ptr_off));          // load string payload pointer for boxing
     emitter.instruction(&format!("ldr x2, [sp, #{}]", piece_len_off));          // load string payload length for boxing
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the string piece
+    // Persist and box the string piece
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save boxed string Mixed pointer
 }
 
@@ -739,7 +741,8 @@ fn emit_box_saved_piece_string_x86_64(
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", piece_ptr_off)); // load string payload pointer for boxing
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", piece_len_off)); // load string payload length for boxing
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the string piece
+    // Persist and box the string piece
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save boxed string Mixed pointer
 }
 

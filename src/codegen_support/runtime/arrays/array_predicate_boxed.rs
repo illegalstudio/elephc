@@ -10,6 +10,7 @@
 //! - A separate payload snapshot keeps iteration stable across callback mutation.
 //! - Every temporary has an owner slot covered by a resumable native exception boundary.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::callables::argument_storage::FramedArguments;
 use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
@@ -60,8 +61,8 @@ pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     install_boundary(emitter);
     abi::load_at_offset(emitter, result, BORROWED_SOURCE);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    abi::store_at_offset(emitter, value_low_reg(emitter), PAYLOAD);
-    box_unboxed_value(emitter);
+    abi::store_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, PAYLOAD);
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
     abi::store_at_offset(emitter, result, SOURCE);
     initialize_answer(emitter);
 
@@ -79,7 +80,7 @@ pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     );
     abi::emit_frame_slot_address(emitter, result, ENTRY);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    box_unboxed_value(emitter);
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
     abi::store_at_offset(emitter, result, INPUT);
     box_key(emitter);
     abi::store_at_offset(emitter, result, KEY);
@@ -160,12 +161,12 @@ fn initialize_answer(emitter: &mut Emitter) {
         emitter.instruction("movzx edi, dil");                                  // widen the default boolean payload after testing all mode
     }
     elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
+    abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_box_answer");
     emitter.label("__rt_array_predicate_boxed_null_answer");
     elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_array_predicate_boxed_box_answer");
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, ANSWER);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_answer_ready");
     emitter.label("__rt_array_predicate_boxed_filter_answer");
@@ -180,8 +181,8 @@ fn initialize_answer(emitter: &mut Emitter) {
 
 /// Preserves integer keys and copies string keys into an independently owned callback argument.
 fn box_key(emitter: &mut Emitter) {
-    abi::load_at_offset(emitter, value_low_reg(emitter), KEY_LO);
-    abi::load_at_offset(emitter, value_high_reg(emitter), KEY_HI);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, KEY_LO);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).high, KEY_HI);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
     let result = abi::int_result_reg(emitter);
     elephc_memoir::emit_select_value_tag(
@@ -199,9 +200,9 @@ fn box_key(emitter: &mut Emitter) {
         "b.eq __rt_array_predicate_boxed_string_key",
         "je __rt_array_predicate_boxed_string_key",
     );
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
+    abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
     emitter.label("__rt_array_predicate_boxed_string_key");
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
 }
 
 /// Builds owned callback arguments while retaining the original value/key for result publication.
@@ -253,10 +254,10 @@ fn decide_match(emitter: &mut Emitter) {
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_next");
     emitter.label("__rt_array_predicate_boxed_boolean_match");
     release_slot(emitter, ANSWER, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, value_low_reg(emitter), TRUTH);
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
+    abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, TRUTH);
+    abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
     elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, ANSWER);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_cleanup");
     emitter.label("__rt_array_predicate_boxed_filter_match");
@@ -268,14 +269,6 @@ fn decide_match(emitter: &mut Emitter) {
     clear_slot(emitter, INPUT);
     abi::emit_call_label(emitter, "__rt_mixed_array_set");
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_next");
-}
-
-/// Adapts the unboxed high word to the retaining Mixed constructor's legacy x86_64 ABI.
-fn box_unboxed_value(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("mov rsi, rdx");                                    // preserve strings and paired values while acquiring a fresh cell
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
 }
 
 /// Installs a native handler before any source, result or callback argument owner is acquired.
@@ -300,16 +293,6 @@ fn clear_slot(emitter: &mut Emitter, offset: usize) {
 /// Retires an owner after clearing its slot so interrupted cleanup can resume safely.
 fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
     elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
-
-/// Returns the Mixed payload's low-word register and exception-chain older-owner argument.
-fn value_low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }
-}
-
-/// Returns the high-word register consumed by the retaining Mixed constructor.
-fn value_high_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x2" } else { "rsi" }
 }
 
 /// Emits equivalent predicate control flow for either supported native architecture.

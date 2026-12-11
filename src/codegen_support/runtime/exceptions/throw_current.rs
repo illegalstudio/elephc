@@ -8,6 +8,7 @@
 //! Key details:
 //! - Exception matching and unwinding must keep handler-stack, call-frame cleanup, and class metadata invariants aligned.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::platform::Arch;
 use elephc_memoir::activation_records::{self, TryRecord};
 use crate::codegen_support::{abi, emit::Emitter};
@@ -154,7 +155,8 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object for the handler argument
     emitter.instruction("mov x1, x21");                                         // pass the active Throwable payload
     emitter.instruction("mov x2, #0");                                          // object values have no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // create the boxed Throwable argument
+    // Create the boxed Throwable argument
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov x20, x0");                                         // preserve the argument cell across array allocation
     emitter.instruction("mov x0, #1");                                          // allocate one visible handler argument slot
     elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
@@ -205,7 +207,8 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object
     emitter.instruction("mov rdi, r15");                                        // pass the active Throwable payload
     emitter.instruction("xor esi, esi");                                        // object values have no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // create the boxed Throwable argument
+    // Create the boxed Throwable argument
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov r14, rax");                                        // preserve the argument cell across array allocation
     emitter.instruction("mov edi, 1");                                          // allocate one visible handler argument slot
     elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);

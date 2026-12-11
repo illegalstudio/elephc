@@ -13,6 +13,7 @@
 //! - Descriptor ref-cell marker cells remain markers when cloned, so later invocation can still
 //!   publish native by-reference updates instead of dereferencing them as ordinary PHP reads.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -159,7 +160,8 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #48]");                                   // pass the concrete runtime tag to mixed_from_value
     emitter.instruction("ldr x1, [sp, #56]");                                   // pass the borrowed low payload word
     emitter.instruction("ldr x2, [sp, #64]");                                   // pass the borrowed high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // retain or persist the payload in one owned Mixed cell
+    // Retain or persist the payload in one owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
 
     emitter.label("__rt_call_argument_collect_insert");
     emitter.instruction("mov x3, x0");                                          // transfer the owned Mixed cell as the hash value low word
@@ -322,7 +324,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // pass the concrete runtime tag to mixed_from_value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // pass the borrowed low payload word
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // pass the borrowed high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // retain or persist the payload in one owned Mixed cell
+    // Retain or persist the payload in one owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
 
     emitter.label("__rt_call_argument_collect_insert");
     emitter.instruction("mov rcx, rax");                                        // transfer the owned Mixed cell as the hash value low word

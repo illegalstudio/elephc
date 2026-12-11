@@ -21,6 +21,7 @@
 //! - A key is the element name, followed by the repetition number unless the code has a
 //!   name and a single repetition. A numeric key becomes an integer key, as in PHP.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::buffers::owned_bytes;
 use elephc_memoir::guarded_owners::FrameOwnerGuard;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
@@ -419,7 +420,7 @@ pub fn emit_unpack(emitter: &mut Emitter) {
     a.mov(low, t2);
     a.mov(high, t0);
     a.li(tag, 1);
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(a.e);
     a.store(ret, VALUE);
     a.load(ret, HEX);
     owned_bytes::emit_release(a.e, ret);
@@ -471,7 +472,7 @@ pub fn emit_unpack(emitter: &mut Emitter) {
     a.li(tag, 0);
     a.li(high, 0);
     a.label("box");
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(a.e);
     a.store(ret, VALUE);
 
     a.note("-- the key: the name, numbered unless a named code repeats once --");

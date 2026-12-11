@@ -18,6 +18,8 @@ use core::ops::BitOr;
 pub struct EvalScopeFlags(u32);
 
 impl EvalScopeFlags {
+    /// No state is associated with this entry.
+    pub const EMPTY: Self = Self(0);
     /// The entry exposes a visible value.
     pub const PRESENT: Self = Self(1 << 0);
     /// The entry was explicitly unset.
@@ -43,6 +45,9 @@ impl EvalScopeFlags {
 
     /// Returns whether every selected flag is present in this word.
     pub const fn contains(self, selected: Self) -> bool { self.0 & selected.0 == selected.0 }
+
+    /// Clears the selected flags while preserving the other ABI bits.
+    pub const fn without(self, selected: Self) -> Self { Self(self.0 & !selected.0) }
 }
 
 impl BitOr for EvalScopeFlags {

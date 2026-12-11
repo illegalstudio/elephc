@@ -8,6 +8,7 @@
 //! - Integer key 1 and string key "1" remain distinct during traversal.
 //! - Returned cells own their payload and never expose mutable source element boxes.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
@@ -68,7 +69,8 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x5");                                          // select the concrete per-entry tag
     emitter.instruction("mov x1, x3");                                          // borrow the iterator value low payload
     emitter.instruction("mov x2, x4");                                          // borrow the iterator value high payload
-    emitter.instruction("bl __rt_mixed_from_value");                            // copy strings or retain nested arrays independently
+    // Copy strings or retain nested arrays independently
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("b __elephc_eval_value_array_iter_value_done");         // return the acquired concrete value
     emitter.label("__elephc_eval_value_array_iter_value_clone");
     emitter.instruction("mov x0, x3");                                          // borrow the entry's boxed Mixed payload
@@ -139,7 +141,8 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r9");                                         // select the concrete per-entry tag
     emitter.instruction("mov rdi, rcx");                                        // borrow the iterator value low payload
     emitter.instruction("mov rsi, r8");                                         // borrow the iterator value high payload
-    emitter.instruction("call __rt_mixed_from_value");                          // copy strings or retain nested arrays independently
+    // Copy strings or retain nested arrays independently
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_done");       // return the acquired concrete value
     emitter.label("__elephc_eval_value_array_iter_value_clone");
     emitter.instruction("mov rax, rcx");                                        // borrow the entry's boxed Mixed payload

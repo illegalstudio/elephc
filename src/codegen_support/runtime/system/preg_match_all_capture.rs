@@ -21,6 +21,7 @@
 //!   once, return count `0` and `[]`. A successful compile with zero matches
 //!   still materializes `nmatch` empty PATTERN_ORDER rows.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::buffers::native_words;
 use elephc_memoir::buffers::offset_pairs;
 use elephc_memoir::values::boxed_offset_row::{BoxedOffsetRow, emit_mixed_header};
@@ -395,7 +396,8 @@ fn emit_preg_match_all_capture_append_match_arm64(
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime value tag 4 = indexed array
     emitter.instruction(&format!("ldr x1, [sp, #{}]", row_off));                // load the SET_ORDER row for boxing
     emitter.instruction("mov x2, xzr");                                         // indexed-array payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the SET_ORDER row as Mixed
+    // Box the SET_ORDER row as Mixed
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed row Mixed pointer
     emitter.instruction(&format!("ldr x0, [sp, #{}]", row_off));                // reload the helper-owned row array
     emitter.instruction("bl __rt_decref_array");                                // drop helper ownership after Mixed retain
@@ -445,7 +447,8 @@ fn emit_preg_match_all_capture_box_cell_arm64(
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_ptr_off));          // load the capture string pointer
     emitter.instruction(&format!("ldr x2, [sp, #{}]", piece_len_off));          // load the capture string length
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the capture string
+    // Persist and box the capture string
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed string cell
     emitter.instruction(&format!("b {maybe_offset}"));                          // wrap with an offset row when requested
     emitter.label(&unmatched);
@@ -461,7 +464,8 @@ fn emit_preg_match_all_capture_box_cell_arm64(
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction("mov x1, #0");                                          // empty unmatched capture has a null pointer
     emitter.instruction("mov x2, #0");                                          // empty unmatched capture has zero length
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the empty string
+    // Box the empty string
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed empty-string cell
     emitter.label(&maybe_offset);
     emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags
@@ -836,7 +840,8 @@ fn emit_preg_match_all_capture_append_match_linux_x86_64(
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime value tag 4 = indexed array
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", row_off));    // load the SET_ORDER row for boxing
     emitter.instruction("xor esi, esi");                                        // indexed-array payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the SET_ORDER row as Mixed
+    // Box the SET_ORDER row as Mixed
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed row Mixed pointer
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", row_off));    // reload the helper-owned row array into the x86 decref input
     emitter.instruction("call __rt_decref_array");                              // drop helper ownership after Mixed retain
@@ -887,7 +892,8 @@ fn emit_preg_match_all_capture_box_cell_linux_x86_64(
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", piece_ptr_off)); // load the capture string pointer
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", piece_len_off)); // load the capture string length
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the capture string
+    // Persist and box the capture string
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed string cell
     emitter.instruction(&format!("jmp {maybe_offset}"));                        // wrap with an offset row when requested
     emitter.label(&unmatched);
@@ -903,7 +909,8 @@ fn emit_preg_match_all_capture_box_cell_linux_x86_64(
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction("xor edi, edi");                                        // empty unmatched capture has a null pointer
     emitter.instruction("xor esi, esi");                                        // empty unmatched capture has zero length
-    emitter.instruction("call __rt_mixed_from_value");                          // box the empty string
+    // Box the empty string
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed empty-string cell
     emitter.label(&maybe_offset);
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags

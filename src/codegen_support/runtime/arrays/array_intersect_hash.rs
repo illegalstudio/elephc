@@ -14,6 +14,7 @@
 //!   every path so a missing match cannot leak.
 //! - Indexed inputs are converted under the same guards that own the result and cast values.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use elephc_memoir::values::hash_selection_owners::{self, FRAME_BYTES, Operand};
 
@@ -63,7 +64,8 @@ pub fn emit_array_intersect_hash(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x5");                                          // candidate tag becomes the box descriptor
     emitter.instruction("ldr x1, [sp, #48]");                                   // candidate low word becomes the box payload
     emitter.instruction("ldr x2, [sp, #56]");                                   // candidate high word becomes the box aux word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the first value for its string cast
+    // Box the first value for its string cast
+    mixed_boxing::emit_prepared(emitter);
     hash_selection_owners::emit_hold_box(emitter, Operand::First);
     emitter.instruction("bl __rt_mixed_cast_string");                           // cast box1: x1 = pointer, x2 = length
     hash_selection_owners::emit_hold_first_string(emitter, "__rt_array_intersect_hash_first_owned");
@@ -84,7 +86,8 @@ pub fn emit_array_intersect_hash(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x5");                                          // second value tag becomes the box descriptor
     emitter.instruction("ldr x1, [sp, #104]");                                  // second value low word becomes the box payload
     emitter.instruction("ldr x2, [sp, #112]");                                  // second value high word becomes the box aux word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the second value for its string cast
+    // Box the second value for its string cast
+    mixed_boxing::emit_prepared(emitter);
     hash_selection_owners::emit_hold_box(emitter, Operand::Second);
     emitter.instruction("bl __rt_mixed_cast_string");                           // cast box2: x1 = pointer, x2 = length
     hash_selection_owners::emit_hold_second_owner(emitter);
@@ -162,7 +165,8 @@ fn emit_array_intersect_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r9");                                         // candidate tag becomes the box descriptor
     emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // candidate low word becomes the box payload
     emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // candidate high word becomes the box aux word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the first value for its string cast
+    // Box the first value for its string cast
+    mixed_boxing::emit_prepared(emitter);
     hash_selection_owners::emit_hold_box(emitter, Operand::First);
     emitter.instruction("mov rdi, rax");                                        // pass box1 to the string cast helper
     emitter.instruction("call __rt_mixed_cast_string");                         // cast box1: rax = pointer, rdx = length
@@ -184,7 +188,8 @@ fn emit_array_intersect_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r9");                                         // second value tag becomes the box descriptor
     emitter.instruction("mov rdi, QWORD PTR [rbp - 112]");                      // second value low word becomes the box payload
     emitter.instruction("mov rsi, QWORD PTR [rbp - 120]");                      // second value high word becomes the box aux word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the second value for its string cast
+    // Box the second value for its string cast
+    mixed_boxing::emit_prepared(emitter);
     hash_selection_owners::emit_hold_box(emitter, Operand::Second);
     emitter.instruction("mov rdi, rax");                                        // pass box2 to the string cast helper
     emitter.instruction("call __rt_mixed_cast_string");                         // cast box2: rax = pointer, rdx = length

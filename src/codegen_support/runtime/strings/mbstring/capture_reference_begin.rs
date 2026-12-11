@@ -14,7 +14,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use elephc_builtin_contract::mbstring_abi::invoke::{
     CAPTURE_REFERENCE_TYPED, CAPTURE_REFERENCE_UNTYPED, MbCaptureOutputV1, MbCaptureReferenceInitV1,
 };
-use elephc_memoir::{RecordOffset, reference_cells::capture_publish};
+use elephc_memoir::{RecordOffset, reference_cells::capture_publish, values::mixed_boxing};
 
 #[cfg(test)]
 mod tests;
@@ -110,7 +110,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
         elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY); // select associative-array boxing
         emitter.instruction("xor esi, esi");                                    // associative hashes have no high payload word
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction(if arm { "str x0, [sp, #24]" } else { "mov QWORD PTR [rsp + 24], rax" }); // hold the fresh boxed array until its publication point
     emitter.instruction(if arm { "ldr x0, [sp, #40]" } else { "mov rax, QWORD PTR [rsp + 40]" }); // consume the temporary hash owner acquired before boxing
     abi::emit_call_label(emitter, "__rt_decref_hash");

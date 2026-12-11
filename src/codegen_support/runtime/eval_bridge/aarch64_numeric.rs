@@ -7,6 +7,7 @@
 //! Key details:
 //! - PHP coercions and boxed result shapes remain unchanged.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 
 /// Emits AArch64 numeric, unary, and bitwise eval wrappers.
@@ -20,10 +21,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish a stable wrapper frame pointer
     emitter.instruction("bl __rt_mixed_cast_float");                            // cast the boxed eval argument to a PHP double for ceil
     emitter.bl_c("ceil");
-    emitter.instruction("fmov x1, d0");                                         // move the ceil result bits into mixed value_lo
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the ceil result into a Mixed cell
+    // Box the ceil result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
     emitter.instruction("add sp, sp, #16");                                     // release the ceil wrapper frame
     emitter.instruction("ret");                                                 // return the boxed ceil result to Rust
@@ -34,10 +33,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish a stable wrapper frame pointer
     emitter.instruction("bl __rt_mixed_cast_float");                            // cast the boxed eval argument to a PHP double for floor
     emitter.bl_c("floor");
-    emitter.instruction("fmov x1, d0");                                         // move the floor result bits into mixed value_lo
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the floor result into a Mixed cell
+    // Box the floor result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
     emitter.instruction("add sp, sp, #16");                                     // release the floor wrapper frame
     emitter.instruction("ret");                                                 // return the boxed floor result to Rust
@@ -48,10 +45,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish a stable wrapper frame pointer
     emitter.instruction("bl __rt_mixed_cast_float");                            // cast the boxed eval argument to a PHP double for sqrt
     emitter.bl_c("sqrt");
-    emitter.instruction("fmov x1, d0");                                         // move the sqrt result bits into mixed value_lo
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the sqrt result into a Mixed cell
+    // Box the sqrt result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
     emitter.instruction("add sp, sp, #16");                                     // release the sqrt wrapper frame
     emitter.instruction("ret");                                                 // return the boxed sqrt result to Rust
@@ -80,8 +75,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("movk x1, #0x7ff8, lsl #48");                           // install the positive quiet NaN exponent/significand
     emitter.label("__elephc_eval_value_fdiv_box");
     emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the fdiv result into a Mixed cell
+    // Box the fdiv result into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64);
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the fdiv wrapper frame
     emitter.instruction("ret");                                                 // return the boxed fdiv result to Rust
@@ -107,8 +102,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("movk x1, #0x7ff8, lsl #48");                           // install the positive quiet NaN exponent/significand
     emitter.label("__elephc_eval_value_fmod_box");
     emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the fmod result into a Mixed cell
+    // Box the fmod result into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64);
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the fmod wrapper frame
     emitter.instruction("ret");                                                 // return the boxed fmod result to Rust
@@ -136,10 +131,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("fmov d1, d0");                                         // keep the right divisor in d1
     emitter.instruction("ldr d0, [sp, #8]");                                    // reload the left dividend into d0
     emitter.instruction("fdiv d0, d0, d1");                                     // compute PHP division as a double result
-    emitter.instruction("fmov x1, d0");                                         // move the double bits into mixed value_lo
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the division result into a Mixed cell
+    // Box the division result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction("b __elephc_eval_value_div_done");                      // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_div_null");
     elephc_memoir::values::mixed_boxing::emit_null(emitter);
@@ -163,8 +156,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("sdiv x3, x1, x2");                                     // compute the signed integer quotient
     emitter.instruction("msub x1, x3, x2, x1");                                 // compute dividend - quotient * divisor
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the modulo result into a Mixed cell
+    // Box the modulo result into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("b __elephc_eval_value_mod_done");                      // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_mod_null");
     elephc_memoir::values::mixed_boxing::emit_null(emitter);
@@ -185,10 +178,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("fmov d1, d0");                                         // move the exponent into libc pow's second argument
     emitter.instruction("ldr d0, [sp, #8]");                                    // reload the base into libc pow's first argument
     emitter.bl_c("pow");
-    emitter.instruction("fmov x1, d0");                                         // move the pow result bits into mixed value_lo
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the exponentiation result into a Mixed cell
+    // Box the exponentiation result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the exponentiation wrapper frame
     emitter.instruction("ret");                                                 // return the boxed exponentiation result to Rust
@@ -219,10 +210,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("ldr d1, [sp, #24]");                                   // reload the precision multiplier for rescaling
     emitter.instruction("fdiv d0, d0, d1");                                     // scale the rounded value back to requested precision
     emitter.label("__elephc_eval_value_round_box");
-    emitter.instruction("fmov x1, d0");                                         // move the round result bits into mixed value_lo
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the round result into a Mixed cell
+    // Box the round result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the round wrapper frame
     emitter.instruction("ret");                                                 // return the boxed round result to Rust
@@ -271,8 +260,8 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("b __elephc_eval_value_bitwise_box");                   // box the integer shift result
     emitter.label("__elephc_eval_value_bitwise_box");
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the bitwise result into a Mixed cell
+    // Box the bitwise result into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("b __elephc_eval_value_bitwise_done");                  // restore the wrapper frame and return
     emitter.label("__elephc_eval_value_bitwise_null");
     elephc_memoir::values::mixed_boxing::emit_null(emitter);

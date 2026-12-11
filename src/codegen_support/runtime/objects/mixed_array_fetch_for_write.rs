@@ -40,6 +40,7 @@
 //! - Pending append mode preserves a payload-only survivor selected before a diagnostic
 //!   callback. Ordinary nested writes retain the normal cell and payload COW boundaries.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::values::packed_slots::{self, AttachedPackedSlots};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -214,7 +215,8 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_gfw_assoc_install");                // publish the detached child through the owning parent boundary
     emitter.label("__rt_mixed_array_gfw_assoc_box");
     emitter.instruction("mov x0, x3");                                          // x0 = value_tag for mixed_from_value (x1/x2 hold the payload)
-    emitter.instruction("bl __rt_mixed_from_value");                            // acquire the typed entry payload in a writable Mixed cell
+    // Acquire the typed entry payload in a writable Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("b __rt_mixed_array_gfw_assoc_install");                // install the box so the following write reaches the parent hash
     emitter.label("__rt_mixed_array_gfw_assoc_create");
     emitter.instruction("bl __rt_mixed_new_empty_array_cell");                  // allocate the autovivified empty-array cell
@@ -432,7 +434,8 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_gfw_assoc_install");              // publish the detached child through the owning parent boundary
     emitter.label("__rt_mixed_array_gfw_assoc_box");
     emitter.instruction("mov rax, rcx");                                        // rax = value_tag for mixed_from_value (rdi/rsi hold the payload)
-    emitter.instruction("call __rt_mixed_from_value");                          // acquire the typed entry payload in a writable Mixed cell
+    // Acquire the typed entry payload in a writable Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_mixed_array_gfw_assoc_install");              // install the box so the following write reaches the parent hash
     emitter.label("__rt_mixed_array_gfw_assoc_create");
     emitter.instruction("call __rt_mixed_new_empty_array_cell");                // allocate the autovivified empty-array cell

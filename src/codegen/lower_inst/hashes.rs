@@ -18,6 +18,7 @@
 //!   WITHOUT `__rt_hash_normalize_key`. A descriptor argument container keys parameter NAMES,
 //!   where `"12"` means `$12`, not position 12. Ordinary array writes keep PHP normalization.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen::{abi, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
@@ -2182,7 +2183,7 @@ fn emit_hash_get_mixed_success_aarch64(ctx: &mut FunctionContext<'_>, for_write:
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip on-demand boxing for already boxed entries
     ctx.emitter.label(&box_label);
     ctx.emitter.instruction("mov x0, x3");                                      // pass the concrete entry tag to the Mixed boxing helper
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     ctx.emitter.label(&done_label);
 }
 
@@ -2201,7 +2202,7 @@ fn emit_hash_get_mixed_success_x86_64(ctx: &mut FunctionContext<'_>, for_write: 
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip on-demand boxing for already boxed entries
     ctx.emitter.label(&box_label);
     ctx.emitter.instruction("mov rax, rcx");                                    // pass the concrete entry tag to the Mixed boxing helper
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     ctx.emitter.label(&done_label);
 }
 
@@ -2244,7 +2245,7 @@ fn emit_hash_get_mixed_for_write_aarch64(
     elephc_memoir::emit_compare_value_tag(ctx.emitter, "x3", elephc_memoir::ValueTag::MIXED);                                      // does the hash already store a boxed Mixed cell?
     ctx.emitter.instruction(&format!("b.eq {}", boxed));                        // retain the existing cell without changing its identity
     ctx.emitter.instruction("mov x0, x3");                                      // pass the typed runtime tag to the Mixed boxing helper
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     abi::emit_call_label(ctx.emitter, "__rt_incref");
     abi::emit_push_reg(ctx.emitter, "x0");
     abi::emit_push_reg(ctx.emitter, "x0");
@@ -2276,7 +2277,7 @@ fn emit_hash_get_mixed_for_write_x86_64(
     elephc_memoir::emit_compare_value_tag(ctx.emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                      // does the hash already store a boxed Mixed cell?
     ctx.emitter.instruction(&format!("je {}", boxed));                          // retain the existing cell without changing its identity
     ctx.emitter.instruction("mov rax, rcx");                                    // pass the typed runtime tag to the Mixed boxing helper
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, "rax");
     abi::emit_call_label(ctx.emitter, "__rt_incref");
     abi::emit_pop_reg(ctx.emitter, "rax");

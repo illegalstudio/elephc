@@ -30,6 +30,7 @@
 //!   `--` on a non-numeric string. elephc has no runtime deprecation channel, so only the
 //!   resulting VALUE is reproduced here.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::heap_kind::{HeapStart, emit_branch_outside_heap};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{abi, platform::Arch};
@@ -133,8 +134,8 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("b.vs __rt_sid_float");                                 // PHP promotes an overflowing integer increment to a float
     emitter.instruction("mov x1, x15");                                         // pass the new integer as the boxing helper's low payload word
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a second word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the incremented integer for the caller
+    // Box the incremented integer for the caller
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("b __rt_sid_return");                                   // share the epilogue with every other result path
 
     // -- float-shaped (or out-of-range) numeric string: reparse and add the delta as a double --
@@ -145,10 +146,8 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the +1/-1 delta for the float increment
     emitter.instruction("scvtf d1, x3");                                        // convert the delta into a double so the addition is exact
     emitter.instruction("fadd d0, d0, d1");                                     // apply PHP's float increment to the parsed value
-    emitter.instruction("fmov x1, d0");                                         // move the resulting double bits into the boxing helper payload register
-    emitter.instruction("mov x2, xzr");                                         // float payloads only use the low word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the incremented double for the caller
+    // Box the incremented double for the caller
+    mixed_boxing::emit_float(emitter);
     emitter.instruction("b __rt_sid_return");                                   // share the epilogue with every other result path
 
     // -- the empty string: PHP yields string "1" for ++ and int(-1) for -- --
@@ -160,14 +159,14 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("strb w10, [sp, #40]");                                 // stage the byte in the current helper frame
     emitter.instruction("add x1, sp, #40");                                     // pass the frame byte to the boxing helper
     emitter.instruction("mov x2, #1");                                          // the incremented empty string is exactly one byte long
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist the one-byte result and box it for the caller
+    // Persist the one-byte result and box it for the caller
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("b __rt_sid_return");                                   // share the epilogue with every other result path
     emitter.label("__rt_sid_empty_dec");
     emitter.instruction("mov x1, #-1");                                         // decrementing the empty string yields PHP's int(-1)
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a second word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the int(-1) result for the caller
+    // Box the int(-1) result for the caller
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("b __rt_sid_return");                                   // share the epilogue with every other result path
 
     // -- non-numeric string: '--' is a no-op, '++' carries alphanumerically --
@@ -177,8 +176,8 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("b.gt __rt_sid_carry");                                 // only the increment applies PHP's perl-style carry
     emitter.instruction("ldr x1, [sp, #0]");                                    // PHP leaves a decremented non-numeric string unchanged
     emitter.instruction("ldr x2, [sp, #8]");                                    // reload the unchanged string length
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist the unchanged string and box it for the caller
+    // Persist the unchanged string and box it for the caller
+    mixed_boxing::emit_string(emitter);
     emitter.instruction("b __rt_sid_return");                                   // share the epilogue with every other result path
 
     // -- copy into an adoptable reservation, leaving one spare byte for 'z' -> 'aa' --
@@ -368,10 +367,8 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sid_int_value_x86");
     emitter.instruction("add rax, QWORD PTR [rbp - 24]");                       // apply the +1/-1 delta and record signed overflow
     emitter.instruction("jo __rt_sid_float_x86");                               // PHP promotes an overflowing integer increment to a float
-    emitter.instruction("mov rdi, rax");                                        // pass the new integer as the boxing helper's low payload word
-    emitter.instruction("xor esi, esi");                                        // integer payloads do not use a second word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("call __rt_mixed_from_value");                          // box the incremented integer for the caller
+    // Box the incremented integer for the caller
+    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("jmp __rt_sid_return_x86");                             // share the epilogue with every other result path
 
     // -- float-shaped (or out-of-range) numeric string: reparse and add the delta as a double --
@@ -383,8 +380,8 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("addsd xmm0, xmm1");                                    // apply PHP's float increment to the parsed value
     emitter.instruction("movq rdi, xmm0");                                      // move the resulting double bits into the boxing helper payload register
     emitter.instruction("xor esi, esi");                                        // float payloads only use the low word
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
-    emitter.instruction("call __rt_mixed_from_value");                          // box the incremented double for the caller
+    // Box the incremented double for the caller
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64);
     emitter.instruction("jmp __rt_sid_return_x86");                             // share the epilogue with every other result path
 
     // -- the empty string: PHP yields string "1" for ++ and int(-1) for -- --
@@ -394,14 +391,14 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [rbp - 48], 49");                         // stage ASCII '1' in the helper frame
     emitter.instruction("lea rdi, [rbp - 48]");                                 // pass the frame byte to the boxing helper
     emitter.instruction("mov rsi, 1");                                          // the incremented empty string is exactly one byte long
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist the one-byte result and box it for the caller
+    // Persist the one-byte result and box it for the caller
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     emitter.instruction("jmp __rt_sid_return_x86");                             // share the epilogue with every other result path
     emitter.label("__rt_sid_empty_dec_x86");
     emitter.instruction("mov rdi, -1");                                         // decrementing the empty string yields PHP's int(-1)
     emitter.instruction("xor esi, esi");                                        // integer payloads do not use a second word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("call __rt_mixed_from_value");                          // box the int(-1) result for the caller
+    // Box the int(-1) result for the caller
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     emitter.instruction("jmp __rt_sid_return_x86");                             // share the epilogue with every other result path
 
     // -- non-numeric string: '--' is a no-op, '++' carries alphanumerically --
@@ -410,8 +407,8 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jg __rt_sid_carry_x86");                               // only the increment applies PHP's perl-style carry
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // PHP leaves a decremented non-numeric string unchanged
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the unchanged string length
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist the unchanged string and box it for the caller
+    // Persist the unchanged string and box it for the caller
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     emitter.instruction("jmp __rt_sid_return_x86");                             // share the epilogue with every other result path
 
     // -- copy into an adoptable reservation, leaving one spare byte for 'z' -> 'aa' --
@@ -553,7 +550,8 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_mid_dispatch");                              // null increment continues through numeric addition
     emitter.instruction("mov x1, xzr");                                         // a fresh null cell has no low payload
     emitter.instruction("mov x2, xzr");                                         // a fresh null cell has no high payload
-    emitter.instruction("bl __rt_mixed_from_value");                            // return an independent null owner without consuming the operand
+    // Return an independent null owner without consuming the operand
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("b __rt_mid_return");                                   // retire the helper frame through the common epilogue
     emitter.label("__rt_mid_dispatch");
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // does the boxed operand hold a string payload?
@@ -611,7 +609,8 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_mid_dispatch_x86");                           // null increment continues through numeric addition
     emitter.instruction("xor edi, edi");                                        // a fresh null cell has no low payload
     emitter.instruction("xor esi, esi");                                        // a fresh null cell has no high payload
-    emitter.instruction("call __rt_mixed_from_value");                          // return an independent null owner without consuming the operand
+    // Return an independent null owner without consuming the operand
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_mid_return_x86");                             // retire the helper frame through the common epilogue
     emitter.label("__rt_mid_dispatch_x86");
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // does the boxed operand hold a string payload?

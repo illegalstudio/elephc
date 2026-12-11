@@ -9,6 +9,7 @@
 //! - Float bytes borrow runtime scratch only until Rust immediately copies them.
 //! - Protected diagnostic/release callbacks return PHP exceptions as statuses.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 use super::*;
 use crate::codegen_support::runtime::exceptions::emit_protected;
@@ -71,7 +72,8 @@ fn clone_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_mbstring_clone_box");                        // scalar and container payloads are ready for boxing
     emitter.instruction("ldr x2, [x10, #8]");                                   // read the referenced string's complete binary byte length
     emitter.label("__rt_mbstring_clone_box");
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist strings or retain containers in one independent argument cell
+    // Persist strings or retain containers in one independent argument cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_mbstring_clone_publish");
     emitter.instruction("ldr x9, [sp]");                                        // recover the coordinator's preallocated ownership slot
     emitter.instruction("str x0, [x9]");                                        // transfer the copied argument before returning success
@@ -128,7 +130,8 @@ fn clone_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_mbstring_clone_box");                         // other source payloads are ready for independent boxing
     emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // retain the referenced string's complete binary byte length
     emitter.label("__rt_mbstring_clone_box");
-    emitter.instruction("call __rt_mixed_from_value");                          // persist strings or retain containers into an independent argument cell
+    // Persist strings or retain containers into an independent argument cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.label("__rt_mbstring_clone_publish");
     emitter.instruction("mov r10, QWORD PTR [rsp]");                            // recover the coordinator's preallocated ownership slot
     emitter.instruction("mov QWORD PTR [r10], rax");                            // publish exactly one copied argument owner

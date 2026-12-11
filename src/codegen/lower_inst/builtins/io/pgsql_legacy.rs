@@ -7,6 +7,7 @@
 //! Key details:
 //! - All aliases share a cell in the request resource inventory.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use super::super::{expect_operand, store_if_result};
 use crate::codegen::{abi, context::FunctionContext, platform::Arch, Result};
 use crate::ir::Instruction;
@@ -50,8 +51,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             emitter.instruction(&format!("b.ne {unchanged}"));                  // preserve false and scalar return alternatives
             layout::emit_load_mixed_low(emitter, "x1", "x0");
             emitter.instruction("mov x2, x3");                                  // set the resource subtype
-            emit_load_value_tag(emitter, "x0", ValueTag::RESOURCE);
-            abi::emit_call_label(emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(emitter, ValueTag::RESOURCE, TagWidth::Word64);
             emitter.instruction(&format!("b {done}"));                          // return the canonical owned box
             emitter.label(&unpack);
             emit_compare_value_tag(emitter, "x9", ValueTag::RESOURCE);
@@ -62,9 +62,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             layout::emit_load_mixed_low(emitter, "x1", "x0");
             emitter.instruction(&format!("tbnz x1, #63, {unchanged}"));         // closed handles never dereference their negative id
             emitter.instruction(&format!("cbnz x3, {close}"));                  // invalidate after the native close
-            emit_load_value_tag(emitter, "x0", ValueTag::OBJECT);
-            emitter.instruction("mov x2, #0");                                  // object cells have no high payload
-            abi::emit_call_label(emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_low_payload(emitter, ValueTag::OBJECT, TagWidth::Word64, ZeroEncoding::Immediate);
             emitter.instruction(&format!("b {done}"));                          // return the backing object
             emitter.label(&close);
             abi::emit_push_reg(emitter, "x0");
@@ -80,8 +78,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             emitter.instruction(&format!("jne {unchanged}"));                   // scalar return alternatives pass through
             layout::emit_load_mixed_low(emitter, "rdi", "rax");
             emitter.instruction("mov rsi, rcx");                                // resource subtype
-            emit_load_value_tag(emitter, "rax", ValueTag::RESOURCE);
-            abi::emit_call_label(emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(emitter, ValueTag::RESOURCE, TagWidth::Word64);
             emitter.instruction(&format!("jmp {done}"));                        // return the canonical box
             emitter.label(&unpack);
             emit_compare_value_tag(emitter, "r9", ValueTag::RESOURCE);
@@ -96,7 +93,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             emitter.instruction(&format!("jnz {close}"));                       // invalidate after the native close
             emit_load_value_tag(emitter, "rax", ValueTag::OBJECT);
             emitter.instruction("xor esi, esi");                                // object cells have no high payload
-            abi::emit_call_label(emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_prepared(emitter);
             emitter.instruction(&format!("jmp {done}"));                        // return the backing object
             emitter.label(&close);
             abi::emit_push_reg(emitter, "rax");
@@ -118,7 +115,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             emitter.instruction("xor esi, esi");                                // clear high payload
         }
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::emit_jump(emitter, &done);
     emitter.label(&unchanged);
     // Return a separate box even for scalar overloads, so the caller may release
@@ -140,7 +137,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             emitter.instruction("xor esi, esi");                                // nested cells have no high payload
         }
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::emit_jump(emitter, &done);
     emitter.label(&clone);
     abi::emit_call_label(emitter, "__rt_mixed_clone");

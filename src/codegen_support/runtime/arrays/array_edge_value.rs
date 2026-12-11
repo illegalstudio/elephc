@@ -20,6 +20,7 @@
 //!   storage), so both selectors are `O(1)`; a PHP reference entry (tag 11) is
 //!   dereferenced so the caller receives the value, not the reference cell.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::arrays::hash_layout;
@@ -61,7 +62,8 @@ pub fn emit_array_edge_value(emitter: &mut Emitter) {
     hash_layout::emit_entry_address(emitter, "x10", "x0", "x9");
     elephc_memoir::hash_layout::emit_entry_value(emitter, "x10", "x0", "x1", "x2");
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_aedge_val_deref_done", "x0", "x1", "x2");
-    emitter.instruction("b __rt_mixed_from_value");                             // retain/persist the payload and return the box
+    // Retain/persist the payload and return the box
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_aedge_val_null");
     elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
@@ -99,7 +101,8 @@ fn emit_array_edge_value_linux_x86_64(emitter: &mut Emitter) {
     hash_layout::emit_entry_address(emitter, "r10", "rdi", "rax");
     elephc_memoir::hash_layout::emit_entry_value(emitter, "r10", "rax", "rdi", "rsi");
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_aedge_val_deref_done", "rax", "rdi", "rsi");
-    emitter.instruction("jmp __rt_mixed_from_value");                           // retain/persist the payload and return the box
+    // Retain/persist the payload and return the box
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_aedge_val_null");
     elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }

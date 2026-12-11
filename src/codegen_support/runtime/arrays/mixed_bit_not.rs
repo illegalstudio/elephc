@@ -9,6 +9,7 @@
 //! - Float conversion shares PHP array-key precision and range diagnostics.
 //! - String results are independently boxed and scratch reservations are retired.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Prefix used by the shared target-aware TypeError constructor.
@@ -62,9 +63,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.instruction("mov x1, x0");                                                // reuse the converted integer after diagnostics
     e.label("__rt_mixed_bit_not_int");
     e.instruction("mvn x1, x1");                                                // complement the integer payload
-    elephc_memoir::emit_load_value_tag(e, "x0", elephc_memoir::ValueTag::INT); // runtime tag identifies an integer
-    e.instruction("mov x2, #0");                                                // integer payloads have no high word
-    abi::emit_call_label(e, "__rt_mixed_from_value");
+    mixed_boxing::emit_low_payload(e, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Immediate);
     e.instruction("b __rt_mixed_bit_not_done");                                 // return the fresh integer box
     e.label("__rt_mixed_bit_not_string");
     e.instruction("stp x1, x2, [sp]");                                          // preserve the borrowed source slice
@@ -170,9 +169,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.instruction("mov rdi, rax");                                              // reuse the converted integer after diagnostics
     e.label("__rt_mixed_bit_not_int");
     e.instruction("not rdi");                                                   // complement the integer payload
-    elephc_memoir::emit_load_value_tag(e, "eax", elephc_memoir::ValueTag::INT); // runtime tag identifies an integer
-    e.instruction("xor esi, esi");                                              // integer payloads have no high word
-    abi::emit_call_label(e, "__rt_mixed_from_value");
+    mixed_boxing::emit_low_payload(e, elephc_memoir::ValueTag::INT, TagWidth::Word32, ZeroEncoding::Register);
     e.instruction("jmp __rt_mixed_bit_not_done");                               // return the fresh integer box
     e.label("__rt_mixed_bit_not_string");
     e.instruction("mov QWORD PTR [rbp - 8], rdi");                              // preserve the borrowed source pointer

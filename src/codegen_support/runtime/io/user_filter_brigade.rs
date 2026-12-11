@@ -10,6 +10,7 @@
 //! - Callback parameter metadata selects boxed objects, scalar references and closing flags.
 //! - Output grows in owned storage instead of overflowing the shared 64 KiB filter buffer.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::buffers::stream_tables;
 use elephc_memoir::strings::str_new_owned;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
@@ -56,7 +57,7 @@ fn save(emitter: &mut Emitter, offset: usize, reg: &str) {
 /// Boxes a value supplied in the target's native payload registers.
 fn boxed(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, slot: usize) {
     elephc_memoir::emit_load_value_tag(emitter, result(emitter), tag);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     OWNERS.emit_save(emitter, slot);
 }
 
