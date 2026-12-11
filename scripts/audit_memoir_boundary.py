@@ -2015,10 +2015,13 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen/lower_inst/local_stores.rs": {
         "required": (
-            "symbol_owners::emit_publish_owner(",
             "symbol_owners::emit_publish_address_owner(",
             "cleanup_fast_paths::scalar_mixed::emit_local_retirement_gate(",
+            "frame_cells::emit_bind_local_or_null(",
+            "frame_cells::emit_bind_local(",
+            "frame_cells::emit_acquire_return_lease(",
         ),
+        "production_forbidden": ('"__rt_reference_cell_new"',),
     },
     "src/codegen/lower_inst/objects/property_stores.rs": {
         "required": ("symbol_owners::emit_publish_address_owner(", "property::emit_bind_property("),
@@ -2393,6 +2396,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "with_mutable_owner_frame", "visit_mutable::<T>", "retire_owner_batch",
             "RuntimeOwnerReplacement::new(source)", "owner.finish_optional(result,",
+            "pub unsafe fn attach_object_children<", "crate::object_owners::replace(identity, staged.take_all())",
         ),
     },
     "crates/elephc-memoir/src/runtime_owners.rs": {
@@ -2466,15 +2470,16 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/runtime_hooks/object_owners.rs": {
         "required": (
-            "StagedRuntimeOwners",
-            "object_owners::replace(identity, retained)",
-            "values.release_owner_batch(retained)",
+            "attach_object_children(",
+            "host_owner_frame_hooks()",
+            "ElephcRuntimeOps::release_owner_batch",
             "owner_layout::GC_RESOURCE_CELL_TAG",
             "resource_retirement::gc_child(identity & !tag, index)",
         ),
         "forbidden": (
             "retained.take_all().transfer()",
             "fn owned_children(",
+            "object_owners::replace(",
         ),
     },
     "crates/elephc-memoir/src/object_owners.rs": {
@@ -4239,8 +4244,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "callables::layout::runtime_descriptor_bytes(",
             "callables::layout::emit_load_runtime_capture_word(",
+            "frame_cells::emit_promote_local(",
         ),
         "forbidden": ("CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET",),
+        "production_forbidden": ('"__rt_reference_cell_new"', '"__rt_property_reference_cell_new"'),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/callable/ownership.rs": {
         "required": (

@@ -87,7 +87,7 @@ pub use values::{
     emit_release_local_ref_cell, emit_release_local_ref_cell_preserving_exception,
     emit_store, emit_unary_cleanup_preserving_exception, emit_write_stdout,
 };
-pub(crate) use values::refcount_release_helper;
+pub(crate) use values::{refcount_release_helper, refcount_release_storage};
 
 pub(crate) use php_return::{
     emit_php_return_status, emit_store_php_return_status, emit_load_php_return_status,

@@ -35,6 +35,14 @@ const OWNER_FRAME_HOOKS: OwnerFrameHooks = OwnerFrameHooks {
     visit_slot: __elephc_eval_owner_frame_slot_v1,
 };
 
+/// Supplies the activation hooks for Memoir's owner transactions, including tests without a native runtime.
+pub(super) fn host_owner_frame_hooks() -> Option<OwnerFrameHooks> {
+    #[cfg(not(test))]
+    { Some(OWNER_FRAME_HOOKS) }
+    #[cfg(test)]
+    { None }
+}
+
 /// Keeps an immobile Rust inventory visible through native calls and explicit slot cleanup.
 pub(crate) fn with_runtime_owners<T: RuntimeOwners, R>(owners: &T, consume: impl FnOnce() -> R) -> R {
     #[cfg(not(test))]
