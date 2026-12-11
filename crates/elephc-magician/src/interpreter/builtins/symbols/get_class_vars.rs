@@ -281,9 +281,9 @@ fn eval_runtime_class_var_entries(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<ClassVarEntry>, EvalStatus> {
     let property_names = values.reflection_property_names(class_name)?;
-    let declared_names = eval_runtime_string_array_to_vec(property_names, values);
-    values.release(property_names)?;
-    let declared_names = declared_names?;
+    let declared_names = read_and_release_eval_cell(property_names, values, |values, names| {
+        eval_runtime_string_array_to_vec(names, values)
+    })?;
     let mut entries = Vec::new();
     let mut emitted_keys = HashSet::new();
     for property_name in declared_names {

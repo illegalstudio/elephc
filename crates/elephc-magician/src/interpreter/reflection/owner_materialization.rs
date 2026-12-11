@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_consumed_runtime_cell, with_runtime_owners};
 
 /// Materializes one Reflection owner object and transfers its temporary metadata cells.
 ///
@@ -129,9 +129,9 @@ fn eval_reflection_clear_lazy(
         return Ok(());
     };
     let null = values.null()?;
-    let stored = crate::interpreter::statements::eval_set_reflector_slots(object, &scope, &[("__lazy", null)], context, values);
-    let released = values.release(null);
-    stored.and(released)
+    with_consumed_runtime_cell(null, &mut (context, values), |(context, values), null| {
+        crate::interpreter::statements::eval_set_reflector_slots(object, &scope, &[("__lazy", null)], context, *values)
+    }, |(_, values), null| values.release(null))
 }
 
 /// Quotes `text` as a PHP single-quoted string literal.
