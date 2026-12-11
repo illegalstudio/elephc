@@ -3251,8 +3251,10 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/arrays/array_walk_boxed.rs": {
         "required": (
             "CleanupBoundary::new(", "CallbackOwners::emit_take_arguments(",
-            "CallbackOwners::emit_retire_result(", "CallbackOwners::emit_store_element(",
+            "CallbackOwners::emit_retire_result(", "array_walk_owners::emit_acquire_source(",
+            "entry.emit_clone_and_replace(", "entry.emit_branch_unless_array(", "VisitorArguments {",
         ),
+        "production_forbidden": ('"__rt_mixed_clone"', "fn store_argument_owner("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET", "24 + index * 8"),
     },
     "src/codegen_support/runtime/arrays/array_udiff_uintersect.rs": {
@@ -4776,8 +4778,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ("eval_expr(",),
     },
     "src/phpext/producer.rs": {
-        "required": ("HOSTED_ACTIVATION_IMAGE_SUPPORT", "HOSTED_TRANSPORT_STORAGE_SUPPORT", "ep_state_shutdown();"),
-        "production_forbidden": ("free(ep_template)",),
+        "required": (
+            "HOSTED_ACTIVATION_IMAGE_SUPPORT", "HOSTED_TRANSPORT_STORAGE_SUPPORT",
+            "HOSTED_OBJECT_INDEX_SUPPORT", "ep_state_shutdown();",
+        ),
+        "production_forbidden": ("free(ep_template)", 'include_str!("objects_index.c")'),
     },
     "src/phpext/prune.rs": {
         "required": ("HOSTED_ACTIVATION_IMAGE_SUPPORT",),
@@ -4785,20 +4790,24 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/phpext/activation.c": {
         "required": (
             "ep_state_initialize(", "ep_state_new_image(", "ep_state_checkpoint(", "ep_state_copy_image(",
-            "ep_state_drop_image(",
+            "ep_state_drop_image(", "ep_host_output_capture(", "ep_host_output_park_warning(",
+            "ep_host_output_resume_warning(",
         ),
-        "production_forbidden": ("elephc_state_begin", "elephc_state_zero_begin", "free(EP_GLOBAL(snapshot))"),
+        "production_forbidden": (
+            "elephc_state_begin", "elephc_state_zero_begin", "free(EP_GLOBAL(snapshot))",
+            "free(@IDENT@_globals->snapshot)", "realloc(call->output", "parked_warning_buffer",
+        ),
     },
     "src/phpext/transport.c": {
-        "required": ("ep_transport_allocate(", "ep_transport_drop(", "ep_state_drop_image("),
-        "production_forbidden": ("typedef struct ep_allocation", "offsetof(ep_allocation, bytes)"),
+        "required": ("ep_transport_allocate(", "ep_transport_drop(", "ep_state_drop_image(", "ep_host_output_release("),
+        "production_forbidden": ("typedef struct ep_allocation", "offsetof(ep_allocation, bytes)", "parked_warning_buffer"),
     },
     "src/phpext/objects_host.c": {
-        "required": ("ep_state_drop_image(",),
-        "production_forbidden": ("free(EP_GLOBAL(snapshot))",),
+        "required": ("ep_state_drop_image(", "ep_object_index_discard_empty(", "ep_object_index_destroy("),
+        "production_forbidden": ("free(EP_GLOBAL(snapshot))", "request->native.entries", "request->wrappers.entries"),
     },
     "src/phpext/objects_registry.c": {
-        "required": ("ep_transport_drop_charged(",),
+        "required": ("ep_transport_drop_charged(", "ep_object_index_insert("),
         "production_forbidden": ("allocation->next",),
     },
     "src/codegen/lower_inst/builtins/json.rs": {

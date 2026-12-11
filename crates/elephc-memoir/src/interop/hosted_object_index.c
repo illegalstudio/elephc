@@ -1,4 +1,7 @@
-/* Request-owned pointer indexes use malloc, including while the native image is active. */
+/* Maintains host pointer indexes outside Zend bailout frames. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
 typedef struct ep_object_index_entry {
     uintptr_t key;
     ep_object_lease *lease;
@@ -34,20 +37,19 @@ static ep_object_lease *ep_object_index_find(const ep_object_index *index, uintp
 }
 
 /* Rehashing with unchanged capacity also retires accumulated tombstones during object churn. */
-static bool ep_object_index_reserve(ep_call *call, ep_object_index *index)
+static const char *ep_object_index_reserve(ep_object_index *index)
 {
-    if (index->capacity && index->used + 1 <= index->capacity / 2) { return true; }
+    if (index->capacity && index->used + 1 <= index->capacity / 2) { return NULL; }
     size_t capacity = index->capacity ? index->capacity : 16;
     if (index->count + 1 > capacity / 4) {
-        if (capacity > SIZE_MAX / 2) { call->error = "PHP object identity index overflow"; return false; }
+        if (capacity > SIZE_MAX / 2) { return "PHP object identity index overflow"; }
         capacity *= 2;
     }
     if (capacity > SIZE_MAX / sizeof(ep_object_index_entry)) {
-        call->error = "PHP object identity index size overflow";
-        return false;
+        return "PHP object identity index size overflow";
     }
     ep_object_index_entry *entries = calloc(capacity, sizeof(*entries));
-    if (!entries) { call->error = "PHP object identity index allocation failed"; return false; }
+    if (!entries) { return "PHP object identity index allocation failed"; }
     for (size_t i = 0; i < index->capacity; i++) {
         ep_object_index_entry entry = index->entries[i];
         if (entry.key <= 1) { continue; }
@@ -59,18 +61,19 @@ static bool ep_object_index_reserve(ep_call *call, ep_object_index *index)
     index->entries = entries;
     index->capacity = capacity;
     index->used = index->count;
-    return true;
+    return NULL;
 }
 
-static bool ep_object_index_put(ep_call *call, ep_object_index *index,
+static const char *ep_object_index_insert(ep_object_index *index,
     uintptr_t key, ep_object_lease *lease)
 {
-    if (!ep_object_index_reserve(call, index)) { return false; }
+    const char *error = ep_object_index_reserve(index);
+    if (error) { return error; }
     size_t slot = ep_object_index_hash(key) & (index->capacity - 1);
     size_t tombstone = SIZE_MAX;
     for (;;) {
         ep_object_index_entry *entry = &index->entries[slot];
-        if (entry->key == key) { entry->lease = lease; return true; }
+        if (entry->key == key) { entry->lease = lease; return NULL; }
         if (entry->key == 1 && tombstone == SIZE_MAX) { tombstone = slot; }
         if (!entry->key) {
             if (tombstone != SIZE_MAX) { entry = &index->entries[tombstone]; }
@@ -78,7 +81,7 @@ static bool ep_object_index_put(ep_call *call, ep_object_index *index,
             entry->key = key;
             entry->lease = lease;
             index->count++;
-            return true;
+            return NULL;
         }
         slot = (slot + 1) & (index->capacity - 1);
     }
@@ -107,4 +110,17 @@ static void ep_object_index_replace(ep_object_index *index, uintptr_t key, ep_ob
     size_t slot = ep_object_index_hash(key) & (index->capacity - 1);
     while (index->entries[slot].key != key) { slot = (slot + 1) & (index->capacity - 1); }
     index->entries[slot].lease = lease;
+}
+
+/* Discards only the index storage. The host owns the pointed-to leases. */
+static void ep_object_index_destroy(ep_object_index *index)
+{
+    free(index->entries);
+    *index = (ep_object_index){0};
+}
+
+/* Clears tombstones and storage together once the index has no live entries. */
+static void ep_object_index_discard_empty(ep_object_index *index)
+{
+    if (!index->count) { ep_object_index_destroy(index); }
 }
