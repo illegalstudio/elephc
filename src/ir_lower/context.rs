@@ -446,6 +446,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
+    /// The `call_site_span` of a call PHP binds without virtual dispatch (`new C(...)`,
+    /// `parent::m()`, `self::m()`, `C::m()`), when its arguments are being lowered. Such a call
+    /// runs exactly the method lowering resolved, so a subclass override cannot widen its
+    /// parameters; compared against `call_site_span` so a nested call never inherits it.
+    pub(crate) exact_binding_call_site: Option<Span>,
     /// A by-reference array receiver whose builtin runs on a copy in another layout, published
     /// back into the local once the call returns. See `PendingReceiverLayout`.
     pub(crate) pending_receiver_layout: Option<PendingReceiverLayout>,
@@ -958,6 +963,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
             call_description: None,
+            exact_binding_call_site: None,
             reflected_invoke_call_span: None,
             call_site_span: None,
             pending_receiver_layout: None,

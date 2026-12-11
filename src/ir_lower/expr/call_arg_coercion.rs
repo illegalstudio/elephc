@@ -1185,10 +1185,7 @@ fn param_error_text(
     );
     // PHP names the calling file and line only for a callee declared in PHP source; the
     // TypeError of an internal method (`Exception::__construct()`) ends at "given".
-    let internal = callable.rsplit_once("::").is_some_and(|(class, _)| {
-        ctx.classes.get(class).is_some_and(|info| info.is_internal)
-    });
-    if internal {
+    if super::scalar_param_guards::is_internal_class_callee(ctx, &callable) {
         return (prefix, " given".to_string());
     }
     (prefix, format!(" given, called in {source} on line {}", span.line))
@@ -1527,6 +1524,41 @@ fn apply_declared_scalar_cast(
     }
 }
 
+/// Checks a boxed argument that is not proven to be an array before it is unboxed into a raw
+/// array parameter, throwing PHP's `TypeError` for anything else.
+///
+/// A declared `array` operand (a union of array layouts only) passes through: that is the
+/// storage disagreement `unbox_array_param_storage` exists for. A `mixed` operand reaches this
+/// boundary when the checker accepted it at the generic `array` parameter of a
+/// compiler-injected class (`new ArrayIterator($mixed)`), and its box can hold a scalar, an
+/// object or `null`, whose payload must never be read as an array header.
+fn guard_unproven_array_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    operand_ty: &PhpType,
+    span: Span,
+) -> LoweredValue {
+    let proven_array = matches!(operand_ty, PhpType::Union(members)
+        if members.iter().all(|member| matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. })));
+    if proven_array || ctx.call_description.is_none() {
+        return value;
+    }
+    let Some((_, param_ty)) = sig.params.get(index) else {
+        return value;
+    };
+    let boundary = crate::types::object_boundary::ObjectBoundary {
+        classes: Vec::new(),
+        nullable: false,
+        array: true,
+    };
+    let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
+    crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
+        ctx, value, &boundary, prefix, &suffix, false, span,
+    )
+}
+
 /// Extracts a statically checked array whose source storage is a boxed Mixed cell.
 ///
 /// A parameter compiled for RAW array storage — `array: Heap(Array)`, which is what the SPL and
@@ -1556,7 +1588,9 @@ fn apply_declared_scalar_cast(
 /// and died with SIGBUS, where this unbox prints `a1b2`. That conversion is right where the static
 /// type came from a real array; at this boundary it came from a declaration.
 ///
-/// No guard is needed, because only a `mixed`-element contract can reach this arm. The checker
+/// Whether the box holds an array at all is `guard_unproven_array_argument`'s question, asked
+/// first. No LAYOUT guard is needed, because only a `mixed`-element contract can reach this arm.
+/// The checker
 /// admits a declared `array` at `array<mixed>` (each member of `array<mixed>|array<mixed, mixed>`
 /// is assignable to it) but refuses it at `array<int>`: the `array<mixed, mixed>` member is not an
 /// `array<int>`. Under a `mixed`-element contract the callee reads the payload through its own
@@ -2477,6 +2511,10 @@ pub(super) fn coerce_operands_to_params_with_checks(
             let coerced = if declared_hash {
                 unbox_hash_param_storage(ctx, lowered, param_ty.clone(), None)
             } else {
+                let source_ty = ctx.builder.value_php_type(value);
+                let lowered = guard_unproven_array_argument(
+                    ctx, sig, index, lowered, &source_ty, guard_span,
+                );
                 unbox_array_param_storage(ctx, lowered, param_ty.clone(), None)
             };
             operands[index] =

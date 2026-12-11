@@ -507,9 +507,11 @@ relay("three");          // TypeError
 
 Anything else throws PHP's `total(): Argument #1 ($xs) must be of type array, string given, called in … on line N`. Named and unpacked arguments are checked the same way, in declaration order after every argument was evaluated, and the callee receives its own copy-on-write view of the array.
 
-A method of a class the compiler provides (`Exception`, SPL, reflection) accepts a `mixed` argument at a nullable or union class parameter such as `?Throwable $previous`, so an untyped constructor parameter can be forwarded with `parent::__construct($message, $code, $previous)`. As in PHP, the `TypeError` of such an internal method has no `called in …` suffix.
+A method of a class the compiler provides (`Exception`, SPL, reflection) accepts a `mixed` argument at a nullable or union class parameter such as `?Throwable $previous`, and at an `array` parameter such as the one of `new ArrayIterator($mixed)`. An untyped constructor parameter, which is `mixed` whether or not it has a default, can therefore be forwarded with `parent::__construct(...)` to a typed parent, user-declared or built in. As in PHP, the `TypeError` of such an internal method has no `called in …` suffix.
 
-**Not covered yet.** A `mixed` value is still rejected at compile time at an `array` return or property, at an `array` parameter of a closure invoked through a `callable` value, and at an `array` or non-nullable class parameter of a compiler-provided class (`new ArrayIterator($mixed)`, `$storage->attach($mixed)`). Narrow the value first (`is_array($v)`, `instanceof`) or assign it to a typed local.
+**Differences from PHP.** `ArrayIterator` and `ArrayObject` refuse an object with that `TypeError`, where PHP wraps the object's properties (deprecated since PHP 8.5).
+
+**Not covered yet.** A `mixed` value is still rejected at compile time at an `array` return, at an `array` parameter of a closure invoked through a `callable` value, and at a non-nullable class parameter of a compiler-provided class (`$storage->attach($mixed)`). Narrow the value first (`is_array($v)`, `instanceof`) or assign it to a typed local.
 
 ### Strict types
 

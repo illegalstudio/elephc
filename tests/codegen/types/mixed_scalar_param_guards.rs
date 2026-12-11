@@ -1794,6 +1794,53 @@ echo "done\n";
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
 
+/// A call PHP binds without virtual dispatch (`parent::m()`, `self::m()`, `C::m()`) is
+/// checked against the method it names even when a subclass overrides it with a wider
+/// parameter: the override cannot be selected. `static::m()` and `$o->m()` stay with the
+/// override the receiver selects.
+#[test]
+fn test_scalar_checks_cover_statically_bound_calls_to_overridden_methods() {
+    let out = compile_and_run(
+        r#"<?php
+function box(mixed $v): mixed { return $v; }
+function show(TypeError $e): void { echo explode(', called', $e->getMessage())[0], "\n"; }
+class A {
+    public function f(int $n): void { echo "A::f ", $n, "\n"; }
+    public static function g(int $n): void { echo "A::g ", $n, "\n"; }
+}
+class B extends A {
+    public function f(mixed $n): void { echo "B::f ", gettype($n), "\n"; }
+    public static function g(mixed $n): void { echo "B::g ", gettype($n), "\n"; }
+    public static function late(mixed $v): void { static::g($v); }
+}
+class C extends A {
+    public function f(mixed $n): void { parent::f($n); }
+    public static function g(mixed $n): void { parent::g($n); }
+    public function own(mixed $n): void { self::f($n); }
+}
+try { (new C)->f("x"); } catch (TypeError $e) { show($e); }
+(new C)->f("7");
+try { (new C)->own([1]); } catch (TypeError $e) { show($e); }
+try { C::g(box("x")); } catch (TypeError $e) { show($e); }
+try { A::g(box("x")); } catch (TypeError $e) { show($e); }
+A::g(box("3"));
+B::g(box("x"));
+B::late("x");
+(new B)->f(box("x"));
+"#,
+    );
+    assert_eq!(out, r#"A::f(): Argument #1 ($n) must be of type int, string given
+A::f 7
+A::f(): Argument #1 ($n) must be of type int, array given
+A::g(): Argument #1 ($n) must be of type int, string given
+A::g(): Argument #1 ($n) must be of type int, string given
+A::g 3
+B::g string
+B::g string
+B::f string
+"#);
+}
+
 /// Under `strict_types=1` a bound method callable refuses an `int` for a `string` parameter in
 /// every form, including `call_user_func_array($o->m(...), [...])`, which the compiler lowers
 /// to a direct call.

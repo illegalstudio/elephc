@@ -30,8 +30,10 @@ enum CalleeParamBinding {
     Coercive,
     /// A method of a compiler-injected class (`Exception`, SPL, reflection, ...). Several of
     /// those lower through bespoke emitters that read an operand in its declared storage, so
-    /// only a binding that leaves the storage untouched is accepted: a `mixed` argument at an
-    /// already boxed class-like parameter such as `?Throwable $previous`.
+    /// only a binding that reaches the callee in storage a typed argument already uses is
+    /// accepted: a `mixed` argument at an already boxed class-like parameter such as
+    /// `?Throwable $previous`, or at the generic `array` parameter a declared `array` is
+    /// unboxed into (`ArrayIterator::__construct`).
     InjectedClass,
 }
 
@@ -1034,6 +1036,21 @@ impl Checker {
         Some(accepted)
     }
 
+    /// Returns whether EIR lowering checks a `mixed` argument at run time when it is bound to
+    /// parameter type `expected` of a compiler-injected class.
+    ///
+    /// Two shapes qualify, both of which reach the callee in the storage a statically typed
+    /// argument already uses: an already boxed class-like parameter, and the generic `array`
+    /// parameter (raw `array<mixed>`), which a declared `array` argument is unboxed into.
+    fn injected_param_checks_mixed_at_run_time(expected: &PhpType, actual: &PhpType) -> bool {
+        let boxed_class_like = expected.codegen_repr() == PhpType::Mixed
+            && crate::types::object_boundary::runtime_param_boundary(expected, actual)
+                .is_some_and(|boundary| !boundary.array);
+        let generic_array = *actual == PhpType::Mixed
+            && matches!(expected, PhpType::Array(element) if **element == PhpType::Mixed);
+        boxed_class_like || generic_array
+    }
+
     /// Returns the parameter-binding rules of a method declared by `class_name`.
     fn class_callee_param_binding(&self, class_name: &str) -> CalleeParamBinding {
         if self.class_is_user_declared(class_name) {
@@ -1458,14 +1475,15 @@ impl Checker {
                         } else if param_binding == CalleeParamBinding::InjectedClass
                             && !supplied_reference
                             && sig.declared_params.get(param_idx).copied().unwrap_or(false)
-                            && expected_ty.codegen_repr() == PhpType::Mixed
-                            && crate::types::object_boundary::runtime_param_boundary(expected_ty, &actual_ty)
-                                .is_some_and(|boundary| !boundary.array)
+                            && Self::injected_param_checks_mixed_at_run_time(expected_ty, &actual_ty)
                         {
                             // A `mixed` argument bound to a boxed class-like parameter of a
                             // compiler-injected class (`?Throwable $previous`) needs no storage
                             // rewrite: the slot holds the same box, and EIR lowering checks its
-                            // class at the call site as it does for a user callee.
+                            // class at the call site as it does for a user callee. Bound to the
+                            // generic `array` parameter (`ArrayIterator::__construct`), it takes
+                            // the unbox a declared `array` argument already takes, behind a
+                            // runtime array check (`guard_unproven_array_argument`).
                             //
                             // An injected class has no declaration the optimizer could read an
                             // entry check from, so the argument is recorded: the call can throw
