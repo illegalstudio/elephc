@@ -57,6 +57,8 @@ mod nullable_dispatch;
 mod mixed_sourced_typed_param_limitation;
 #[path = "objects/untyped_constructor_params.rs"]
 mod untyped_constructor_params;
+#[path = "objects/mixed_injected_class_params.rs"]
+mod mixed_injected_class_params;
 
 #[path = "objects/computed_incdec.rs"]
 mod computed_incdec;

@@ -17,6 +17,24 @@ use crate::types::{FunctionSig, PhpType, TypeEnv};
 
 use super::super::Checker;
 
+/// Which of PHP's parameter-binding rules a callee's declared parameters get.
+///
+/// The checker may accept a binding only when EIR lowering performs the matching rewrite of the
+/// argument, so the mode follows what lowering does for that callee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CalleeParamBinding {
+    /// Arguments must already be compatible with the declared type.
+    Strict,
+    /// A callee declared in user source: scalar coercion, runtime-checked class-like and
+    /// `array` boundaries, and every other rewrite `lower_args_with_signature` performs.
+    Coercive,
+    /// A method of a compiler-injected class (`Exception`, SPL, reflection, ...). Several of
+    /// those lower through bespoke emitters that read an operand in its declared storage, so
+    /// only a binding that leaves the storage untouched is accepted: a `mixed` argument at an
+    /// already boxed class-like parameter such as `?Throwable $previous`.
+    InjectedClass,
+}
+
 /// Maps a `CallArgPlanError` from the shared call-argument planner to a typed `CompileError`
 /// with a human-readable message that references the callee description and parameter names.
 fn call_arg_plan_error(
@@ -927,7 +945,7 @@ impl Checker {
             caller_env,
             callee_desc,
             false,
-            false,
+            CalleeParamBinding::Strict,
             false,
             false,
             false,
@@ -941,7 +959,8 @@ impl Checker {
     /// that is where the matching argument rewrite runs, and accepting a binding without it
     /// would hand raw storage to a differently typed parameter slot. Compiler-injected classes
     /// (SPL, `Exception`, reflection, …) lower several of their members through bespoke
-    /// emitters instead, so they stay on the strict path.
+    /// emitters instead, so they get only the storage-preserving subset described by
+    /// [`CalleeParamBinding::InjectedClass`].
     pub(crate) fn check_user_declared_call(
         &mut self,
         sig: &FunctionSig,
@@ -951,7 +970,7 @@ impl Checker {
         callee_desc: &str,
         owner_class: &str,
     ) -> Result<PhpType, CompileError> {
-        let coercive = self.class_is_user_declared(owner_class);
+        let binding = self.class_callee_param_binding(owner_class);
         let tidy_sig = self.prelude_strict_adapter_signature(None, Some(owner_class), Some(callee_desc), sig);
         let internal_sig = self.internal_operand_binding_signature(owner_class, sig);
         let sig = tidy_sig.as_ref().or(internal_sig.as_ref()).unwrap_or(sig);
@@ -962,7 +981,7 @@ impl Checker {
             caller_env,
             callee_desc,
             false,
-            coercive,
+            binding,
             false,
             true,
             false,
@@ -980,7 +999,7 @@ impl Checker {
         callee_desc: &str,
         owner_class: &str,
     ) -> Result<PhpType, CompileError> {
-        let coercive = self.class_is_user_declared(owner_class);
+        let binding = self.class_callee_param_binding(owner_class);
         let tidy_sig = self.prelude_strict_adapter_signature(None, Some(owner_class), Some(callee_desc), sig);
         let internal_sig = self.internal_operand_binding_signature(owner_class, sig);
         let sig = tidy_sig.as_ref().or(internal_sig.as_ref()).unwrap_or(sig);
@@ -991,7 +1010,7 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            coercive,
+            binding,
             true,
             true,
             false,
@@ -1013,6 +1032,15 @@ impl Checker {
             }
         }
         Some(accepted)
+    }
+
+    /// Returns the parameter-binding rules of a method declared by `class_name`.
+    fn class_callee_param_binding(&self, class_name: &str) -> CalleeParamBinding {
+        if self.class_is_user_declared(class_name) {
+            CalleeParamBinding::Coercive
+        } else {
+            CalleeParamBinding::InjectedClass
+        }
     }
 
     /// Returns true when `class_name` is a class-like symbol declared in user source.
@@ -1043,7 +1071,7 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            false,
+            CalleeParamBinding::Strict,
             true,
             false,
             false,
@@ -1070,7 +1098,7 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            false,
+            CalleeParamBinding::Strict,
             true,
             false,
             true,
@@ -1079,8 +1107,8 @@ impl Checker {
 
     /// Shared implementation for known callable call validation.
     ///
-    /// `coercive_param_binding` opts the callee into PHP's coercive parameter binding for its
-    /// declared parameters; see `check_user_declared_call` for when that is sound.
+    /// `param_binding` says which of PHP's parameter-binding rules the callee's declared
+    /// parameters get; see [`CalleeParamBinding`] and `check_user_declared_call`.
     /// `descriptor_invocation` selects the descriptor binder as one indivisible contract:
     /// Traversable sources, runtime key planning and by-value Mixed projections are enabled
     /// together, so no caller can accidentally request only one part of that representation.
@@ -1092,7 +1120,7 @@ impl Checker {
         caller_env: &TypeEnv,
         callee_desc: &str,
         allow_by_ref_spread: bool,
-        coercive_param_binding: bool,
+        param_binding: CalleeParamBinding,
         descriptor_invocation: bool,
         allow_property_ref_places: bool,
         by_value_reference_params: bool,
@@ -1395,7 +1423,7 @@ impl Checker {
                     if !proven_callable_array && !runtime_descriptor_projection
                         && !literal_str_replace_search
                     {
-                        if (coercive_param_binding
+                        if (param_binding == CalleeParamBinding::Coercive
                             && sig.declared_params.get(param_idx).copied().unwrap_or(false))
                             || (supplied_reference && matches!(expected_ty, PhpType::Object(_)))
                             || (supplied_reference
@@ -1427,6 +1455,22 @@ impl Checker {
                                 &format!("{} parameter ${}", callee_desc, param_name),
                                 None,
                             )?;
+                        } else if param_binding == CalleeParamBinding::InjectedClass
+                            && !supplied_reference
+                            && sig.declared_params.get(param_idx).copied().unwrap_or(false)
+                            && expected_ty.codegen_repr() == PhpType::Mixed
+                            && crate::types::object_boundary::runtime_param_boundary(expected_ty, &actual_ty)
+                                .is_some_and(|boundary| !boundary.array)
+                        {
+                            // A `mixed` argument bound to a boxed class-like parameter of a
+                            // compiler-injected class (`?Throwable $previous`) needs no storage
+                            // rewrite: the slot holds the same box, and EIR lowering checks its
+                            // class at the call site as it does for a user callee.
+                            //
+                            // An injected class has no declaration the optimizer could read an
+                            // entry check from, so the argument is recorded: the call can throw
+                            // `TypeError` even though the constructor body cannot.
+                            self.record_scalar_guard_arg_site(arg.span);
                         } else {
                             if !supplied_reference && expected_ty.declares_callable() {
                                 self.record_declared_callable_literal_name(arg, caller_env);

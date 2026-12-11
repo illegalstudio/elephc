@@ -198,12 +198,15 @@ pub(super) fn method_guard_description(
     let class_name = class_name.trim_start_matches('\\');
     let key = crate::names::php_symbol_key(method);
     let declaring = ctx.classes.get(class_name).and_then(|info| {
-        let implementations = if is_static {
-            &info.static_method_impl_classes
+        // `is_static` describes the call form, not the method: `parent::m()` and `self::m()`
+        // reach instance methods through the static form, so the other table is consulted
+        // before the receiver class is taken for the declaring one.
+        let (form, other) = if is_static {
+            (&info.static_method_impl_classes, &info.method_impl_classes)
         } else {
-            &info.method_impl_classes
+            (&info.method_impl_classes, &info.static_method_impl_classes)
         };
-        implementations.get(&key)
+        form.get(&key).or_else(|| other.get(&key))
     });
     let declaring = declaring.map(String::as_str).unwrap_or(class_name);
     let spelled = ctx.classes.get(declaring)

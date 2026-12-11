@@ -493,6 +493,24 @@ A `static` return is checked against the called class, as in PHP. Named argument
 
 **Not covered yet.** A `callable` boundary still rejects a `mixed` value at compile time. A call through a dynamic method name (`$obj->$name($m)`) does not check its arguments. A union that mixes classes with scalar types (`Timer|int`) keeps the static rules.
 
+### Array-typed parameters
+
+A `mixed` value can also reach a by-value parameter declared `array`, `?array`, or a union of `array` with classes (`array|Foo`, `array|Foo|null`) of a user function, method, static method or constructor. Decoded JSON, array element reads and untyped constructor parameters produce such values. The call checks at run time that the value is an array (or another declared member):
+
+```php
+function total(array $xs): int { return count($xs); }
+function relay(mixed $v): int { return total($v); }
+
+echo relay([1, 2, 3]);   // 3
+relay("three");          // TypeError
+```
+
+Anything else throws PHP's `total(): Argument #1 ($xs) must be of type array, string given, called in … on line N`. Named and unpacked arguments are checked the same way, in declaration order after every argument was evaluated, and the callee receives its own copy-on-write view of the array.
+
+A method of a class the compiler provides (`Exception`, SPL, reflection) accepts a `mixed` argument at a nullable or union class parameter such as `?Throwable $previous`, so an untyped constructor parameter can be forwarded with `parent::__construct($message, $code, $previous)`. As in PHP, the `TypeError` of such an internal method has no `called in …` suffix.
+
+**Not covered yet.** A `mixed` value is still rejected at compile time at an `array` return or property, at an `array` parameter of a closure invoked through a `callable` value, and at an `array` or non-nullable class parameter of a compiler-provided class (`new ArrayIterator($mixed)`, `$storage->attach($mixed)`). Narrow the value first (`is_array($v)`, `instanceof`) or assign it to a typed local.
+
 ### Strict types
 
 A file whose leading `declare` sequence enables `strict_types=1` gets PHP's strict parameter binding: a declared scalar parameter accepts only an argument of exactly that type, plus the single widening of `int` into a declared `float`. Every conversion in the tables above becomes a compile error naming the `TypeError` PHP would throw at run time.
@@ -548,7 +566,7 @@ echo coerceHere(true);      // compile error — this call lives in a strict fil
 - **Builtin function arguments** keep their own per-builtin rules; the directive does not tighten them. PHP throws `TypeError` for `strlen(42)` under `strict_types=1` while elephc still applies each builtin's own argument checking.
 - **Typed property assignments and typed constants** are unaffected; PHP also applies `strict_types` to those. Declared scalar return types follow it for runtime-typed values (see [Runtime-typed return values](#runtime-typed-return-values)).
 - **Variadic parameters of an inline closure literal** (`function (int ...$xs) {}`) are not checked against the declared parameter type, in strict or coercive mode.
-- **Values whose type is only known at run time** (`mixed` and merged-union values) are checked when the call runs, not at compile time. Bound to a declared non-nullable `int`, `float`, `string` or `bool` parameter, the value must hold the exact scalar (or an `int` for `float`), otherwise the call throws PHP's `f(): Argument #N ($name) must be of type T, U given, called in … on line …`; see [Runtime-typed arguments](#runtime-typed-arguments). An **object union** in the exact shape `Class|false` or `Class|null` passed to a `Class` parameter of a user-declared method or constructor is accepted with a runtime `instanceof` guard that throws `TypeError` for the other alternative. A `mixed` or `object|null` value at a class-typed parameter is checked the same way; see [Class-typed boundaries](#class-typed-boundaries).
+- **Values whose type is only known at run time** (`mixed` and merged-union values) are checked when the call runs, not at compile time. Bound to a declared non-nullable `int`, `float`, `string` or `bool` parameter, the value must hold the exact scalar (or an `int` for `float`), otherwise the call throws PHP's `f(): Argument #N ($name) must be of type T, U given, called in … on line …`; see [Runtime-typed arguments](#runtime-typed-arguments). An **object union** in the exact shape `Class|false` or `Class|null` passed to a `Class` parameter of a user-declared method or constructor is accepted with a runtime `instanceof` guard that throws `TypeError` for the other alternative. A `mixed` or `object|null` value at a class-typed parameter is checked the same way; see [Class-typed boundaries](#class-typed-boundaries). A `mixed` value at an `array` parameter is checked at run time too; see [Array-typed parameters](#array-typed-parameters).
 
 ### Callable strings
 

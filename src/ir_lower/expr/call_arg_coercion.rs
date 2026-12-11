@@ -1183,6 +1183,14 @@ fn param_error_text(
         index + 1,
         crate::types::diagnostic_names::php_type_name(declared),
     );
+    // PHP names the calling file and line only for a callee declared in PHP source; the
+    // TypeError of an internal method (`Exception::__construct()`) ends at "given".
+    let internal = callable.rsplit_once("::").is_some_and(|(class, _)| {
+        ctx.classes.get(class).is_some_and(|info| info.is_internal)
+    });
+    if internal {
+        return (prefix, " given".to_string());
+    }
     (prefix, format!(" given, called in {source} on line {}", span.line))
 }
 
@@ -1368,8 +1376,8 @@ pub(super) fn run_deferred_param_check(
         super::guard_declared_callable_value(ctx, lowered, &param_ty, prefix, &suffix, check.span);
         return value;
     }
-    let boundary = crate::types::object_boundary::declared_object_boundary(&param_ty)
-        .expect("deferred object parameter check names a class-like parameter");
+    let boundary = crate::types::object_boundary::declared_param_boundary(&param_ty)
+        .expect("deferred object parameter check names a class-like or array parameter");
     let guarded = emit_object_param_guard(ctx, sig, index, lowered, &boundary, check.span);
     root_evaluated_call_argument(ctx, guarded, Span::dummy()).value
 }
@@ -1470,13 +1478,14 @@ pub(super) fn record_object_param_source(
         .map_or(value, |deferred| deferred.value)
 }
 
-/// Returns the runtime class check a `mixed` or `object|null` argument needs at `param_ty`.
+/// Returns the runtime class or array check a `mixed` or `object|null` argument needs at
+/// `param_ty`.
 fn runtime_object_param_boundary(
     ctx: &LoweringContext<'_, '_>, param_ty: &PhpType, value: crate::ir::ValueId, arg: &Expr,
 ) -> Option<crate::types::object_boundary::ObjectBoundary> {
     let source_ty = argument_static_type(ctx, arg)
         .unwrap_or_else(|| ctx.builder.value_php_type(value));
-    crate::types::object_boundary::runtime_object_boundary(param_ty, &source_ty)
+    crate::types::object_boundary::runtime_param_boundary(param_ty, &source_ty)
 }
 
 /// Returns the checker-facing type of one argument expression when lowering still knows it.
@@ -1693,7 +1702,7 @@ pub(super) fn check_boxed_slot_object_param(
         return;
     }
     let param_ty = &sig.params[index].1;
-    let Some(boundary) = crate::types::object_boundary::declared_object_boundary(param_ty) else {
+    let Some(boundary) = crate::types::object_boundary::declared_param_boundary(param_ty) else {
         return;
     };
     let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
@@ -2258,7 +2267,7 @@ pub(super) fn boxed_slot_object_param(sig: &FunctionSig, index: usize) -> bool {
     !sig.ref_params.get(index).copied().unwrap_or(false)
         && sig.declared_params.get(index).copied().unwrap_or(false)
         && sig.params.get(index).is_some_and(|(_, ty)|
-            crate::types::object_boundary::declared_object_boundary(ty).is_some())
+            crate::types::object_boundary::declared_param_boundary(ty).is_some())
 }
 
 /// Normalizes a call's operands and runs, in parameter order after every argument was

@@ -361,9 +361,21 @@ impl Checker {
         }
     }
 
+    /// Returns whether by-value parameter `index` declares PHP's `array` contract, alone or
+    /// in a union with classes and `null`: an unpacked element bound to it is checked at run
+    /// time from its value.
+    pub(crate) fn by_value_array_boundary_param(sig: &crate::types::FunctionSig, index: usize) -> bool {
+        sig.declared_params.get(index).copied().unwrap_or(false)
+            && !sig.ref_params.get(index).copied().unwrap_or(false)
+            && sig.params.get(index).is_some_and(|(_, ty)| {
+                crate::types::object_boundary::declared_param_boundary(ty)
+                    .is_some_and(|boundary| boundary.array)
+            })
+    }
+
     /// Records a spread whose elements bind to a declared scalar parameter at or after
-    /// `param_idx`: they are checked at run time from their values, so the call stays
-    /// observable.
+    /// `param_idx`, or to an `array` contract there: they are checked at run time from their
+    /// values, so the call stays observable.
     pub(crate) fn record_spread_scalar_guard_arg_site(
         &mut self,
         sig: &crate::types::FunctionSig,
@@ -373,6 +385,7 @@ impl Checker {
     ) {
         if (param_idx..regular_param_count).any(|index| {
             crate::types::param_binding::runtime_scalar_guard_param(sig, index).is_some()
+                || Self::by_value_array_boundary_param(sig, index)
         }) {
             self.record_scalar_guard_arg_site(span);
         }
@@ -423,6 +436,15 @@ impl Checker {
                 actual,
                 self.strict_types,
             )
+        {
+            self.record_scalar_guard_arg_site(span);
+        }
+        // A `mixed` argument bound to PHP's `array` contract is checked at run time as well
+        // (`ParamBinding::ObjectGuard`). The optimizer has no entry check for an `array`
+        // parameter, which a statically typed array always satisfies, so the argument is
+        // recorded like a guarded scalar.
+        if crate::types::object_boundary::runtime_param_boundary(expected, actual)
+            .is_some_and(|boundary| boundary.array)
         {
             self.record_scalar_guard_arg_site(span);
         }

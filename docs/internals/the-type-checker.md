@@ -264,6 +264,16 @@ $x = "hello";  // ← Type error: cannot reassign $x from int to string (declare
 
 This is intentional — it lets the compiler know exactly what a declared `$x` is at every point, without needing runtime type tags.
 
+### Runtime-checked class and array parameters
+
+**Files:** `src/types/object_boundary.rs`, `src/types/param_binding.rs`, `src/ir_lower/object_boundary_checks.rs`, `src/ir_lower/expr/call_arg_coercion.rs`
+
+`types_compatible` refuses a `mixed` argument at every non-scalar declaration, because the static rules cannot prove what the box holds. PHP decides that binding when the call runs, so `classify_param_binding` answers `ParamBinding::ObjectGuard` when `runtime_param_boundary` finds a boundary the lowering can test: a class, an interface, `object`, a nullable or union of those (`declared_object_boundary`), and, for a by-value parameter only, PHP's `array` contract alone or in such a union (`declared_param_boundary`, with `ObjectBoundary::array` set). A user-written `array` hint is the boxed union of the packed and hash representations, so the callee slot already holds the caller's box and the check needs no storage rewrite. A compiler-synthesized `array` hint is the raw `Array(Mixed)` representation and is not a boundary.
+
+The checker accepts the binding (`require_bound_param_arg_type`); EIR lowering emits the test at the call site through `guard_runtime_object_value` (an `Array` type predicate, then the null and `instanceof` tests of the class members) with a cold block that throws PHP's `TypeError`. The same boundary drives the deferred checks that keep PHP's evaluate-all-arguments-then-check order and the element checks of unpacked arguments. The optimizer learns about the check in two ways: `optimize::exception_flow::declared_entry_check` treats every call into a class-like parameter as able to throw unless its arguments are fresh objects, while an `array` parameter, which a statically typed array always satisfies, is reported argument by argument: `require_strict_types_param_binding` records the `mixed` argument (or the spread that may supply it) in `CheckResult::scalar_guard_arg_sites`, the set that already keeps a runtime-checked scalar binding `may_throw`. Returns and typed properties use `declared_object_boundary` only: an `array` return or property still refuses `mixed`.
+
+Which callee gets which rules is `CalleeParamBinding` in `src/types/checker/functions/call_validation.rs`. A callee declared in user source is `Coercive`: every rewrite `lower_args_with_signature` performs is available. A method of a compiler-injected class (`Exception`, SPL, reflection) is `InjectedClass`: several of those lower through bespoke emitters that read an operand in its declared storage, so the checker accepts only a `mixed` argument at an already boxed class-like parameter (`?Throwable $previous`), where the slot holds the same box. A raw `Object` or raw array parameter of an injected class stays on the strict rules, because accepting it would need an unbox the bespoke emitters do not all perform.
+
 ## Statement checks
 
 Statement checking validates control-flow constraints that are not expression

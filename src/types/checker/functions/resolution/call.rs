@@ -477,7 +477,13 @@ impl Checker {
                             && !decl.ref_params.get(i).copied().unwrap_or(false)
                             && declared_ty.codegen_repr() == PhpType::Callable
                             && ty.codegen_repr() == PhpType::Mixed;
-                        if !descriptor_projected_callable {
+                        // A boxed unpack slot bound to a class-like or `array` parameter is
+                        // checked at run time by EIR lowering (`boxed_slot_object_param`), which
+                        // is also what a call checked after this signature is resolved relies on.
+                        let runtime_checked_slot = !decl.ref_params.get(i).copied().unwrap_or(false)
+                            && crate::types::object_boundary::runtime_param_boundary(&declared_ty, &ty)
+                                .is_some();
+                        if !descriptor_projected_callable && !runtime_checked_slot {
                             self.require_compatible_arg_type(
                                 &declared_ty,
                                 &ty,

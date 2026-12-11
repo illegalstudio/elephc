@@ -1,0 +1,266 @@
+//! Purpose:
+//! Regression coverage for a `mixed` value reaching a by-value parameter declared `array`,
+//! `?array` or a union of `array` with classes: the call compiles, an array arrives intact and
+//! any other value throws PHP's `TypeError`.
+//!
+//! Called from:
+//! - `cargo test` through Rust's test harness.
+//!
+//! Key details:
+//! - Every expected value is verbatim `php` 8.6 stdout. Messages end in `called in <file> on
+//!   line N`; the fixtures either replace `__FILE__` or cut the message before that suffix.
+//! - Values are routed through a `mixed` helper or parameter so the checker cannot decide the
+//!   binding, and each fixture mixes accepted values with rejected ones.
+
+use super::*;
+
+/// A `mixed` parameter forwarded to an `array` parameter: lists, hashes and the empty array pass,
+/// every other runtime type throws the `TypeError` PHP reports for the call line.
+#[test]
+fn test_mixed_reaches_array_parameter_with_runtime_type_errors() {
+    let out = compile_and_run(
+        r#"<?php
+function total(array $xs): string { return count($xs) . ":" . implode(",", $xs); }
+function relay(mixed $v): string { return total($v); }
+function msg(TypeError $e): string { return str_replace(__FILE__, "F", $e->getMessage()); }
+echo relay([1, 2, 3]), "\n";
+echo relay(["a" => "x", "b" => "y"]), "\n";
+echo relay([]), "\n";
+foreach ([5, "str", null, 1.5, true, new stdClass()] as $bad) {
+    try { echo relay($bad), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+}
+$decoded = json_decode('{"items":[4,5,6]}', true);
+echo total($decoded["items"]), "\n";
+"#,
+    );
+    assert_eq!(out, r#"3:1,2,3
+2:x,y
+0:
+total(): Argument #1 ($xs) must be of type array, int given, called in F on line 3
+total(): Argument #1 ($xs) must be of type array, string given, called in F on line 3
+total(): Argument #1 ($xs) must be of type array, null given, called in F on line 3
+total(): Argument #1 ($xs) must be of type array, float given, called in F on line 3
+total(): Argument #1 ($xs) must be of type array, true given, called in F on line 3
+total(): Argument #1 ($xs) must be of type array, stdClass given, called in F on line 3
+3:4,5,6
+"#);
+}
+
+/// `?array`, `array|Foo` and `array|Foo|null` accept exactly the members they declare, and the
+/// message spells the declaration as PHP does.
+#[test]
+fn test_mixed_reaches_nullable_and_union_array_parameters() {
+    let out = compile_and_run(
+        r#"<?php
+class Foo { public string $tag = "foo"; }
+function nul(?array $a): string { return $a === null ? "null" : "array(" . count($a) . ")"; }
+function uni(array|Foo $v): string { return is_array($v) ? "array(" . count($v) . ")" : $v->tag; }
+function all(array|Foo|null $v): string { return $v === null ? "null" : (is_array($v) ? "array(" . count($v) . ")" : $v->tag); }
+function m(mixed $v): mixed { return $v; }
+function msg(TypeError $e): string { return explode(", called in", $e->getMessage())[0]; }
+foreach ([[1, 2], ["k" => 1], null, new Foo(), 7, "s", new stdClass()] as $v) {
+    foreach (["nul", "uni", "all"] as $f) {
+        try {
+            echo match ($f) { "nul" => nul(m($v)), "uni" => uni(m($v)), "all" => all(m($v)) }, "\n";
+        } catch (TypeError $e) { echo msg($e), "\n"; }
+    }
+}
+"#,
+    );
+    assert_eq!(out, r#"array(2)
+array(2)
+array(2)
+array(1)
+array(1)
+array(1)
+null
+uni(): Argument #1 ($v) must be of type Foo|array, null given
+null
+nul(): Argument #1 ($a) must be of type ?array, Foo given
+foo
+foo
+nul(): Argument #1 ($a) must be of type ?array, int given
+uni(): Argument #1 ($v) must be of type Foo|array, int given
+all(): Argument #1 ($v) must be of type Foo|array|null, int given
+nul(): Argument #1 ($a) must be of type ?array, string given
+uni(): Argument #1 ($v) must be of type Foo|array, string given
+all(): Argument #1 ($v) must be of type Foo|array|null, string given
+nul(): Argument #1 ($a) must be of type ?array, stdClass given
+uni(): Argument #1 ($v) must be of type Foo|array, stdClass given
+all(): Argument #1 ($v) must be of type Foo|array|null, stdClass given
+"#);
+}
+
+/// Constructors, instance methods, static methods, named arguments and an untyped constructor
+/// parameter forwarded to `parent::__construct(array $items)` all check the array at run time.
+#[test]
+fn test_mixed_reaches_array_parameters_of_methods_and_constructors() {
+    let out = compile_and_run(
+        r#"<?php
+class Bag {
+    public function __construct(protected array $items) {}
+    public function size(): int { return count($this->items); }
+    public function with(array $more): int { return count($this->items) + count($more); }
+    public static function of(array $items): static { return new static($items); }
+}
+class Loose extends Bag {
+    public function __construct($items) { parent::__construct($items); }
+}
+function m(mixed $v): mixed { return $v; }
+function msg(TypeError $e): string { return explode(", called in", $e->getMessage())[0]; }
+echo (new Bag(m([1, 2])))->size(), "\n";
+echo (new Loose([1, 2, 3]))->size(), "\n";
+echo (new Loose(["a" => 1]))->with(m([7, 8])), "\n";
+echo Bag::of(m(["x" => 1, "y" => 2]))->size(), "\n";
+echo (new Bag([]))->with(more: m([1])), "\n";
+try { new Bag(m("nope")); } catch (TypeError $e) { echo msg($e), "\n"; }
+try { new Loose(42); } catch (TypeError $e) { echo msg($e), "\n"; }
+try { (new Bag([]))->with(m(null)); } catch (TypeError $e) { echo msg($e), "\n"; }
+try { Bag::of(m(1.5)); } catch (TypeError $e) { echo msg($e), "\n"; }
+try { (new Bag([]))->with(more: m(new Bag([]))); } catch (TypeError $e) { echo msg($e), "\n"; }
+"#,
+    );
+    assert_eq!(out, r#"2
+3
+3
+2
+1
+Bag::__construct(): Argument #1 ($items) must be of type array, string given
+Bag::__construct(): Argument #1 ($items) must be of type array, int given
+Bag::with(): Argument #1 ($more) must be of type array, null given
+Bag::of(): Argument #1 ($items) must be of type array, float given
+Bag::with(): Argument #1 ($more) must be of type array, Bag given
+"#);
+}
+
+/// PHP evaluates every argument before it checks a declared parameter type, so a rejected
+/// `mixed` argument still lets a later argument's side effects run, positional or named.
+#[test]
+fn test_mixed_array_parameter_checks_run_after_later_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+function take(array $a, mixed $later): string { return "body " . count($a); }
+function opt(?array $a, mixed $later): string { return "opt " . ($a === null ? "null" : count($a)); }
+function m(mixed $v): mixed { return $v; }
+function side(string $label): int { echo "side ", $label, "\n"; return 1; }
+function msg(TypeError $e): string { return explode(", called in", $e->getMessage())[0]; }
+try { echo take(m(42), side("a")), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+try { echo take(later: side("b"), a: m("s")), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+try { echo take(m([1, 2]), side("c")), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+try { echo opt(m(false), side("d")), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+try { echo opt(m(null), side("e")), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+"#,
+    );
+    assert_eq!(out, r#"side a
+take(): Argument #1 ($a) must be of type array, int given
+side b
+take(): Argument #1 ($a) must be of type array, string given
+side c
+body 2
+side d
+opt(): Argument #1 ($a) must be of type ?array, false given
+side e
+opt null
+"#);
+}
+
+/// The optimizer must see the runtime check of an `array` parameter: a call into an empty or
+/// pure body keeps its `TypeError` and the `catch` that observes it.
+#[test]
+fn test_array_parameter_checks_keep_calls_and_catches_in_optimizer() {
+    let out = compile_and_run(
+        r#"<?php
+function arr(array $a): void {}
+function nul(?array $a): int { return 1; }
+function uni(array|ArrayObject $a): void { echo "uni body\n"; }
+function run(mixed $m): void {
+    try { arr($m); echo "arr ok\n"; } catch (TypeError $e) { echo "caught arr\n"; }
+    try { nul($m); echo "nul ok\n"; } catch (TypeError $e) { echo "caught nul\n"; }
+    try { uni($m); } catch (TypeError $e) { echo "caught uni\n"; }
+    echo "after\n";
+}
+run(42);
+run([1]);
+"#,
+    );
+    assert_eq!(out, r#"caught arr
+caught nul
+caught uni
+after
+arr ok
+nul ok
+uni body
+after
+"#);
+}
+
+/// A dynamically unpacked argument reaching an `array` parameter is checked like a direct one.
+#[test]
+fn test_unpacked_mixed_argument_reaches_array_parameter_check() {
+    let out = compile_and_run(
+        r#"<?php
+function first(array $a, int $n): string { return count($a) . "/" . $n; }
+function m(mixed $v): mixed { return $v; }
+function msg(TypeError $e): string { return explode(", called in", $e->getMessage())[0]; }
+function spread(array $args): string { return first(...$args); }
+echo spread([[1, 2, 3], 9]), "\n";
+echo spread([["k" => 1], 4]), "\n";
+try { echo spread(["no", 4]), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+try { echo spread([null, 4]), "\n"; } catch (TypeError $e) { echo msg($e), "\n"; }
+"#,
+    );
+    assert_eq!(out, r#"3/9
+1/4
+first(): Argument #1 ($a) must be of type array, string given
+first(): Argument #1 ($a) must be of type array, null given
+"#);
+}
+
+/// An accepted array keeps copy-on-write isolation from the caller's `mixed` value, and a check
+/// that throws after the variadic tail was built releases everything while unwinding.
+#[test]
+fn test_mixed_array_parameter_keeps_copy_on_write_and_releases_on_type_error() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function grow(array $a): int { $a[] = 99; return count($a); }
+function tail(array $first, array ...$rest): int { return count($first) + count($rest); }
+function m(mixed $v): mixed { return $v; }
+function msg(TypeError $e): string { return explode(", called in", $e->getMessage())[0]; }
+$src = m([1, 2, 3]);
+echo grow($src), " ", count($src), "\n";
+$hash = m(["a" => "x"]);
+echo grow($hash), " ", count($hash), "\n";
+try { tail(m("bad"), [1], [2]); } catch (TypeError $e) { echo msg($e), "\n"; }
+echo tail(m([1]), [1], [2]), "\n";
+for ($i = 0; $i < 3; $i++) {
+    try { grow(m($i === 1 ? "s" . $i : [$i])); } catch (TypeError $e) { echo msg($e), "\n"; }
+}
+"#,
+    );
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, r#"4 3
+2 1
+tail(): Argument #1 ($first) must be of type array, string given
+3
+grow(): Argument #1 ($a) must be of type array, string given
+"#);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `strict_types=1` changes nothing for arrays: an array passes and a numeric string is still
+/// not an array.
+#[test]
+fn test_mixed_reaches_array_parameter_under_strict_types() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function take(array $a): int { return count($a); }
+function m(mixed $v): mixed { return $v; }
+echo take(m([1, 2])), "\n";
+try { take(m("1")); } catch (TypeError $e) { echo explode(", called in", $e->getMessage())[0], "\n"; }
+"#,
+    );
+    assert_eq!(out, r#"2
+take(): Argument #1 ($a) must be of type array, string given
+"#);
+}

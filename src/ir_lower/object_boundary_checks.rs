@@ -9,6 +9,8 @@
 //! Key details:
 //! - The accept set comes from `crate::types::object_boundary`, the predicate the checker used
 //!   to admit the value, so every admitted boundary is guarded.
+//! - A by-value parameter's accept set may also name PHP's `array` (`ObjectBoundary::array`);
+//!   the array test runs first and the accepted value stays boxed.
 //! - `static` is tested against the called class, the way PHP checks a late-static return.
 //! - The value stays boxed; a caller whose declared storage is a raw object unboxes it on the
 //!   accepted edge.
@@ -53,6 +55,17 @@ pub(crate) fn guard_runtime_object_value(
         tests.push(None);
     }
     tests.extend(boundary.classes.iter().map(Some));
+    if boundary.array {
+        // A parameter that also admits PHP's `array`: either boxed container kind passes.
+        let is_array = ctx.emit_value(
+            Op::TypePredicate, vec![value.value],
+            Some(Immediate::TypePredicate(PhpTypePredicate::Array)), PhpType::Bool,
+            Op::TypePredicate.default_effects(), Some(span));
+        let next = ctx.builder.create_named_block("object.boundary.runtime.next", vec![]);
+        ctx.builder.terminate(Terminator::CondBr { cond: is_array.value,
+            then_target: accepted, then_args: vec![], else_target: next, else_args: vec![] });
+        ctx.builder.position_at_end(next);
+    }
     for class in tests {
         let condition = match class {
             None => ctx.emit_value(Op::IsNull, vec![value.value], None, PhpType::Bool,
@@ -84,7 +97,7 @@ pub(crate) fn guard_runtime_object_value(
 /// Returns whether the boundary is a bare, non-nullable `object`, whose declared storage is a
 /// raw object pointer.
 fn raw_object_storage(boundary: &ObjectBoundary) -> bool {
-    !boundary.nullable && boundary.classes.len() == 1
+    !boundary.nullable && !boundary.array && boundary.classes.len() == 1
         && (boundary.classes[0].is_empty() || boundary.classes[0].eq_ignore_ascii_case("object"))
 }
 
