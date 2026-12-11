@@ -7,6 +7,7 @@
 //! Key details:
 //! - Ordinary objects record creation lines after property defaults initialize the shared prefix.
 //! - Message storage and previous-object retention follow the receiver's native layout.
+//! - A boxed `$previous` operand (`?Throwable`, `mixed`) is unboxed before it is stored.
 
 use super::*;
 
@@ -359,6 +360,20 @@ pub(super) fn emit_throwable_code_field_x86_64(
     Ok(())
 }
 
+/// Returns whether the `$previous` operand is a boxed `mixed`/union cell rather than a raw
+/// object pointer.
+///
+/// A `?Throwable` or `mixed` source keeps its boxed storage up to this instruction, because the
+/// constructor's `?Throwable` parameter is boxed too. The compact payload stores the object
+/// itself, so the emitters unbox such an operand first: storing the cell pointer made
+/// `getPrevious()` return the box as if it were the exception.
+fn throwable_previous_is_boxed(ctx: &FunctionContext<'_>, previous: ValueId) -> Result<bool> {
+    Ok(matches!(
+        ctx.value_ir_type(previous)?,
+        crate::ir::IrType::Heap(crate::ir::IrHeapKind::Mixed | crate::ir::IrHeapKind::Union)
+    ))
+}
+
 /// Writes PHP's `$previous` object pointer into the compact Throwable payload at offset 40.
 pub(super) fn emit_throwable_previous_field(
     ctx: &mut FunctionContext<'_>,
@@ -379,7 +394,15 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         // -- normalize and retain the previous Throwable --
         let store_label = ctx.next_label("throwable_previous_store");
         let null_label = ctx.next_label("throwable_previous_null");
+        let boxed = throwable_previous_is_boxed(ctx, previous)?;
         ctx.load_value_to_reg(previous, "x0")?;
+        if boxed {
+            // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // x0 = runtime tag, x1 = payload low word
+            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6: does the box hold an object?
+            ctx.emitter.instruction(&format!("b.ne {}", null_label));           // a boxed null stores a null previous
+            ctx.emitter.instruction("mov x0, x1");                              // continue with the unboxed previous object pointer
+        }
         ctx.emitter.instruction(&format!("cbz x0, {}", null_label));            // missing previous → store null
         abi::emit_load_int_immediate(ctx.emitter, "x9", RUNTIME_NULL_SENTINEL);
         ctx.emitter.instruction("cmp x0, x9");                                  // is previous the in-band null sentinel?
@@ -408,7 +431,15 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         // -- normalize and retain the previous Throwable --
         let store_label = ctx.next_label("throwable_previous_store");
         let null_label = ctx.next_label("throwable_previous_null");
+        let boxed = throwable_previous_is_boxed(ctx, previous)?;
         ctx.load_value_to_reg(previous, "rax")?;
+        if boxed {
+            // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // rax = runtime tag, rdi = payload low word
+            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6: does the box hold an object?
+            ctx.emitter.instruction(&format!("jne {}", null_label));            // a boxed null stores a null previous
+            ctx.emitter.instruction("mov rax, rdi");                            // continue with the unboxed previous object pointer
+        }
         ctx.emitter.instruction("test rax, rax");                               // missing previous → store null
         ctx.emitter.instruction(&format!("jz {}", null_label));                 // branch around retain for a missing previous
         abi::emit_load_int_immediate(ctx.emitter, "r10", RUNTIME_NULL_SENTINEL);
