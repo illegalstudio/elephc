@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
 
+use elephc_memoir::callables::callback_environment;
 use super::*;
 
 /// Emits a local wrapper that prepends the hidden static called-class id.
@@ -207,7 +208,7 @@ pub(super) fn reserve_static_callback_env(
     let Some(source) = source else {
         return Ok(0);
     };
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    callback_environment::emit_reserve_one_slot(ctx.emitter);
     match source {
         StaticCallbackEnvSource::Local(slot) => {
             let source_ty = ctx.load_local_to_result(slot)?;
@@ -250,23 +251,12 @@ pub(super) fn reserve_static_callback_env(
             );
         }
     }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp]");                            // store the callback environment payload for the runtime helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // store the callback environment payload for the runtime helper
-        }
-    }
-    Ok(16)
+    callback_environment::emit_store_entry(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    Ok(callback_environment::SLOT_BYTES)
 }
 
 /// Loads the optional callback environment argument expected by sort runtime helpers.
 pub(super) fn load_static_callback_env_arg(ctx: &mut FunctionContext<'_>, env_reg: &str, env_bytes: usize) {
-    if env_bytes == 0 {
-        abi::emit_load_int_immediate(ctx.emitter, env_reg, 0);
-    } else {
-        abi::emit_temporary_stack_address(ctx.emitter, env_reg, 0);
-    }
+    callback_environment::emit_environment_arg(ctx.emitter, env_reg, env_bytes != 0);
 }
 
