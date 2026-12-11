@@ -713,6 +713,11 @@ pub(crate) fn lower_strpbrk(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     lower_strstr_mode(ctx, inst, "__rt_strpbrk_pos", true, false, true)
 }
 
+/// Lowers `stristr()` by finding an ASCII case-insensitive match in the original haystack.
+pub(crate) fn lower_stristr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_strstr_mode(ctx, inst, "__rt_stripos", true, false, false)
+}
+
 /// Lowers `strrchr(haystack, needle, before_needle)` through the `strstr()` reconstruction.
 ///
 /// `__rt_strrchr_pos` shares the `__rt_strpos` ABI and returns the last offset of the
