@@ -350,6 +350,7 @@ mod tests {
 
     use super::*;
     use crate::codegen_support::platform::Target;
+    use elephc_memoir::reference_cells::invoker_marker::INVOKER_ARG_REF_CELL_TAG;
 
     /// Pins COW promotion, stable ref markers, direct ownership transfer, and unwind cleanup.
     #[test]
