@@ -255,6 +255,21 @@ fn emit_fixed_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rax, r11");                                        // return initialized SplFixedArray object
 }
 
+/// Loads the shared Mixed argument slot used by insertion and indexed update.
+fn emit_load_dll_argument(emitter: &mut impl Emitter, destination: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.emit_load_temporary_stack_slot(destination, 16),
+        Arch::X86_64 => emitter.load_at_offset(destination, 24),
+    }
+}
+
+/// Retires the staged Mixed owner before reporting an invalid insertion or update.
+pub fn emit_release_rejected_argument(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    emit_load_dll_argument(emitter, result);
+    emitter.emit_call_label("__rt_decref_mixed");
+}
+
 /// Shifts the reserved SPL tail right, transfers the staged owner and publishes the new length.
 /// The insertion frame holds the owner in its original SP- or RBP-relative slot.
 pub fn emit_insert_word(emitter: &mut impl Emitter) {
@@ -270,7 +285,7 @@ pub fn emit_insert_word(emitter: &mut impl Emitter) {
         emitter.instruction("sub x13, x13, #1");                                    // move the shift cursor left
         emitter.instruction("b __rt_spl_dll_insert_shift_loop");                    // continue shifting until the insert slot is open
         emitter.label("__rt_spl_dll_insert_store");
-        emitter.instruction("ldr x14, [sp, #16]");                                  // reload owned Mixed value to insert
+            emit_load_dll_argument(emitter, "x14");
         emitter.instruction("str x14, [x11, x12, lsl #3]");                         // store the owned Mixed value in the insertion slot
         emitter.instruction("add x10, x10, #1");                                    // increase storage length
         emitter.instruction("str x10, [x9]");                                       // persist new storage length
@@ -287,7 +302,7 @@ pub fn emit_insert_word(emitter: &mut impl Emitter) {
         emitter.instruction("sub r13, 1");                                          // move shift cursor left
         emitter.instruction("jmp __rt_spl_dll_insert_shift_loop");                  // continue shifting until insert slot opens
         emitter.label("__rt_spl_dll_insert_store");
-        emitter.instruction("mov r14, QWORD PTR [rbp - 24]");                       // reload owned Mixed value to insert
+            emit_load_dll_argument(emitter, "r14");
         emitter.instruction("mov QWORD PTR [r11 + r12 * 8], r14");                  // store owned Mixed value in insertion slot
         emitter.instruction("add r10, 1");                                          // increase storage length
         emitter.instruction("mov QWORD PTR [r9], r10");                             // persist new storage length
@@ -362,13 +377,13 @@ pub fn emit_replace_slot(emitter: &mut impl Emitter) {
         Arch::AArch64 => {
             emitter.instruction("add x12, x9, #24");                            // point at the packed payload
             emitter.instruction("ldr x0, [x12, x10, lsl #3]");                   // take the displaced Mixed owner
-            emitter.instruction("ldr x13, [sp, #16]");                          // recover the incoming Mixed owner
+            emit_load_dll_argument(emitter, "x13");
             emitter.instruction("str x13, [x12, x10, lsl #3]");                  // publish the new owner before destruction
         }
         Arch::X86_64 => {
             emitter.instruction("lea r11, [r9 + 24]");                          // point at the packed payload
             emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");           // take the displaced Mixed owner
-            emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                 // recover the incoming Mixed owner
+            emit_load_dll_argument(emitter, "r8");
             emitter.instruction("mov QWORD PTR [r11 + r10 * 8], r8");            // publish the new owner before destruction
         }
     }
