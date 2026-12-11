@@ -7,7 +7,7 @@
 //! Key details:
 //! - The caller selects whether this path must retire the previous child owner.
 
-use crate::{Arch, Emitter};
+use crate::{Arch, Emitter, ValueTag, cleanup::NativeOwnerRelease};
 
 /// Finds the payload and original-cell words of one 32-byte eval staging slot.
 pub const fn argument_slot_offsets(reverse_index: usize) -> (usize, usize) {
@@ -15,34 +15,196 @@ pub const fn argument_slot_offsets(reverse_index: usize) -> (usize, usize) {
     (payload, payload + 16)
 }
 
-/// Compares a staged heap pointer to the original Mixed cell's current payload.
-pub fn emit_branch_on_argument_change(
-    emitter: &mut impl Emitter, raw: usize, original: usize, changed: &str, unchanged: &str,
-) {
-    let (cell, candidate, previous, compare, difference, jump) = match emitter.arch() {
-        Arch::AArch64 => ("x9", "x10", "x11", "cmp x10, x11", "b.ne", "b"),
-        Arch::X86_64 => ("r10", "r11", "r9", "cmp r11, r9", "jne", "jmp"),
-    };
-    emitter.emit_load_temporary_stack_slot(cell, original);
-    emitter.emit_load_temporary_stack_slot(candidate, raw);
-    emitter.emit_load_from_address(previous, cell, 8);
-    emitter.instruction(compare);                                               // compare native storage to the cell's current payload
-    emitter.instruction(&format!("{difference} {changed}"));                    // the raw slot owns a different pointer
-    emitter.instruction(&format!("{jump} {unchanged}"));                        // an unchanged slot still has the original pointer
+/// Native representation of a typed eval reference argument.
+#[derive(Clone, Copy)]
+pub enum ArgumentStorage {
+    /// Integer in the native result register.
+    Int,
+    /// Boolean in the native result register.
+    Bool,
+    /// Floating-point result register.
+    Float,
+    /// String pointer and length in the native result pair.
+    String,
+    /// Scalar payload and tag in the native result pair.
+    TaggedScalar,
+    /// Managed payload pointer and the function that retires it.
+    Refcounted(NativeOwnerRelease),
 }
 
-/// Retires a raw argument after failure, releasing an unchanged value only if independently owned.
-pub fn emit_retire_argument_value<E: Emitter>(
-    emitter: &mut E, raw: usize, original: usize, owned: bool, release: &str, done: &str,
-    emit_release: impl FnOnce(&mut E),
-) {
-    if !owned {
-        emit_branch_on_argument_change(emitter, raw, original, release, done);
+/// Staged raw and original-cell words for one eval argument writeback.
+pub struct ArgumentWriteback {
+    raw: usize,
+    original: usize,
+    index: usize,
+}
+
+impl ArgumentWriteback {
+    /// Selects the two stack words in the current native frame.
+    pub const fn new(raw: usize, original: usize, index: usize) -> Self {
+        Self { raw, original, index }
     }
-    emitter.label(release);
-    emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), raw);
-    emit_release(emitter);
-    emitter.label(done);
+
+    /// Acquires the activation's independent lease before passing a boxed cell by reference.
+    pub fn emit_acquire_mixed(&self, emitter: &mut impl Emitter) {
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.raw);
+        emitter.emit_call_label("__rt_incref");
+    }
+
+    /// Releases the activation lease or transfers a legacy replacement into the destination.
+    pub fn emit_mixed(&self, emitter: &mut impl Emitter, prefix: &str) {
+        let unchanged = self.label(emitter.arch(), prefix, "unchanged");
+        let done = self.label(emitter.arch(), prefix, "done");
+        let result = emitter.int_result_reg();
+        let (target, replacement, compare, branch) = writeback_registers(emitter.arch());
+        emitter.emit_load_temporary_stack_slot(result, self.original);
+        emitter.emit_call_label("__rt_reference_is");
+        emitter.emit_branch_if_int_result_nonzero(&unchanged);
+        emitter.emit_load_temporary_stack_slot(target, self.original);
+        emitter.emit_load_temporary_stack_slot(replacement, self.raw);
+        emitter.instruction(compare);                                           // detect an unchanged Mixed owner
+        emitter.instruction(&format!("{branch} {unchanged}"));                  // only legacy replacement must copy back
+        emit_replace(emitter, prefix, self.index, target, replacement);
+        emitter.emit_jump(&done);
+        emitter.label(&unchanged);
+        self.emit_release_raw(emitter, NativeOwnerRelease::Boxed);
+        emitter.label(&done);
+    }
+
+    /// Commits typed writeback. The caller boxes the loaded value using its PHP type.
+    pub fn emit_typed<E: Emitter>(
+        &self, emitter: &mut E, prefix: &str, storage: ArgumentStorage, raw_owned: bool,
+        box_value: impl FnOnce(&mut E),
+    ) {
+        let done = self.label(emitter.arch(), prefix, "typed_done");
+        if let ArgumentStorage::Refcounted(release) = storage {
+            let changed = self.label(emitter.arch(), prefix, "typed_changed");
+            let unchanged = self.label(emitter.arch(), prefix, "typed_unchanged");
+            self.emit_branch_on_argument_change(emitter, &changed, &unchanged);
+            emitter.label(&changed);
+            self.emit_box_and_replace(emitter, prefix, storage, raw_owned, box_value);
+            self.emit_release_raw(emitter, release);
+            emitter.emit_jump(&done);
+            emitter.label(&unchanged);
+            if raw_owned {
+                self.emit_release_raw(emitter, release);
+            }
+        } else {
+            if let Some(tag) = storage.scalar_tag() {
+                self.emit_skip_unchanged_scalar(emitter, tag, &done);
+            }
+            self.emit_box_and_replace(emitter, prefix, storage, true, box_value);
+            if matches!(storage, ArgumentStorage::String) {
+                self.emit_release_raw(emitter, NativeOwnerRelease::String);
+            }
+        }
+        emitter.label(&done);
+    }
+
+    /// Boxes the staged value and installs it after the required old-owner retirement.
+    fn emit_box_and_replace<E: Emitter>(
+        &self, emitter: &mut E, prefix: &str, storage: ArgumentStorage, retire_previous: bool,
+        box_value: impl FnOnce(&mut E),
+    ) {
+        storage.emit_load(emitter, self.raw);
+        box_value(emitter);
+        let (target, replacement, _, _) = writeback_registers(emitter.arch());
+        emitter.emit_reg_move(replacement, emitter.int_result_reg());
+        emitter.emit_load_temporary_stack_slot(target, self.original);
+        if retire_previous {
+            emit_replace(emitter, prefix, self.index, target, replacement);
+        } else {
+            emit_replace_retired(emitter, target, replacement);
+        }
+    }
+
+    /// Skips scalar replacement only when both the existing tag and word match.
+    fn emit_skip_unchanged_scalar(&self, emitter: &mut impl Emitter, tag: ValueTag, done: &str) {
+        let changed = format!("{done}_changed");
+        let (target, replacement, _, same) = writeback_registers(emitter.arch());
+        let (previous, compare, different) = match emitter.arch() {
+            Arch::AArch64 => ("x11", "cmp x10, x11", "b.ne"),
+            Arch::X86_64 => ("r9", "cmp r11, r9", "jne"),
+        };
+        emitter.emit_load_temporary_stack_slot(target, self.original);
+        emitter.emit_load_temporary_stack_slot(replacement, self.raw);
+        crate::layout::emit_load_mixed_tag(emitter, previous, target);
+        crate::emit_compare_value_tag(emitter, previous, tag);
+        emitter.instruction(&format!("{different} {changed}"));                 // a tag change always requires replacement
+        crate::layout::emit_load_mixed_low(emitter, previous, target);
+        emitter.instruction(compare);                                           // compare the staged scalar with the existing payload
+        emitter.instruction(&format!("{same} {done}"));                         // keep the existing box when both words match
+        emitter.label(&changed);
+    }
+
+    /// Releases the temporary owner currently occupying the raw argument word.
+    fn emit_release_raw(&self, emitter: &mut impl Emitter, release: NativeOwnerRelease) {
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.raw);
+        emitter.emit_call_label(release.entry());
+    }
+
+    /// Builds the native labels for this reference argument and architecture.
+    fn label(&self, arch: Arch, prefix: &str, tail: &str) -> String {
+        let suffix = if arch == Arch::X86_64 { "_x" } else { "" };
+        format!("{prefix}_ref_{}_{tail}{suffix}", self.index)
+    }
+
+    /// Compares the staged pointer to the original cell's current payload.
+    fn emit_branch_on_argument_change(
+        &self, emitter: &mut impl Emitter, changed: &str, unchanged: &str,
+    ) {
+        let (cell, candidate, previous, compare, difference, jump) = match emitter.arch() {
+            Arch::AArch64 => ("x9", "x10", "x11", "cmp x10, x11", "b.ne", "b"),
+            Arch::X86_64 => ("r10", "r11", "r9", "cmp r11, r9", "jne", "jmp"),
+        };
+        emitter.emit_load_temporary_stack_slot(cell, self.original);
+        emitter.emit_load_temporary_stack_slot(candidate, self.raw);
+        emitter.emit_load_from_address(previous, cell, 8);
+        emitter.instruction(compare);                                           // compare the staged pointer to the current payload
+        emitter.instruction(&format!("{difference} {changed}"));                // the raw slot now owns a different pointer
+        emitter.instruction(&format!("{jump} {unchanged}"));                    // both slots still refer to the same payload
+    }
+}
+
+impl ArgumentStorage {
+    /// Identifies the scalar tags whose complete payload occupies one machine word.
+    fn scalar_tag(self) -> Option<ValueTag> {
+        match self {
+            Self::Int => Some(ValueTag::INT),
+            Self::Bool => Some(ValueTag::BOOL),
+            Self::Float => Some(ValueTag::FLOAT),
+            _ => None,
+        }
+    }
+
+    /// Reloads the staged value into the canonical result registers for its storage shape.
+    fn emit_load(self, emitter: &mut impl Emitter, offset: usize) {
+        let result = emitter.int_result_reg();
+        let (low, high) = match self {
+            Self::String => {
+                let (low, high) = emitter.string_result_regs();
+                (low, Some(high))
+            }
+            Self::TaggedScalar => (result, Some(match emitter.arch() {
+                Arch::AArch64 => "x1",
+                Arch::X86_64 => "rdx",
+            })),
+            Self::Float => (emitter.float_result_reg(), None),
+            _ => (result, None),
+        };
+        emitter.emit_load_temporary_stack_slot(low, offset);
+        if let Some(high) = high {
+            emitter.emit_load_temporary_stack_slot(high, offset + 8);
+        }
+    }
+}
+
+/// Selects the original and replacement cell registers and their equality branch.
+fn writeback_registers(arch: Arch) -> (&'static str, &'static str, &'static str, &'static str) {
+    match arch {
+        Arch::AArch64 => ("x9", "x10", "cmp x9, x10", "b.eq"),
+        Arch::X86_64 => ("r10", "r11", "cmp r10, r11", "je"),
+    }
 }
 
 /// Moves the new payload and retires the previous owner of a known destination.
