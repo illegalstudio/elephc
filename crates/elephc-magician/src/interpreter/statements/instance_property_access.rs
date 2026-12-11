@@ -855,9 +855,7 @@ pub(in crate::interpreter) fn eval_property_isset_result(
     if let Some(result) = super::super::runtime_ops::simplexml_properties::invoke(
         values, object, property_name, elephc_builtin_contract::ObjectProperty::Isset, None,
     )? {
-        let truthy = values.truthy(result);
-        let released = values.release(result);
-        return truthy.and_then(|value| released.map(|()| value));
+        return consume_eval_truthiness(result, values);
     }
     let Ok(identity) = values.object_identity(object) else {
         let value = values.property_get(object, property_name)?;

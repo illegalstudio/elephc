@@ -2329,6 +2329,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "StagedRuntimeOwners", "with_runtime_owners(", ".release_with_policy(",
             "finish_runtime_result(", "produced.publish(", "produced.finish_optional(",
+            "consume_eval_truthiness(exists, values)",
         ),
     },
     "crates/elephc-magician/src/interpreter/statements/closure_binding.rs": {
@@ -2351,7 +2352,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/interpreter/expressions/owned.rs": {
         "required": (
             "StagedRuntimeOwners", "RuntimeOwnerSlot", "with_runtime_owners(",
-            ".release_with_policy(", "with_eval_cell_replacement(object,",
+            ".release_with_policy(", "with_eval_cell_replacement(object,", "copied.finish(staged,",
         ),
     },
     "crates/elephc-magician/src/interpreter/array_references.rs": {
@@ -2361,6 +2362,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "Option<&StagedRuntimeOwners>", "with_magic_property_name(property_name,",
             "with_eval_cell_replacement(property,", "with_consumed_eval_cell(property,",
+            "consume_eval_truthiness(result, values)",
         ),
     },
     "crates/elephc-magician/src/interpreter/constant_eval.rs": {
@@ -2674,7 +2676,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&current", "with_initialized_eval_cell(current,"),
     },
     "crates/elephc-magician/src/interpreter/statements/constant_evaluation.rs": {
-        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&equal", "with_runtime_owners(&value"),
+        "required": ("RuntimeOwnerSlot", "consume_eval_truthiness(equal, values)", "with_runtime_owners(&value"),
+    },
+    "crates/elephc-magician/src/interpreter/statements/scalar_offsets.rs": {
+        "required": ("with_consumed_eval_cell(string_value,", "with_consumed_runtime_cell(integer,"),
+        "production_forbidden": ("values.release(integer)", "eval_release_value(context, values, string_value)"),
     },
     "crates/elephc-magician/src/interpreter/statements/native_static_dispatch.rs": {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&(&case, &equal)"),
@@ -4840,7 +4846,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": (
             "elephc_state_begin", "elephc_state_zero_begin", "free(EP_GLOBAL(snapshot))",
             "free(@IDENT@_globals->snapshot)", "realloc(call->output", "parked_warning_buffer",
-            "calloc(", "free(parked)", "free(retired[", "sizeof(*parked)",
+            "sizeof(*parked)",
         ),
     },
     "src/phpext/transport.c": {
@@ -4858,13 +4864,13 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ep_stage_object_wrapper_root(",
         ),
         "production_forbidden": (
-            "calloc(", "realloc(", "free(", "zval_ptr_dtor(", "GC_ADDREF(",
-            "ep_object_index_insert(", "ep_object_index_remove(", "ep_object_index_destroy(",
+            "zval_ptr_dtor(", "GC_ADDREF(", "ep_object_index_insert(", "ep_object_index_remove(",
+            "ep_object_index_destroy(",
         ),
     },
     "src/phpext/objects_registry.c": {
         "required": ("ep_transport_drop_charged(", "ep_new_object_request(", "ep_stage_object_lease(", "ep_object_unlink("),
-        "production_forbidden": ("allocation->next", "calloc(", "realloc(", "free(", "ep_object_index_insert("),
+        "production_forbidden": ("allocation->next", "ep_object_index_insert("),
     },
     "src/phpext/objects_lifecycle.c": {
         "required": ("ep_unbind_object_wrapper(", "zend_object_std_dtor("),
@@ -5248,6 +5254,26 @@ def audit_migrated_owner_fields(location: str, source: str) -> list[Finding]:
             findings.append(Finding(
                 "owner-container", f"{location}:{actual.line}",
                 f"{field} must use Memoir {expected}, not {actual.text}",
+            ))
+    return findings
+
+
+HOSTED_C_ALLOCATOR = re.compile(
+    r"""/\*[\s\S]*?\*/|//(?:\\\n|[^\n])*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'"""
+    r"|(?P<allocator>\b(?:malloc|calloc|realloc|reallocarray|aligned_alloc|posix_memalign|free|strdup|strndup)\b)",
+)
+
+
+def audit_hosted_c_allocators(location: str, source: str) -> list[Finding]:
+    """Keep the PHP extension adapter's native C allocations in Memoir's generated fragments."""
+    findings = []
+    for match in HOSTED_C_ALLOCATOR.finditer(source):
+        allocator = match["allocator"]
+        if allocator:
+            line = source.count("\n", 0, match.start()) + 1
+            findings.append(Finding(
+                "hosted-c-allocator", f"{location}:{line}",
+                f"{allocator} must be used through a Memoir hosted storage operation",
             ))
     return findings
 
@@ -6042,6 +6068,8 @@ def audit_checkout(root: Path) -> list[Finding]:
                 "memoir-delegation", location, "migrated consumer source is missing"))
             continue
         findings.extend(audit_migrated_source_contract(location, path.read_text(), contract))
+    for path in sorted((root / "src/phpext").rglob("*.c")):
+        findings.extend(audit_hosted_c_allocators(path.relative_to(root).as_posix(), path.read_text()))
     for source_root in (root / "src", root / "crates/elephc-magician/src"):
         for path in sorted(source_root.rglob("*")):
             if path.suffix in (".s", ".S", ".asm"):

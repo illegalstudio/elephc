@@ -262,22 +262,14 @@ pub(in crate::interpreter) fn eval_validate_backed_enum_cases(
             );
         }
         for (existing, existing_value) in &seen {
-            let equal = crate::runtime_hooks::owner_frames::RuntimeOwnerSlot::new(
-                values.compare(EvalBinOp::StrictEq, value, *existing_value)?,
-            );
-            let duplicate = crate::runtime_hooks::owner_frames::with_runtime_owners(&equal, || {
-                values.truthy(equal.borrowed())
-            });
-            let released = values.release(equal.take());
-            if duplicate? {
-                released?;
+            let equal = values.compare(EvalBinOp::StrictEq, value, *existing_value)?;
+            if consume_eval_truthiness(equal, values)? {
                 return eval_throw_error(
                     &format!("Duplicate value in enum {display} for cases {existing} and {case_name}"),
                     context,
                     values,
                 );
             }
-            released?;
         }
         seen.push((case_name, value));
     }

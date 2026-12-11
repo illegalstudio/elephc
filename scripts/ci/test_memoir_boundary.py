@@ -17,6 +17,7 @@ from scripts.audit_memoir_boundary import (
     audit_centralized_memory_access,
     audit_coroutine_storage_geometry,
     audit_exception_abi_symbols,
+    audit_hosted_c_allocators,
     audit_mutable_storage_declarations,
     audit_metadata,
     audit_memory_assembly_template,
@@ -58,6 +59,23 @@ class EagerStringOperandTests(unittest.TestCase):
         source = "// eval_expr(example) would leave the operand unowned.\nwith_eval_operands(...);"
         location = "crates/elephc-magician/src/interpreter/builtins/string/trim.rs"
         self.assertEqual(audit_semantic_memory_transactions(location, source), [])
+
+
+class HostedCAllocatorTests(unittest.TestCase):
+    """Keep native allocator references in Memoir while leaving Zend's own calls available."""
+
+    def test_native_allocators_are_rejected_across_lines_and_as_function_pointers(self):
+        source = "void *node = calloc /* size */\n(1, width);\nvoid (*release)(void *) = free;\n"
+        findings = audit_hosted_c_allocators("src/phpext/adapter.c", source)
+        self.assertEqual(
+            [(finding.code, finding.location) for finding in findings],
+            [("hosted-c-allocator", "src/phpext/adapter.c:1"),
+             ("hosted-c-allocator", "src/phpext/adapter.c:3")],
+        )
+
+    def test_comments_literals_and_zend_apis_are_permitted(self):
+        source = '/* calloc(1, width) */\n// free(node)\nconst char *name = "malloc";\nzend_object_std_dtor(node);\n'
+        self.assertEqual(audit_hosted_c_allocators("src/phpext/adapter.c", source), [])
 
 
 class ThrowableStorageTests(unittest.TestCase):
@@ -1430,7 +1448,7 @@ for symbol in [
             "crates/elephc-magician/src/interpreter/statements/loop_statements.rs": "retire_replaced_scope_cells(",
             "crates/elephc-magician/src/interpreter/builtins/symbols/isset.rs": "with_runtime_owners(&result",
             "crates/elephc-magician/src/interpreter/builtins/symbols/empty.rs": "with_runtime_owners(&value",
-            "crates/elephc-magician/src/interpreter/statements/constant_evaluation.rs": "with_runtime_owners(&equal",
+            "crates/elephc-magician/src/interpreter/statements/constant_evaluation.rs": "consume_eval_truthiness(equal, values)",
             "crates/elephc-magician/src/interpreter/statements/native_static_dispatch.rs": "with_runtime_owners(&(&case, &equal)",
             "crates/elephc-magician/src/interpreter/builtins/array/sort.rs": "with_runtime_owners(&result",
             "crates/elephc-magician/src/interpreter/builtins/math/round.rs": "owners.stage(eval_expr(",
