@@ -2025,13 +2025,24 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("release_previous_property_value(", '"__rt_reference_cell_retain_mixed"'),
     },
     "src/codegen/lower_inst/reference_arguments.rs": {
-        "required": ("PushedPayload::TaggedScalar", ".emit_publish_new(", ".emit_publish_retained(",
-                     ".emit_take(", "reference_cells::emit_writeback_to_local("),
-        "production_forbidden": ('"__rt_reference_cell_new"',),
+        "required": (
+            "PushedPayload::TaggedScalar",
+            ".emit_publish_new(",
+            ".emit_publish_retained(",
+            ".emit_take(",
+            ".emit_release(",
+            "reference_cells::emit_writeback_to_local(",
+            "reference_cells::emit_retire_stacked_lease_if_live(",
+        ),
+        "production_forbidden": ('"__rt_reference_cell_new"', '"__rt_reference_cell_release"'),
     },
     "src/codegen/runtime_callable_invoker/reference_args.rs": {
-        "required": ("reference_cells::emit_allocate_managed(",),
-        "production_forbidden": ('"__rt_reference_cell_new"',),
+        "required": ("reference_cells::emit_allocate_managed(", "reference_cells::emit_retire_box_under_pushed_cell("),
+        "production_forbidden": ('"__rt_reference_cell_new"', '"__rt_decref_mixed"'),
+    },
+    "src/codegen/runtime_callable_invoker/reference_return.rs": {
+        "required": ("reference_cells::emit_box_returned_cell(",),
+        "production_forbidden": ('"__rt_reference_cell_owner"', '"__rt_reference_cell_release"'),
     },
     "src/codegen/eval_property_helpers/replacement.rs": {
         "required": ("symbol_owners::emit_publish_owner(",),

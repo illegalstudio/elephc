@@ -767,8 +767,7 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
         }
     }
     for cell in call_args.ref_temp_cells.iter().rev() {
-        ArgumentCellSlot::new(cell.cell_offset).emit_take(ctx.emitter);
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
+        ArgumentCellSlot::new(cell.cell_offset).emit_release(ctx.emitter);
     }
     // Writeback owner records were published before the temporary cells' ones, so they are
     // retired after them, innermost first.
@@ -806,11 +805,8 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
             }
         }
-        abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         let released = ctx.next_label("ref_writeback_cell_released");
-        abi::emit_branch_if_int_result_zero(ctx.emitter, &released);
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-        ctx.emitter.label(&released);
+        elephc_memoir::reference_cells::emit_retire_stacked_lease_if_live(ctx.emitter, &released);
     }
     let mut block_bytes = cell_bytes;
     if guard {
