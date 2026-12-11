@@ -7,7 +7,7 @@
 - [x] Step 2d: every function of the former `src/standard_prelude/functions.php` is a native runtime routine (decision of 2026-12-06, see "Native port"); the PHP-source prelude is deleted.
 - [x] Step 3 (done except the `nl_langinfo()` items and `CRYPT_*`, moved to step 4b): the remaining pure-value constants (langinfo and locale items, `LOG_*`, `STREAM_CRYPTO_*`, `STREAM_PF_INET6`, `PATH_SEPARATOR`, `ENT_DISALLOWED`, `HTML_ENTITIES`, `HTML_SPECIALCHARS`, `FILE_BINARY`, `FILE_TEXT`, `SCANDIR_SORT_*`, `GLOB_AVAILABLE_FLAGS`, `IMAGETYPE_HEIF`, `IMAGETYPE_JPEG2000`, `IMAGETYPE_SVG`, `CHAR_MAX`, `INI_*`, `INFO_*`, `CREDITS_*`).
 - [ ] Step 4a: engine, ini and CLI: `assert`, `assert_options`, `error_get_last`, `error_clear_last`, `register_shutdown_function`, `register_tick_function`, `unregister_tick_function`, `forward_static_call`, `forward_static_call_array`, `debug_zval_dump`, `set_time_limit`, `dl`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `parse_ini_file`, `parse_ini_string`, `getopt`, `phpcredits`, `highlight_string`, `highlight_file`, `show_source`, `php_strip_whitespace`, `get_browser`.
-- [ ] Step 4b: operating system: `escapeshellarg`, `escapeshellcmd`, `getmyuid`, `getmygid`, `getmyinode`, `getlastmod`, `get_current_user`, `getrusage`, `sys_getloadavg`, `chroot`, `cli_get_process_title`, `cli_set_process_title`, `time_nanosleep`, `time_sleep_until`, `openlog`, `syslog`, `closelog`, `mail`, `dir` with the `Directory` class.
+- [ ] Step 4b (`escapeshellarg` and `escapeshellcmd` done on `feat/startup-locale-escapeshell`, see "Startup locale"): operating system: `escapeshellarg`, `escapeshellcmd`, `getmyuid`, `getmygid`, `getmyinode`, `getlastmod`, `get_current_user`, `getrusage`, `sys_getloadavg`, `chroot`, `cli_get_process_title`, `cli_set_process_title`, `time_nanosleep`, `time_sleep_until`, `openlog`, `syslog`, `closelog`, `mail`, `dir` with the `Directory` class.
 - [ ] Step 4c: network: `checkdnsrr`, `dns_check_record`, `dns_get_record`, `dns_get_mx`, `getmxrr`, `gethostbynamel`, `net_get_interfaces`, `get_headers`, `get_meta_tags`, `http_get_last_response_headers`, `http_clear_last_response_headers`, `stream_context_set_options`.
 - [ ] Step 4d: web and SAPI: `header_remove`, `headers_list`, `headers_sent`, `header_register_callback`, `is_uploaded_file`, `move_uploaded_file`, `request_parse_body`, `output_add_rewrite_var`, `output_reset_rewrite_vars`, `ignore_user_abort`, `connection_aborted`, `connection_status`, `flush`.
 - [ ] Step 4e: classes `StreamBucket` and `__PHP_Incomplete_Class`.
@@ -161,13 +161,25 @@ Answered by the user on 2026-12-07:
 - Commits: the work up to the native port is committed on `feat/standard` (three commits,
   not pushed).
 
+Startup locale (decision of 2026-12-08, branch `feat/startup-locale-escapeshell`, a Pull
+Request of its own stacked on this one):
+
+- A compiled program starts like PHP 8.2+: `__rt_startup_locale` runs
+  `setlocale(LC_CTYPE, "C.UTF-8")`, falling back to `"C"`, from the CLI entry and once in the
+  `--web` master. Library entries (cdylib, staticlib, PHP extension) leave the host's locale
+  alone.
+- `escapeshellarg()` / `escapeshellcmd()` are native runtime routines that classify bytes with
+  libc `mblen()`, so they keep valid UTF-8 and drop invalid bytes as PHP does, and raise the
+  `ValueError`s for a NUL byte and for an argument or result past `sysconf(_SC_ARG_MAX)`.
+- The iconv bridge no longer installs a UTF-8 `LC_CTYPE` on its first conversion: the program
+  already has one, and the bridge used to undo a user's `setlocale()`.
+- The PCRE2 shim keeps PCRE2's built-in tables under `C` and `C.UTF-8`, as php-src does, because
+  Darwin's `C.UTF-8` maps Latin-1 and would widen `\w` and `/i` (pcre2 recipe revision 12).
+- Not done: php-src resets `LC_CTYPE` at the end of each request that changed it
+  (`PHP_RSHUTDOWN(basic)`); `--web` workers do not yet.
+
 Still open:
 
-- Startup locale: PHP 8.2+ starts with `LC_CTYPE=C.UTF-8` (`zend_reset_lc_ctype_locale()`), an
-  elephc binary with `C`. `escapeshellarg()` / `escapeshellcmd()` classify bytes with libc
-  `mblen()`, so they keep valid UTF-8 and drop invalid bytes only under PHP's startup locale.
-  Checked on 8.5.10: both raise `ValueError` for a NUL byte and for an argument or result past
-  `sysconf(_SC_ARG_MAX)`. Both functions wait for this answer.
 - Where to cut the Pull Request.
 
 ## Eval runtime bridge

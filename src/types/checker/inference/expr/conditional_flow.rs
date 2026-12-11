@@ -59,6 +59,9 @@ impl Checker {
                     PhpType::Mixed | PhpType::TaggedScalar)).map(|_| name)))
             .chain(env.iter().filter(|(name, ty)| !name.starts_with('\u{1}')
                 && (all_locals || matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::TaggedScalar)
+                    // A static, global or reference-bound null keeps its own storage: a branch
+                    // cannot replace the entry null the way it can for a plain frame local.
+                    || (**ty == PhpType::Void && self.local_binding_is_unaliased(name.as_str()))
                     || self.regex_output_locals.contains_key(*name)))
                 .map(|(name, _)| name))
             .filter_map(|name| env.get(name).map(|ty| (name.clone(), ty.clone())))

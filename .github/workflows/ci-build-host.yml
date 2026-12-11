@@ -303,6 +303,13 @@ jobs:
 
       # Restore exact package artifacts before installs. A shared native-root cache
       # can replace current XML shims with another package's older snapshot.
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        if: inputs.scope == 'tests'
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target macos-aarch64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libxml2
         if: inputs.scope == 'tests'
         # The xml bridge's parser is libxml2 itself (the managed `libxml2` catalog
@@ -316,7 +323,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-          key: libxml2-native-v2-macos-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: libxml2-native-v2-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
         if: inputs.scope == 'tests'
@@ -329,7 +336,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
-          key: libtidy-native-v2-macos-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libtidy-native-v2-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libzip
         if: inputs.scope == 'tests'
@@ -345,7 +352,7 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: libzip-native-v3-macos-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libzip-native-v3-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libsodium
         if: inputs.scope == 'tests'
@@ -354,7 +361,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libsodium-native-v2-macos-aarch64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-v2-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
@@ -364,7 +371,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-          key: gmp-native-v2-macos-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
@@ -375,7 +382,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-          key: openssl-crypto-native-v2-macos-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: openssl-crypto-native-v2-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache native source archives
         if: inputs.scope == 'tests'
@@ -383,13 +390,12 @@ jobs:
 
       - name: Show the native fingerprint environment
         if: inputs.scope == 'tests'
-        # A codegen shard prints the same four lines; the two must be equal or the shard rebuilds.
+        # A codegen shard prints the same lines. PATH and SYSTEMROOT are in the
+        # toolchain fingerprint; temporary directories are not.
         shell: bash
         run: |
           echo "PATH=${PATH:-}"
-          echo "TMPDIR=${TMPDIR:-}"
-          echo "TMP=${TMP:-}"
-          echo "TEMP=${TEMP:-}"
+          echo "SYSTEMROOT=${SYSTEMROOT:-}"
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -510,9 +516,9 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/icu
             ~/.cache/elephc/native/sources
-          key: icu-native-macos-aarch64-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: icu-native-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            icu-native-macos-aarch64-
+            icu-native-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Materialize managed native ICU
         if: inputs.scope == 'tests'
@@ -774,6 +780,13 @@ jobs:
 
       # Restore exact package artifacts before installs. A shared native-root cache
       # can replace current XML shims with another package's older snapshot.
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        if: inputs.scope == 'tests'
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libxml2
         if: inputs.scope == 'tests'
         # The xml bridge's parser is libxml2 itself (the managed `libxml2` catalog
@@ -787,7 +800,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-          key: libxml2-native-v2-linux-x86_64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: libxml2-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
         if: inputs.scope == 'tests'
@@ -800,7 +813,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
-          key: libtidy-native-v2-linux-x86_64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libtidy-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libzip
         if: inputs.scope == 'tests'
@@ -816,7 +829,7 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: libzip-native-v3-linux-x86_64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libzip-native-v3-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libsodium
         if: inputs.scope == 'tests'
@@ -825,7 +838,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libsodium-native-v2-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
@@ -835,7 +848,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-          key: gmp-native-v2-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
@@ -846,7 +859,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-          key: openssl-crypto-native-v2-linux-x86_64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: openssl-crypto-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache native source archives
         if: inputs.scope == 'tests'
@@ -854,13 +867,12 @@ jobs:
 
       - name: Show the native fingerprint environment
         if: inputs.scope == 'tests'
-        # A codegen shard prints the same four lines; the two must be equal or the shard rebuilds.
+        # A codegen shard prints the same lines. PATH and SYSTEMROOT are in the
+        # toolchain fingerprint; temporary directories are not.
         shell: bash
         run: |
           echo "PATH=${PATH:-}"
-          echo "TMPDIR=${TMPDIR:-}"
-          echo "TMP=${TMP:-}"
-          echo "TEMP=${TEMP:-}"
+          echo "SYSTEMROOT=${SYSTEMROOT:-}"
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -981,9 +993,9 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/icu
             ~/.cache/elephc/native/sources
-          key: icu-native-linux-x86_64-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: icu-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            icu-native-linux-x86_64-
+            icu-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Materialize managed native ICU
         if: inputs.scope == 'tests'
@@ -1240,6 +1252,13 @@ jobs:
 
       # Restore exact package artifacts before installs. A shared native-root cache
       # can replace current XML shims with another package's older snapshot.
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        if: inputs.scope == 'tests'
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-aarch64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libxml2
         if: inputs.scope == 'tests'
         # The xml bridge's parser is libxml2 itself (the managed `libxml2` catalog
@@ -1253,7 +1272,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-          key: libxml2-native-v2-linux-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: libxml2-native-v2-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
         if: inputs.scope == 'tests'
@@ -1266,7 +1285,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
-          key: libtidy-native-v2-linux-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libtidy-native-v2-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libzip
         if: inputs.scope == 'tests'
@@ -1282,7 +1301,7 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: libzip-native-v3-linux-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libzip-native-v3-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libsodium
         if: inputs.scope == 'tests'
@@ -1291,7 +1310,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libsodium-native-v2-linux-aarch64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-v2-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
@@ -1301,7 +1320,7 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-          key: gmp-native-v2-linux-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
@@ -1312,7 +1331,7 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-          key: openssl-crypto-native-v2-linux-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: openssl-crypto-native-v2-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache native source archives
         if: inputs.scope == 'tests'
@@ -1320,13 +1339,12 @@ jobs:
 
       - name: Show the native fingerprint environment
         if: inputs.scope == 'tests'
-        # A codegen shard prints the same four lines; the two must be equal or the shard rebuilds.
+        # A codegen shard prints the same lines. PATH and SYSTEMROOT are in the
+        # toolchain fingerprint; temporary directories are not.
         shell: bash
         run: |
           echo "PATH=${PATH:-}"
-          echo "TMPDIR=${TMPDIR:-}"
-          echo "TMP=${TMP:-}"
-          echo "TEMP=${TEMP:-}"
+          echo "SYSTEMROOT=${SYSTEMROOT:-}"
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -1447,9 +1465,9 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/icu
             ~/.cache/elephc/native/sources
-          key: icu-native-linux-aarch64-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: icu-native-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/intl/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/icu.rs', 'src/native_deps/recipes/elephc_icu_intl_shim.cpp', 'src/native_deps/recipes/elephc_icu_intl_shim.h', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            icu-native-linux-aarch64-
+            icu-native-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Materialize managed native ICU
         if: inputs.scope == 'tests'

@@ -5,7 +5,7 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
-//! - Submodules group focused fixtures for associative arrays, indexed, associative-array helper builtins, nested arrays, array callbacks, list/key-edge builtins, the internal array pointer family, the hash key/value sorts that relink iteration order, runtime allocation-size guards, the maximum-size bounds reference PHP reports as a catchable `ValueError`, mutating builtins whose by-reference argument is a by-reference parameter or a property, static property, or container element, array builtin parameters widened to match reference PHP's parameter lists, the storage type stamped on array literals returned directly from a closure, when an element write reads its index relative to the right-hand side, the element type an array literal stamps on a builtin call, `array_values`/`array_flip`/`in_array` over a `mixed` receiver, float-key deprecations on compound updates through property, static-property, and boxed `mixed` receivers, integer keys that skip slots of a non-empty packed local, subclass or interface-implementation instances written into declared object element arrays, indexed literals whose items are instances of related classes, and integer arithmetic appended to a declared `array<int>` local.
+//! - Submodules group focused fixtures for associative arrays, indexed, associative-array helper builtins, nested arrays, array callbacks, list/key-edge builtins, the internal array pointer family, the hash key/value sorts that relink iteration order, runtime allocation-size guards, the maximum-size bounds reference PHP reports as a catchable `ValueError`, mutating builtins whose by-reference argument is a by-reference parameter or a property, static property, or container element, array builtin parameters widened to match reference PHP's parameter lists, the storage type stamped on array literals returned directly from a closure, when an element write reads its index relative to the right-hand side, the element type an array literal stamps on a builtin call, `array_values`/`array_flip`/`in_array` over a `mixed` receiver, float-key deprecations on compound updates through property, static-property, and boxed `mixed` receivers, integer keys that skip slots of a non-empty packed local, subclass or interface-implementation instances written into declared object element arrays, indexed literals whose items are instances of related classes, integer arithmetic appended to a declared `array<int>` local, and `uksort()` over hashes whose keys are statically `mixed`.
 
 mod allocation_guards;
 mod fill_boxed_integers;
@@ -58,3 +58,4 @@ mod mixed_receiver_builtins;
 mod object_element_literals;
 mod object_element_upcasts;
 mod sparse_int_keys;
+mod uksort_mixed_keys;
