@@ -497,7 +497,7 @@ pub fn emit_load_indexed_start_argument(
         Arch::X86_64 => {
             emitter.instruction(&format!(
                 "mov {destination}, QWORD PTR [{coroutine} + {index} * 8 + {FIBER_START_ARGS_OFFSET}]"
-            )); // load the checked boxed start argument
+            ));                                                                 // load the checked boxed start argument
         }
     }
 }
@@ -615,6 +615,12 @@ impl GeneratorOwner {
         emitter.emit_call_label("__rt_incref");
     }
 
+    /// Returns an independent owner through the tail call used by a Generator accessor.
+    pub fn emit_tail_retain(self, emitter: &mut impl crate::Emitter, generator: &str) {
+        self.emit_borrow(emitter, generator, emitter.int_result_reg());
+        emitter.emit_jump("__rt_incref");
+    }
+
     /// Publishes an owner into a fresh Generator slot.
     pub fn emit_publish(self, emitter: &mut impl crate::Emitter, generator: &str, value: &str) {
         emitter.emit_store_to_address(value, generator, self.offset());
@@ -629,6 +635,12 @@ impl GeneratorOwner {
         emitter.emit_reg_move(emitter.int_result_reg(), previous);
         emitter.emit_call_label("__rt_decref_mixed");
     }
+}
+
+/// Switches a coroutine and retires the boxed result when its value is not needed.
+pub fn emit_ignore_switch_result(emitter: &mut impl crate::Emitter, switch: &str) {
+    emitter.emit_call_label(switch);
+    crate::values::mixed_transfer::emit_discard_owned_box(emitter);
 }
 
 /// Stages the incoming key while replacing the previous yielded value can run PHP.

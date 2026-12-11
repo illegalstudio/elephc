@@ -38,6 +38,7 @@ pub mod mixed_reference;
 pub mod mixed_unbox;
 pub mod mixed_boxing;
 pub mod mixed_transfer;
+pub mod result_projection;
 
 pub mod array_unbox_slots;
 

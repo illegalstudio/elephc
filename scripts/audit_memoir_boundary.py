@@ -4391,11 +4391,27 @@ MIGRATED_SOURCE_CONTRACTS = {
             "GeneratorYieldKey::emit_stage(",
             "GeneratorYieldKey::emit_take(",
             "layout::emit_load_mixed_low(",
+            "coroutine_storage::emit_ignore_switch_result(",
+            "GeneratorOwner::Return.emit_tail_retain(",
         ),
         "forbidden": (
             'instruction("ldr x10, [x0, #8]")',
             'instruction("mov r10, QWORD PTR [rdi + 8]")',
         ),
+        "production_forbidden": (
+            '"bl __rt_decref_mixed"', '"call __rt_decref_mixed"', '"b __rt_incref"', '"jmp __rt_incref"',
+        ),
+    },
+    "src/codegen/lower_inst/builtins/strings/mbstring/mbstring_fast.rs": {
+        "required": (
+            "result_projection::emit_retain_string_result(",
+            "result_projection::emit_string_length_and_release(",
+            "result_projection::emit_boxed_array_length_and_release(",
+            "result_projection::emit_array_length_and_release(",
+            "result_projection::emit_unbox_boxed_int(",
+            "result_projection::emit_boxed_string_length(",
+        ),
+        "production_forbidden": ('"__rt_incref"', '"__rt_decref_any"', '"bl __rt_decref_any"', '"call __rt_decref_any"'),
     },
     "src/codegen_support/runtime/eval_bridge/aarch64_clone.rs": {
         "required": (
