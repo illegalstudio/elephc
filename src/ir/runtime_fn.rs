@@ -1946,13 +1946,26 @@ impl RuntimeFnId {
             ),
             // `set_time_limit()` and the internal `ini_set()` entry replace that text and rearm
             // the process CPU timer, so neither may be dropped when its answer is unused.
-            RuntimeFnId::SetTimeLimit | RuntimeFnId::ElephcIniTimeLimitSet => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::ElephcIniTimeLimitSet => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits()
                     | crate::ir::Effects::WRITES_GLOBAL.bits()
                     | crate::ir::Effects::READS_HEAP.bits()
                     | crate::ir::Effects::WRITES_HEAP.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::WRITES_PROCESS.bits(),
+            ),
+            // `set_time_limit()` also binds its `int` argument as PHP does: a refused value throws
+            // `TypeError` (so the caller links its temporary arguments for release) and a
+            // float-string or fractional float emits the precision deprecation first.
+            RuntimeFnId::SetTimeLimit => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_PROCESS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
             ),
             RuntimeFnId::SplAutoloadExtensions => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits()

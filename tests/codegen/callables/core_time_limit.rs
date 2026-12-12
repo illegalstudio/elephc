@@ -147,6 +147,31 @@ set_time_limit(): Argument #1 ($seconds) must be of type int, stdClass given
     );
 }
 
+/// Verifies a refused temporary argument is released when its `TypeError` is caught: a fresh
+/// string, a fresh boxed array and a fresh boxed string, refused over and over inside a
+/// function, leave the heap clean. Without `MAY_THROW` on `set_time_limit()` the caller did not
+/// pin its temporaries across the call and one of them leaked per refusal.
+#[test]
+fn test_core_time_limit_refused_temporaries_are_released() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function run(): int {
+    $refused = 0;
+    for ($i = 0; $i < 50; $i++) {
+        try { set_time_limit(str_repeat("x", 1024 + $i) . "y"); } catch (TypeError $e) { $refused++; }
+        try { set_time_limit(json_decode('["a","b"]')); } catch (TypeError $e) { $refused++; }
+        try { set_time_limit(strtoupper(json_decode('"abc"'))); } catch (TypeError $e) { $refused++; }
+    }
+    return $refused;
+}
+echo run(), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "150\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies an expired `set_time_limit(1)` ends a CPU-bound loop with PHP's fatal error on
 /// stdout and status 255, after the output written before it and without the shutdown
 /// function, which only php-src's unwinding would run.
