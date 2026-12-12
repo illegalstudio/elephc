@@ -93,8 +93,44 @@ pub(super) fn lower_new_object(
             Some(expr.span),
         );
     }
-    let sig = constructor_signature(ctx, class_name).cloned();
+    let owner = crate::types::constructor_owner(
+        ctx.classes,
+        class_name.as_str().trim_start_matches('\\'),
+    );
     let php_type = PhpType::Object(class_name.as_str().to_string());
+    if args.len() > 1
+        && plain_positional_call_args(args)
+        && owner.is_some_and(|(name, info)| {
+            info.method_declaring_classes
+                .get("__construct")
+                .map(String::as_str)
+                .unwrap_or(name)
+                == "SplFileInfo"
+        })
+    {
+        // Evaluate the entire list before fixed-arity binding can drop surplus arguments.
+        for arg in args {
+            let value = lower_expr(ctx, arg);
+            if ctx.builder.insertion_block_is_terminated() {
+                return value;
+            }
+            release_discarded_branch_value(ctx, value, arg.span);
+        }
+        let message = format!(
+            "SplFileInfo::__construct() expects exactly 1 argument, {} given",
+            args.len()
+        );
+        return crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+            ctx,
+            "ArgumentCountError",
+            &message,
+            expr.span,
+            php_type,
+        );
+    }
+    let sig = owner
+        .and_then(|(_, info)| info.methods.get("__construct"))
+        .cloned();
     let result_staging = prepublish_user_call_result(
         ctx,
         sig.as_ref(),

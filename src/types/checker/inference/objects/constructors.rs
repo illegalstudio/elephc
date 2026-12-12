@@ -184,6 +184,17 @@ impl Checker {
                         }
                     }
                 }
+                // SplFileInfo reports surplus arguments at runtime before binding the path.
+                if declaring_class == "SplFileInfo"
+                    && args.len() > 1
+                    && !crate::types::call_args::has_named_args(args)
+                    && !args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+                {
+                    for arg in args {
+                        self.infer_type(arg, env)?;
+                    }
+                    return Ok(PhpType::Object(class_name));
+                }
                 let declared_flags =
                     Self::declared_method_param_flags(owner_info, "__construct", false);
                 let effective_sig = Self::callable_sig_for_declared_params(sig, &declared_flags);

@@ -164,6 +164,56 @@ rmdir("docs");
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Direct and dynamic construction report the same arity error after evaluating arguments.
+#[test]
+fn test_spl_file_info_direct_surplus_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+class InheritedInfo extends SplFileInfo {}
+class CustomInfo extends SplFileInfo {
+    public function __construct(string $dir, string $name) {
+        parent::__construct($dir . "/" . $name);
+    }
+}
+function mark(string $value): string {
+    echo $value;
+    return $value;
+}
+
+try {
+    new SplFileInfo("file", "extra");
+    echo "unreachable";
+} catch (ArgumentCountError $e) {
+    echo $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(mark("a"), mark("b"), mark("c"));
+} catch (ArgumentCountError $e) {
+    echo $e->getMessage(), "\n";
+}
+try {
+    new InheritedInfo("file", "extra");
+} catch (ArgumentCountError $e) {
+    echo "inherited ", $e->getMessage(), "\n";
+}
+$class = InheritedInfo::class;
+try {
+    new $class("file", "extra");
+} catch (ArgumentCountError $e) {
+    echo "dynamic ", $e->getMessage(), "\n";
+}
+echo (new SplFileInfo("file"))->getPathname(), "\n";
+echo (new CustomInfo("dir", "file"))->getPathname(), "\n";
+"#,
+    );
+    let two = "SplFileInfo::__construct() expects exactly 1 argument, 2 given";
+    let three = "SplFileInfo::__construct() expects exactly 1 argument, 3 given";
+    assert_eq!(
+        out,
+        format!("{two}\nabc{three}\ninherited {two}\ndynamic {two}\nfile\ndir/file\n")
+    );
+}
+
 /// Verifies SplFileInfo factories honor explicit and stored class-string overrides.
 #[test]
 fn test_spl_file_info_factory_class_overrides() {
