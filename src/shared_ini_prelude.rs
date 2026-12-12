@@ -10,6 +10,9 @@
 //! - `memory_limit` uses the allocator ceiling and `error_reporting` uses the process diagnostic mask.
 //! - `include_path` is the native directive behind `get_include_path()`; `ini_set()` and
 //!   `ini_restore()` move it through the internal `__elephc_ini_set_include_path`.
+//! - `max_execution_time` is the native directive behind `set_time_limit()`, read through
+//!   `__elephc_ini_time_limit_get` and moved, with its CPU timer, through
+//!   `__elephc_ini_time_limit_set`.
 //!   For the memory limit, `ini_get()` answers the raw configured
 //!   string from a hidden static store and `ini_set()` moves both that string and the live
 //!   allocator ceiling (`_heap_limit`) through `__elephc_set_memory_limit`.
@@ -118,6 +121,10 @@ pub(crate) fn directive(operation: u32) -> Stmt {
         error_reporting_directive(operation),
         vec![
             (e_binop(e_var("option"), BinOp::StrictEq, e_str("include_path")), include_path_directive(operation)),
+            (
+                e_binop(e_var("option"), BinOp::StrictEq, e_str("max_execution_time")),
+                time_limit_directive(operation),
+            ),
             (condition, body),
         ],
         None,
@@ -140,6 +147,29 @@ fn include_path_directive(operation: u32) -> Vec<Stmt> {
             s_expr(e_call(
                 "__elephc_ini_set_include_path",
                 vec![e_str(&crate::codegen_support::startup_include_path())],
+            )),
+            s_return_void(),
+        ],
+        _ => unreachable!("single-directive INI operation"),
+    }
+}
+
+/// Routes `max_execution_time` to the native directive behind `set_time_limit()`.
+///
+/// php-src's `OnUpdateTimeout` accepts every value, so `ini_set()` always answers the previous
+/// text; `ini_restore()` reinstalls the startup value baked from `--ini` / `elephc.toml` and
+/// rearms the timer with it.
+fn time_limit_directive(operation: u32) -> Vec<Stmt> {
+    match operation {
+        INI_GET => vec![s_return(e_call("__elephc_ini_time_limit_get", vec![]))],
+        INI_SET => vec![s_return(e_call(
+            "__elephc_ini_time_limit_set",
+            vec![e_cast(CastType::String, e_var("value"))],
+        ))],
+        INI_RESTORE => vec![
+            s_expr(e_call(
+                "__elephc_ini_time_limit_set",
+                vec![e_str(&crate::codegen_support::startup_max_execution_time())],
             )),
             s_return_void(),
         ],
@@ -698,7 +728,7 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
     } else {
         e_call("__elephc_memory_limit_raw", vec![])
     };
-    // `include_path` moves at runtime too, through the native directive.
+    // `include_path` and `max_execution_time` move at runtime too, through native directives.
     let include_path = e_cast(CastType::String, e_call("get_include_path", vec![]));
     let include_path_row = if details {
         e_array_assoc(vec![
@@ -709,6 +739,16 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
     } else {
         include_path
     };
+    let time_limit = e_call("__elephc_ini_time_limit_get", vec![]);
+    let time_limit_row = if details {
+        e_array_assoc(vec![
+            (e_str("global_value"), e_str(&crate::codegen_support::startup_max_execution_time())),
+            (e_str("local_value"), time_limit),
+            (e_str("access"), e_int(7)),
+        ])
+    } else {
+        time_limit
+    };
     body.push(s_if(
         e_binop(
             e_binop(e_var("extension"), BinOp::StrictEq, e_null()),
@@ -718,6 +758,7 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
         vec![
             s_array_assign(&result, e_str("memory_limit"), memory_limit_row),
             s_array_assign(&result, e_str("include_path"), include_path_row),
+            s_array_assign(&result, e_str("max_execution_time"), time_limit_row),
         ],
         vec![],
         None,

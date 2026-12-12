@@ -218,6 +218,13 @@ request N+1 sees the same PHP environment request N did:
   before the request heap is reclaimed. The clears are repeated after the
   cleanup destructors run, so a destructor cannot republish request memory into
   the next request.
+- **`include_path` and `max_execution_time`** — returned to their startup values.
+  The CPU-time limit of `max_execution_time` (`set_time_limit()`) is armed when a
+  request starts and disarmed when it ends, so it counts only the time requests
+  run. A request that reaches it ends the process running it with PHP's fatal
+  error on the server's stdout or stderr, and the server replaces that process as
+  it does after a crash. This is separate from `--max-execution-time`, the
+  wall-clock limit the server itself enforces.
 
 This matches PHP-FPM for PHP globals and statics in all three models. Native
 bridge state that intentionally lives outside the PHP heap follows the selected
