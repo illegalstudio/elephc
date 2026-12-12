@@ -4,6 +4,8 @@
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::lower_instruction`.
+//! - Builtin lowerings whose `int` parameter must refuse what PHP refuses
+//!   ([`emit_builtin_int_argument`], e.g. `set_time_limit()`).
 //!
 //! Key details:
 //! - The hot path reads the cell's tag and branches once; everything else lives in the
@@ -289,6 +291,69 @@ fn emit_string_to_int_parameter(ctx: &mut FunctionContext<'_>, refuse: &str) {
     abi::emit_pop_reg_pair(ctx.emitter, payload, length);
     super::objects::emit_string_into_int_diagnostics(ctx, refuse);
     ctx.emitter.label(&done);
+}
+
+/// Binds a builtin's coercive `int` argument by PHP's parameter rules, leaving the integer in
+/// the int result register.
+///
+/// A string, raw or boxed, binds only through the numeric scan the user-function guard uses:
+/// an integer-form string exactly, a float-form one after the precision deprecation and range
+/// refusal. Any other string, and a boxed array, object, resource or closure, throws
+/// `TypeError(prefix . <type name> . " given")` before anything converts it. Every other shape
+/// keeps `load_as_int()`'s weak conversion (null binds as 0, a float takes the precision
+/// deprecation), so only the values PHP refuses change behavior.
+pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    prefix: &str,
+    name: &str,
+) -> Result<()> {
+    match ctx.load_value_to_result(value)?.codegen_repr() {
+        PhpType::Str => {
+            emit_static_numeric_conversion(ctx, &PhpType::Str, Numeric::Int, prefix, " given", false);
+            Ok(())
+        }
+        PhpType::Mixed | PhpType::Union(_) => emit_boxed_builtin_int_argument(ctx, value, prefix, name),
+        _ => super::builtins::strings::load_as_int(ctx, value, name),
+    }
+}
+
+/// Binds a boxed builtin `int` argument: scalar tags keep the weak conversion, a string takes
+/// the numeric scan, and every other tag throws with PHP's name for the value's type.
+fn emit_boxed_builtin_int_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    prefix: &str,
+    name: &str,
+) -> Result<()> {
+    let string_label = ctx.next_label("builtin_int_argument_string");
+    let convert = ctx.next_label("builtin_int_argument_convert");
+    let refuse = ctx.next_label("builtin_int_argument_refuse");
+    let null_label = ctx.next_label("builtin_int_argument_null");
+    let done = ctx.next_label("builtin_int_argument_done");
+    let tag = abi::int_result_reg(ctx.emitter);
+    // -- dispatch on the boxed value's tag: a null cell and the scalars convert as before --
+    emit_branch_if_null_cell(ctx, &convert);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
+    for scalar in [0, 2, 3, 8] {
+        super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
+    }
+    abi::emit_jump(ctx.emitter, &refuse);
+    // -- a boxed string binds only through the numeric scan --
+    ctx.emitter.label(&string_label);
+    emit_string_to_int_parameter(ctx, &refuse);
+    abi::emit_jump(ctx.emitter, &done);
+    // -- an int, float, bool or null keeps the weak conversion --
+    ctx.emitter.label(&convert);
+    super::builtins::strings::load_as_int(ctx, value, name)?;
+    abi::emit_jump(ctx.emitter, &done);
+    // -- anything else is refused with PHP's name for its type --
+    ctx.emitter.label(&refuse);
+    emit_rejected_type_name(ctx, value, &null_label)?;
+    emit_throw_with_name(ctx, prefix, " given", &[], false)?;
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Converts the integer result register to a double in the float result register.
