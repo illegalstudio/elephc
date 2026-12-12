@@ -267,3 +267,21 @@ echo "\n";
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies a variadic method whose override narrows the return keeps its retired slot on the
+/// physical adapter, so a `func_num_args()` parent links and both bodies see their own
+/// argument counts. Expected output is copied from PHP 8.5.
+#[test]
+fn test_variadic_override_narrowing_the_return_links_and_counts_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public function f($x = 0, ...$rest): mixed { return func_num_args() + $x - $x; } }
+class C extends P { public function f($x = 0, ...$rest): int { return 10 + func_num_args() + $x - $x; } }
+function g(P $p) { return $p->f(1, 2, 3); }
+var_dump(g(new P()));
+var_dump(g(new C()));
+var_dump((new C())->f());
+"#,
+    );
+    assert_eq!(out, "int(3)\nint(13)\nint(10)\n");
+}
