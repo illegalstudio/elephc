@@ -292,6 +292,19 @@ pub(crate) fn emit_runtime_data_fixed(
             out.push_str(&format!("    .byte {}\n", bytes.join(", ")));
         }
     }
+    // Unicode case tables of the native UTF-8 case helpers; a program that maps case through
+    // the mbstring bridge, or not at all, never references them.
+    if features.mb_case {
+        for (symbol, table) in crate::codegen_support::runtime::strings::mb_case_tables() {
+            out.push_str(&format!(".p2align 2\n.globl {symbol}\n{symbol}:\n"));
+            for row in table.chunks(32) {
+                let words: Vec<String> = row.chunks(4)
+                    .map(|word| u32::from_le_bytes(word.try_into().expect("whole words")).to_string())
+                    .collect();
+                out.push_str(&format!("    .long {}\n", words.join(", ")));
+            }
+        }
+    }
     out.push_str(".p2align 8\n.globl _crc32_table\n_crc32_table:\n");
     for entry in crate::codegen_support::runtime::strings::CRC32_TABLE {
         out.push_str(&format!("    .long {entry}\n"));

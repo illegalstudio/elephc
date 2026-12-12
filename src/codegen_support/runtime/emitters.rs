@@ -179,6 +179,9 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     if features.mbstring || features.eval_bridge {
         strings::emit_mbstring(emitter, features.eval_bridge, features.mbregex);
     }
+    if features.mb_case {
+        strings::emit_mb_case_utf8(emitter);
+    }
     strings::emit_iconv(emitter);
     strings::emit_hash(emitter);
     strings::emit_hash_hmac(emitter);

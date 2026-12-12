@@ -216,6 +216,15 @@ indexed-array root promotion also remain incomplete. These are documented
 call-shape limitations, not missing symbols: all 65 PHP 8.5.10 mbstring functions
 and all 9 constants are registered for native compilation and `eval()`.
 
+A program whose only mbstring calls are UTF-8 case mapping or UTF-8 validation over
+values typed `string` does not carry the mbstring engine: `mb_strtolower()`,
+`mb_strtoupper()`, `mb_convert_case()` with a constant mode, `mb_stripos()`,
+`mb_strripos()` and `mb_check_encoding($s, 'UTF-8')` then run on small native helpers,
+with identical results. This holds while the encoding is omitted, `null` or a literal
+`UTF-8`; any other mbstring call, a dynamic encoding, an untyped operand or an mbstring
+`--ini` setting brings the full engine back, several megabytes of codec tables.
+`examples/unicode-search/main.php` is such a program.
+
 Programs using mbstring retain response MIME metadata when `header()` accepts a
 header, including in CLI builds. Output buffering and `print_r(..., true)` keep
 headers mutable until nonempty bytes reach the final output destination. Startup
