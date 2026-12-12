@@ -82,6 +82,15 @@ pub(super) fn lower(
         RuntimeFnId::SetIncludePath => Some({
             crate::codegen::lower_inst::builtins::ini_config::lower_set_include_path(ctx, inst)
         }),
+        RuntimeFnId::SetTimeLimit => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_set_time_limit(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitGet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitSet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_set(ctx, inst)
+        }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),

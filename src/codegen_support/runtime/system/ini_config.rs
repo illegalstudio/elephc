@@ -318,7 +318,7 @@ fn emit_get_cfg_var(emitter: &mut Emitter) {
 
 /// Branches to `label` when the byte in `byte` is php-src whitespace (space, `\t`, `\n`,
 /// `\v`, `\f`, `\r`); `scratch` is clobbered.
-fn branch_if_space(a: &mut Asm<'_>, byte: &str, scratch: &str, label: &str) {
+pub(super) fn branch_if_space(a: &mut Asm<'_>, byte: &str, scratch: &str, label: &str) {
     a.branch_const(Cond::Eq, byte, 32, label);
     a.mov(scratch, byte);
     a.subi(scratch, 9);
@@ -326,7 +326,7 @@ fn branch_if_space(a: &mut Asm<'_>, byte: &str, scratch: &str, label: &str) {
 }
 
 /// Branches to `label` unless the byte in `byte` is an ASCII digit; `scratch` is clobbered.
-fn branch_unless_digit(a: &mut Asm<'_>, byte: &str, scratch: &str, label: &str) {
+pub(super) fn branch_unless_digit(a: &mut Asm<'_>, byte: &str, scratch: &str, label: &str) {
     a.mov(scratch, byte);
     a.subi(scratch, 48);
     a.branch_const(Cond::Hi, scratch, 9, label);

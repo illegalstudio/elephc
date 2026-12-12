@@ -436,6 +436,48 @@ pub(crate) fn startup_include_path() -> String {
         .unwrap_or_else(|| ".".to_string())
 }
 
+/// Returns the `max_execution_time` text a compiled program starts with: the last `--ini` /
+/// `elephc.toml` value as given, or `0` (no limit), the php-cli default.
+pub(crate) fn startup_max_execution_time() -> String {
+    ini_overrides()
+        .into_iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("max_execution_time"))
+        .map(|(_, value)| value)
+        .unwrap_or_else(|| "0".to_string())
+}
+
+/// Returns the seconds the startup `max_execution_time` arms, `0` for none.
+pub(crate) fn startup_time_limit_seconds() -> i64 {
+    time_limit_seconds(&startup_max_execution_time())
+}
+
+/// Reads `max_execution_time` the way php-src's `OnUpdateTimeout` and `zend_set_timeout_ex()`
+/// do: `strtol()` (leading spaces, an optional sign, then decimal digits), and a negative value
+/// or one above 999999999 arms no timer.
+pub(crate) fn time_limit_seconds(text: &str) -> i64 {
+    let bytes = text.as_bytes();
+    let mut index = bytes
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+        .unwrap_or(bytes.len());
+    let negative = bytes.get(index) == Some(&b'-');
+    if matches!(bytes.get(index), Some(b'-' | b'+')) {
+        index += 1;
+    }
+    let mut seconds: i64 = 0;
+    for byte in bytes[index..].iter().take_while(|byte| byte.is_ascii_digit()) {
+        if seconds <= crate::codegen_support::runtime::TIME_LIMIT_MAX_SECONDS {
+            seconds = seconds * 10 + i64::from(byte - b'0');
+        }
+    }
+    if negative || seconds > crate::codegen_support::runtime::TIME_LIMIT_MAX_SECONDS {
+        0
+    } else {
+        seconds
+    }
+}
+
 /// Returns the last compile-time `memory_limit` override in bytes, if one was supplied.
 pub(crate) fn memory_limit_bytes() -> Option<usize> {
     INI_OVERRIDES.with(|entries| {
@@ -539,6 +581,21 @@ fn ini_truthy(value: &str) -> bool {
 mod tests {
     use super::*;
 
+
+    /// Verifies `max_execution_time` reads its seconds with `strtol()` and php-src's range.
+    #[test]
+    fn time_limit_seconds_follow_strtol_and_the_armed_range() {
+        assert_eq!(time_limit_seconds("0"), 0);
+        assert_eq!(time_limit_seconds("30"), 30);
+        assert_eq!(time_limit_seconds(" 12x"), 12);
+        assert_eq!(time_limit_seconds("\t+7"), 7);
+        assert_eq!(time_limit_seconds("abc"), 0);
+        assert_eq!(time_limit_seconds(""), 0);
+        assert_eq!(time_limit_seconds("-3"), 0);
+        assert_eq!(time_limit_seconds("999999999"), 999_999_999);
+        assert_eq!(time_limit_seconds("1000000000"), 0);
+        assert_eq!(time_limit_seconds("99999999999999999999999"), 0);
+    }
 
     /// Verifies PHP's binary suffixes and the unlimited spellings.
     #[test]
