@@ -769,6 +769,11 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
   `fputcsv()`, reports its CSV `ValueError`s with `getLine()` `0`, and prints the `$escape`
   deprecation without the caller's file and line.
 
+- `stream_filter_append()` and `stream_filter_prepend()` return `false` on a user-wrapper or
+  `phar://` stream and attach nothing, where PHP applies the filter. These streams have no
+  per-descriptor filter entry yet; returning `false` replaces an earlier success that dropped
+  the filter.
+
 ### Filesystem functions not implemented
 
 These standard PHP filesystem functions are intentionally absent from elephc because they have no meaningful semantics in a compiled native binary:

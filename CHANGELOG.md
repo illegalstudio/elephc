@@ -26,6 +26,7 @@ Releases are listed newest first.
 - Fixed `uksort()` crashing on arrays whose keys mix integers and strings.
 - Fixed `feof()` to report end of file right after a short `fread()` on regular files and memory streams.
 - Fixed programs that open 256 or more streams, which crashed, and `fread()` reporting end of file when a signal interrupted its first read.
+- Fixed `feof()` reporting true on a new `popen()` stream that reuses the descriptor of a fully read, closed file: `fclose()` and `pclose()` now reset the descriptor's end-of-file state, so the command's output can be read. `stream_filter_append()` on user-wrapper and `phar://` streams now returns `false` instead of reporting success while dropping the filter.
 - Fixed `tempnam()` to return the resolved absolute path, fall back to the system temporary directory with a notice, and reject NUL bytes.
 - Fixed `new $class(...)` with surplus arguments: user constructors now run, and built-in constructors throw `ArgumentCountError`.
 - Fixed PHPDoc `@template` classes to report their written name in `get_class()`, `::class`, dumps and serialization, to resolve that name in callable arrays, `Class::method` strings, `is_callable()` and `Closure::bind()`, and accepted `new` of a template class in parameter defaults.
