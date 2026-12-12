@@ -346,6 +346,8 @@ fn run_server(
     if !args.apm {
         crate::probe_route::apm_follow(isolation == IsolationMode::Worker);
     }
+    // Before any fork too: handler processes read the upload limit from this static.
+    crate::uploads::set_max_file_uploads(args.max_file_uploads);
     install_signal_handlers();
     // Install the fork gate before binding so a failure cannot leave a
     // stale Unix socket behind.

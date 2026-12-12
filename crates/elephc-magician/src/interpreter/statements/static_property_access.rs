@@ -1068,6 +1068,9 @@ pub(super) fn eval_static_property_reference_target(
                 return Ok(EvalReferenceTarget::Cell { cell });
             }
         }
+        if let Some(detached) = detach_inherited_element_target(&target, context, values)? {
+            return Ok(detached);
+        }
         return Ok(target);
     }
     if context.current_function().is_some() {

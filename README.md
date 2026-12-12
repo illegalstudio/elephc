@@ -907,6 +907,7 @@ crates/
 ├── elephc-instr/        # Exact profiling instrumentation runtime
 ├── elephc-magician/     # Embedded PHP interpreter for runtime eval and the REPL
 ├── elephc-mbstring/     # Shared PHP 8.5.10 mbstring engine and native bridge
+├── elephc-memory-contract/ # Charges bridge allocations against the program's memory_limit
 ├── elephc-monitoring-contract/ # Typed monitoring policy shared by the compiler and bridges
 ├── elephc-pcntl/        # Unix process control, wait, exec, and signal bridge
 ├── elephc-pdo/          # Multi-driver PDO bridge

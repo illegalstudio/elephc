@@ -50,6 +50,9 @@ int32_t elephc_icu_intl_error_code(int64_t handle);
 int32_t elephc_icu_intl_error_message(int64_t handle, char *buffer, uint64_t capacity,
                                       uint64_t *needed);
 
+/* Clears the calling thread's per-request state (default locale, last error) at request end. */
+void elephc_icu_intl_request_reset(void);
+
 /* Returns the number of live handles, for leak regressions. */
 int64_t elephc_icu_intl_live_count(void);
 

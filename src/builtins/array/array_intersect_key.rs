@@ -38,5 +38,13 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             &format!("{}() first argument must be array", cx.name),
         ));
     }
-    Ok(ty1)
+    // PHP keeps each survivor's original key, so an indexed first operand of any element type
+    // yields an integer-keyed hash: keys are compared, never the values.
+    match ty1 {
+        PhpType::Array(value) => Ok(PhpType::AssocArray {
+            key: Box::new(PhpType::Int),
+            value,
+        }),
+        other => Ok(other),
+    }
 }

@@ -166,7 +166,7 @@ echo strlen($s), "\n";
     assert!(
         out.stderr.contains(
             "Fatal error: Allowed memory size of 2097152 bytes exhausted (tried to allocate "
-        ) && out.stderr.contains(" bytes) in Unknown on line 0"),
+        ) && out.stderr.contains(" bytes) in ") && out.stderr.contains("\nStack trace:\n"),
         "{}",
         out.stderr
     );
@@ -773,4 +773,348 @@ bool(false)\n-9223372036854775808\n",
             out.stderr
         );
     }
+}
+
+/// Asserts a program died with php's memory fatal naming `limit` and exited 255.
+fn assert_memory_fatal(out: &ProgramOutput, limit: u64) {
+    assert!(!out.success, "the allocation was not refused: {}", out.stdout);
+    assert_eq!(out.status.code(), Some(255), "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains(&format!(
+            "Fatal error: Allowed memory size of {limit} bytes exhausted (tried to allocate "
+        )),
+        "{}",
+        out.stderr
+    );
+}
+
+/// A bridge allocation sized by PHP input is charged against `memory_limit`: a derived key far
+/// above the limit is php's memory fatal, not a ValueError, while a normal one still works.
+#[test]
+fn test_bridge_charge_hash_pbkdf2_over_memory_limit_is_the_memory_fatal() {
+    let source = r#"<?php
+echo hash_pbkdf2("sha256", "password", "salt", 1, 20), "\n";
+echo "before\n";
+echo strlen(hash_pbkdf2("sha256", "p", "s", 1, 1 << 30)), "\n";
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_pbkdf2",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "120fb6cffcf8b32c43e7\nbefore\n", "stderr: {}", out.stderr);
+    assert!(!out.stderr.contains("is too large"), "{}", out.stderr);
+}
+
+/// The same refusal follows a runtime `ini_set('memory_limit', ...)`, and a charge is released
+/// when its call returns: repeated large derivations never accumulate toward the limit.
+#[test]
+fn test_bridge_charge_follows_ini_set_and_is_released_per_call() {
+    let source = r#"<?php
+ini_set('memory_limit', '16M');
+for ($i = 0; $i < 6; $i++) {
+    $key = hash_pbkdf2("sha256", "p", "s", 1, 4 * 1024 * 1024);
+}
+echo strlen($key), "\n";
+echo strlen(hash_pbkdf2("sha256", "p", "s", 1, 1 << 30)), "\n";
+"#;
+    let out = compile_and_run_with_flags("elephc_bridge_charge_loop", source, &[]);
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "4194304\n", "stderr: {}", out.stderr);
+}
+
+/// `memory_limit=-1` selects the whole arena, so a request of a few MiB goes through.
+#[test]
+fn test_bridge_charge_unlimited_memory_limit_lets_a_large_key_through() {
+    let source = r#"<?php
+ini_set('memory_limit', '-1');
+echo strlen(hash_pbkdf2("sha256", "p", "s", 1, 6 * 1024 * 1024)), "\n";
+"#;
+    let out = compile_and_run_with_flags("elephc_bridge_charge_unlimited", source, &[]);
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "6291456\n", "stderr: {}", out.stderr);
+}
+
+/// CData storage is charged against `memory_limit` like php-src's allocator: a script-chosen
+/// `char[N]` far above the limit is the memory fatal rather than an FFI\Exception, while a small
+/// one works.
+#[test]
+fn test_bridge_charge_ffi_new_over_memory_limit_is_the_memory_fatal() {
+    let source = r#"<?php
+$small = FFI::new("char[1024]");
+echo FFI::sizeof($small), "\n";
+$big = FFI::new("char[1073741824]");
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_ffi",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "1024\n", "stderr: {}", out.stderr);
+    assert!(!out.stderr.contains("Out of memory"), "{}", out.stderr);
+}
+
+/// Freed CData gives its charge back: a loop that allocates 1 MiB per turn, far past the limit
+/// in total, never accumulates.
+#[test]
+fn test_bridge_charge_ffi_create_and_release_loop_does_not_accumulate() {
+    let source = r#"<?php
+for ($i = 0; $i < 64; $i++) {
+    $block = FFI::new("char[1048576]");
+}
+echo "done ", FFI::sizeof($block), "\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_ffi_loop",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "done 1048576\n", "stderr: {}", out.stderr);
+}
+
+/// The interpreter shares the same charge: `eval()` of an oversized derivation is the memory
+/// fatal as well (runtime-unknown source keeps the call inside the eval interpreter).
+#[test]
+fn test_bridge_charge_applies_inside_eval() {
+    let source = r#"<?php
+$code = $argc > 0 ? 'echo strlen(hash_pbkdf2("sha256", "p", "s", 1, 1 << 30));' : '';
+eval($code);
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_eval",
+        source,
+        &["--with-eval", "--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert!(out.stdout.is_empty(), "stdout: {}", out.stdout);
+}
+
+/// Bridge storage already held counts against the PHP heap too: after a 13 MiB CData under a
+/// 16 MiB limit, a 5 MB PHP block no longer fits (the heap used to get a full limit). The two
+/// sizes exceed the limit by themselves, whatever the target's baseline heap usage is.
+#[test]
+fn test_bridge_charge_then_heap_growth_hits_the_limit() {
+    let source = r#"<?php
+$block = FFI::new("char[13631488]");
+echo "bridge ok\n";
+$s = str_repeat("x", 5000000 + $argc - 1);
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_then_heap",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "bridge ok\n", "stderr: {}", out.stderr);
+}
+
+/// The other order still fails: a live 8 MB PHP string leaves no room for a 10 MiB CData (the
+/// two sizes exceed the limit by themselves, whatever the target's baseline heap usage is).
+#[test]
+fn test_heap_growth_then_bridge_charge_hits_the_limit() {
+    let source = r#"<?php
+$s = str_repeat("x", 8000000 + $argc - 1);
+echo "heap ok\n";
+$block = FFI::new("char[10485760]");
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_heap_then_bridge_charge",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "heap ok\n", "stderr: {}", out.stderr);
+}
+
+/// Releasing the CData gives the PHP heap its budget back: the same 8 MiB string that was
+/// refused while the block was live succeeds once it is freed.
+#[test]
+fn test_bridge_release_restores_the_heap_budget() {
+    let source = r#"<?php
+$block = FFI::new("char[13631488]");
+$block = null;
+$s = str_repeat("x", 3000000 + $argc - 1);
+echo strlen($s), "\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_release_budget",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "3000000\n", "stderr: {}", out.stderr);
+}
+
+/// `ini_set('memory_limit')` after a charge keeps the charge in force: raising 16M to 32M makes
+/// room for the 3 MB string, and a later 20 MB one (13 MiB + 3 MB + 20 MB is above 32 MiB by
+/// itself) dies with a fatal that reports the new configured limit.
+#[test]
+fn test_ini_set_after_a_bridge_charge_keeps_the_charge() {
+    let source = r#"<?php
+$block = FFI::new("char[13631488]");
+ini_set('memory_limit', '32M');
+$s = str_repeat("x", 3000000 + $argc - 1);
+echo strlen($s), "\n";
+$t = str_repeat("y", 20000000 + $argc - 1);
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_ini_set",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 32 * 1024 * 1024);
+    assert_eq!(out.stdout, "3000000\n", "stderr: {}", out.stderr);
+}
+
+/// Bridge-held bytes show up in `memory_get_usage()` and `memory_get_peak_usage()` as php counts
+/// FFI memory (measured with php 8.5.10: an 8 MiB `FFI::new` moves usage and peak by about 8 MiB,
+/// the peak stays after the free), and `ini_set('memory_limit')` below that usage is refused with
+/// php's "Current memory usage" warning, whose figure includes the bridge bytes (10485760 there).
+#[test]
+fn test_bridge_bytes_count_in_memory_usage_and_ini_set_refusal() {
+    let source = r#"<?php
+$u0 = memory_get_usage();
+$block = FFI::new("char[8388608]");
+$u1 = memory_get_usage();
+echo ($u1 - $u0 >= 8388608 && $u1 - $u0 < 8388608 + 65536) ? "usage ok\n" : "usage bad " . ($u1 - $u0) . "\n";
+var_dump(ini_set('memory_limit', '4M'));
+echo ini_get('memory_limit'), "\n";
+$r1 = memory_get_usage(true);
+$rp1 = memory_get_peak_usage(true);
+$block = null;
+echo ($r1 - memory_get_usage(true) == 8388608 && $rp1 == memory_get_peak_usage(true)) ? "real ok\n" : "real bad\n";
+$u2 = memory_get_usage();
+echo ($u2 - $u0 < 65536) ? "freed ok\n" : "freed bad " . ($u2 - $u0) . "\n";
+echo (memory_get_peak_usage() - $u0 >= 8388608) ? "peak ok\n" : "peak bad\n";
+var_dump(ini_set('memory_limit', '4M'));
+echo ini_get('memory_limit'), "\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_usage_counts",
+        source,
+        &["--ini", "memory_limit=64M"],
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "usage ok\nbool(false)\n64M\nreal ok\nfreed ok\npeak ok\nstring(3) \"64M\"\n4M\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains(
+            "Warning: Failed to set memory limit to 4194304 bytes (Current memory usage is 10485760 bytes)"
+        ),
+        "{}",
+        out.stderr
+    );
+}
+
+/// Runs `body` (PHP statements that echo one `peak ok` / `peak bad` line per check) with a
+/// 64M limit and returns its stdout after asserting the program succeeded.
+fn run_peak_probe(prefix: &str, body: &str) -> String {
+    let source = format!("<?php\n{body}\n");
+    let out = compile_and_run_with_flags(prefix, &source, &["--ini", "memory_limit=64M"]);
+    assert!(out.success, "stderr: {}", out.stderr);
+    out.stdout
+}
+
+/// A heap peak and a bridge block that were never live together do not add up (php 8.5.10:
+/// a 4 MB string freed before an 8 MiB `FFI::new` leaves a peak of about the FFI block alone).
+/// Bounds are differences against the peak read first, so the target's baseline heap usage
+/// does not matter.
+#[test]
+fn test_peak_does_not_sum_a_freed_heap_peak_with_a_later_bridge_block() {
+    let stdout = run_peak_probe(
+        "elephc_peak_not_summed",
+        r#"memory_reset_peak_usage();
+$base = memory_get_peak_usage();
+$s = str_repeat("a", 4000000 + $argc - 1);
+$s = null;
+$f = FFI::new("char[8388608]");
+$d = memory_get_peak_usage() - $base;
+echo ($d >= 8388608 && $d < 4000000 + 8388608 - 2097152) ? "peak ok\n" : "peak bad $d\n";"#,
+    );
+    assert_eq!(stdout, "peak ok\n");
+}
+
+/// A combined peak reached by heap growth while a bridge block is live survives the free of
+/// both (php 8.5.10 keeps the peak of a 4 MB string grown over a live 8 MiB FFI block).
+#[test]
+fn test_peak_keeps_the_combined_maximum_after_both_are_freed() {
+    let stdout = run_peak_probe(
+        "elephc_peak_combined_kept",
+        r#"memory_reset_peak_usage();
+$base = memory_get_peak_usage();
+$f = FFI::new("char[8388608]");
+$s = str_repeat("a", 4000000 + $argc - 1);
+$s = null;
+$f = null;
+$d = memory_get_peak_usage() - $base;
+echo ($d >= 4000000 + 8388608 && $d < 4000000 + 8388608 + 1048576) ? "peak ok\n" : "peak bad $d\n";"#,
+    );
+    assert_eq!(stdout, "peak ok\n");
+}
+
+/// `memory_reset_peak_usage()` restarts the peak at the current usage, bridge bytes included:
+/// with a live block the peak equals the usage, and the block's later free does not lower it.
+#[test]
+fn test_peak_reset_with_a_live_bridge_block_restarts_at_current_usage() {
+    let stdout = run_peak_probe(
+        "elephc_peak_reset_live_block",
+        r#"$f = FFI::new("char[8388608]");
+$s = str_repeat("a", 4000000 + $argc - 1);
+$s = null;
+memory_reset_peak_usage();
+$u = memory_get_usage();
+$p = memory_get_peak_usage();
+echo ($p >= $u && $p - $u < 65536) ? "reset ok\n" : "reset bad " . ($p - $u) . "\n";
+$f = null;
+$p2 = memory_get_peak_usage();
+echo ($p2 >= $p && $p2 - $p < 65536) ? "kept ok\n" : "kept bad " . ($p2 - $p) . "\n";
+memory_reset_peak_usage();
+echo (memory_get_peak_usage() == memory_get_usage()) ? "free ok\n" : "free bad\n";"#,
+    );
+    assert_eq!(stdout, "reset ok\nkept ok\nfree ok\n");
+}
+
+/// The real-usage peak is a watermark too: freeing the bridge block keeps it, a reset
+/// restarts it at the real usage (php 8.5.10 reports 10485760 before and after the free).
+#[test]
+fn test_real_peak_stays_after_the_bridge_block_is_freed_and_resets() {
+    let stdout = run_peak_probe(
+        "elephc_peak_real_watermark",
+        r#"$r0 = memory_get_peak_usage(true);
+$f = FFI::new("char[8388608]");
+$r1 = memory_get_peak_usage(true);
+echo ($r1 - $r0 >= 8388608) ? "grown ok\n" : "grown bad\n";
+$f = null;
+echo (memory_get_peak_usage(true) == $r1) ? "kept ok\n" : "kept bad\n";
+memory_reset_peak_usage();
+echo (memory_get_peak_usage(true) == memory_get_usage(true)) ? "reset ok\n" : "reset bad\n";"#,
+    );
+    assert_eq!(stdout, "grown ok\nkept ok\nreset ok\n");
+}
+
+/// An unlimited limit still lets heap and bridge allocations coexist.
+#[test]
+fn test_bridge_charge_with_unlimited_limit_does_not_starve_the_heap() {
+    let source = r#"<?php
+$block = FFI::new("char[13631488]");
+ini_set('memory_limit', '-1');
+$s = str_repeat("x", 3000000 + $argc - 1);
+echo strlen($s), "\n";
+"#;
+    let out = compile_and_run_with_flags("elephc_bridge_charge_unlimited_heap", source, &[]);
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "3000000\n", "stderr: {}", out.stderr);
 }

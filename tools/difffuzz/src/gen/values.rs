@@ -159,7 +159,8 @@ fn strings(ctx: &mut Ctx) {
         3 => format!("strrpos({s}, {t})"),
         4 => format!("stripos({s}, {t})"),
         5 => format!("str_pad({s}, {}, {}, {})", ctx.rng.range(-2, 12), ctx.rng.pick(&["'*'", "'ab'", "' '"]), ctx.rng.pick(&["STR_PAD_LEFT", "STR_PAD_RIGHT", "STR_PAD_BOTH"])),
-        6 => format!("strcmp({s}, {t})"),
+        // php returns memcmp's raw result for strcmp/strncmp: only its sign is defined, so print the sign.
+        6 => format!("(strcmp({s}, {t}) <=> 0)"),
         7 => format!("strcasecmp({s}, {t})"),
         8 => format!("ucwords({s})"),
         9 => format!("explode(',', {s}, {})", len.replace("null", "PHP_INT_MAX")),
@@ -174,7 +175,7 @@ fn strings(ctx: &mut Ctx) {
         18 => format!("str_word_count({s})"),
         19 => format!("strtr({s}, 'ab', 'xy')"),
         20 => format!("ltrim({s}) . '|' . nl2br({s})"),
-        21 => format!("strncmp({s}, {t}, {})", ctx.rng.range(0, 3)),
+        21 => format!("(strncmp({s}, {t}, {}) <=> 0)", ctx.rng.range(0, 3)),
         22 => format!("wordwrap({s}, 3, '|', true)"),
         _ => format!("str_contains({s}, {t}) . '|' . strstr({s}, {t})"),
     };

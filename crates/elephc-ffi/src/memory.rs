@@ -74,7 +74,7 @@ pub fn cdata_string(handle: usize, size: Option<usize>) -> Option<Vec<u8>> {
     if address == 0 {
         return Some(Vec::new());
     }
-    Some(read_string_at(address, size))
+    read_string_at(address, size)
 }
 
 /// Reads a string from a Place (field or array element).
@@ -100,18 +100,37 @@ pub fn place_string(place: &Place, size: Option<usize>) -> Option<Vec<u8>> {
     if address == 0 {
         return Some(Vec::new());
     }
-    Some(read_string_at(address, size))
+    read_string_at(address, size)
+}
+
+/// Allocates a zeroed byte buffer of `size`, reporting failure instead of aborting.
+///
+/// `vec![0u8; size]` aborts the whole process on allocation failure, past the ABI's
+/// `catch_unwind`. The size is charged against `memory_limit` first, as php-src's allocator
+/// would: past the limit the compiled program dies with PHP's memory fatal, and a host that
+/// can return, or an allocator that refuses, raises an `FFI\Exception`. The charge only gates
+/// the allocation: the buffer is copied into a PHP string, which the heap charges itself.
+pub(crate) fn try_zeroed(size: usize) -> Option<Vec<u8>> {
+    match elephc_memory_contract::charged_zeroed(size) {
+        Some(buffer) => Some(buffer.into_parts().0),
+        None => {
+            set_error(ERROR_EXCEPTION, "Out of memory");
+            None
+        }
+    }
 }
 
 /// Reads a NUL-terminated or explicitly sized byte string.
-fn read_string_at(address: usize, size: Option<usize>) -> Vec<u8> {
+///
+/// Returns `None` (with an FFI exception recorded) when the result buffer cannot be allocated.
+fn read_string_at(address: usize, size: Option<usize>) -> Option<Vec<u8>> {
     match size {
         Some(size) => {
-            let mut bytes = vec![0u8; size];
+            let mut bytes = try_zeroed(size)?;
             unsafe {
                 std::ptr::copy_nonoverlapping(address as *const u8, bytes.as_mut_ptr(), size);
             }
-            bytes
+            Some(bytes)
         }
         None => unsafe {
             let mut length = 0usize;
@@ -121,9 +140,9 @@ fn read_string_at(address: usize, size: Option<usize>) -> Vec<u8> {
                     break;
                 }
             }
-            let mut bytes = vec![0u8; length];
+            let mut bytes = try_zeroed(length)?;
             std::ptr::copy_nonoverlapping(address as *const u8, bytes.as_mut_ptr(), length);
-            bytes
+            Some(bytes)
         },
     }
 }

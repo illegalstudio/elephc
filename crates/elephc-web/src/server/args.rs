@@ -33,6 +33,8 @@ Options:
                          Forwarded / X-Forwarded-* headers; repeatable
   --workers N            Number of prefork worker processes (default: CPU count)
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
+  --max-file-uploads N   Max non-empty file parts per multipart request, php's
+                         max_file_uploads; 0 = accept none (default: 20)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --max-requests N       Drain and recycle after N completed requests; 0 = never (default: 0)
   --access-log           Log one line per request to stderr
@@ -61,6 +63,8 @@ Options:
   --max-handler-requests N
                          Pool requests before replacing one handler (default: 1000; pool only; 0 = never)
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
+  --max-file-uploads N   Max non-empty file parts per multipart request, php's
+                         max_file_uploads; 0 = accept none (default: 20)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --response-write-timeout N
                          Max seconds a response may wait on client backpressure; 0 = unlimited (default: 30)
@@ -92,6 +96,8 @@ pub(super) struct ServerArgs {
     max_handler_requests: usize,
     /// Max request body in bytes; `0` means unlimited.
     max_body: usize,
+    /// Non-empty file parts accepted per multipart request (php's `max_file_uploads`).
+    pub(super) max_file_uploads: usize,
     /// Body receive deadline in seconds; `0` means unlimited.
     body_read_secs: u64,
     /// Response backpressure deadline in seconds; `0` means unlimited.
@@ -216,6 +222,7 @@ pub(super) fn parse_args(
     let mut handler_concurrency: usize = 1;
     let mut max_handler_requests: usize = 1000;
     let mut max_body: usize = DEFAULT_MAX_BODY;
+    let mut max_file_uploads: usize = crate::uploads::DEFAULT_MAX_FILE_UPLOADS;
     let mut body_read_secs = DEFAULT_BODY_READ_SECS;
     let mut response_write_secs = DEFAULT_RESPONSE_WRITE_SECS;
     let mut max_requests: usize = 0;
@@ -276,6 +283,13 @@ pub(super) fn parse_args(
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(max_body);
             }
+            "--max-file-uploads" => {
+                i += 1;
+                max_file_uploads = args
+                    .get(i)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(max_file_uploads);
+            }
             "--body-read-timeout" => {
                 i += 1;
                 body_read_secs = args
@@ -328,6 +342,7 @@ pub(super) fn parse_args(
             handler_concurrency: handler_concurrency.max(1),
             max_handler_requests,
             max_body,
+            max_file_uploads,
             body_read_secs,
             response_write_secs,
             max_requests,
@@ -486,6 +501,57 @@ mod tests {
             panic!("an explicit 0 must parse");
         };
         assert_eq!(args.worker_config().body_read_secs, 0);
+    }
+
+    /// Parses `--listen 127.0.0.1:0` plus `extra` flags and returns the runnable arguments.
+    fn run_args(extra: &[&str], isolation: IsolationMode) -> ServerArgs {
+        let mut argv = vec!["app", "--listen", "127.0.0.1:0"];
+        argv.extend_from_slice(extra);
+        match parse_test_args_for(&argv, isolation) {
+            ParsedArgs::Run(args) => args,
+            _ => panic!("{extra:?} must produce runnable server arguments"),
+        }
+    }
+
+    /// `--max-file-uploads` defaults to php's 20, takes an explicit count, accepts zero (no
+    /// upload accepted) in every isolation model, and keeps the default for a value that is
+    /// not a count, like the sibling numeric flags.
+    #[test]
+    fn max_file_uploads_flag_parses_default_value_zero_and_invalid() {
+        for isolation in [IsolationMode::Worker, IsolationMode::Pool, IsolationMode::Request] {
+            assert_eq!(run_args(&[], isolation).max_file_uploads, 20, "{isolation:?} default");
+            assert_eq!(
+                run_args(&["--max-file-uploads", "5"], isolation).max_file_uploads,
+                5,
+                "{isolation:?} explicit value"
+            );
+            assert_eq!(
+                run_args(&["--max-file-uploads", "0"], isolation).max_file_uploads,
+                0,
+                "{isolation:?} zero accepts none"
+            );
+            for invalid in ["many", "-3", "1.5", ""] {
+                assert_eq!(
+                    run_args(&["--max-file-uploads", invalid], isolation).max_file_uploads,
+                    20,
+                    "{isolation:?} invalid value {invalid:?} keeps the default"
+                );
+            }
+        }
+        assert_eq!(
+            crate::uploads::DEFAULT_MAX_FILE_UPLOADS,
+            20,
+            "the help text and docs promise php's default"
+        );
+    }
+
+    /// The flag is listed in both scoped help texts with its default.
+    #[test]
+    fn max_file_uploads_flag_is_in_every_help_text() {
+        for help in [WORKER_HELP, ISOLATED_HELP] {
+            assert!(help.contains("--max-file-uploads N"), "{help}");
+            assert!(help.contains("(default: 20)"), "{help}");
+        }
     }
 
     /// Verifies the runtime accepts the Unix-socket form and threads it to the server.

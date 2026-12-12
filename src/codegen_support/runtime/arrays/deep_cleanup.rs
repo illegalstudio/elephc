@@ -7,6 +7,9 @@
 //! Key details:
 //! - All participating cleanup frames reserve 64 bytes including frame linkage.
 //! - Child cleanup returns normally; only the completed outer frame propagates its pending throw.
+//! - A frame announces itself in `_gc_release_suppressed` so releases beneath it may be parked
+//!   near the stack floor, and frees the parked containers before it returns
+//!   (see `deferred_free`).
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -25,10 +28,15 @@ pub(in crate::codegen_support::runtime) fn begin(emitter: &mut Emitter) {
     let result = abi::secondary_scratch_reg(emitter);
     abi::emit_load_symbol_to_reg(emitter, result, "_gc_release_suppressed", 0);
     abi::store_at_offset(emitter, result, suppression_offset(emitter));
+    // -- keep the enclosing bits and announce a frame that drains parked containers --
+    let frame_bits = super::deferred_free::DRAINER_FRAME_BITS;
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("orr {result}, {result}, #{frame_bits}")), // suppress the collector and mark this stack as draining-capable
+        Arch::X86_64 => emitter.instruction(&format!("or {result}, {frame_bits}")), // suppress the collector and mark this stack as draining-capable
+    }
+    abi::emit_store_reg_to_symbol(emitter, result, "_gc_release_suppressed", 0);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::store_at_offset(emitter, result, pending_offset(emitter));
-    abi::emit_load_int_immediate(emitter, result, 1);
-    abi::emit_store_reg_to_symbol(emitter, result, "_gc_release_suppressed", 0);
 }
 
 /// Invokes one potentially throwing unary cleanup while preserving this frame's pending owner.
@@ -40,6 +48,9 @@ pub(in crate::codegen_support::runtime) fn invoke(emitter: &mut Emitter, entry: 
 pub(in crate::codegen_support::runtime) fn finish(emitter: &mut Emitter, return_label: &str) {
     let result = abi::int_result_reg(emitter);
     let older = match emitter.target.arch { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
+    // -- free the containers parked beneath this frame while the collector is still held off --
+    let drained = format!("{return_label}_drained");
+    super::deferred_free::emit_drain_pending(emitter, pending_offset(emitter), &drained);
     abi::load_at_offset(emitter, result, suppression_offset(emitter));
     abi::emit_store_reg_to_symbol(emitter, result, "_gc_release_suppressed", 0);
     abi::load_at_offset(emitter, result, pending_offset(emitter));

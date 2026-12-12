@@ -63,14 +63,18 @@ const READLINE_EXIT_HOOK: &str = "elephc_readline_exit_hook";
 /// (`emit_chained_exit_hooks`).
 const CHAINED_EXIT_HOOKS: &str = "__rt_exit_hooks";
 
+/// The `--web` bridge's process-exit routine: it removes the request's spooled upload
+/// files, because `exit()` ends the process without returning to the bridge.
+const WEB_EXIT_HOOK: &str = "elephc_web_exit_hook";
+
 /// Emits `__rt_exit_hooks`: every hook in order (the hosted extensions' shutdown, the
-/// readline terminal restore, then the APM flush), each told the exit status the exit
-/// sequence passes in the first argument register. That register's caller-saved, so the
-/// status is kept in a callee-saved one, itself saved and restored: exit sequences stash
-/// the code they exit with there.
+/// readline terminal restore, the APM flush, then the `--web` upload cleanup), each told
+/// the exit status the exit sequence passes in the first argument register. That
+/// register's caller-saved, so the status is kept in a callee-saved one, itself saved and
+/// restored: exit sequences stash the code they exit with there.
 fn emit_chained_exit_hooks(emitter: &mut Emitter, hooks: &[String]) {
     emitter.blank();
-    emitter.comment("--- runtime: exit_hooks (hosted extensions, readline, then the apm flush) ---");
+    emitter.comment("--- runtime: exit_hooks (hosted extensions, readline, apm flush, then web cleanup) ---");
     emitter.label_global(CHAINED_EXIT_HOOKS);
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -218,6 +222,12 @@ pub(super) fn emit_module(
             let symbol = emitter.target.extern_symbol("elephc_probe_build_key");
             data.add_named_symbol(symbol, &key);
         }
+    }
+    // `exit()` in a `--web` handler ends the process without returning to the bridge, so the
+    // bridge's own exit routine runs through the same hook: it deletes the request's spooled
+    // upload files, after the hooks above have had their say.
+    if emit == Emit::Executable && web {
+        exit_hooks.push(emitter.target.extern_symbol(WEB_EXIT_HOOK));
     }
     emitter.exit_hook = match exit_hooks.len() {
         0 => None,
@@ -1195,6 +1205,9 @@ fn emit_main_function(
             frame::emit_main_epilogue(&mut ctx);
         }
     }
+    if web {
+        frame::emit_web_exit_landing(&mut ctx);
+    }
     emit_endfn_marker(ctx.emitter, function.display_name());
     if web {
         frame::emit_web_entry_stub(&mut ctx, web_isolation)?;
@@ -1567,6 +1580,8 @@ fn emit_block(ctx: &mut FunctionContext<'_>, block: &BasicBlock) -> Result<()> {
     ctx.emitter.comment(&format!("@block name={}", block.name));
     let block_label = ctx.block_label_for_id(block.id)?;
     ctx.emitter.label(&block_label);
+    // A block is entered from several predecessors: no published allocation site survives into it.
+    ctx.alloc_site_line = None;
     for inst_id in &block.instructions {
         emit_instruction_source_marker(ctx, *inst_id)?;
         lower_inst::lower_instruction(ctx, *inst_id).map_err(|error| {

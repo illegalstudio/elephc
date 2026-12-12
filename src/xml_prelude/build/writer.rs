@@ -236,6 +236,14 @@ pub(super) fn decl_class_xmlwriter() -> Stmt {
                 .returns(TypeExpr::Bool)
                 .body(vec![
                     s_if(
+                        e_binop(e_call("strpos", vec![e_var("uri"), e_str("\0")]), BinOp::StrictNotEq, e_bool(false)),
+                        vec![
+                            s_throw(e_new("ValueError", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): Argument #1 ($uri) must not contain any null bytes"))])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_if(
                         e_binop(e_var("uri"), BinOp::StrictEq, e_str("")),
                         vec![
                             s_throw(e_new("ValueError", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): Argument #1 ($uri) must not be empty"))])),

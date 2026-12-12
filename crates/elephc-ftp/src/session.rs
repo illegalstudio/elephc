@@ -19,6 +19,7 @@
 //!   prelude replays them under the calling PHP function's name.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Instant;
 
 use crate::channel::Channel;
 use crate::data::DataConnection;
@@ -27,6 +28,13 @@ use crate::tls::TlsContext;
 
 /// php-src's `FTP_BUFSIZE`: the control reply buffer and the transfer chunk size.
 pub(crate) const FTP_BUFSIZE: usize = 4096;
+
+/// Most lines one reply (or one `ftp_raw()` answer) may span.
+///
+/// php-src reads an endless `NNN-` continuation sequence forever, one 4096-byte
+/// line at a time. Real multi-line replies (`HELP`, `FEAT`, banners) are a few
+/// dozen lines, so 1000 is generous while bounding a hostile server to about 4 MB.
+pub(crate) const MAX_REPLY_LINES: usize = 1000;
 
 /// `FTPTYPE_ASCII`, also the value of PHP's `FTP_ASCII` / `FTP_TEXT`.
 pub(crate) const TYPE_ASCII: i64 = 1;
@@ -90,6 +98,8 @@ pub(crate) struct Session {
     pub(crate) php_version: i64,
     /// Warnings raised since the prelude last drained them.
     pub(crate) warnings: Vec<Vec<u8>>,
+    /// End of the time budget of the multi-line reply being read, if any.
+    reply_deadline: Option<Instant>,
 }
 
 /// Reports whether `byte` is an ASCII decimal digit (`isdigit` in the C locale).
@@ -250,6 +260,7 @@ impl Session {
             tls: None,
             php_version,
             warnings: Vec::new(),
+            reply_deadline: None,
         };
         if !session.getresp() || session.resp != 220 {
             warnings.append(&mut session.warnings);
@@ -262,8 +273,36 @@ impl Session {
     ///
     /// The product is narrowed to C `int` exactly as php-src passes it, so an
     /// overflowing timeout becomes an unbounded wait rather than a short one.
+    ///
+    /// While a multi-line reply is being read the budget is whatever is left of
+    /// the reply's single time allowance (one timeout for the whole reply), never
+    /// more than the plain per-read budget.
     pub(crate) fn timeout_ms(&self) -> i32 {
-        self.timeout_sec.wrapping_mul(1000) as i32
+        let base = self.timeout_sec.wrapping_mul(1000) as i32;
+        match self.reply_deadline {
+            Some(deadline) if base > 0 => deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(base as u128) as i32,
+            _ => base,
+        }
+    }
+
+    /// Reports whether the current reply has used up its time allowance, queueing
+    /// the C library's `ETIMEDOUT` text like a timed-out read does.
+    fn reply_expired(&mut self) -> bool {
+        let expired = self.reply_deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        if expired {
+            self.warnings.push(strerror(libc::ETIMEDOUT));
+        }
+        expired
+    }
+
+    /// Starts the one-timeout allowance for a whole (possibly multi-line) reply.
+    fn begin_reply(&mut self) {
+        let base = self.timeout_sec.wrapping_mul(1000) as i32;
+        self.reply_deadline = (base > 0)
+            .then(|| Instant::now() + std::time::Duration::from_millis(base as u64));
     }
 
     /// Returns the last reply text as the C string php-src reads from `inbuf`.
@@ -371,10 +410,16 @@ impl Session {
     ///
     /// Continuation lines are skipped until a line starts with three digits and a
     /// space; the text after that prefix becomes the reply text.
+    ///
+    /// A reply longer than `MAX_REPLY_LINES` lines, or slower than one timeout in
+    /// total, fails like a dropped connection does (php-src has no such bound).
     pub(crate) fn getresp(&mut self) -> bool {
         self.resp = 0;
+        self.begin_reply();
+        let mut lines = 0usize;
         loop {
             if !self.readline() {
+                self.reply_deadline = None;
                 return false;
             }
             if is_digit(self.inbuf[0])
@@ -384,7 +429,18 @@ impl Session {
             {
                 break;
             }
+            lines += 1;
+            if lines >= MAX_REPLY_LINES {
+                self.reply_deadline = None;
+                self.warn(b"FTP reply has too many lines");
+                return false;
+            }
+            if self.reply_expired() {
+                self.reply_deadline = None;
+                return false;
+            }
         }
+        self.reply_deadline = None;
         self.resp = 100 * i32::from(self.inbuf[0] - b'0')
             + 10 * i32::from(self.inbuf[1] - b'0')
             + i32::from(self.inbuf[2] - b'0');
@@ -526,6 +582,7 @@ impl Session {
             return None;
         }
         let mut lines = Vec::new();
+        self.begin_reply();
         while self.readline() {
             lines.push(self.response().to_vec());
             if is_digit(self.inbuf[0])
@@ -535,7 +592,16 @@ impl Session {
             {
                 break;
             }
+            if lines.len() >= MAX_REPLY_LINES {
+                self.warn(b"FTP reply has too many lines");
+                self.reply_deadline = None;
+                return None;
+            }
+            if self.reply_expired() {
+                break;
+            }
         }
+        self.reply_deadline = None;
         Some(lines)
     }
 

@@ -682,6 +682,20 @@ impl crate::builtins::semantics::BuiltinLoweringContext
         self.builder.value_php_type(value)
     }
 
+    /// Reads the literal text of a `ConstStr` operand from the wrapper module's data pool.
+    fn string_literal(&self, value: ValueId) -> Option<String> {
+        let inst = self.builder.value_defining_instruction(value)?;
+        let (Op::ConstStr, Some(Immediate::Data(data))) = (inst.op, inst.immediate.as_ref()) else {
+            return None;
+        };
+        self.data.strings.get(data.as_raw() as usize).cloned()
+    }
+
+    /// Records that a forwarded string value owns nothing of its own.
+    fn mark_value_borrowed(&mut self, value: ValueId) {
+        self.builder.set_value_ownership(value, Ownership::Borrowed);
+    }
+
     /// Rejects class-name interning because synthetic wrappers do not own the module data pool.
     fn intern_class_name(&mut self, _value: &str) -> crate::ir::DataId {
         panic!("static-only builtin lowering cannot intern class names in a callable wrapper")

@@ -3206,6 +3206,9 @@ impl RuntimeFnId {
                 // The clone override reference guard answers nothing at all: it returns or
                 // throws, so a result temporary would only keep the override array alive.
                 | RuntimeFnId::ElephcCloneOverrideReferenceGuard
+                // `in_array()` answers a bool, so no result temporary may keep an owned haystack
+                // alive (the default bucket did when `$strict` was written).
+                | RuntimeFnId::InArray
         ) {
             return BuiltinResultOwnership::NonHeap;
         }
@@ -3328,6 +3331,13 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayColumn
                 | RuntimeFnId::ArrayCombine
                 | RuntimeFnId::ArrayDiff
+                // The pair set operations build their result with `__rt_hash_new` exactly like
+                // `array_diff`, so it never aliases an operand; in the default bucket a named
+                // operand's call-argument pin was never released. `array_merge_recursive` builds
+                // its result the same way and leaked its whole first table.
+                | RuntimeFnId::ArrayDiffAssoc
+                | RuntimeFnId::ArrayIntersectAssoc
+                | RuntimeFnId::ArrayMergeRecursive
                 // The key-set helpers build their result with `__rt_hash_new` and retain each
                 // copied value, so the hash is never an argument. Left in the default
                 // `MayAliasArguments` bucket, the result of `array_diff_key($h, $g)` and
@@ -3374,6 +3384,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayReplace
                 | RuntimeFnId::ArrayReplaceRecursive
                 | RuntimeFnId::ArrayReverse
+                // `array_search()` boxes a COPY of the matching key (or false), never a view into
+                // the haystack, so an owned haystack operand can be released after the call; the
+                // default bucket kept it alive when `$strict` was written (one leaked haystack).
+                | RuntimeFnId::ArraySearch
                 | RuntimeFnId::ArrayShift
                 | RuntimeFnId::ArraySlice
                 | RuntimeFnId::ArraySum

@@ -22,7 +22,7 @@
 use super::program::instruction_uses_eval;
 use std::collections::HashSet;
 
-use crate::ir::{Function, Immediate, Module, Op, RuntimeCallTarget, RuntimeFnId};
+use crate::ir::{Function, Immediate, Module, Op};
 use crate::ir_lower::function;
 use crate::parser::ast::ExprKind;
 use crate::types::{CheckResult, PhpType};
@@ -246,27 +246,10 @@ fn lower_unserialize_date_methods_if_needed(
     }
 }
 
-/// Returns whether any lowered function calls the runtime unserializer.
-fn module_uses_unserialize(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .any(|function| {
-            function.instructions.iter().any(|inst| {
-                matches!(
-                    inst.immediate,
-                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
-                        RuntimeFnId::Unserialize
-                    )))
-                )
-            })
-        })
+/// Returns whether the program can hydrate objects (`Module::can_hydrate_objects`, the one fact
+/// the checker's property typing shares with lowering and codegen).
+pub(in crate::ir_lower) fn module_uses_unserialize(module: &Module) -> bool {
+    module.can_hydrate_objects()
 }
 
 /// Returns the builtin DateTime-family methods reachable from eval alias dispatch.

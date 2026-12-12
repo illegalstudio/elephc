@@ -10,6 +10,8 @@
 //! - Call surfaces that own runtime iteration visit spread-source effects without imposing the
 //!   ordinary direct-call array-only constraint before their authoritative checker runs.
 
+mod callable_properties;
+
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{BinOp, CallableTarget, Expr, ExprKind};
@@ -343,7 +345,9 @@ impl Checker {
                     // parameter it names, wherever it sits in the call, so
                     // `xml_set_character_data_handler(handler: fn(...) => ..., parser: $p)`
                     // skips the closure at source index 0 too.
-                    let contextual_sig = if contextual_callbacks.is_empty() {
+                    let captures_array_property =
+                        callable_properties::builtin_captures_live_array_property(builtin_name);
+                    let contextual_sig = if contextual_callbacks.is_empty() && !captures_array_property {
                         None
                     } else {
                         crate::types::signatures::builtin_call_sig(builtin_name)
@@ -373,6 +377,11 @@ impl Checker {
                         if contextual_callbacks.contains(&param_idx) {
                             self.infer_contextual_callback_effects(arg, env)?;
                             continue;
+                        }
+                        if captures_array_property && param_idx == 0 {
+                            // Form the reference at this source position, before a later
+                            // by-reference argument can widen or rebind its object variable.
+                            self.promote_array_property_reference_slot(arg, env, true)?;
                         }
                         // A prelude-provided builtin may declare a `mixed &$out` parameter. Give
                         // an undeclared caller variable its canonical boxed cell before the call
@@ -640,6 +649,8 @@ impl Checker {
                 Ok(ty)
             }
             ExprKind::ClosureCall { var, args } => {
+                let callee = Expr::new(ExprKind::Variable(var.clone()), expr.span);
+                let property_mode = self.callable_property_reference_mode(&callee, env)?;
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let skip_contextual_callback =
                     self.variable_targets_preg_replace_callback(var.as_str());
@@ -650,6 +661,7 @@ impl Checker {
                         self.infer_contextual_callback_effects(arg, env)?;
                         continue;
                     }
+                    self.promote_callable_array_property_argument(property_mode, idx, arg, env)?;
                     if descriptor_args && matches!(arg.kind, ExprKind::Spread(_)) {
                         self.infer_spread_source_assignment_effects(arg, env)?;
                     } else {
@@ -669,6 +681,7 @@ impl Checker {
             }
             ExprKind::ExprCall { callee, args } => {
                 self.infer_type_with_assignment_effects(callee, env)?;
+                let property_mode = self.callable_property_reference_mode(callee, env)?;
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let skip_contextual_callback = self
                     .expr_targets_preg_replace_callback(callee);
@@ -677,6 +690,7 @@ impl Checker {
                         self.infer_contextual_callback_effects(arg, env)?;
                         continue;
                     }
+                    self.promote_callable_array_property_argument(property_mode, idx, arg, env)?;
                     if matches!(arg.kind, ExprKind::Spread(_)) {
                         self.infer_spread_source_assignment_effects(arg, env)?;
                     } else {

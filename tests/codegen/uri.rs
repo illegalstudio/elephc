@@ -1080,6 +1080,7 @@ echo "not reached\n";
     assert!(
         output
             .stderr
+            .trim_start_matches('\n')
             .starts_with("Fatal error: Allowed memory size of 8388608 bytes exhausted "),
         "stderr: {}",
         output.stderr

@@ -76,10 +76,14 @@ pub(in crate::interpreter) fn eval_hash_file_result(
             return Err(status);
         }
     };
-    let EvalHashFile::Data(data) = file else {
+    let EvalHashFile::Open(mut file) = file else {
         super::hash_support::eval_hash_read_failed("hash_file", context, values)?;
         return values.bool_value(false);
     };
-    let raw = super::hash_support::eval_hash_spec_digest(&spec, &data)?;
+    let (raw, complete) = super::hash_support::eval_hash_spec_digest_file(&spec, &mut file)?;
+    if !complete {
+        super::hash_support::eval_hash_read_failed("hash_file", context, values)?;
+        return values.bool_value(false);
+    }
     super::hash::eval_format_digest_result(&raw, binary, values)
 }

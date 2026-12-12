@@ -35,15 +35,12 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("sub sp, sp, #48");                             // frame: [sp]=ts, [sp+8]=tm ptr, [sp+16]=hash ptr
             emitter.instruction("stp x29, x30, [sp, #32]");                     // save frame pointer and return address
             emitter.instruction("add x29, sp, #32");                            // set the frame pointer
-            emitter.instruction("cmn x0, #1");                                  // timestamp == -1 (current-time sentinel)?
-            emitter.instruction("b.ne __rt_getdate_have");                      // explicit timestamp supplied → use it
-            emitter.instruction("mov x0, #0");                                  // NULL argument to time()
-            emitter.bl_c("time");                                               // time(NULL) → x0 = current Unix timestamp
             emitter.label("__rt_getdate_have");
-            emitter.instruction("str x0, [sp, #0]");                            // save the resolved timestamp (also the [0] entry value)
+            emitter.instruction("str x0, [sp, #0]");                            // save the timestamp (also the [0] entry value); the lowering resolves "now"
             emitter.instruction("bl __rt_tz_init_utc");                         // default the timezone to UTC on first use (PHP-compatible) unless already set
-            emitter.instruction("add x0, sp, #0");                              // x0 = &timestamp for localtime()
-            emitter.bl_c("localtime");                                          // localtime(&ts) → x0 = struct tm
+            emitter.instruction("ldr x0, [sp, #0]");                            // x0 = timestamp
+            emitter.instruction("mov x1, #0");                                  // local time, not UTC
+            emitter.instruction("bl __rt_tm_fill");                             // x0 = broken-down time that never fails for a 64-bit timestamp
             emitter.instruction("str x0, [sp, #8]");                            // save the struct tm pointer
             emitter.instruction("mov x0, #16");                                 // initial capacity 16 (>= 11 entries, avoids a mid-build realloc)
             emitter.instruction("mov x1, #7");                                  // value type = mixed (int and string values)
@@ -111,9 +108,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("bl __rt_hash_set");                            // insert "mon" → int
             emitter.instruction("str x0, [sp, #16]");                           // save the (possibly reallocated) hash table
             emitter.instruction("ldr x9, [sp, #8]");                            // reload struct tm pointer for year
-            emitter.instruction("ldr w3, [x9, #20]");                           // load the year field
-            emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
-            emitter.instruction("add x3, x3, #1900");                           // adjust to PHP's year value
+            emitter.instruction("ldr x3, [x9, #56]");                           // load the full 64-bit Gregorian year
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
             emitter.instruction("mov x5, #0");                                  // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_gd_k_year");
@@ -180,15 +175,12 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("push rbp");                                    // frame: [rbp-8]=ts, [rbp-16]=tm ptr, [rbp-24]=hash ptr
             emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
             emitter.instruction("sub rsp, 32");                                 // reserve the local slots (16-aligned)
-            emitter.instruction("cmp rax, -1");                                 // timestamp == -1 (current-time sentinel)?
-            emitter.instruction("jne __rt_getdate_have_x86");                   // explicit timestamp supplied → use it
-            emitter.instruction("xor edi, edi");                                // NULL argument to time()
-            emitter.instruction("call time");                                   // time(NULL) → rax = current Unix timestamp
             emitter.label("__rt_getdate_have_x86");
-            emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // save the resolved timestamp (also the [0] entry)
+            emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // save the timestamp (also the [0] entry); the lowering resolves "now"
             emitter.instruction("call __rt_tz_init_utc");                       // default the timezone to UTC on first use (PHP-compatible) unless already set
-            emitter.instruction("lea rdi, [rbp - 8]");                          // rdi = &timestamp for localtime()
-            emitter.instruction("call localtime");                              // localtime(&ts) → rax = struct tm
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // rdi = timestamp
+            emitter.instruction("xor esi, esi");                                // local time, not UTC
+            emitter.instruction("call __rt_tm_fill");                           // rax = broken-down time that never fails for a 64-bit timestamp
             emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // save the struct tm pointer
             emitter.instruction("mov rdi, 16");                                 // initial capacity 16 (>= 11 entries, avoids a mid-build realloc)
             emitter.instruction("mov rsi, 7");                                  // value type = mixed
@@ -250,8 +242,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("call __rt_hash_set");                          // insert "mon" → int
             emitter.instruction("mov QWORD PTR [rbp - 24], rax");               // save the (possibly reallocated) hash table
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for year
-            emitter.instruction("movsxd rcx, DWORD PTR [r10 + 20]");            // load and sign-extend the year field
-            emitter.instruction("add rcx, 1900");                               // adjust to PHP's year value
+            emitter.instruction("mov rcx, QWORD PTR [r10 + 56]");               // load the full 64-bit Gregorian year
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
             emitter.instruction("mov r9, 0");                                   // value tag = int
             crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_gd_k_year");

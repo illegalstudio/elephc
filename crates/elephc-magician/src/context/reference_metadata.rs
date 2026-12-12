@@ -199,6 +199,11 @@ pub enum EvalReferenceTarget {
         array_target: Box<EvalReferenceTarget>,
         index: RuntimeCellHandle,
     },
+    /// An escaping element alias keeps its normalized key as Rust-owned data, never as a native cell.
+    PersistentArrayElement {
+        array_target: Box<EvalReferenceTarget>,
+        key: EvalArrayReferenceKey,
+    },
     ObjectProperty {
         object: RuntimeCellHandle,
         property: String,

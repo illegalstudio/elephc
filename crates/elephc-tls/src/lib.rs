@@ -16,6 +16,9 @@
 //!   `elephc_tls_connect` so callers do not have to thread an init step.
 //! - Trust anchors come from `webpki-roots` (Mozilla's bundled CA list);
 //!   no system trust-store dependency.
+//! - `elephc_tls_connect_relaxed` takes a flag word so each php `ssl` relaxation
+//!   (`verify_peer`, `verify_peer_name`, `allow_self_signed`) disables only its
+//!   own check; see `verifier.rs`. There is no accept-everything verifier.
 //! - All errors collapse to a sentinel return: `-1` from `connect`/`read`/
 //!   `write`. The handle is dropped on `close`; ID reuse is avoided by an
 //!   atomic counter.
@@ -28,13 +31,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod error;
+mod verifier;
 
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, RootCertStore,
-    SignatureScheme, Stream,
-};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, Stream};
 
 /// Returns the elephc-tls ABI version. v1 = the rustls-backed surface
 /// described in this module. The version will be bumped when the C ABI
@@ -61,75 +61,24 @@ fn next_handle_id() -> i64 {
     NEXT_ID.fetch_add(1, Ordering::SeqCst)
 }
 
-/// `ServerCertVerifier` that accepts any certificate. Used by
-/// `elephc_tls_connect_insecure` when the caller has set the
-/// `ssl.verify_peer = false` stream context option. v1 trade-off: TLS still
-/// encrypts the channel, but the peer identity is no longer authenticated.
-#[derive(Debug)]
-struct NoVerification;
-
-impl ServerCertVerifier for NoVerification {
-    /// Accepts a server certificate in the explicit insecure verifier path.
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, RustlsError> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    /// Accepts TLS 1.2 signatures in the explicit insecure verifier path.
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    /// Accepts TLS 1.3 signatures in the explicit insecure verifier path.
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    /// Reports the signature schemes accepted by the insecure verifier.
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![
-            SignatureScheme::RSA_PKCS1_SHA256,
-            SignatureScheme::RSA_PKCS1_SHA384,
-            SignatureScheme::RSA_PKCS1_SHA512,
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            SignatureScheme::ECDSA_NISTP384_SHA384,
-            SignatureScheme::RSA_PSS_SHA256,
-            SignatureScheme::RSA_PSS_SHA384,
-            SignatureScheme::RSA_PSS_SHA512,
-            SignatureScheme::ED25519,
-        ]
-    }
-}
-
-/// Builds a rustls client configuration with certificate verification disabled.
-fn insecure_client_config() -> Arc<ClientConfig> {
-    static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    CFG.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        Arc::new(
-            ClientConfig::builder()
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoVerification))
-                .with_no_client_auth(),
-        )
-    })
-    .clone()
+/// Builds a rustls client configuration whose server verifier relaxes only the
+/// checks named by `flags` (see [`verifier`]): chain, host name, or the
+/// depth-zero self-signed exception. Trust anchors are the bundled webpki roots.
+/// Not cached: relaxed connects are rare.
+fn relaxed_client_config(flags: usize, roots: RootCertStore) -> Arc<ClientConfig> {
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.clone().install_default();
+    let verifier = verifier::RelaxedVerifier::new(
+        Arc::new(roots),
+        provider.signature_verification_algorithms,
+        flags,
+    );
+    Arc::new(
+        ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth(),
+    )
 }
 
 /// Returns the lazily initialized default rustls client configuration.
@@ -168,22 +117,94 @@ pub unsafe extern "C" fn elephc_tls_connect(
     tls_connect_inner(host_ptr, host_len, port, shared_client_config())
 }
 
-/// Variant of `elephc_tls_connect` that uses the `dangerous_configuration`
-/// rustls path with a no-op certificate verifier. Surfaced through the
-/// runtime when the caller has set `ssl.verify_peer = false` on the stream
-/// context. The channel is still encrypted; only the peer identity is
-/// unauthenticated.
+/// The `ssl` stream-context options the runtime hands to
+/// [`elephc_tls_connect_relaxed`]; every string is a (pointer, length) pair that
+/// is null/0 when the option is absent.
+#[repr(C)]
+pub struct RelaxedOptions {
+    /// `ssl.peer_name`: the name the certificate is verified for (and SNI).
+    pub peer_ptr: *const u8,
+    /// Length of `peer_ptr`.
+    pub peer_len: usize,
+    /// `ssl.cafile`: PEM bundle replacing the built-in trust anchors.
+    pub cafile_ptr: *const u8,
+    /// Length of `cafile_ptr`.
+    pub cafile_len: usize,
+    /// `ssl.capath`: directory of PEM CA files, merged with `cafile`.
+    pub capath_ptr: *const u8,
+    /// Length of `capath_ptr`.
+    pub capath_len: usize,
+    /// Bit set: `1` skip the chain check (`verify_peer` false), `2` skip the
+    /// host-name check (`verify_peer_name` false), `4` accept a depth-zero
+    /// self-signed leaf (`allow_self_signed` true).
+    pub flags: usize,
+}
+
+/// Reads an optional UTF-8 string out of a (pointer, length) pair of
+/// [`RelaxedOptions`]; `Err(())` when it is not valid UTF-8.
+unsafe fn option_str<'a>(ptr: *const u8, len: usize) -> Result<Option<&'a str>, ()> {
+    if ptr.is_null() || len == 0 {
+        return Ok(None);
+    }
+    std::str::from_utf8(std::slice::from_raw_parts(ptr, len))
+        .map(Some)
+        .map_err(|_| ())
+}
+
+/// Variant of `elephc_tls_connect` for the `ssl` context options. Each of the
+/// `flags` bits relaxes only its own check; every check whose bit is not set
+/// stays fully enforced. Trust anchors are the bundled webpki roots, or the
+/// `cafile`/`capath` certificates when either is given (loaded only while the
+/// chain check is on, like php; an unloadable store fails the connect).
+/// Returns a handle ID, or `-1` on failure.
 ///
 /// # Safety
 ///
-/// Same contract as `elephc_tls_connect`.
+/// `host_ptr` must point to `host_len` valid UTF-8 bytes and `options` to a
+/// valid [`RelaxedOptions`] whose pointers satisfy the same contract, for the
+/// duration of this call.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_tls_connect_insecure(
+pub unsafe extern "C" fn elephc_tls_connect_relaxed(
     host_ptr: *const u8,
     host_len: usize,
     port: u16,
+    options: *const RelaxedOptions,
 ) -> i64 {
-    tls_connect_inner(host_ptr, host_len, port, insecure_client_config())
+    if options.is_null() {
+        return -1;
+    }
+    let opts = &*options;
+    let (Ok(peer_name), Ok(cafile), Ok(capath)) = (
+        option_str(opts.peer_ptr, opts.peer_len),
+        option_str(opts.cafile_ptr, opts.cafile_len),
+        option_str(opts.capath_ptr, opts.capath_len),
+    ) else {
+        return -1;
+    };
+    let mut roots = RootCertStore::empty();
+    if opts.flags & verifier::SKIP_CHAIN != 0 {
+        // The chain is not checked, so no trust store is needed (php skips loading it too).
+    } else if cafile.is_some() || capath.is_some() {
+        if let Some(path) = cafile {
+            if add_cafile_roots(&mut roots, path).is_none() {
+                return error::failure("Failed to load certificate authority file");
+            }
+        }
+        if let Some(dir) = capath {
+            if add_capath_roots(&mut roots, dir).is_none() {
+                return error::failure("Failed to load certificate authority directory");
+            }
+        }
+    } else {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    tls_connect_inner_named(
+        host_ptr,
+        host_len,
+        port,
+        relaxed_client_config(opts.flags, roots),
+        peer_name,
+    )
 }
 
 /// Builds a `ClientConfig` whose trust anchors come from the PEM bundle at
@@ -193,20 +214,52 @@ pub unsafe extern "C" fn elephc_tls_connect_insecure(
 /// `ssl.cafile` cannot be loaded. Not cached: cafile connects are rare.
 fn cafile_client_config(cafile_path: &str) -> Option<Arc<ClientConfig>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let pem = std::fs::read(cafile_path).ok()?;
     let mut roots = RootCertStore::empty();
-    let mut reader: &[u8] = &pem;
-    for cert in rustls_pemfile::certs(&mut reader) {
-        roots.add(cert.ok()?).ok()?;
-    }
-    if roots.is_empty() {
-        return None;
-    }
+    add_cafile_roots(&mut roots, cafile_path)?;
     Some(Arc::new(
         ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ))
+}
+
+/// Adds every certificate of the PEM bundle at `cafile_path` to `roots`.
+/// Returns `None` when the file is unreadable, malformed, or holds no certificate.
+fn add_cafile_roots(roots: &mut RootCertStore, cafile_path: &str) -> Option<()> {
+    let pem = std::fs::read(cafile_path).ok()?;
+    let mut reader: &[u8] = &pem;
+    let mut added = 0usize;
+    for cert in rustls_pemfile::certs(&mut reader) {
+        roots.add(cert.ok()?).ok()?;
+        added += 1;
+    }
+    (added > 0).then_some(())
+}
+
+/// Adds the certificates of every PEM file in directory `capath` to `roots`,
+/// skipping unreadable entries and non-certificate files. Returns `None` when
+/// the directory is unreadable or yields no certificate.
+fn add_capath_roots(roots: &mut RootCertStore, capath: &str) -> Option<()> {
+    let mut added = 0usize;
+    for entry in std::fs::read_dir(capath).ok()? {
+        let path = match entry {
+            Ok(e) => e.path(),
+            Err(_) => continue,
+        };
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(pem) = std::fs::read(&path) else {
+            continue;
+        };
+        let mut reader: &[u8] = &pem;
+        for cert in rustls_pemfile::certs(&mut reader).flatten() {
+            if roots.add(cert).is_ok() {
+                added += 1;
+            }
+        }
+    }
+    (added > 0).then_some(())
 }
 
 /// Variant of `elephc_tls_connect` that authenticates the peer against a custom
@@ -827,6 +880,139 @@ mod tests {
             elephc_tls_connect_capath(host.as_ptr(), host.len(), 9, capath.as_ptr(), capath.len())
         };
         assert_eq!(id, -1);
+    }
+
+    /// Self-signed `CN=localhost` certificate (CA:TRUE, SAN `DNS:localhost`) served by the
+    /// loopback tests below.
+    const LOOPBACK_CERT_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBczCCARqgAwIBAgIUOcN3lwnjVSfYCoLtqqPMdtiQp4IwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTEzMDEzMTU0M1oYDzIxMjYxMTA2
+MTMxNTQzWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAAT0YvbN/PmnYgtAIQogdiLR1sShQPW3lZL1tqDqEDgFkGqAYpg3Cxn3
+qxsE7uq096/sYLz0dFWBdD0rQEPvY1F4o0gwRjAdBgNVHQ4EFgQUQ+keWQ/PeET8
+gl21HbICx97y6fAwDwYDVR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2NhbGhv
+c3QwCgYIKoZIzj0EAwIDRwAwRAIgLb1yKexvyvnuGT+ABfLikUfNclb/zGfuUKWc
+P+KI/5gCIFmQsQeEyzu4kk8EzcggzbtOd4NIdQdvsEh7KN7jJlMv
+-----END CERTIFICATE-----
+";
+
+    /// Private key of [`LOOPBACK_CERT_PEM`].
+    const LOOPBACK_KEY_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgFW0I2v+Vm7VieWk/
+vCmJHT9/GoZ66xakY/aw2lon4fOhRANCAAT0YvbN/PmnYgtAIQogdiLR1sShQPW3
+lZL1tqDqEDgFkGqAYpg3Cxn3qxsE7uq096/sYLz0dFWBdD0rQEPvY1F4
+-----END PRIVATE KEY-----
+";
+
+    /// Serves one TLS handshake with the loopback certificate and returns the port.
+    fn serve_loopback_tls_once() -> (u16, std::thread::JoinHandle<()>) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut cert_reader: &[u8] = LOOPBACK_CERT_PEM.as_bytes();
+        let certs: Vec<CertificateDer<'static>> =
+            rustls_pemfile::certs(&mut cert_reader).map(|c| c.unwrap()).collect();
+        let mut key_reader: &[u8] = LOOPBACK_KEY_PEM.as_bytes();
+        let key = rustls_pemfile::private_key(&mut key_reader).unwrap().unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let join = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut conn = rustls::ServerConnection::new(config).unwrap();
+            // A failing client aborts the handshake; the error is the expected outcome there.
+            if conn.complete_io(&mut sock).is_ok() {
+                let mut buf = [0u8; 4];
+                let _ = rustls::Stream::new(&mut conn, &mut sock).read(&mut buf);
+                let _ = rustls::Stream::new(&mut conn, &mut sock).write_all(b"ok");
+            }
+        });
+        (port, join)
+    }
+
+    /// Connects to the loopback server with `flags` and `peer`, then drives the
+    /// deferred handshake with a one-byte write; returns whether it succeeded.
+    fn loopback_handshake(flags: usize, peer: Option<&str>) -> bool {
+        let (port, join) = serve_loopback_tls_once();
+        let host = "localhost";
+        let (peer_ptr, peer_len) = match peer {
+            Some(p) => (p.as_ptr(), p.len()),
+            None => (std::ptr::null(), 0),
+        };
+        let options = RelaxedOptions {
+            peer_ptr,
+            peer_len,
+            cafile_ptr: std::ptr::null(),
+            cafile_len: 0,
+            capath_ptr: std::ptr::null(),
+            capath_len: 0,
+            flags,
+        };
+        let id = unsafe { elephc_tls_connect_relaxed(host.as_ptr(), host.len(), port, &options) };
+        assert!(id > 0, "TCP connect to the loopback server must succeed");
+        let written = unsafe { elephc_tls_write(id, b"ping".as_ptr(), 4) };
+        elephc_tls_close(id);
+        join.join().unwrap();
+        written == 4
+    }
+
+    /// Through the C entry point: each relaxation flag relaxes only its own check
+    /// against a self-signed `localhost` certificate.
+    #[test]
+    fn relaxed_connect_relaxes_one_check_per_flag() {
+        use verifier::{ALLOW_SELF_SIGNED, SKIP_CHAIN, SKIP_NAME};
+        assert!(!loopback_handshake(0, None), "untrusted self-signed must fail");
+        assert!(loopback_handshake(ALLOW_SELF_SIGNED, None), "allow_self_signed + right name");
+        assert!(
+            !loopback_handshake(ALLOW_SELF_SIGNED, Some("other.example")),
+            "allow_self_signed must not forgive a wrong name"
+        );
+        assert!(
+            !loopback_handshake(SKIP_NAME, None),
+            "verify_peer_name=false alone must not trust the chain"
+        );
+        assert!(
+            !loopback_handshake(SKIP_CHAIN, Some("other.example")),
+            "verify_peer=false alone must not forgive a wrong name"
+        );
+        assert!(loopback_handshake(SKIP_CHAIN | SKIP_NAME, Some("other.example")));
+        assert!(loopback_handshake(SKIP_CHAIN, None), "verify_peer=false with the right name");
+    }
+
+    /// An unloadable `cafile` fails the relaxed connect while the chain check is
+    /// on, but is never read when `verify_peer` is off (php loads it only then).
+    #[test]
+    fn relaxed_connect_loads_cafile_only_while_the_chain_is_checked() {
+        let cafile = "/nonexistent/elephc/ca.pem";
+        let host = "localhost";
+        let options = |flags: usize| RelaxedOptions {
+            peer_ptr: std::ptr::null(),
+            peer_len: 0,
+            cafile_ptr: cafile.as_ptr(),
+            cafile_len: cafile.len(),
+            capath_ptr: std::ptr::null(),
+            capath_len: 0,
+            flags,
+        };
+        let strict = options(0);
+        assert_eq!(
+            unsafe { elephc_tls_connect_relaxed(host.as_ptr(), host.len(), 9, &strict) },
+            -1,
+            "a missing cafile must fail before any connect"
+        );
+        let (port, join) = serve_loopback_tls_once();
+        let relaxed = options(verifier::SKIP_CHAIN);
+        let id = unsafe { elephc_tls_connect_relaxed(host.as_ptr(), host.len(), port, &relaxed) };
+        assert!(id > 0, "verify_peer=false must not need the cafile");
+        let written = unsafe { elephc_tls_write(id, b"ping".as_ptr(), 4) };
+        elephc_tls_close(id);
+        join.join().unwrap();
+        assert_eq!(written, 4);
     }
 
     /// `elephc_tls_connect_peer_name` to an unreachable port returns `-1`: the

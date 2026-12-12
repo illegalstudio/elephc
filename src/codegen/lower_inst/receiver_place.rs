@@ -197,6 +197,16 @@ impl ReceiverPlace {
         ctx: &mut FunctionContext<'_>,
         value: ValueId,
     ) -> Result<()> {
+        if let Self::RefCell(slot) = self {
+            // A borrowed `load_ref_cell` read goes through the canonical-reference-aware reader,
+            // so a property cell holding a Mixed reference reloads the same payload it first
+            // produced. The raw slot loader below would read the cell's first word instead.
+            if value_is_borrowed_ref_cell_load(ctx, value) {
+                let result_ty = ctx.value_php_type(value)?;
+                super::local_loads::emit_reference_read(ctx, *slot, &result_ty, false)?;
+                return ctx.store_result_value(value);
+            }
+        }
         let slot = match self {
             Self::Local(slot) | Self::RefCell(slot) => *slot,
             Self::Global { symbol, php_type } => {
@@ -330,6 +340,17 @@ impl ReceiverPlace {
         let value_ty = ctx.value_php_type(value)?;
         self.store_back(ctx, value, &value_ty)
     }
+}
+
+/// Returns whether a receiver value is a plain borrowed `load_ref_cell` of its slot.
+fn value_is_borrowed_ref_cell_load(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
+    ctx.function
+        .value(value)
+        .and_then(|value| match value.def {
+            ValueDef::Instruction { inst, .. } => ctx.function.instruction(inst),
+            _ => None,
+        })
+        .is_some_and(|inst| inst.op == Op::LoadRefCell)
 }
 
 /// Republishes a global-backed receiver only when a helper handed back a different cell.

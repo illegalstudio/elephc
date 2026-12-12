@@ -19,6 +19,9 @@ pub enum EvalStatus {
     AbiMismatch,
     EscapingPcntlCallable,
     UserFatal,
+    /// `exit()`/`die()` ran in a host whose requests end on exit (a `--web` handler): the host
+    /// unwinds the request instead of the interpreter ending the process.
+    Exit,
 }
 
 impl EvalStatus {
@@ -33,6 +36,7 @@ impl EvalStatus {
             Self::AbiMismatch => 5,
             Self::EscapingPcntlCallable => 6,
             Self::UserFatal => 7,
+            Self::Exit => 8,
         }
     }
 }
@@ -99,6 +103,13 @@ mod tests {
     #[test]
     fn escaping_pcntl_callable_status_code_is_stable() {
         assert_eq!(EvalStatus::EscapingPcntlCallable.code(), 6);
+    }
+
+    /// The request-ending exit status keeps its own code, distinct from every other status.
+    #[test]
+    fn exit_status_code_is_stable_and_distinct() {
+        assert_eq!(EvalStatus::Exit.code(), 8);
+        assert_ne!(EvalStatus::Exit.code(), EvalStatus::UserFatal.code());
     }
 
     /// User errors must not collide with the previously published PCNTL escape status.

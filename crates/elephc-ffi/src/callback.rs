@@ -30,6 +30,7 @@ use std::sync::{Mutex, OnceLock};
 use libffi::middle::Cif;
 
 use crate::context::{alloc_aligned, cdata, pointer_to, set_error, type_clone, CData, ERROR_EXCEPTION};
+use crate::handles::HandleKind;
 use crate::place::{self, Place};
 use crate::types::{TypeId, TypeKind};
 
@@ -202,7 +203,12 @@ pub extern "C" fn elephc_ffi_stage_aggregate(value: usize) -> usize {
     crate::abi::guard(0, || {
         let Some(data) = cdata(value) else { return 0 };
         let Some(ty) = type_clone(data.ty) else { return 0 };
-        let mut bytes = vec![0u8; ty.size];
+        // The size comes from a C type, so it is charged against `memory_limit` while the
+        // buffer is built; the short-lived stage itself is not kept charged.
+        let Some(buffer) = elephc_memory_contract::charged_zeroed(ty.size) else {
+            return 0;
+        };
+        let mut bytes = buffer.into_parts().0;
         if data.addr != 0 {
             unsafe {
                 std::ptr::copy_nonoverlapping(
@@ -450,7 +456,10 @@ pub extern "C" fn elephc_ffi_callback_name_len(call_handle: usize) -> usize {
 
 /// Borrows one in-flight callback.
 fn call(call_handle: usize) -> Option<&'static CallbackCall> {
-    if call_handle == 0 {
+    if !crate::handles::is_live(HandleKind::Callback, call_handle) {
+        if call_handle != 0 {
+            set_error(ERROR_EXCEPTION, "Invalid FFI callback call");
+        }
         return None;
     }
     Some(unsafe { &*(call_handle as *const CallbackCall) })
@@ -642,6 +651,7 @@ unsafe fn trampoline_body(result: *mut c_void, args: *mut *mut c_void, userdata:
     }
     let call = Box::new(CallbackCall { name, args: decoded, ret });
     let call_handle = Box::into_raw(call) as usize;
+    crate::handles::register(HandleKind::Callback, call_handle);
     match return_kind {
         ReturnKind::Void => {
             let dispatcher = DISPATCHER_VOID.load(Ordering::SeqCst);
@@ -691,7 +701,9 @@ unsafe fn trampoline_body(result: *mut c_void, args: *mut *mut c_void, userdata:
             write_aggregate_return(result, ret, handle);
         }
     }
-    drop(Box::from_raw(call_handle as *mut CallbackCall));
+    if crate::handles::forget(HandleKind::Callback, call_handle) {
+        drop(Box::from_raw(call_handle as *mut CallbackCall));
+    }
 }
 
 /// Decodes one raw libffi argument according to its declared C type.
@@ -771,7 +783,7 @@ fn owned_aggregate(address: usize, ty: TypeId) -> usize {
         source: 0,
         parent: 0,
     };
-    Box::into_raw(Box::new(data)) as usize
+    crate::context::register_cdata(data)
 }
 
 /// Reads one integer of the declared width, sign-extending when required.

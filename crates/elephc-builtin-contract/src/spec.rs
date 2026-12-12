@@ -329,6 +329,14 @@ impl BuiltinContract {
         }
     }
 
+    /// Returns the string parameters php hands to libc as C strings, in the order php checks them.
+    ///
+    /// Each one is refused when it holds an embedded NUL byte, by throwing `ValueError` or by
+    /// answering `false` according to its `PathNulPolicy`. Both backends read this one table.
+    pub fn path_arguments(&self) -> &'static [crate::PathArgument] {
+        crate::path_arguments::arguments(self.id)
+    }
+
     /// Returns the fixed PHP parameter names that can contain callable descriptors.
     pub fn callback_parameter_names(&self) -> &'static [&'static str] {
         crate::callback_parameters::names(self.id)

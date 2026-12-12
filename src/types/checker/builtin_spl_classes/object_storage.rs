@@ -92,8 +92,8 @@ fn spl_object_storage_methods() -> Vec<ClassMethod> {
         method_with_body("getHash", vec![param("object", mixed_type())], Some(TypeExpr::Str), get_hash_body()),
         method_with_body("serialize", Vec::new(), Some(TypeExpr::Str), return_body(string_expr(""))),
         method_with_body("unserialize", vec![param("data", TypeExpr::Str)], Some(TypeExpr::Void), construct_body()),
-        method_with_body("__serialize", Vec::new(), Some(array_type()), serialize_array_body()),
-        method_with_body("__unserialize", vec![param("data", array_type())], Some(TypeExpr::Void), construct_body()),
+        method_with_body("__serialize", Vec::new(), Some(array_type()), wire_serialize_body()),
+        method_with_body("__unserialize", vec![param("data", array_type())], Some(TypeExpr::Void), wire_unserialize_body()),
         method_with_body("__debugInfo", Vec::new(), Some(array_type()), debug_info_body()),
         protected_method_with_body(
             "__elephcIndexOf",
@@ -368,6 +368,110 @@ fn serialize_array_body() -> Vec<Stmt> {
         (string_expr("objects"), objects_expr()),
         (string_expr("infos"), infos_expr()),
     ])))
+}
+
+/// Builds PHP's `__serialize()` shape: `[[object, info, object, info, ...], members]`.
+fn wire_serialize_body() -> Vec<Stmt> {
+    vec![
+        typed_assign_stmt("flat", array_type(), empty_array_expr()),
+        assign_stmt("i", int_expr(0)),
+        assign_stmt("limit", count_expr(objects_expr())),
+        while_stmt(
+            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
+            vec![
+                array_push_stmt("flat", object_at(var_expr("i"))),
+                array_push_stmt("flat", info_at(var_expr("i"))),
+                increment_stmt("i"),
+            ],
+        ),
+        return_stmt(expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
+            var_expr("flat"),
+            empty_array_expr(),
+        ]))),
+    ]
+}
+
+/// Builds PHP's validating `__unserialize()` for `SplObjectStorage`.
+///
+/// Mirrors `spl_observer.c`: a payload that is not `[array, array]` throws
+/// `UnexpectedValueException("Incomplete or ill-typed serialization data")`, an odd element count
+/// throws `"Odd number of elements"`, and a key that is not an object throws `"Non-object key"`.
+/// Every storage property is initialized here because an unserialized object never runs the
+/// constructor.
+fn wire_unserialize_body() -> Vec<Stmt> {
+    let throw_unexpected = |message: &str| {
+        throw_stmt(new_object_expr(
+            "UnexpectedValueException",
+            vec![string_expr(message)],
+        ))
+    };
+    let missing = |index: i64| {
+        not_expr(function_call("array_key_exists", vec![int_expr(index), var_expr("data")]))
+    };
+    let not_array = |index: i64| {
+        not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(index))]))
+    };
+    vec![
+        if_stmt(
+            binary_expr(
+                binary_expr(missing(0), BinOp::Or, missing(1)),
+                BinOp::Or,
+                binary_expr(not_array(0), BinOp::Or, not_array(1)),
+            ),
+            vec![throw_unexpected("Incomplete or ill-typed serialization data")],
+            None,
+        ),
+        // The flat list stays a boxed value and is walked with foreach: the decoder hands arrays
+        // over as hashes, which an `array`-typed local would reinterpret as a packed list.
+        assign_stmt("limit", count_expr(array_access(var_expr("data"), int_expr(0)))),
+        if_stmt(
+            binary_expr(
+                binary_expr(var_expr("limit"), BinOp::Sub, binary_expr(
+                    function_call("intdiv", vec![var_expr("limit"), int_expr(2)]),
+                    BinOp::Mul,
+                    int_expr(2),
+                )),
+                BinOp::NotEq,
+                int_expr(0),
+            ),
+            vec![throw_unexpected("Odd number of elements")],
+            None,
+        ),
+        property_assign_stmt(this_expr(), "objects", empty_array_expr()),
+        property_assign_stmt(this_expr(), "infos", empty_array_expr()),
+        property_assign_stmt(this_expr(), "position", int_expr(0)),
+        assign_stmt("position", int_expr(0)),
+        typed_assign_stmt("pending", mixed_type(), null_expr()),
+        foreach_stmt(
+            array_access(var_expr("data"), int_expr(0)),
+            None,
+            "element",
+            vec![
+                if_stmt(
+                    binary_expr(
+                        binary_expr(var_expr("position"), BinOp::Mod, int_expr(2)),
+                        BinOp::NotEq,
+                        int_expr(0),
+                    ),
+                    // odd positions carry the info of the object read just before
+                    vec![expr_stmt(method_call(
+                        this_expr(),
+                        "attach",
+                        vec![var_expr("pending"), var_expr("element")],
+                    ))],
+                    Some(vec![
+                        if_stmt(
+                            not_expr(function_call("is_object", vec![var_expr("element")])),
+                            vec![throw_unexpected("Non-object key")],
+                            None,
+                        ),
+                        assign_stmt("pending", var_expr("element")),
+                    ]),
+                ),
+                increment_stmt("position"),
+            ],
+        ),
+    ]
 }
 
 /// Returns a small debug array exposing stored objects and info values.

@@ -46,6 +46,7 @@ fn emit_obj_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #160");                                    // allocate the object comparison frame
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish the object comparison frame pointer
+    emitter.instruction("str xzr, [sp, #64]");                                  // this frame has not seeded the cycle test's remembered object
     emitter.instruction("cmp x0, x1");                                          // is this the very same instance?
     emitter.instruction("b.eq __rt_ole_true");                                  // an instance is always loosely equal to itself
     emitter.instruction("cbz x0, __rt_ole_false");                              // a missing left receiver cannot match
@@ -56,6 +57,8 @@ fn emit_obj_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x1]");                                       // load the right runtime class id
     emitter.instruction("cmp x9, x10");                                         // PHP requires the same class before comparing properties
     emitter.instruction("b.ne __rt_ole_false");                                 // different classes are never loosely equal
+    // -- comparing an object that is already being compared further up is PHP's nesting Error --
+    super::stack_error::emit_guard_enter(emitter, "x0", "x2", "[sp, #64]", "__rt_ole");
     emitter.instruction("bl __rt_obj_prop_count");                              // count the left receiver's renderable properties
     emitter.instruction("str x0, [sp, #24]");                                   // save the property count
     emitter.instruction("mov x11, #0");                                         // start the property walk at index zero
@@ -102,6 +105,7 @@ fn emit_obj_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // report that the two objects differ
 
     emitter.label("__rt_ole_done");
+    super::stack_error::emit_guard_leave(emitter, "[sp, #64]", "[sp, #0]", "__rt_ole");
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #160");                                    // release the object comparison frame
     emitter.instruction("ret");                                                 // return the object loose-equality boolean
@@ -121,6 +125,7 @@ fn emit_obj_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // save the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the object comparison frame pointer
     emitter.instruction("sub rsp, 160");                                        // allocate the aligned object comparison frame
+    emitter.instruction("mov QWORD PTR [rbp - 72], 0");                         // this frame has not seeded the cycle test's remembered object
     emitter.instruction("cmp rdi, rsi");                                        // is this the very same instance?
     emitter.instruction("je __rt_ole_true");                                    // an instance is always loosely equal to itself
     emitter.instruction("test rdi, rdi");                                       // is the left receiver missing?
@@ -134,6 +139,8 @@ fn emit_obj_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rsi]");                            // load the right runtime class id
     emitter.instruction("cmp r10, r11");                                        // PHP requires the same class before comparing properties
     emitter.instruction("jne __rt_ole_false");                                  // different classes are never loosely equal
+    // -- comparing an object that is already being compared further up is PHP's nesting Error --
+    super::stack_error::emit_guard_enter(emitter, "rdi", "rdx", "QWORD PTR [rbp - 72]", "__rt_ole");
     abi::emit_call_label(emitter, "__rt_obj_prop_count"); // count the left receiver's renderable properties
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the property count
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // start the property walk at index zero
@@ -178,6 +185,7 @@ fn emit_obj_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor rax, rax");                                        // report that the two objects differ
 
     emitter.label("__rt_ole_done");
+    super::stack_error::emit_guard_leave(emitter, "QWORD PTR [rbp - 72]", "QWORD PTR [rbp - 8]", "__rt_ole");
     emitter.instruction("add rsp, 160");                                        // release the object comparison frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the object loose-equality boolean

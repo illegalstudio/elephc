@@ -117,6 +117,13 @@ fn spl_heap_methods() -> Vec<ClassMethod> {
         method_with_body("recoverFromCorruption", Vec::new(), Some(TypeExpr::Bool), return_body(bool_expr(true))),
         method_with_body("isCorrupted", Vec::new(), Some(TypeExpr::Bool), return_body(bool_expr(false))),
         method_with_body("__debugInfo", Vec::new(), Some(array_type()), heap_debug_info_body()),
+        method_with_body("__serialize", Vec::new(), Some(array_type()), heap_serialize_body()),
+        method_with_body(
+            "__unserialize",
+            vec![param("data", array_type())],
+            Some(TypeExpr::Void),
+            heap_unserialize_body(),
+        ),
         protected_abstract_method(
             "compare",
             vec![param("value1", mixed_type()), param("value2", mixed_type())],
@@ -128,6 +135,172 @@ fn spl_heap_methods() -> Vec<ClassMethod> {
             vec![param("removeIndex", TypeExpr::Int)],
             Some(TypeExpr::Void),
             heap_remove_at_body(),
+        ),
+    ]
+}
+
+/// Builds PHP's `__serialize()` shape for heaps: `[members, ['flags' => 0, 'heap_elements' => [...]]]`.
+fn heap_serialize_body() -> Vec<Stmt> {
+    return_body(expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
+        empty_array_expr(),
+        expr(crate::parser::ast::ExprKind::ArrayLiteralAssoc(vec![
+            (string_expr("flags"), int_expr(0)),
+            (string_expr("heap_elements"), property_access(this_expr(), "values")),
+        ])),
+    ])))
+}
+
+/// Builds PHP's `__serialize()` shape for priority queues, whose `heap_elements` are
+/// `['data' => ..., 'priority' => ...]` pairs.
+fn priority_serialize_body() -> Vec<Stmt> {
+    vec![
+        typed_assign_stmt("elements", array_type(), empty_array_expr()),
+        assign_stmt("i", int_expr(0)),
+        assign_stmt("limit", count_expr(property_access(this_expr(), "values"))),
+        while_stmt(
+            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
+            vec![
+                array_push_stmt(
+                    "elements",
+                    expr(crate::parser::ast::ExprKind::ArrayLiteralAssoc(vec![
+                        (
+                            string_expr("data"),
+                            array_access(property_access(this_expr(), "values"), var_expr("i")),
+                        ),
+                        (
+                            string_expr("priority"),
+                            array_access(property_access(this_expr(), "priorities"), var_expr("i")),
+                        ),
+                    ])),
+                ),
+                increment_stmt("i"),
+            ],
+        ),
+        return_stmt(expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
+            empty_array_expr(),
+            expr(crate::parser::ast::ExprKind::ArrayLiteralAssoc(vec![
+                (string_expr("flags"), property_access(this_expr(), "extractFlags")),
+                (string_expr("heap_elements"), var_expr("elements")),
+            ])),
+        ]))),
+    ]
+}
+
+/// Builds the statement PHP raises for any malformed heap payload:
+/// `Exception("Invalid serialization data for <Class> object")`.
+fn invalid_heap_data_stmt() -> Stmt {
+    throw_stmt(new_object_expr(
+        "Exception",
+        vec![binary_expr(
+            binary_expr(
+                string_expr("Invalid serialization data for "),
+                BinOp::Concat,
+                function_call("get_class", vec![this_expr()]),
+            ),
+            BinOp::Concat,
+            string_expr(" object"),
+        )],
+    ))
+}
+
+/// Builds the shape check shared by the heap and priority-queue `__unserialize()` bodies:
+/// `[array members, ['flags' => int, 'heap_elements' => array]]`.
+fn heap_payload_is_invalid() -> Expr {
+    let state = || array_access(var_expr("data"), int_expr(1));
+    let missing_key = |key: &str| {
+        not_expr(function_call("array_key_exists", vec![string_expr(key), state()]))
+    };
+    binary_expr(
+        binary_expr(
+            binary_expr(
+                not_expr(function_call("array_key_exists", vec![int_expr(0), var_expr("data")])),
+                BinOp::Or,
+                not_expr(function_call("array_key_exists", vec![int_expr(1), var_expr("data")])),
+            ),
+            BinOp::Or,
+            binary_expr(
+                not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(0))])),
+                BinOp::Or,
+                not_expr(function_call("is_array", vec![state()])),
+            ),
+        ),
+        BinOp::Or,
+        binary_expr(
+            binary_expr(missing_key("flags"), BinOp::Or, missing_key("heap_elements")),
+            BinOp::Or,
+            binary_expr(
+                not_expr(function_call("is_int", vec![array_access(state(), string_expr("flags"))])),
+                BinOp::Or,
+                not_expr(function_call("is_array", vec![array_access(state(), string_expr("heap_elements"))])),
+            ),
+        ),
+    )
+}
+
+/// Builds `SplHeap::__unserialize()`: validates PHP's payload and re-inserts every element, so a
+/// forged element order still yields a valid heap. Initializes the hidden storage itself because
+/// an unserialized object never runs the constructor.
+fn heap_unserialize_body() -> Vec<Stmt> {
+    vec![
+        if_stmt(heap_payload_is_invalid(), vec![invalid_heap_data_stmt()], None),
+        property_assign_stmt(this_expr(), "values", empty_array_expr()),
+        foreach_stmt(
+            array_access(array_access(var_expr("data"), int_expr(1)), string_expr("heap_elements")),
+            None,
+            "element",
+            vec![expr_stmt(method_call(this_expr(), "insert", vec![var_expr("element")]))],
+        ),
+    ]
+}
+
+/// Builds `SplPriorityQueue::__unserialize()`: validates PHP's payload, including the
+/// `['data', 'priority']` shape of each element and a non-empty extract-flags mask, then
+/// re-inserts every element.
+fn priority_unserialize_body() -> Vec<Stmt> {
+    let flags = || array_access(array_access(var_expr("data"), int_expr(1)), string_expr("flags"));
+    vec![
+        if_stmt(heap_payload_is_invalid(), vec![invalid_heap_data_stmt()], None),
+        if_stmt(
+            binary_expr(binary_expr(flags(), BinOp::BitAnd, int_expr(3)), BinOp::StrictEq, int_expr(0)),
+            vec![invalid_heap_data_stmt()],
+            None,
+        ),
+        property_assign_stmt(this_expr(), "values", empty_array_expr()),
+        property_assign_stmt(this_expr(), "priorities", empty_array_expr()),
+        property_assign_stmt(this_expr(), "extractFlags", binary_expr(flags(), BinOp::BitAnd, int_expr(3))),
+        foreach_stmt(
+            array_access(array_access(var_expr("data"), int_expr(1)), string_expr("heap_elements")),
+            None,
+            "element",
+            vec![
+                if_stmt(
+                    binary_expr(
+                        not_expr(function_call("is_array", vec![var_expr("element")])),
+                        BinOp::Or,
+                        binary_expr(
+                            not_expr(function_call(
+                                "array_key_exists",
+                                vec![string_expr("data"), var_expr("element")],
+                            )),
+                            BinOp::Or,
+                            not_expr(function_call(
+                                "array_key_exists",
+                                vec![string_expr("priority"), var_expr("element")],
+                            )),
+                        ),
+                    ),
+                    vec![invalid_heap_data_stmt()],
+                    None,
+                ),
+                expr_stmt(method_call(
+                    this_expr(),
+                    "insert",
+                    vec![
+                        array_access(var_expr("element"), string_expr("data")),
+                        array_access(var_expr("element"), string_expr("priority")),
+                    ],
+                )),
+            ],
         ),
     ]
 }
@@ -191,6 +364,13 @@ fn spl_priority_queue_methods() -> Vec<ClassMethod> {
         method_with_body("recoverFromCorruption", Vec::new(), Some(TypeExpr::Bool), return_body(bool_expr(true))),
         method_with_body("isCorrupted", Vec::new(), Some(TypeExpr::Bool), return_body(bool_expr(false))),
         method_with_body("__debugInfo", Vec::new(), Some(array_type()), priority_debug_info_body()),
+        method_with_body("__serialize", Vec::new(), Some(array_type()), priority_serialize_body()),
+        method_with_body(
+            "__unserialize",
+            vec![param("data", array_type())],
+            Some(TypeExpr::Void),
+            priority_unserialize_body(),
+        ),
         protected_method_with_body("__elephcBestIndex", Vec::new(), Some(TypeExpr::Int), priority_best_index_body()),
         protected_method_with_body(
             "__elephcOutputAt",

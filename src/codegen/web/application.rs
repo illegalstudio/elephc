@@ -109,6 +109,12 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         let pg_end = emitter.target.extern_symbol("elephc_pg_request_end");
         cleanup.call(emitter, &pg_end, false);
     }
+    // Intl keeps a default locale and a last-error text per worker thread; drop both after the
+    // destructors ran so nothing of this request is visible to the next one.
+    if crate::codegen::frame::module_links_intl_bridge(module) {
+        let intl_reset = emitter.target.extern_symbol("elephc_intl_request_reset");
+        cleanup.call(emitter, &intl_reset, false);
+    }
     cleanup.finish(emitter);
     let done = "__rt_web_application_request_clean";
     abi::emit_branch_if_int_result_zero(emitter, done);
@@ -163,6 +169,25 @@ mod tests {
         }
     }
 
+    /// Shutdown clears an ordinary global's single 8-byte slot without touching the next symbol.
+    #[test]
+    fn application_shutdown_never_writes_past_an_eight_byte_global() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut module = Module::new(target);
+            module.data.global_names.push("probe".into());
+            let mut emitter = Emitter::new(target);
+            emit(&mut emitter, &module, &DataSection::new());
+            let assembly = emitter.output();
+            let entry = assembly.find(&format!("{}:\n", target.extern_symbol("elephc_web_application_shutdown_cleanup"))).unwrap();
+            let shutdown = &assembly[entry..];
+            let global = shutdown.find(&ir_global_symbol("probe")).unwrap();
+            let end = shutdown[global..].find("__rt_cleanup_call").map_or(shutdown.len(), |at| global + at);
+            let body = &shutdown[global..end];
+            assert!(!body.contains("#8]") && !body.contains("+ 8]") && !body.contains("+8]"), "{name}: {body}");
+        }
+    }
+
     /// A linked PgSql worker cleans pooled connections after PHP destructors have run.
     #[test]
     fn application_request_retires_pgsql_transactions_on_every_target() {
@@ -185,6 +210,37 @@ mod tests {
             let collect = request.find("__rt_gc_collect_cycles_explicit").unwrap();
             let pg_end = request.find(&target.extern_symbol("elephc_pg_request_end")).unwrap();
             assert!(pg_end > collect, "{name}");
+        }
+    }
+
+    /// A worker linking the Intl bridge resets its per-thread Intl state at request end, after
+    /// the destructors ran, and an Intl-free worker never references the reset symbol.
+    #[test]
+    fn application_request_resets_intl_state_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let reset = target.extern_symbol("elephc_intl_request_reset");
+            let mut module = Module::new(target);
+            module.extern_decls.push(crate::ir::ExternDecl {
+                name: "elephc_intl_open".into(),
+                params: vec![],
+                return_type: crate::ir::IrType::I64,
+                return_php_type: PhpType::Int,
+                return_abi: crate::types::ExternAbiType::INT64,
+                link_libs: vec!["elephc_intl".into()],
+            });
+            let mut emitter = Emitter::new(target);
+            emit(&mut emitter, &module, &DataSection::new());
+            let assembly = emitter.output();
+            let begin = assembly.find(&format!("{}:\n", target.extern_symbol("elephc_web_application_request_end"))).unwrap();
+            let request = &assembly[begin..];
+            let collect = request.find("__rt_gc_collect_cycles_explicit").unwrap();
+            let at = request.find(&reset).unwrap_or_else(|| panic!("{name}: reset not emitted"));
+            assert!(at > collect, "{name}");
+
+            let mut plain = Emitter::new(target);
+            emit(&mut plain, &Module::new(target), &DataSection::new());
+            assert!(!plain.output().contains(&reset), "{name}: an Intl-free worker must not link the reset");
         }
     }
 
