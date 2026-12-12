@@ -402,9 +402,9 @@ pub enum StaticReceiver {
     /// `$class::$property` — a static member read through a runtime class-name expression.
     ///
     /// Constant folding rewrites a static-property receiver to `Named` when the class
-    /// expression is a string literal. The type checker rejects every other dynamic receiver
-    /// (methods, constants, `new`, callables) before EIR lowering; `eval()` runs the PHP form
-    /// through Magician's own parser.
+    /// expression is a string literal. The type checker rejects the forms that stay `Dynamic`
+    /// (a non-literal static-property receiver and every class-constant receiver) before EIR
+    /// lowering; `eval()` runs the PHP form through Magician's own parser.
     Dynamic(Box<Expr>),
 }
 
