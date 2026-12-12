@@ -303,7 +303,8 @@ The differences from php-src:
 - a library (`--emit cdylib`, `staticlib` or `phpext`) and a `--web` application lifecycle never arm the
   limit, and a `--web` request writes the error to the server's stdout or stderr rather than the
   response. A request lifecycle arms the startup limit for each request, counts only the time
-  that request runs, and returns the directive to its startup value when the request ends.
+  that request runs, and returns the directive to its startup value when the request ends; an
+  application lifecycle starts every request at the startup value.
 
 ### Availability
 
