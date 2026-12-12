@@ -22,7 +22,14 @@
 //!   report after dropping them. Destructors do not run and a user error handler is not called.
 //! - The report shares the uncaught-exception machinery: it writes through `__rt_stdout_write`
 //!   (stdout, or the `--web` response body), renders the frames with `__rt_uncaught_write_trace`,
-//!   and exits through `__rt_run_exit_hook` with status 255.
+//!   and ends in the shared `__rt_uncaught_exit` tail: `__rt_memory_fatal_record` first stores the
+//!   exhaustion for `error_get_last()` (`E_ERROR`, php's message, last published site), then the
+//!   tail resets the fatal route, runs the `register_shutdown_function()` callbacks (output they
+//!   print is ordinary output again), flushes the buffers they opened, runs the exit hook and
+//!   exits 255. A second exhaustion inside a callback finds `_heap_fatal_active` set and takes the
+//!   minimal stderr fallback, so it terminates instead of looping. Unlike php, which restores the
+//!   limit once the report is written, the limit stays lifted for the callbacks. php also stores
+//!   the builtin frame's call site, which has no equivalent here.
 //! - The location is the last diagnostic site published by compiled code (`_php_diagnostic_file` /
 //!   `_php_diagnostic_line`, the same slots a `Warning: ... on line N` reads). It is omitted when no
 //!   site was ever published rather than invented. Calls publish a site, and so do the allocating
@@ -41,12 +48,12 @@
 
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{HEAP_FATAL_CLOSE, HEAP_FATAL_MIDDLE, HEAP_FATAL_PREFIX};
+use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
-use super::UNCAUGHT_EXIT_STATUS;
-
-/// Emits `__rt_memory_fatal_report` for the target architecture.
+/// Emits `__rt_memory_fatal_report` and its error recorder for the target architecture.
 pub fn emit_memory_fatal_report(emitter: &mut Emitter) {
+    emit_record(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_x86_64(emitter);
         return;
@@ -116,10 +123,96 @@ pub fn emit_memory_fatal_report(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_stdout_write");                                // write the {main} frame index
     write_symbol_aarch64(emitter, "_uncaught_exc_main", 7);                     // " {main}"
     write_symbol_aarch64(emitter, "_uncaught_exc_nl", 1);                       // terminating newline
-    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status
-    emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 on a fatal error
-    emitter.syscall(1);
+    emitter.instruction("bl __rt_memory_fatal_record");                         // error_get_last() now reports the exhaustion as E_ERROR
+    emitter.instruction("b __rt_uncaught_exit");                                // shutdown functions, buffer flush, exit hook and exit 255 (the shared fatal tail)
+}
+
+/// Frame slot holding the recorded file pointer.
+const R_FILE: usize = 8;
+/// Frame slot holding the recorded file length.
+const R_FILE_LEN: usize = 16;
+/// Frame slot holding the recorded line.
+const R_LINE: usize = 24;
+/// Frame slot holding the composed message length.
+const R_MESSAGE_LEN: usize = 32;
+/// Frame slot holding the exceeded limit.
+const R_LIMIT: usize = 40;
+/// Frame slot holding the tried allocation size.
+const R_REQUEST: usize = 48;
+/// Offset below the frame pointer of the 128-byte message buffer (`Allowed memory size ...`).
+const R_BUFFER: usize = 176;
+/// Frame size: the buffer, the slots above it and the linkage.
+const RECORD_FRAME: usize = 192;
+/// Bytes of `Fatal error: ` that php's stored message does not carry.
+const SEVERITY_LABEL_LEN: u32 = 13;
+/// php's `E_ERROR`.
+const E_ERROR: i64 = 1;
+
+/// Emits `__rt_memory_fatal_record`, which stores the exhaustion the way a diagnostic is stored
+/// so `error_get_last()` returns `E_ERROR`, php's message, and the last published site.
+///
+/// The message is composed in a frame buffer (no allocation), then handed to
+/// `__rt_last_error_record`, which keeps heap copies; the limit is already lifted, so those
+/// copies cannot exhaust it. The location is the last site compiled code published
+/// (`_php_diagnostic_file` / `_php_diagnostic_line`, the entry file when only the line is known);
+/// with no site ever published the file is recorded as `Unknown` and the line as 0. php also
+/// stores the builtin frame's call site, which has no equivalent here.
+fn emit_record(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: memory_fatal_record ---");
+    emitter.label_global("__rt_memory_fatal_record");
+    abi::emit_frame_prologue(emitter, RECORD_FRAME);
+    let mut a = Asm::new(emitter, "__rt_memory_fatal_record");
+    let [t0, t1, t2, t3, t4, t5] = a.t;
+    let scratch = [t4, t5, t0];
+    a.note("-- read the two numbers first: a symbol load may clobber the first scratch register --");
+    abi::emit_load_symbol_to_reg(a.e, t3, "_heap_fail_limit", 0);
+    a.store(t3, R_LIMIT);
+    abi::emit_load_symbol_to_reg(a.e, t3, "_heap_fail_request", 0);
+    a.store(t3, R_REQUEST);
+    a.note("-- compose `Allowed memory size of N bytes exhausted (tried to allocate M bytes)` --");
+    a.area(t1, R_BUFFER);
+    a.li(t2, 0);
+    a.symbol(t3, "_heap_fatal_prefix");
+    a.addi(t3, SEVERITY_LABEL_LEN);
+    a.li(t4, (HEAP_FATAL_PREFIX.len() as u32 - SEVERITY_LABEL_LEN) as i64);
+    a.append_bytes(t1, t2, t3, t4, [t5, t0]);
+    a.load(t3, R_LIMIT);
+    a.append_decimal(t1, t2, t3, scratch);
+    a.append_symbol(t1, t2, "_heap_fatal_middle", HEAP_FATAL_MIDDLE.len(), scratch);
+    a.load(t3, R_REQUEST);
+    a.append_decimal(t1, t2, t3, scratch);
+    a.append_symbol(t1, t2, "_heap_fatal_close", HEAP_FATAL_CLOSE.len(), scratch);
+    a.store(t2, R_MESSAGE_LEN);
+
+    a.note("-- the last published site: file (entry file when only a line is known) and line --");
+    abi::emit_load_symbol_to_reg(a.e, t1, "_php_diagnostic_file", 0);
+    abi::emit_load_symbol_to_reg(a.e, t2, "_php_diagnostic_file_len", 0);
+    abi::emit_load_symbol_to_reg(a.e, t3, "_php_diagnostic_line", 0);
+    a.bri(Cond::Ne, t3, 0, "site_known");
+    a.li(t1, 0);
+    a.li(t2, 0);
+    a.jmp("site_ready");
+    a.label("site_known");
+    a.bri(Cond::Ne, t1, 0, "site_ready");
+    a.symbol(t1, "_script_source_file");
+    abi::emit_load_symbol_to_reg(a.e, t2, "_script_source_file_len", 0);
+    a.label("site_ready");
+    a.store(t1, R_FILE);
+    a.store(t2, R_FILE_LEN);
+    a.store(t3, R_LINE);
+
+    a.note("-- __rt_last_error_record(E_ERROR, message, length, file, file_length, line) --");
+    let [arg0, arg1, arg2, arg3, arg4, arg5] = [0, 1, 2, 3, 4, 5].map(|index| a.arg(index));
+    a.load(arg3, R_FILE);
+    a.load(arg4, R_FILE_LEN);
+    a.load(arg5, R_LINE);
+    a.load(arg2, R_MESSAGE_LEN);
+    a.area(arg1, R_BUFFER);
+    a.li(arg0, E_ERROR);
+    a.call("__rt_last_error_record");
+    abi::emit_frame_restore(a.e, RECORD_FRAME);
+    abi::emit_return(a.e);
 }
 
 /// Writes `len` bytes starting at `symbol` through `__rt_stdout_write` (AArch64).
@@ -206,12 +299,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_stdout_write");                              // write the {main} frame index
     write_symbol_x86_64(emitter, "_uncaught_exc_main", 7);                      // " {main}"
     write_symbol_x86_64(emitter, "_uncaught_exc_nl", 1);                        // terminating newline
-    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status
-    emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 on a fatal error
-    emitter.instruction("mov eax, 231");                                        // Linux exit_group syscall
-    emitter.instruction("syscall");                                             // terminate the process
-    emitter.instruction("ud2");                                                 // terminate control flow if the exit syscall unexpectedly returns
+    emitter.instruction("call __rt_memory_fatal_record");                       // error_get_last() now reports the exhaustion as E_ERROR
+    emitter.instruction("jmp __rt_uncaught_exit");                              // shutdown functions, buffer flush, exit hook and exit 255 (the shared fatal tail)
 }
 
 /// Writes `len` bytes starting at `symbol` through `__rt_stdout_write` (x86_64).
@@ -254,7 +343,8 @@ mod tests {
             assert!(lift < first_write, "{target:?}: the limit is lifted before any write");
             for needle in [
                 "_heap_fail_limit", "_heap_fatal_close", "__rt_uncaught_write_trace",
-                "__rt_run_exit_hook", "_php_diagnostic_line", "_ob_level",
+                "__rt_uncaught_exit", "__rt_memory_fatal_record", "__rt_last_error_record",
+                "_php_diagnostic_line", "_ob_level",
             ] {
                 assert!(asm.contains(needle), "{target:?}: missing {needle}");
             }
