@@ -111,7 +111,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// by-reference return flag of eval functions and closures.
 /// Format 36 adds the enum-case receiver check of property fetches in `const` initializers.
 /// Format 38 adds the exit status an evaluated `exit` reports to a `--web` handler.
-pub(crate) const FORMAT_VERSION: u32 = 38;
+/// Format 39 adds the `EvalStmt::Line` source-line marker.
+pub(crate) const FORMAT_VERSION: u32 = 39;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///

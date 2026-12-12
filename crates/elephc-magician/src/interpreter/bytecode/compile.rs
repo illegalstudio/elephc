@@ -244,7 +244,9 @@ impl<'a> Compiler<'a> {
     /// Compiles a statement list in source order.
     fn compile_stmts(&mut self, stmts: &[EvalStmt]) -> Result<(), CompileGap> {
         for stmt in stmts {
-            self.emit(Op::StatementBoundary)?;
+            if !matches!(stmt, EvalStmt::Line(_)) {
+                self.emit(Op::StatementBoundary)?;
+            }
             self.compile_stmt(stmt)?;
         }
         Ok(())
@@ -348,6 +350,9 @@ impl<'a> Compiler<'a> {
             EvalStmt::InterfaceDecl(_) => Err(CompileGap::new("InterfaceDecl")),
             EvalStmt::TraitDecl(_) => Err(CompileGap::new("TraitDecl")),
             EvalStmt::Foreach { .. } => Err(CompileGap::new("Foreach")),
+            // Bytecode-run code keeps the line of its last interpreted statement; the marker
+            // compiles to nothing so a function with markers still takes the fast path.
+            EvalStmt::Line(line) => self.emit(Op::Line(*line)).map(|_| ()),
             EvalStmt::Goto(_) => Err(CompileGap::new("Goto")),
             EvalStmt::Label(_) => Err(CompileGap::new("Label")),
             EvalStmt::Global { .. } => Err(CompileGap::new("Global")),

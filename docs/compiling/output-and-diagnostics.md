@@ -244,6 +244,18 @@ the record early. `ini_restore('display_errors')` republishes the runtime displa
 `php -n` on a pty), so none is emulated. Known difference: the web catch-all's log copy carries
 `#0 {main}` as its trace, not the frames of the throw site.
 
+### Locations inside `eval()`
+
+A diagnostic raised by code the eval interpreter runs reports php's eval location: the file is
+`FILE(N) : eval()'d code` (`N` is the line of the `eval()` call, nested evals chain as
+`FILE(2) : eval()'d code(3) : eval()'d code`) and the line is the one inside the evaluated
+string. This applies to warnings (undefined variable, undefined array key, `trigger_error`),
+`error_get_last()` and the arguments of a user error handler. The interpreter publishes the line
+once per source line, and the previous location is restored when the eval returns or throws.
+The default display of an eval diagnostic starts with the same blank line as php's. Known
+differences: an exception created inside eval still reports the enclosing file and line, and
+the stack trace of an uncaught exception does not list the `eval()'d code` frames.
+
 ### `--gc-stats`
 
 Compiles the program so it prints allocation and free counters to stderr when it

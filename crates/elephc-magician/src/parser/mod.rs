@@ -87,15 +87,30 @@ impl SharedParseFailure {
 pub fn parse_fragment(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
     with_parser_stack(|| {
         let source = std::str::from_utf8(code).map_err(|_| EvalParseError::InvalidUtf8)?;
-        parse_runtime_tokens(tokenize(source)?, code.len())
+        parse_runtime_tokens(tokenize(source)?, code.len(), false)
+    })
+}
+
+/// Parses an eval fragment for execution: like [`parse_fragment`], plus an `EvalStmt::Line`
+/// marker before each executable statement so diagnostics can report the eval'd code's line.
+/// Only the production eval entry uses it, which keeps exact-statement parser tests unchanged.
+pub fn parse_fragment_with_lines(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
+    with_parser_stack(|| {
+        let source = std::str::from_utf8(code).map_err(|_| EvalParseError::InvalidUtf8)?;
+        parse_runtime_tokens(tokenize(source)?, code.len(), true)
     })
 }
 
 /// Builds EvalIR and the caller-scope metadata for a fragment parsed by Chopper.
 fn lower_shared_program(parser: &FragmentInput) -> Result<EvalProgram, SharedParseFailure> {
+    lower_shared_program_lines(parser, false)
+}
+
+/// Same as [`lower_shared_program`], optionally inserting source-line markers.
+fn lower_shared_program_lines(parser: &FragmentInput, emit_lines: bool) -> Result<EvalProgram, SharedParseFailure> {
     let (statements, strict_types, native_generics) = crate::lower::lower_fragment_in_scope(
         &parser.tokens, &parser.token_lines, &parser.token_phpdoc,
-        &parser.namespace, &parser.imports, parser.strict_types,
+        &parser.namespace, &parser.imports, parser.strict_types, emit_lines,
     )?;
     if parser.tokens.iter().any(|token| {
         matches!(token, TokenKind::Colon)
@@ -115,16 +130,17 @@ pub(crate) fn parse_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,
 ) -> Result<EvalProgram, EvalParseError> {
-    with_parser_stack(|| parse_runtime_tokens(tokens, source_len))
+    with_parser_stack(|| parse_runtime_tokens(tokens, source_len, false))
 }
 
 /// Uses the shared AST pipeline for both fragments and tokenized script segments.
 fn parse_runtime_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,
+    emit_lines: bool,
 ) -> Result<EvalProgram, EvalParseError> {
     let parser = FragmentInput::new(tokens, source_len);
-    lower_shared_program(&parser).map_err(|failure| failure.eval_error(&parser.tokens))
+    lower_shared_program_lines(&parser, emit_lines).map_err(|failure| failure.eval_error(&parser.tokens))
 }
 
 /// Uses an explicit stack because native coroutine switches do not update OS-thread stack bounds.

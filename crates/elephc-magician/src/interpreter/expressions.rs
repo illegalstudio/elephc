@@ -117,6 +117,7 @@ fn eval_expr_with_result_ownership(
         EvalExpr::ArrayGet { array, index } => {
             with_eval_operands(&[array, index], context, scope, values, |args, context, _, values| {
                 let result = eval_array_get_result(args[0], args[1], context, values)?;
+                evaluation::eval_warn_undefined_array_key(args[0], args[1], result, values)?;
                 if result.is_borrowed() { values.retain(result) } else { Ok(result) }
             })
         }

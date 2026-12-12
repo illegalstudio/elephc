@@ -70,6 +70,7 @@ mod classes;
 mod closures;
 mod control_flow;
 mod core;
+mod eval_lines;
 mod dynamic_calls;
 mod early_binding;
 mod enums;

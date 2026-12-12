@@ -35,6 +35,8 @@ pub(super) struct TemplateSource<'a> {
     pub syntax: &'a RuntimeTemplateSyntax,
     pub uses_native_generics: Cell<bool>,
     pub invalid_jump: Cell<bool>,
+    /// Production eval entry only: precede each executable statement with `EvalStmt::Line`.
+    pub emit_lines: bool,
 }
 
 /// Lowers a class-like prototype in its declared type scope and retains its header.
