@@ -16,7 +16,7 @@ use crate::codegen::context::FunctionContext;
 use crate::codegen::{abi, Result};
 use crate::ir::Instruction;
 
-use super::strings::{load_as_int, load_value_as_string_to_regs};
+use super::strings::load_value_as_string_to_regs;
 use super::{ensure_arg_count, expect_operand, store_if_result};
 
 /// Loads the startup `max_execution_time` literal into the argument registers `first` and
@@ -31,9 +31,18 @@ fn load_startup_text(ctx: &mut FunctionContext<'_>, first: usize) {
 }
 
 /// Lowers `set_time_limit($seconds)`, which always answers `true`.
+///
+/// A runtime value PHP's `int` parameter refuses (a non-numeric string, an array, an object)
+/// throws `TypeError` before the directive or the timer changes, as in PHP: casting it would
+/// turn `"abc"` into 0 and silently lift the limit.
 pub(crate) fn lower_set_time_limit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "set_time_limit", 1)?;
-    load_as_int(ctx, expect_operand(inst, 0)?, "set_time_limit")?;
+    crate::codegen::lower_inst::scalar_param_guard::emit_builtin_int_argument(
+        ctx,
+        expect_operand(inst, 0)?,
+        "set_time_limit(): Argument #1 ($seconds) must be of type int, ",
+        "set_time_limit",
+    )?;
     let result = abi::int_result_reg(ctx.emitter);
     let seconds = abi::int_arg_reg_name(ctx.emitter.target, 0);
     abi::emit_reg_move(ctx.emitter, seconds, result);

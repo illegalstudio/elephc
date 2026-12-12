@@ -96,6 +96,57 @@ var_dump(Set_Time_Limit(seconds: 0), ini_get("max_execution_time"));
     assert_eq!(out, "bool(true)\nstring(1) \"3\"\nbool(true)\nstring(1) \"0\"\n");
 }
 
+/// Verifies `set_time_limit()` refuses at runtime what PHP's `int` parameter refuses, against
+/// PHP 8.5.10: a non-numeric or out-of-range string held in a `string` variable, and a boxed
+/// string, array or object, throw `TypeError` and leave the directive (and the timer) as it
+/// was; numeric strings with blanks, exponents or a fraction bind as PHP binds them.
+#[test]
+fn test_core_time_limit_refuses_runtime_values_php_rejects() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function limit(string $s): void { set_time_limit($s); }
+set_time_limit(5);
+try { limit("abc"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+echo ini_get("max_execution_time"), "\n";
+limit(" 7 ");
+echo ini_get("max_execution_time"), "\n";
+limit("1e1");
+echo ini_get("max_execution_time"), "\n";
+try { limit("1e100"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+limit("6.5");
+echo ini_get("max_execution_time"), "\n";
+$values = [3, "x", [2], new stdClass, "8", 2.0, true, "4 "];
+foreach ($values as $v) {
+    try { set_time_limit($v); echo ini_get("max_execution_time"), "\n"; }
+    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+set_time_limit(0);
+echo ini_get("max_execution_time"), "\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"set_time_limit(): Argument #1 ($seconds) must be of type int, string given
+5
+7
+10
+set_time_limit(): Argument #1 ($seconds) must be of type int, string given
+8192|Implicit conversion from float-string "6.5" to int loses precision
+6
+3
+set_time_limit(): Argument #1 ($seconds) must be of type int, string given
+set_time_limit(): Argument #1 ($seconds) must be of type int, array given
+set_time_limit(): Argument #1 ($seconds) must be of type int, stdClass given
+8
+2
+1
+4
+0
+"##
+    );
+}
+
 /// Verifies an expired `set_time_limit(1)` ends a CPU-bound loop with PHP's fatal error on
 /// stdout and status 255, after the output written before it and without the shutdown
 /// function, which only php-src's unwinding would run.
