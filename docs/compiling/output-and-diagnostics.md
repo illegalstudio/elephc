@@ -236,9 +236,13 @@ if the file cannot be opened); the literal `syslog` calls `syslog(3)` with ident
 and `LOG_INFO` (deprecations). Both settings can be given at compile time (`--ini
 log_errors=1 --ini error_log=/var/log/app.log`, or `[ini]` in `elephc.toml`) and changed at run
 time with `ini_set()` / `ini_restore()`; `ini_get()` reports them. Under `--web` each request
-starts from the compiled values again. Known differences from php: a message is capped at
-64 KiB (4 KiB for warning-level diagnostics), and php's duplicate suppression when stderr is
-a terminal is not emulated.
+starts from the compiled values again, and an uncaught exception that reaches the `--web`
+catch-all is logged (`PHP Fatal error:  Uncaught ...`) before the 500 is answered. Messages are
+never truncated (php 8 has no `log_errors_max_len`), and a newline inside a message does not end
+the record early. `ini_restore('display_errors')` republishes the runtime display mode like
+`ini_set()`. php's CLI shows no duplicate suppression when stderr is a terminal (measured with
+`php -n` on a pty), so none is emulated. Known difference: the web catch-all's log copy carries
+`#0 {main}` as its trace, not the frames of the throw site.
 
 ### `--gc-stats`
 

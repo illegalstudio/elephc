@@ -259,7 +259,8 @@ mod tests {
         // +1: `dl`, which answers as php-src does with `enable_dl` off.
         // +1: `register_shutdown_function`, which queues callbacks for the end of the run.
         // +1: the internal `__elephc_set_error_log` publisher of `log_errors` / `error_log`.
-        assert_eq!(contracts().len(), 1931 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +1: the internal `__elephc_log_uncaught`, the `--web` catch-all's log_errors hook.
+        assert_eq!(contracts().len(), 1932 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

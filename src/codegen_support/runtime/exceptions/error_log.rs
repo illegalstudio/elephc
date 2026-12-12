@@ -19,16 +19,19 @@
 //!   in front of every message, naming the default timezone with the `e` format. The log is
 //!   independent of `display_errors`, and with `display_errors=stderr` the log line precedes the
 //!   display copy.
-//! - A log message is assembled in `_rt_log_buf` and delivered by ONE write: `__rt_log_open`
-//!   resets the buffer (and writes the timestamp for a file target), `__rt_log_append` adds text,
-//!   `__rt_log_close` terminates and delivers it. Overflow beyond the buffer is truncated.
+//! - A log message is assembled in the heap buffer `_rt_log_buf_ptr` (grown with `realloc`, so
+//!   nothing is truncated: php 8 has no `log_errors_max_len`) and delivered by ONE write:
+//!   `__rt_log_open` resets the buffer (and writes the timestamp for a file target),
+//!   `__rt_log_append` adds text, `__rt_log_close` terminates and delivers it. Only a failing
+//!   `realloc` drops text.
 //! - Fatal reports render the log copy by running their own writer a first time with
 //!   `_rt_fatal_route == 3`, which makes `__rt_stdout_write` append to the log buffer instead of
 //!   the output layer; the display pass then runs unchanged. Warnings arrive as their finished
 //!   display text and are rewritten by `__rt_log_diag_text`.
 //! - The diagnostic writers emit a message as several pieces (`\n`, `Warning: `, text, ` in `,
-//!   file, ...). `__rt_log_raw_piece` collects them in `_rt_log_acc` and flushes at the closing
-//!   newline: warnings defer their display copy to that flush so the log line comes first, and
+//!   file, ...). `__rt_log_raw_piece` collects them in the heap accumulator `_rt_log_acc_ptr` and
+//!   flushes at the message's real end (a newline INSIDE the message text never does): warnings
+//!   defer their display copy to that flush so the log line comes first, and
 //!   the frameless fatal writers (stack overflow, synthesised errors) only mirror theirs.
 //! - Destinations: mode 0 stderr (`write(2, ...)`, the server error log under `--web`), mode 1 a
 //!   file opened append-only per message (`fopen("a")`, falling back to stderr when it cannot be
@@ -40,10 +43,9 @@ use crate::codegen_support::platform::{Arch, Platform};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
-/// Bytes the log buffer accepts before truncating (the symbol reserves a little more).
-const LOG_CAPACITY: i64 = 65_535;
-/// Bytes the frameless-writer accumulator accepts before truncating.
-const ACC_CAPACITY: i64 = 4_095;
+/// Spare bytes every growable append keeps after the text: the closing newline, the NUL, and the
+/// 128-byte `strftime` scratch of the timestamp.
+const GROWTH_SLACK: u32 = 256;
 /// Frame size of the helpers that call libc: slots plus the `struct tm` scratch area plus linkage.
 const FRAME: usize = 144;
 /// Frame slot holding a pointer (the time value or the open file).
@@ -82,7 +84,7 @@ fn store_sym(a: &mut Asm<'_>, src: &str, tmp: &str, symbol: &str) {
 /// Emits the whole log sink for the active target.
 pub fn emit_error_log(emitter: &mut Emitter) {
     emit_error_log_set(emitter);
-    emit_append(emitter, "__rt_log_append", "_rt_log_buf", "_rt_log_len", LOG_CAPACITY);
+    emit_append(emitter, "__rt_log_append", "_rt_log_buf_ptr", "_rt_log_len", "_rt_log_buf_cap");
     emit_open(emitter);
     emit_close(emitter);
     emit_diag_text(emitter);
@@ -129,25 +131,59 @@ fn emit_error_log_set(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
-/// Emits one bounded append helper: `name(pointer, length)` copies the bytes to the end of the
-/// buffer symbol `buffer`, truncating at `capacity`, and advances the length word `length_symbol`.
-/// A leaf that clobbers only caller-saved scratch registers.
-fn emit_append(emitter: &mut Emitter, name: &str, buffer: &str, length_symbol: &str, capacity: i64) {
+/// Emits one growable append helper: `name(pointer, length)` copies the bytes to the end of the
+/// heap buffer whose address, length and capacity live in the three words `buffer_symbol`,
+/// `length_symbol` and `capacity_symbol` (all zero while empty), growing it with libc `realloc`
+/// so a message is never cut short like php never cuts one. It always leaves `GROWTH_SLACK`
+/// spare bytes after the text (room for the closing newline, the NUL and the timestamp
+/// scratch). Only if `realloc` fails is the text dropped. Clobbers the caller-saved registers.
+fn emit_append(
+    emitter: &mut Emitter,
+    name: &str,
+    buffer_symbol: &str,
+    length_symbol: &str,
+    capacity_symbol: &str,
+) {
     emitter.blank();
-    emitter.comment(&format!("--- runtime: {} (bounded append to {}) ---", &name[5..], buffer));
+    emitter.comment(&format!("--- runtime: {} (growable append to {}) ---", &name[5..], buffer_symbol));
     emitter.label_global(name);
+    abi::emit_frame_prologue(emitter, FRAME);
     let mut a = Asm::new(emitter, name);
     let [pointer, count] = [a.arg(0), a.arg(1)];
-    let [used, room, base, byte, _, _] = a.t;
+    let [used, capacity, need, base, byte, scratch] = a.t;
+    let ret = a.ret;
+    a.store(pointer, SLOT_A);
+    a.store(count, SLOT_B);
     load_sym(&mut a, used, length_symbol);
-    a.li(room, capacity);
-    a.sub(room, used);
-    a.br(Cond::Ls, count, room, "fits");
-    a.mov(count, room);
-    a.label("fits");
-    a.symbol(base, buffer);
-    a.append_bytes(base, used, pointer, count, [room, byte]);
-    store_sym(&mut a, used, room, length_symbol);
+    load_sym(&mut a, capacity, capacity_symbol);
+    a.mov(need, used);
+    a.add(need, count);
+    a.addi(need, GROWTH_SLACK);
+    a.br(Cond::Ls, need, capacity, "copy");
+    a.note("-- not enough room: double the requirement (at least 4 KiB) and realloc --");
+    a.add(need, need);
+    a.li(scratch, 4096);
+    a.br(Cond::Hs, need, scratch, "sized");
+    a.mov(need, scratch);
+    a.label("sized");
+    a.store(need, SLOT_C);
+    load_sym(&mut a, pointer, buffer_symbol);
+    a.mov(count, need);
+    a.e.bl_c("realloc");
+    a.bri(Cond::Eq, ret, 0, "done");
+    store_sym(&mut a, ret, base, buffer_symbol);
+    a.load(need, SLOT_C);
+    store_sym(&mut a, need, base, capacity_symbol);
+    a.label("copy");
+    load_sym(&mut a, base, buffer_symbol);
+    a.bri(Cond::Eq, base, 0, "done");
+    load_sym(&mut a, used, length_symbol);
+    a.load(pointer, SLOT_A);
+    a.load(count, SLOT_B);
+    a.append_bytes(base, used, pointer, count, [capacity, byte]);
+    store_sym(&mut a, used, scratch, length_symbol);
+    a.label("done");
+    abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);
 }
 
@@ -175,7 +211,10 @@ fn emit_open(emitter: &mut Emitter) {
     store_sym(&mut a, t0, t1, "_rt_log_len");
     load_sym(&mut a, t0, "_rt_error_log_mode");
     a.bri(Cond::Ne, t0, 1, "done");
-    a.note("-- file destination: `[d-M-Y H:i:s ` from libc, then the timezone name and `] ` --");
+    a.note("-- file destination: reserve the slack with an empty append, then `[d-M-Y H:i:s ` --");
+    append_symbol(&mut a, "_rt_log_space", 0);
+    load_sym(&mut a, t0, "_rt_log_buf_ptr");
+    a.bri(Cond::Eq, t0, 0, "done");
     a.call("__rt_tz_init_utc");
     a.li(arg0, 0);
     a.e.bl_c("time");
@@ -183,7 +222,7 @@ fn emit_open(emitter: &mut Emitter) {
     a.area(arg0, SLOT_A);
     a.area(arg1, TM_AREA);
     a.e.bl_c("localtime_r");
-    a.symbol(arg0, "_rt_log_buf");
+    load_sym(&mut a, arg0, "_rt_log_buf_ptr");
     a.li(arg1, 128);
     a.symbol(arg2, "_rt_log_time_format");
     a.area(arg3, TM_AREA);
@@ -218,7 +257,8 @@ fn emit_close(emitter: &mut Emitter) {
     append_symbol(&mut a, "_uncaught_exc_nl", 1);
     a.label("terminated");
     load_sym(&mut a, t1, "_rt_log_len");
-    a.symbol(t2, "_rt_log_buf");
+    load_sym(&mut a, t2, "_rt_log_buf_ptr");
+    a.bri(Cond::Eq, t2, 0, "done");
     a.li(t3, 0);
     a.strb(t3, t2, t1);
     load_sym(&mut a, t0, "_rt_error_log_mode");
@@ -230,7 +270,7 @@ fn emit_close(emitter: &mut Emitter) {
     a.e.bl_c("fopen");
     a.store(ret, SLOT_A);
     a.bri(Cond::Eq, ret, 0, "to_stderr");
-    a.symbol(arg0, "_rt_log_buf");
+    load_sym(&mut a, arg0, "_rt_log_buf_ptr");
     a.li(arg1, 1);
     load_sym(&mut a, arg2, "_rt_log_len");
     a.load(arg3, SLOT_A);
@@ -240,7 +280,7 @@ fn emit_close(emitter: &mut Emitter) {
     a.jmp("done");
     a.label("to_stderr");
     a.li(arg0, 2);
-    a.symbol(arg1, "_rt_log_buf");
+    load_sym(&mut a, arg1, "_rt_log_buf_ptr");
     load_sym(&mut a, arg2, "_rt_log_len");
     a.e.bl_c("write");
     a.jmp("done");
@@ -251,7 +291,7 @@ fn emit_close(emitter: &mut Emitter) {
     a.e.bl_c("openlog");
     a.load(arg0, SLOT_B);
     a.symbol(arg1, "_rt_log_percent_s");
-    a.symbol(arg2, "_rt_log_buf");
+    load_sym(&mut a, arg2, "_rt_log_buf_ptr");
     emit_variadic_syslog(&mut a);
     a.label("done");
     a.li(t0, 0);
@@ -395,13 +435,18 @@ fn emit_pass(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_log_raw_piece(pointer, length, display)`: mirrors one piece of a diagnostic's
-/// display text into `_rt_log_acc` and, once the piece ends the message (a trailing newline after
-/// more than the leading blank line, or a full accumulator), logs the accumulated text through
-/// `__rt_log_diag_text`. A non-zero `display` also writes the accumulated text to the
-/// `display_errors` stream afterwards: `__rt_diag_write` defers its display copy this way so
-/// php's log line precedes it, as php does when both go to stderr.
+/// display text into the growable accumulator. A displayed diagnostic (`display != 0`) is ended
+/// EXPLICITLY by `__rt_log_flush`, which its emitters call once at their single exit (the
+/// warning dispatcher's release label, the `trigger_error` default output, the eval bridge's
+/// raw writer), so a newline inside a message (`trigger_error("a\nb")`) never ends it early. A
+/// frameless fatal writer (`display == 0`, stack overflow and synthesised errors) has no such
+/// point: it ends at any piece ending in a newline past the leading one.
+///
+/// `__rt_log_flush` (no arguments) logs the accumulated text through `__rt_log_diag_text`, then
+/// writes the deferred display copy: php's log line precedes it when both go to stderr. It does
+/// nothing while the accumulator is empty.
 fn emit_raw_piece(emitter: &mut Emitter) {
-    emit_append(emitter, "__rt_log_acc_append", "_rt_log_acc", "_rt_log_acc_len", ACC_CAPACITY);
+    emit_append(emitter, "__rt_log_acc_append", "_rt_log_acc_ptr", "_rt_log_acc_len", "_rt_log_acc_cap");
     emitter.blank();
     emitter.comment("--- runtime: log_raw_piece (log a frameless fatal writer's text) ---");
     emitter.label_global("__rt_log_raw_piece");
@@ -412,9 +457,18 @@ fn emit_raw_piece(emitter: &mut Emitter) {
     a.store(arg0, SLOT_A);
     a.store(arg1, SLOT_B);
     a.store(arg2, SLOT_C);
+    a.bri(Cond::Eq, arg2, 0, "append");
+    a.note("-- a displayed diagnostic: its display copy is deferred to the explicit flush --");
+    a.li(t0, 1);
+    store_sym(&mut a, t0, t1, "_rt_log_acc_display");
+    a.label("append");
+    a.load(arg0, SLOT_A);
+    a.load(arg1, SLOT_B);
     a.call("__rt_log_acc_append");
-    load_sym(&mut a, t0, "_rt_log_acc_len");
-    a.bri(Cond::Hs, t0, 4095, "flush");
+    a.load(t0, SLOT_C);
+    a.bri(Cond::Ne, t0, 0, "done");
+    a.note("-- a frameless fatal writer has no flush point: a piece ending in a newline after the");
+    a.note("   leading one ends its message --");
     a.load(t0, SLOT_A);
     a.load(t1, SLOT_B);
     a.bri(Cond::Eq, t1, 0, "done");
@@ -423,29 +477,43 @@ fn emit_raw_piece(emitter: &mut Emitter) {
     a.bri(Cond::Ne, t2, 10, "done");
     load_sym(&mut a, t0, "_rt_log_acc_len");
     a.bri(Cond::Ls, t0, 1, "done");
-    a.label("flush");
-    a.note("-- the message is complete: log it first, then (when asked) write its display copy --");
+    a.call("__rt_log_flush");
+    a.label("done");
+    abi::emit_frame_restore(a.e, FRAME);
+    abi::emit_return(a.e);
+
+    emitter.blank();
+    emitter.comment("--- runtime: log_flush (end of a collected diagnostic) ---");
+    emitter.label_global("__rt_log_flush");
+    abi::emit_frame_prologue(emitter, FRAME);
+    let mut a = Asm::new(emitter, "__rt_log_flush");
+    let [t0, t1, ..] = a.t;
+    let [arg0, arg1, arg2] = [a.arg(0), a.arg(1), a.arg(2)];
+    load_sym(&mut a, t0, "_rt_log_acc_len");
+    a.bri(Cond::Eq, t0, 0, "done");
+    a.note("-- the message is complete: log it first, then (when deferred) write its display copy --");
     let [message_ptr, message_len] = a.message;
-    a.symbol(message_ptr, "_rt_log_acc");
+    load_sym(&mut a, message_ptr, "_rt_log_acc_ptr");
     load_sym(&mut a, message_len, "_rt_log_acc_len");
     a.call("__rt_log_diag_text");
-    a.load(t0, SLOT_C);
+    load_sym(&mut a, t0, "_rt_log_acc_display");
     a.bri(Cond::Eq, t0, 0, "clear");
     load_sym(&mut a, t0, "_rt_display_errors");
     a.bri(Cond::Eq, t0, 0, "clear");
     a.bri(Cond::Eq, t0, 2, "display_stderr");
-    a.symbol(arg0, "_rt_log_acc");
+    load_sym(&mut a, arg0, "_rt_log_acc_ptr");
     load_sym(&mut a, arg1, "_rt_log_acc_len");
     a.call("__rt_stdout_write");
     a.jmp("clear");
     a.label("display_stderr");
     a.li(arg0, 2);
-    a.symbol(arg1, "_rt_log_acc");
+    load_sym(&mut a, arg1, "_rt_log_acc_ptr");
     load_sym(&mut a, arg2, "_rt_log_acc_len");
     a.e.bl_c("write");
     a.label("clear");
     a.li(t0, 0);
     store_sym(&mut a, t0, t1, "_rt_log_acc_len");
+    store_sym(&mut a, t0, t1, "_rt_log_acc_display");
     a.label("done");
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);

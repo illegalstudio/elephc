@@ -303,7 +303,11 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_warning_raw");
     emitter.instruction("mov x2, x1");                                          // adapt the already-filtered warning length to the writer ABI
     emitter.instruction("mov x1, x0");                                          // adapt the already-filtered warning pointer to the writer ABI
-    emitter.instruction("b __rt_diag_write");                                   // do not redispatch trigger_error default output
+    emitter.instruction("stp x29, x30, [sp, #-16]!");                           // keep the Rust caller's frame pointer and return address
+    emitter.instruction("bl __rt_diag_write");                                  // do not redispatch trigger_error default output
+    emitter.instruction("bl __rt_log_flush");                                   // end the collected diagnostic for log_errors
+    emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the Rust caller's frame pointer and return address
+    emitter.instruction("ret");                                                 // return to the Rust interpreter
     label_c_global(emitter, "__elephc_eval_record_last_error");
     emitter.instruction("b __rt_last_error_record");                            // record eval's default-path error with the same six C arguments
 

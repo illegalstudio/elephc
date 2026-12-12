@@ -727,12 +727,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // runtime setter copies into _rt_error_log_buf. _rt_log_acc*: accumulator the frameless
     // fatal writers (__rt_fatal_raw_write) mirror their display text into until the closing newline.
     for symbol in ["_rt_log_errors", "_rt_log_pass", "_rt_log_len", "_rt_error_log_mode",
-        "_rt_error_log_len", "_rt_log_acc_len"] {
+        "_rt_error_log_len", "_rt_log_acc_len", "_rt_log_buf_ptr", "_rt_log_buf_cap",
+        "_rt_log_acc_ptr", "_rt_log_acc_cap", "_rt_log_acc_display"] {
         out.push_str(&comm_directive(symbol, 8, target));
     }
     out.push_str(&comm_directive("_rt_error_log_buf", 4104, target));
-    out.push_str(&comm_directive("_rt_log_buf", 65544, target));
-    out.push_str(&comm_directive("_rt_log_acc", 4104, target));
     out.push_str(".globl _rt_log_syslog_name\n_rt_log_syslog_name:\n    .ascii \"syslog\"\n");
     out.push_str(".globl _rt_log_ident\n_rt_log_ident:\n    .asciz \"php\"\n");
     out.push_str(".globl _rt_log_time_format\n_rt_log_time_format:\n    .asciz \"[%d-%b-%Y %H:%M:%S \"\n");
