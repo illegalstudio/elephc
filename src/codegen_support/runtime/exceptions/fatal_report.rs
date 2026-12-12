@@ -48,8 +48,12 @@ const FILE_LEN: usize = 32;
 const LINE: usize = 40;
 /// Frame slot holding the frame count the trace writer returned.
 const COUNT: usize = 48;
+/// Frame slot holding the pass: 1 while the log copy renders, 0 for the display copy.
+const PASS: usize = 56;
 /// Frame size: the slots above plus the linkage.
 const FRAME: usize = 80;
+/// Bytes of the `PHP Fatal error:  ` label the log copy starts with.
+const LOG_LABEL_LEN: usize = 18;
 /// Bytes of the `Fatal error: ` label at the start of `_heap_fatal_prefix`.
 const LABEL_LEN: usize = 13;
 /// php's `E_ERROR`.
@@ -90,9 +94,25 @@ pub fn emit_fatal_report_message(emitter: &mut Emitter) {
     a.store(t2, FILE_LEN);
     a.store(t3, LINE);
 
-    a.note("-- blank line, `Fatal error: `, the message --");
+    a.note("-- log_errors: the report is rendered twice, first into the log buffer, then as the display copy --");
+    a.li(t0, 0);
+    a.store(t0, PASS);
+    abi::emit_load_symbol_to_reg(a.e, t0, "_rt_log_errors", 0);
+    a.bri(Cond::Eq, t0, 0, "pass");
+    a.li(t0, 1);
+    a.store(t0, PASS);
+    a.call("__rt_log_pass_begin");
+
+    a.label("pass");
+    a.note("-- display copy: blank line and `Fatal error: `; log copy: `PHP Fatal error:  ` --");
+    a.load(t0, PASS);
+    a.bri(Cond::Ne, t0, 0, "log_label");
     write_symbol(&mut a, "_uncaught_exc_nl", 1);
     write_symbol(&mut a, "_heap_fatal_prefix", LABEL_LEN);
+    a.jmp("message");
+    a.label("log_label");
+    write_symbol(&mut a, "_rt_log_fatal_prefix", LOG_LABEL_LEN);
+    a.label("message");
     a.load(arg0, MESSAGE);
     a.load(arg1, MESSAGE_LEN);
     a.call("__rt_stdout_write");
@@ -119,8 +139,18 @@ pub fn emit_fatal_report_message(emitter: &mut Emitter) {
     write_symbol(&mut a, "_uncaught_exc_hash", 1);
     write_number(&mut a, COUNT);
     write_symbol(&mut a, "_uncaught_exc_main", 7);
+    a.load(t0, PASS);
+    a.bri(Cond::Ne, t0, 0, "log_done");
     write_symbol(&mut a, "_uncaught_exc_nl", 1);
+    a.jmp("record");
+    a.note("-- log copy complete (the sink adds its own newline): deliver it, then run the display pass --");
+    a.label("log_done");
+    a.call("__rt_log_pass_end");
+    a.li(t0, 0);
+    a.store(t0, PASS);
+    a.jmp("pass");
 
+    a.label("record");
     a.note("-- error_get_last(): __rt_last_error_record(E_ERROR, message, length, file, file_length, line) --");
     a.load(arg5, LINE);
     a.load(arg4, FILE_LEN);

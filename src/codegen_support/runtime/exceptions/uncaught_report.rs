@@ -166,11 +166,27 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #16");                                     // reserve the report's own linkage frame
     emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address for the nested helper calls
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
+    // log_errors: the whole report is rendered twice. The first pass runs with the writer routed
+    // into the log buffer (`PHP Fatal error:  Uncaught ...`), the second is the display copy.
+    abi::emit_load_symbol_to_reg(emitter, "x11", "_rt_log_errors", 0);
+    emitter.instruction("cbz x11, __rt_uncaught_body");                         // logging is off: render only the display copy
+    emitter.instruction("bl __rt_log_pass_begin");                              // open the log message and route the report writer into it
+    emitter.label("__rt_uncaught_body");
+    abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
+    abi::emit_load_symbol_to_reg(emitter, "x11", "_rt_log_pass", 0);
+    emitter.instruction("cbnz x11, __rt_uncaught_log_prefix");                  // the log pass uses php's `PHP Fatal error:  ` label
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_prefix");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_PREFIX_LEN));          // "\nFatal error: Uncaught "
     emitter.instruction("cbz x10, __rt_uncaught_prefix_ready");                 // ordinary uncaught exception: keep the fatal prefix
     abi::emit_symbol_address(emitter, "x0", "_debuginfo_warning_prefix");
     emitter.instruction(&format!("mov x1, #{}", DEBUGINFO_WARNING_PREFIX_LEN)); // "\nWarning: Uncaught " for an exception escaping __debugInfo()
+    emitter.instruction("b __rt_uncaught_prefix_ready");                        // the display prefix is selected
+    emitter.label("__rt_uncaught_log_prefix");
+    abi::emit_symbol_address(emitter, "x0", "_rt_log_uncaught_prefix");
+    emitter.instruction("mov x1, #27");                                         // "PHP Fatal error:  Uncaught "
+    emitter.instruction("cbz x10, __rt_uncaught_prefix_ready");                 // ordinary uncaught exception: keep the fatal prefix
+    abi::emit_symbol_address(emitter, "x0", "_rt_log_debuginfo_prefix");
+    emitter.instruction("mov x1, #23");                                         // "PHP Warning:  Uncaught " for an exception escaping __debugInfo()
     emitter.label("__rt_uncaught_prefix_ready");
     emitter.instruction("bl __rt_stdout_write");                                // PHP writes this report to stdout, not stderr (measured)
 
@@ -200,6 +216,11 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_stdout_write");                                // write the decimal creation line
 
     emitter.label("__rt_uncaught_newline");
+    abi::emit_load_symbol_to_reg(emitter, "x11", "_rt_log_pass", 0);
+    emitter.instruction("cbz x11, __rt_uncaught_display_end");                  // the display pass terminates the report with its own newline
+    emitter.instruction("bl __rt_log_pass_end");                                // deliver the log copy (the sink adds its newline) and restore the display route
+    emitter.instruction("b __rt_uncaught_body");                                // render the display copy now
+    emitter.label("__rt_uncaught_display_end");
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_nl");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
     emitter.instruction("bl __rt_stdout_write");                                // terminate the report
@@ -617,12 +638,31 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r8, r8");                                         // no throwable published: keep the constant message rather than dereferencing null
     emitter.instruction("jz __rt_uncaught_fallback");                           // use the constant fallback when no throwable is published
 
+    // log_errors: the whole report is rendered twice. The first pass runs with the writer routed
+    // into the log buffer (`PHP Fatal error:  Uncaught ...`), the second is the display copy.
+    abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_log_errors", 0);
+    emitter.instruction("test r11, r11");                                       // is php's log line wanted for this fatal?
+    emitter.instruction("jz __rt_uncaught_body");                               // logging is off: render only the display copy
+    emitter.instruction("call __rt_log_pass_begin");                            // open the log message and route the report writer into it
+    emitter.label("__rt_uncaught_body");
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
+    abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_log_pass", 0);
+    emitter.instruction("test r11, r11");                                       // is the log copy being rendered?
+    emitter.instruction("jnz __rt_uncaught_log_prefix");                        // the log pass uses php's `PHP Fatal error:  ` label
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_prefix");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_PREFIX_LEN));          // "\nFatal error: Uncaught "
     emitter.instruction("test r10, r10");                                       // is this the exception-escaping-__debugInfo() flavour?
     emitter.instruction("jz __rt_uncaught_prefix_ready");                       // ordinary uncaught exception: keep the fatal prefix
     abi::emit_symbol_address(emitter, "rdi", "_debuginfo_warning_prefix");
     emitter.instruction(&format!("mov esi, {}", DEBUGINFO_WARNING_PREFIX_LEN)); // "\nWarning: Uncaught " for an exception escaping __debugInfo()
+    emitter.instruction("jmp __rt_uncaught_prefix_ready");                      // the display prefix is selected
+    emitter.label("__rt_uncaught_log_prefix");
+    abi::emit_symbol_address(emitter, "rdi", "_rt_log_uncaught_prefix");
+    emitter.instruction("mov esi, 27");                                         // "PHP Fatal error:  Uncaught "
+    emitter.instruction("test r10, r10");                                       // is this the exception-escaping-__debugInfo() flavour?
+    emitter.instruction("jz __rt_uncaught_prefix_ready");                       // ordinary uncaught exception: keep the fatal prefix
+    abi::emit_symbol_address(emitter, "rdi", "_rt_log_debuginfo_prefix");
+    emitter.instruction("mov esi, 23");                                         // "PHP Warning:  Uncaught " for an exception escaping __debugInfo()
     emitter.label("__rt_uncaught_prefix_ready");
     emitter.instruction("call __rt_stdout_write");                              // PHP writes this report to stdout, not stderr (measured)
 
@@ -654,6 +694,12 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_stdout_write");                              // write the decimal creation line
 
     emitter.label("__rt_uncaught_newline");
+    abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_log_pass", 0);
+    emitter.instruction("test r11, r11");                                       // is the log copy being rendered?
+    emitter.instruction("jz __rt_uncaught_display_end");                        // the display pass terminates the report with its own newline
+    emitter.instruction("call __rt_log_pass_end");                              // deliver the log copy (the sink adds its newline) and restore the display route
+    emitter.instruction("jmp __rt_uncaught_body");                              // render the display copy now
+    emitter.label("__rt_uncaught_display_end");
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_nl");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
     emitter.instruction("call __rt_stdout_write");                              // terminate the report

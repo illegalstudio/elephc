@@ -214,11 +214,31 @@ the message, and the last published file and line) and run the
 `register_shutdown_function()` callbacks; what a callback prints is ordinary output, and
 the memory-exhaustion report discards the open output buffers first, as php does. The
 `sprintf()` fatals are not yet catchable `ValueError` / `ArgumentCountError` throwables and
-print a fixed message rather than php's per-call text. `log_errors` and `error_log` are not implemented (for warnings
-either), so with `display_errors=0` php would still log the fatal to stderr with a
-`PHP ` prefix when `log_errors=1`, while elephc stays silent. elephc-specific
+print a fixed message rather than php's per-call text. elephc-specific
 internal fatals (heap debug, buffer bounds, null pointer, unhandled `match`, ...) are
 not php messages and always write to stderr.
+
+### `log_errors` and `error_log`
+
+`log_errors` (default `0`, as php's CLI without an ini file) writes one log line per
+warning, notice, deprecation and fatal, independently of `display_errors`, in php's format:
+`PHP Warning:  msg in FILE on line N` (two spaces after the colon, no leading blank line).
+A fatal's line carries the whole report, including the `Stack trace:` block and the
+`  thrown in ...` line, for the uncaught-exception, memory-exhaustion, synthesised and
+call-stack-overflow fatals alike. `error_reporting()` and `@` silence the log exactly like the
+display copy. When both copies go to stderr (`display_errors=stderr`), the log line comes first.
+
+`error_log` picks the destination: empty (the default) is stderr (never the stdout or `--web`
+response body); a path appends each message to that file behind php's
+`[12-Dec-2026 13:12:39 UTC] ` prefix (the zone is the default timezone id; stderr is used
+if the file cannot be opened); the literal `syslog` calls `syslog(3)` with ident `php`,
+`LOG_PID` and `LOG_USER`, and priorities `LOG_ERR` (fatals), `LOG_WARNING`, `LOG_NOTICE`
+and `LOG_INFO` (deprecations). Both settings can be given at compile time (`--ini
+log_errors=1 --ini error_log=/var/log/app.log`, or `[ini]` in `elephc.toml`) and changed at run
+time with `ini_set()` / `ini_restore()`; `ini_get()` reports them. Under `--web` each request
+starts from the compiled values again. Known differences from php: a message is capped at
+64 KiB (4 KiB for warning-level diagnostics), and php's duplicate suppression when stderr is
+a terminal is not emulated.
 
 ### `--gc-stats`
 
