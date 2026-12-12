@@ -92,6 +92,8 @@ pub(super) fn try_lower_private_late_static_call(
 /// The arguments then bind identically for every called class, so the call keeps one
 /// argument evaluation and one result, and only the branch to the callee depends on the called
 /// class. The EIR optimizer sees an ordinary call, as for a method no subclass redeclares.
+/// A signature with a runtime-checked `array` parameter is excluded: its `TypeError` names the
+/// called class's method.
 fn same_signature_dispatch(
     ctx: &LoweringContext<'_, '_>,
     receiver: &StaticReceiver,
@@ -114,6 +116,18 @@ fn same_signature_dispatch(
         })
     };
     if has_late_static_return(&scope_class) || scope_signature.deprecation.is_some() {
+        return None;
+    }
+    // A runtime-checked `array` parameter throws a `TypeError` that names the method PHP
+    // runs. One shared argument binding could only name the scope's method, so each called
+    // class gets its own arm, as a redeclaration with another signature does.
+    let checks_array_argument = scope_signature.params.iter().enumerate().any(|(index, (_, ty))| {
+        scope_signature.declared_params.get(index).copied().unwrap_or(false)
+            && !scope_signature.ref_params.get(index).copied().unwrap_or(false)
+            && crate::types::object_boundary::declared_param_boundary(ty)
+                .is_some_and(|boundary| boundary.array)
+    });
+    if checks_array_argument {
         return None;
     }
     let mut encoded = Vec::with_capacity(arms.len());

@@ -172,7 +172,11 @@ fn declared_entry_check(signature: &FunctionSig) -> Option<EntryCheck> {
     // throw too.
     //
     // A by-value nullable class or class union (`?A`, `A|B|null`) keeps boxed storage, and a
-    // `mixed` argument bound to it runs the runtime class check before the body.
+    // `mixed` argument bound to it runs the runtime class check before the body. A by-value
+    // `array`, `?array` or `array|A` runs the same check for a `mixed` argument, but a typed
+    // array always passes it: the checker records those arguments one by one instead
+    // (`binding_decisions::call_has_scalar_guard_arg`), so an `array` parameter alone does not
+    // make every call a throwing one.
     signature.params.iter().enumerate().any(|(index, (_, ty))| {
         matches!(ty.codegen_repr(), PhpType::Object(_))
             || crate::types::object_boundary::declared_object_boundary(ty).is_some()

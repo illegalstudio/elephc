@@ -245,9 +245,14 @@ pub(super) fn lower_static_method_call_bound(
         super::scalar_param_guards::method_guard_description(ctx, &callee_description, dispatch_method, true),
     );
     let previous_call_site = ctx.call_site_span.replace(expr.span);
+    // `static::m()` is late bound; every other receiver names the method PHP runs.
+    let exact_binding = !matches!(receiver, StaticReceiver::Static | StaticReceiver::Dynamic(_));
+    let previous_exact_binding =
+        std::mem::replace(&mut ctx.exact_binding_call_site, exact_binding.then_some(expr.span));
     let operands = lower_args_with_signature(ctx, sig.as_ref(), call_args);
     ctx.call_description = previous_description;
     ctx.call_site_span = previous_call_site;
+    ctx.exact_binding_call_site = previous_exact_binding;
     let mut operands =
         coerce_int_backed_enum_string_argument(ctx, receiver, dispatch_method, operands, expr);
     // `from()`/`tryFrom()` initialize a backed enum: the constants php-src has not evaluated

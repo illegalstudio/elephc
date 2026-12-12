@@ -719,25 +719,17 @@ impl Checker {
                     env,
                     allow_by_ref_spread,
                 )?;
-                if allow_by_ref_spread {
-                    self.check_user_declared_call_allowing_by_ref_spread(
-                        &effective_sig,
-                        args,
-                        expr.span,
-                        env,
-                        &format!("Method {}::{}", class_name, method),
-                        class_name,
-                    )?;
-                } else {
-                    self.check_user_declared_call(
-                        &effective_sig,
-                        args,
-                        expr.span,
-                        env,
-                        &format!("Method {}::{}", class_name, method),
-                        class_name,
-                    )?;
-                }
+                // PHP runs the implementation the receiver's runtime class selects.
+                self.check_late_bound_method_call(
+                    &effective_sig,
+                    args,
+                    expr.span,
+                    env,
+                    &format!("Method {}::{}", class_name, method),
+                    class_name,
+                    &method_key,
+                    allow_by_ref_spread,
+                )?;
                 // `$object->staticMethod()` is the static surface called through an object:
                 // its return type comes from the static signature, not the instance table.
                 if static_method_call {
@@ -1388,7 +1380,19 @@ impl Checker {
                         }
                     }
                 }
-                if allow_by_ref_spread {
+                if matches!(receiver, StaticReceiver::Static) {
+                    // `static::m()` runs the implementation the called class selects.
+                    self.check_late_bound_method_call(
+                        &effective_sig,
+                        args,
+                        expr.span,
+                        env,
+                        &format!("Static method {}::{}", class_name, method),
+                        class_name,
+                        &method_key,
+                        allow_by_ref_spread,
+                    )?;
+                } else if allow_by_ref_spread {
                     self.check_user_declared_call_allowing_by_ref_spread(
                         &effective_sig,
                         args,
