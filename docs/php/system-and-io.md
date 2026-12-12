@@ -9,8 +9,8 @@ sidebar:
 
 | Function | Signature | Description |
 |---|---|---|
-| `exit()` | `exit(string\|int $status = 0): void` | Terminate the program. A string status prints before exiting successfully; an integer status becomes the exit code. Weak mode coerces bool (`true` → 1, `false` → 0), `null` (deprecation, then 0) and floats (an in-range value truncates with PHP's precision deprecation; out-of-range values, `INF`, `-INF` and `NAN` print their PHP string spelling). A strict call site raises PHP's catchable `TypeError` for those three instead. A `mixed` status dispatches on its runtime tag, and an array, resource, or object raises the same `TypeError` in both modes. |
-| `die()` | `die(string\|int $status = 0): void` | Alias for `exit()`; diagnostics name `exit()` like PHP. |
+| `exit()` | `exit($code = 0): void` | Terminate program |
+| `die()` | `die($code = 0): void` | Alias for `exit()` |
 | `time()` | `time(): int` | Unix timestamp |
 | `microtime()` | `microtime($as_float = false): string\|float` | Current time with microsecond precision. Returns the `"0.NNNNNNNN SSSSSSSSSS"` string (fractional microseconds as 8 digits, a space, then Unix seconds) by default or when `$as_float` is `false`; returns seconds as a `float` when `$as_float` is `true`. A non-literal flag yields `string\|float` (boxed `Mixed`), resolved at runtime. |
 | `hrtime()` | `hrtime($as_number = false): array\|int` | High-resolution monotonic time (`CLOCK_MONOTONIC`). Returns `[seconds, nanoseconds]`, or the total nanoseconds as an int when `$as_number` is true — for benchmarking elapsed time. |
@@ -95,10 +95,6 @@ HTTP request instead.
 Seeding is pay-for-use: only the superglobals a program actually spells are built,
 which is what PHP's `auto_globals_jit` does for the same reason.
 
-`$_ENV` is populated only when `variables_order` contains `E`, and `$_SERVER` only when it
-contains `S`; the CLI default `EGPCS` populates both, and an override without `E` leaves
-`$_ENV` empty, as PHP does.
-
 `$_ENV` and `$_SERVER` are **snapshots taken before the program ran**, so a later
 `putenv()` does not reach them — only `getenv()`. PHP has the same asymmetry:
 
@@ -112,49 +108,6 @@ Code run by `eval()` sees the same superglobals from every scope. A fragment
 that names one the compiled program never spelled gets it created with these
 same contents when the fragment starts; see
 [Scope behavior](eval.md#scope-behavior) for how such a value is shared.
-
-### `$GLOBALS`
-
-A `$GLOBALS` read projects the global symbol table as a `string => mixed`
-associative array. At the top level it contains every initialized top-level
-variable; inside a function it contains the `global $name` aliases, the
-superglobals spelled in that body, and every literal name the program creates
-through `$GLOBALS['name']` or `global`. A name is listed only after the
-statement that defines it has run, so a global created by a function appears
-once that function executes. This is what lets an ordinary program hand the
-global table to a function such as `array_merge_recursive()`:
-
-```php
-$root = simplexml_load_string('<root><child/></root>');
-var_dump(array_merge_recursive($GLOBALS, $GLOBALS)["root"]);
-```
-
-A literal `$GLOBALS['name']` write updates the shared program storage from any
-scope, including a name created only by a function. A same-named ordinary local
-keeps its own value unless it is declared `global` or bound with a reference:
-
-```php
-$x = 1;
-function update() {
-    $GLOBALS["x"] = 5;          // updates the top-level $x
-    $GLOBALS["new"] = 7;       // creates a program global
-}
-update();
-echo $x, "|", $GLOBALS["new"];  // 5|7
-
-$local =& $GLOBALS["x"];       // aliases the same storage
-$local = 8;
-```
-
-A direct read of a name that was never defined emits PHP's `Warning: Undefined
-global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'])`
-removes the binding, and `global $name` creates it with a `null` payload.
-
-A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
-program-global symbols are selected by compile-time name. Nested element writes
-such as `$GLOBALS['a'][0] = ...` still use the projected snapshot and do not
-write back. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
-engine role rather than a normal variable.
 
 #### Known limitation
 
@@ -255,17 +208,11 @@ margin, answers correctly either way.
 
 ### `ini_restore()`
 
-`ini_restore()` returns `void` (reference PHP returns `void` too). Every
-compiled INI value is baked into the binary at compile time and cannot change at
-runtime, so restoring one is an exact no-op rather than an approximation.
-`memory_limit` is the exception: it is runtime-mutable through `ini_set()`, and
-`ini_restore('memory_limit')` reinstalls the startup raw string and ceiling. A startup or
-runtime limit above 1 GiB is reported verbatim, but the reserved arena is capped at 1 GiB,
-the largest layout every supported target can address; an attempt to grow past the arena
-keeps PHP's `Failed to set memory limit` warning and leaves the previous ceiling in place.
-When the reserved arena is smaller than the compiled startup value, restore uses
-the arena's actual startup ceiling instead of leaving a lowered limit in place,
-and the reported string changes only after that restore succeeds.
+`ini_restore()` is a no-op returning `void` (reference PHP returns `void` too).
+Every INI value in elephc is baked into the binary at compile time and nothing
+can change it at runtime — `ini_set()` already reports failure for every key for
+that reason — so a directive is *always already* at its startup value. "Restore
+it to the startup value" is therefore an exact no-op, not an approximation.
 
 ### Availability
 
@@ -343,8 +290,6 @@ Procedural date/time aliases (`date_create`, `date_create_immutable`, `date_crea
 | `c` / `r` | ISO 8601 datetime (`2024-07-01T14:00:00+02:00`) / RFC 2822 datetime (`Mon, 01 Jul 2024 14:00:00 +0200`) |
 | `u` / `v` | microseconds / milliseconds; always `000000` / `000` (whole-second timestamps) |
 | `X` / `x` | expanded ISO-8601 year — `X` is always signed (`+2024`); `x` is signed only outside `[0, 9999]` (`1970`, `+10000`, `-0005`) |
-
-The predefined `DATE_*` constants (`DATE_ATOM`, `DATE_RFC2822`, `DATE_RFC3339_EXTENDED`, and the rest of PHP's set) hold these format strings. Each value matches the `DateTimeInterface` constant of the same suffix. See [Format constants](datetime.md#format-constants).
 
 A backslash escapes the next character so it is emitted literally instead of being treated as a specifier (e.g. `date('Y-m-d\TH:i:s')` → `2023-11-14T22:13:20`). Use single-quoted format strings so PHP's double-quoted escapes (`\t`, `\n`, …) don't interfere. (A lone trailing backslash emits nothing, rather than PHP's NUL byte.)
 
@@ -521,9 +466,9 @@ wrappers are documented in [Streams](streams.md).
 
 | Function | Signature | Description |
 |---|---|---|
-| `file_get_contents()` | `file_get_contents($filename, $use_include_path = false, $context = null, $offset = 0, $length = null): string\|false` | Read a file, or `false` if it cannot be opened. `$offset` starts the read at a byte position, counting from the end of the data when negative; a negative offset that reaches before the first byte emits `file_get_contents(): Failed to seek to position N in the stream` and returns `false`, while an offset past the end simply returns `""`. `$length` caps the bytes returned and is bounded by what is actually available; `null` reads to the end and a negative `$length` throws `\ValueError` before the file is opened. `$use_include_path` is accepted and behaves as `false`, because elephc resolves paths against the current directory only (the same result an include path of `"."` gives). A non-null `$context` is honored for a literal `zip://` path through elephc's single active context slot (the injected user-space wrapper). Every other literal path uses a built-in reader that does not consume the options, so it is a compile error rather than a silent drop. A non-literal path may resolve to that user wrapper at run time, where the context is honored; it may also resolve to a built-in reader, which currently ignores the context. Use a literal `zip://` path or omit the context when that matters. A literal `phar://` URL is decoded at compile time; non-literal `phar://` is read at runtime. Native PHAR, tar-based PHAR, and zip-based PHAR containers are readable; native gzip/bzip2 entries and ZIP deflate entries are decoded transparently. Literal and runtime-string `http://`, `https://`, `ftp://`, and `ftps://` URLs open the matching wrapper, read the whole body, and return it (`false` on a failed open). Registered userspace wrappers are opened through `stream_open()` and drained through `stream_read()`/`stream_eof()`; a refused open returns `false` after the failed-open warning. |
-| `file_put_contents()` | `file_put_contents($filename, $data, $flags = 0): int` | Write a file and return the byte count. `$flags` accepts `FILE_APPEND`, which extends the file instead of truncating it, and `LOCK_EX`, which takes an exclusive `flock` on the descriptor for the duration of the write; the two combine. `LOCK_EX` without `FILE_APPEND` opens the file without truncating it and truncates only once the lock is held, so a writer waiting for the lock cannot have its contents erased first; a lock that cannot be taken is a failed write, not an unlocked one. Every other `FILE_*` flag is ignored. A `phar://` destination rejects a non-zero `$flags`: a phar entry is rewritten whole, so there is nothing for `FILE_APPEND` to append to — a literal `phar://` path is a compile error and a runtime one returns `-1`, rather than silently truncating what the caller asked to extend. |
-| `file()` | `file($filename [, $flags]): array\|false` | Read into array of lines, or `false` when the file cannot be read — the only way to tell a failed read from a genuinely empty file, which returns `[]`. `$flags` accepts `FILE_IGNORE_NEW_LINES`, `FILE_SKIP_EMPTY_LINES` and `FILE_USE_INCLUDE_PATH` (accepted, no effect). The stream-context parameter is not supported. |
+| `file_get_contents()` | `file_get_contents($filename, $use_include_path = false, $context = null, $offset = 0, $length = null): string\|false` | Read a file, or `false` if it cannot be opened. `$offset` starts the read at a byte position, counting from the end of the data when negative; a negative offset that reaches before the first byte emits `file_get_contents(): Failed to seek to position N in the stream` and returns `false`, while an offset past the end simply returns `""`. `$length` caps the bytes returned and is bounded by what is actually available; `null` reads to the end and a negative `$length` throws `\ValueError` before the file is opened. `$use_include_path` is accepted and behaves as `false`, because elephc resolves paths against the current directory only (the same result an include path of `"."` gives). `$context` is published for the duration of the read, so HTTP method, headers and body set on the context reach the request instead of being dropped. A literal `phar://` URL is decoded at compile time; non-literal `phar://` is read at runtime. Native PHAR, tar-based PHAR, and zip-based PHAR containers are readable; native gzip/bzip2 entries and ZIP deflate entries are decoded transparently. Literal and runtime-string `http://`, `https://`, `ftp://`, and `ftps://` URLs open the matching wrapper, read the whole body, and return it (`false` on a failed open). |
+| `file_put_contents()` | `file_put_contents($filename, $data, $flags = 0, $context = null): int\|false` | Write a file and return the byte count. `$flags` accepts `FILE_APPEND`, which extends the file instead of truncating it, and `LOCK_EX`, which takes an exclusive `flock` on the descriptor for the duration of the write; the two combine. `LOCK_EX` without `FILE_APPEND` opens the file without truncating it and truncates only once the lock is held, so a writer waiting for the lock cannot have its contents erased first; a lock that cannot be taken is a failed write, not an unlocked one. Every other `FILE_*` flag is ignored. `$context` is published for the write, the same way `file_get_contents()` publishes it for a read. A `phar://` destination rejects a non-zero `$flags`: a phar entry is rewritten whole, so there is nothing for `FILE_APPEND` to append to — a literal `phar://` path is a compile error and a runtime one returns `-1`, rather than silently truncating what the caller asked to extend. |
+| `file()` | `file($filename, int $flags = 0, $context = null): array\|false` | Read a path or wrapper URL into an array of lines. `FILE_IGNORE_NEW_LINES` trims each terminator, `FILE_SKIP_EMPTY_LINES` drops lines left empty by that trim, `FILE_USE_INCLUDE_PATH` is accepted with no effect, and `$context` is published for the read. |
 | `file_exists()` | `file_exists($filename): bool` | Check exists |
 | `is_file()` | `is_file($filename): bool` | Is regular file |
 | `is_dir()` | `is_dir($filename): bool` | Is directory |
@@ -547,7 +492,7 @@ wrappers are documented in [Streams](streams.md).
 | `glob()` | `glob($pattern): array` | Find matching files |
 | `getcwd()` | `getcwd(): string` | Current working directory |
 | `chdir()` | `chdir($directory): bool` | Change directory |
-| `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
+| `tempnam()` | `tempnam($dir, $prefix): string` | Create temp filename |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
 
 ## Symbolic links
@@ -630,9 +575,9 @@ wrappers are documented in [Streams](streams.md).
 
 | Function | Signature | Description |
 |---|---|---|
-| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys; `DateTime` and `DateTimeImmutable` render PHP's virtual `date`, `timezone_type` and `timezone` fields instead of compiler backing slots. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
-| `print_r()` | `print_r(mixed $value, bool $return = false): string\|true` | Human-readable output. Indexed arrays, associative arrays, and arbitrarily nested arrays print PHP's recursive `Array\n(\n    [key] => value\n)\n` layout (unquoted keys, 4 spaces of indentation per level, `1`/empty for bool `true`/`false`, empty for `null`). Objects print `ClassName Object\n(\n    [prop] => value\n)\n` with PHP's `[prop:protected]` / `[prop:Class:private]` key annotations, arbitrary array/object nesting, and PHP's ` *RECURSION*` marker for a revisited instance; an enum case prints `Enum Enum`, `Enum Enum:int` or `Enum Enum:string` with its `name` (and `value`). With `$return = true`, the rendering is returned instead of printed. Rendering uses growable heap storage and completes before output is emitted. With `$return = false`, the function prints the rendering and returns `true`. |
-| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. `DateTime` and `DateTimeImmutable` export their virtual `date`, `timezone_type` and `timezone` fields, and a subclass keeps its public properties first. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
+| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
+| `print_r()` | `print_r(mixed $value, bool $return = false): string\|true` | Human-readable output. Indexed arrays, associative arrays, and arbitrarily nested arrays print PHP's recursive `Array\n(\n    [key] => value\n)\n` layout (unquoted keys, 4 spaces of indentation per level, `1`/empty for bool `true`/`false`, empty for `null`). Objects print `ClassName Object\n(\n    [prop] => value\n)\n` with PHP's `[prop:protected]` / `[prop:Class:private]` key annotations, arbitrary array/object nesting, and PHP's ` *RECURSION*` marker for a revisited instance; an enum case prints `Enum Enum`, `Enum Enum:int` or `Enum Enum:string` with its `name` (and `value`). With `$return = true`, the rendering is returned instead of printed; captures are limited to 64 KiB. With `$return = false`, the function prints the rendering and returns `true`. |
+| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
 
 ```php
 <?php

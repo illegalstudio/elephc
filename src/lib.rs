@@ -47,6 +47,7 @@ pub mod generics;
 pub mod goto_lowering;
 /// The program-wide set of names some body declares `global`, shared by the checker and lowering.
 pub(crate) mod global_decls;
+pub(crate) mod globals_superglobal;
 mod doctor;
 mod init;
 mod progress;
@@ -56,6 +57,10 @@ pub(crate) mod terminal_style;
 pub mod filter_prelude;
 /// Immutable BCMath Number standard-library prelude injection.
 pub mod bcmath_prelude;
+/// php's `Directory` class and `dir()` function, as an injected prelude.
+pub mod dir_prelude;
+/// php's `gz*` stream surface and zlib string functions, as an injected prelude.
+pub mod gz_prelude;
 /// PHP ext/gmp standard-library prelude injection.
 pub mod gmp_prelude;
 pub mod sodium_prelude;
@@ -127,6 +132,9 @@ pub mod php_profile;
 pub(crate) mod prelude_prune;
 /// Resolution of includes.
 pub mod resolver;
+/// PHP `sscanf`/`fscanf` engine prelude injection.
+pub mod similar_text_prelude;
+pub mod scanf_prelude;
 /// Physical source-file classification and per-file language profiles.
 pub mod source;
 /// Source span tracking.
@@ -141,6 +149,7 @@ pub mod synthetic_class;
 pub mod termination;
 pub mod testing_prelude;
 /// Type system and checking.
+pub mod stream_compliance;
 pub mod types;
 /// Conditionally-injected timezone-introspection prelude (extern + marshalling).
 pub mod tz_prelude;

@@ -51,7 +51,11 @@ pub(crate) fn inject_builtin_user_filter(
             is_abstract: false,
             is_final: false,
             is_readonly_class: false,
-            properties: vec![params_property()],
+            properties: vec![
+                params_property(),
+                filtername_property(),
+                mixed_property("stream"),
+            ],
             methods: Vec::new(),
             attributes: Vec::new(),
             constants: Vec::new(),
@@ -63,8 +67,37 @@ pub(crate) fn inject_builtin_user_filter(
     Ok(())
 }
 
-/// Builds the synthetic public `mixed $params = null` property inherited by
+/// Builds one synthetic public `mixed $name = null` property.
+///
+/// PHP declares `$stream` alongside `$params` on this class, and the manual's own filter
+/// example reads `$this->stream`. Without it a canonical filter did not compile at all:
+/// "Undefined property".
+fn mixed_property(name: &str) -> ClassProperty {
+    let mut property = params_property();
+    property.name = name.to_string();
+    property.default = Some(Expr::new(ExprKind::Null, Span::dummy()));
+    property
+}
+
+/// Builds the synthetic `mixed $filtername = ""` property php-src declares as `string`.
+///
+/// The VALUE is php's empty-string default, but the slot stays `mixed`: the runtime seeds
+/// `$this->filtername` with the registered filter name by storing a boxed Mixed cell into this
+/// slot, and a `string`-typed slot is a raw pointer/length pair, so typing it broke every
+/// `onCreate()` that reads the name. Typing it is what a later change must fix together with
+/// that seeder.
+fn filtername_property() -> ClassProperty {
+    let mut property = params_property();
+    property.name = "filtername".to_string();
+    property
+}
+
+/// Builds the synthetic public `mixed $params = ""` property inherited by
 /// userspace stream-filter classes.
+///
+/// php-src's stub defaults `$params` to the EMPTY STRING, not null
+/// (ext/standard/user_filters.stub.php), which is observable through `var_dump(new
+/// php_user_filter)`.
 fn params_property() -> ClassProperty {
     ClassProperty {
         name: "params".to_string(),
@@ -78,7 +111,10 @@ fn params_property() -> ClassProperty {
         is_abstract: false,
         by_ref: false,
         is_promoted: false,
-        default: Some(Expr::new(ExprKind::Null, Span::dummy())),
+        default: Some(Expr::new(
+            ExprKind::StringLiteral(String::new()),
+            Span::dummy(),
+        )),
         span: Span::dummy(),
         attributes: Vec::new(),
     }

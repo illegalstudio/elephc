@@ -254,11 +254,10 @@ mod tests {
         // +4: `metaphone`, `hebrev`, `convert_uuencode`, `convert_uudecode`.
         // +1: `strcoll`, which calls libc's function.
         // +3: `http_build_query`, `unpack` and `get_html_translation_table`.
-        // +2: `escapeshellarg` and `escapeshellcmd`, which classify bytes with libc `mblen()`.
-        // +2: `error_get_last` and `error_clear_last`, on the error the diagnostics record.
-        // +1: `dl`, which answers as php-src does with `enable_dl` off.
-        // +1: `register_shutdown_function`, which queues callbacks for the end of the run.
-        assert_eq!(contracts().len(), 1930 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +6: `escapeshellarg`, `escapeshellcmd`, `error_get_last`, `error_clear_last`, `dl`
+        // and `register_shutdown_function` from main.
+        // +26: twenty gz/dir prelude contracts and six registry contracts added by this branch.
+        assert_eq!(contracts().len(), 1956 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

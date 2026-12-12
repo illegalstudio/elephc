@@ -149,7 +149,24 @@ macro_rules! impl_lifecycle_scalar_ops {
     }
 
     /// Emits one PHP warning through the generated runtime diagnostic helper.
+    ///
+    /// A non-zero `@` depth swallows the message entirely, mirroring the compiled
+    /// runtime's `__rt_diag_push_suppression` counter for eval-originated diagnostics.
+    ///
+    /// TWO SHAPES arrive here and both have to leave as one line. Most call sites pass a BARE
+    /// message — no `Warning: ` and no terminator — while a few pass a diagnostic PHP would print
+    /// verbatim, prefix and newline included. Normalizing at this single sink is what keeps the
+    /// twenty-five call sites from each having to know the convention.
+    ///
+    /// The prefix is what PHP prints and what tells a diagnostic apart from program output. The
+    /// newline matters more than it looks: the diagnostic helper composes one message from
+    /// several calls and treats the newline as the end of the line, so a message without one is
+    /// buffered and never written at all. Adding a second one to a message that already ends in
+    /// a newline is just as wrong — it splits the location onto a line of its own.
     fn warning(&mut self, message: &str) -> Result<(), EvalStatus> {
+        if self.suppress_depth > 0 {
+            return Ok(());
+        }
         // Magician submits complete diagnostics, unlike native fragment producers. php's
         // display copy carries the level prefix, and the native producers add it themselves;
         // submitting a message without one gets it here so every eval warning renders exactly
@@ -181,6 +198,9 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Emits one PHP warning reported at an explicit line inside the scanned source.
     fn warning_at(&mut self, message: &str, line: usize) -> Result<(), EvalStatus> {
+        if self.suppress_depth > 0 {
+            return Ok(());
+        }
         let terminated;
         let message = if message.ends_with('\n') { message } else {
             terminated = format!("{message}\n");
@@ -190,6 +210,14 @@ macro_rules! impl_lifecycle_scalar_ops {
             __elephc_eval_warning_at(message.as_ptr(), message.len() as u64, line as u64);
         }
         Ok(())
+    }
+
+    fn suppress_begin(&mut self) {
+        self.suppress_depth = self.suppress_depth.saturating_add(1);
+    }
+
+    fn suppress_end(&mut self) {
+        self.suppress_depth = self.suppress_depth.saturating_sub(1);
     }
 
     /// Emits one unsuppressible PHP fatal through the generated runtime and terminates.

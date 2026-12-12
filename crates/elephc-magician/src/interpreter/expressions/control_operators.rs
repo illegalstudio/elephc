@@ -19,6 +19,7 @@
 use super::*;
 
 /// PHP's `E_FATAL_ERRORS`: the levels `@` keeps reporting.
+#[allow(dead_code)]
 const FATAL_ERROR_LEVELS: i64 = 1 | 4 | 16 | 64 | 256 | 4096;
 
 /// Evaluates an `@` operand with non-fatal diagnostics hidden from the default output.
@@ -34,7 +35,12 @@ pub(super) fn eval_error_suppressed_expr(
     if silenced {
         swap_error_reporting(Some(saved & FATAL_ERROR_LEVELS), context, values)?;
     }
+    // Compiled code silences raw diagnostic fragments through the runtime depth. The eval
+    // interpreter keeps that same depth so a fragment does not leak, while the mask swap above
+    // preserves php's `error_reporting()` answer inside the operand.
+    values.suppress_begin();
     let result = eval_expr_with_result_ownership(operand, context, scope, values, own_result);
+    values.suppress_end();
     if !silenced {
         return result;
     }
@@ -131,6 +137,7 @@ pub(super) fn eval_constant_property_receiver(
 }
 
 /// Restores the mask saved by `@` unless the operand installed one with non-fatal levels.
+#[allow(dead_code)]
 fn restore_error_reporting(
     saved: i64,
     context: &mut ElephcEvalContext,

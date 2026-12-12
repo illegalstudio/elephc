@@ -17,10 +17,25 @@ pub(crate) fn lower_stream_copy_to_stream(
     ensure_arg_count_between(inst, "stream_copy_to_stream", 2, 4)?;
     let source = expect_operand(inst, 0)?;
     let dest = expect_operand(inst, 1)?;
-    load_stream_fd_to_result(ctx, source, "stream_copy_to_stream")?;
+    load_open_stream_handle_to_result(ctx, source, "stream_copy_to_stream")?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    load_stream_fd_to_result(ctx, dest, "stream_copy_to_stream")?;
+    // php numbers this one `Argument #2 ($to)`, not `#1`.
+    load_stream_fd_to_result_at(ctx, dest, "stream_copy_to_stream", 1)?;
     emit_stream_copy_frame_enter(ctx);
+    // The PSFS code the copy consults at the end is a process-wide slot, and it lives in BSS —
+    // it starts at ZERO, which IS PSFS_ERR_FATAL, and an earlier stream's dispatch would
+    // otherwise still be showing. Reset it so only a refusal during THIS copy can be read back.
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x9", "_user_filter_last_psfs");
+            ctx.emitter.instruction("mov x10, #2");                             // PSFS_PASS_ON
+            ctx.emitter.instruction("str x10, [x9]");                           // move the value
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "r9", "_user_filter_last_psfs");
+            ctx.emitter.instruction("mov QWORD PTR [r9], 2");                   // PSFS_PASS_ON
+        }
+    }
     materialize_stream_copy_length(ctx, inst)?;
     if inst.operands.len() >= 4 {
         let offset = expect_operand(inst, 3)?;
@@ -42,6 +57,13 @@ pub(crate) fn lower_stream_copy_to_stream(
     store_if_result(ctx, inst)
 }
 
+/// php-src's verbatim `ValueError` wording for `stream_get_line()` with a negative `$length`.
+const STREAM_GET_LINE_NEGATIVE_LENGTH_MESSAGE: &str =
+    "stream_get_line(): Argument #2 ($length) must be greater than or equal to 0";
+
+/// php-src reads `PHP_SOCK_CHUNK_SIZE` bytes when the caller passes `$length` as zero.
+const STREAM_GET_LINE_DEFAULT_CHUNK: i64 = 8192;
+
 /// Lowers `stream_get_line(stream, length, ending?)`.
 pub(crate) fn lower_stream_get_line(
     ctx: &mut FunctionContext<'_>,
@@ -50,12 +72,34 @@ pub(crate) fn lower_stream_get_line(
     ensure_arg_count_between(inst, "stream_get_line", 2, 3)?;
     let stream = expect_operand(inst, 0)?;
     let length = expect_operand(inst, 1)?;
-    load_stream_fd_to_result(ctx, stream, "stream_get_line")?;
+    load_open_stream_handle_to_result(ctx, stream, "stream_get_line")?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     require_int(
         ctx.load_value_to_result(length)?.codegen_repr(),
         "stream_get_line length",
     )?;
+    // php-src rejects a negative budget outright, and reads its default chunk when the
+    // caller passes zero — zero does NOT mean "read nothing".
+    let length_reg = abi::int_result_reg(ctx.emitter);
+    super::super::exceptions::emit_value_error_unless(
+        ctx,
+        super::super::exceptions::ValueGuard::SignedAtLeast(length_reg, 0),
+        STREAM_GET_LINE_NEGATIVE_LENGTH_MESSAGE,
+    );
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter
+                .instruction(&format!("mov x9, #{}", STREAM_GET_LINE_DEFAULT_CHUNK)); // php-src's default chunk
+            ctx.emitter.instruction("cmp x0, #0");                              // did the caller ask for zero bytes?
+            ctx.emitter.instruction("csel x0, x9, x0, eq");                     // zero means the default chunk, not an empty read
+        }
+        Arch::X86_64 => {
+            ctx.emitter
+                .instruction(&format!("mov ecx, {}", STREAM_GET_LINE_DEFAULT_CHUNK)); // php-src's default chunk
+            ctx.emitter.instruction("test rax, rax");                           // did the caller ask for zero bytes?
+            ctx.emitter.instruction("cmove rax, rcx");                          // zero means the default chunk, not an empty read
+        }
+    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     if inst.operands.len() == 3 {
         let ending = expect_operand(inst, 2)?;
@@ -92,6 +136,7 @@ pub(crate) fn lower_stream_get_line(
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_stream_get_line");
+    box_stream_string_or_false_on_unconsumed_result(ctx, "stream_get_line");
     store_if_result(ctx, inst)
 }
 
@@ -102,28 +147,25 @@ pub(crate) fn lower_stream_get_meta_data(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, "stream_get_meta_data", 1)?;
     let stream = expect_operand(inst, 0)?;
-    load_stream_fd_to_result(ctx, stream, "stream_get_meta_data")?;
+    load_open_stream_handle_to_result(ctx, stream, "stream_get_meta_data")?;
     if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the stream metadata helper
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the opaque stream handle to the metadata helper
     }
     abi::emit_call_label(ctx.emitter, "__rt_stream_get_meta_data");
     store_if_result(ctx, inst)
 }
 
-/// Returns builtin protocols plus the currently registered userspace protocols.
+/// Lowers `stream_get_wrappers()` to the static built-in wrapper list, then
+/// appends user-registered scheme names via the `__rt_stream_get_wrappers`
+/// runtime helper.
 pub(crate) fn lower_stream_get_wrappers(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, "stream_get_wrappers", 0)?;
-    emit_static_string_array(
-        ctx,
-        &[
-            "file", "php", "data", "ftp", "http", "https", "ftps",
-            "compress.zlib", "compress.bzip2", "phar", "glob",
-        ],
-    );
-    append_registrations(ctx, "_user_wrappers", 64);
+    emit_static_string_array(ctx, crate::types::stream_constants::STREAM_WRAPPERS);
+    // -- append user-registered scheme names from the runtime registration table --
+    abi::emit_call_label(ctx.emitter, "__rt_stream_get_wrappers");
     store_if_result(ctx, inst)
 }
 
@@ -133,100 +175,48 @@ pub(crate) fn lower_stream_get_transports(
     inst: &Instruction,
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, "stream_get_transports", 0)?;
-    emit_static_string_array(
-        ctx,
-        &[
-            "tcp", "udp", "unix", "udg", "tls", "ssl", "sslv2", "sslv3",
-            "tlsv1.0", "tlsv1.1", "tlsv1.2", "tlsv1.3",
-        ],
-    );
+    emit_static_string_array(ctx, crate::types::stream_constants::STREAM_TRANSPORTS);
     store_if_result(ctx, inst)
 }
 
-/// Returns builtin filters plus the currently registered userspace patterns.
+/// Lowers `stream_get_filters()` to the static built-in filter list, then
+/// appends user-registered filter names via the `__rt_stream_get_filters`
+/// runtime helper.
 pub(crate) fn lower_stream_get_filters(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, "stream_get_filters", 0)?;
-    emit_static_string_array(
-        ctx,
-        &[
-            "string.toupper",
-            "string.tolower",
-            "string.rot13",
-            "string.strip_tags",
-            "convert.base64-encode",
-            "convert.base64-decode",
-            "convert.quoted-printable-encode",
-            "convert.quoted-printable-decode",
-            "convert.iconv.*",
-            "dechunk",
-            "zlib.deflate",
-            "zlib.inflate",
-            "bzip2.compress",
-            "bzip2.decompress",
-        ],
-    );
-    append_registrations(ctx, "_user_filter_registry", 128);
+    emit_static_string_array(ctx, crate::types::stream_constants::STREAM_FILTERS);
+    // -- append user-registered filter names from the runtime registry --
+    abi::emit_call_label(ctx.emitter, "__rt_stream_get_filters");
     store_if_result(ctx, inst)
 }
 
-/// Copies live registration names into the fresh array, preserving it across growth and calls.
-fn append_registrations(ctx: &mut FunctionContext<'_>, table: &str, capacity: usize) {
-    let scan = ctx.next_label("stream_wrappers_scan");
-    let next = ctx.next_label("stream_wrappers_next");
-    let done = ctx.next_label("stream_wrappers_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the owned result and registry cursor
-            ctx.emitter.instruction("str x0, [sp]");                            // retain the array pointer across string appends
-            ctx.emitter.instruction("str xzr, [sp, #8]");                       // begin with the first registration slot
-            ctx.emitter.label(&scan);
-            ctx.emitter.instruction("ldr x9, [sp, #8]");                        // reload the cursor after any allocating append
-            ctx.emitter.instruction(&format!("cmp x9, #{capacity}"));           // bound the scan by the registration table capacity
-            ctx.emitter.instruction(&format!("b.hs {done}"));                   // finish after inspecting every slot
-            abi::emit_symbol_address(ctx.emitter, "x10", table);
-            ctx.emitter.instruction("add x10, x10, x9, lsl #5");                // select one four-word protocol/class registration
-            ctx.emitter.instruction("ldr x1, [x10]");                           // borrow the registered name bytes
-            ctx.emitter.instruction(&format!("cbz x1, {next}"));                // empty slots contribute no name
-            ctx.emitter.instruction("ldr x2, [x10, #8]");                       // load the registration name byte length
-            ctx.emitter.instruction("ldr x0, [sp]");                            // pass the current growable result array
-            abi::emit_call_label(ctx.emitter, "__rt_array_push_str");
-            ctx.emitter.instruction("str x0, [sp]");                            // preserve the possibly relocated result
-            ctx.emitter.label(&next);
-            ctx.emitter.instruction("ldr x9, [sp, #8]");                        // reload the cursor clobbered by the runtime call
-            ctx.emitter.instruction("add x9, x9, #1");                          // advance to the next registration slot
-            ctx.emitter.instruction("str x9, [sp, #8]");                        // keep the cursor across the next append
-            ctx.emitter.instruction(&format!("b {scan}"));                      // inspect the next registration
-            ctx.emitter.label(&done);
-            ctx.emitter.instruction("ldr x0, [sp]");                            // return the independently owned name array
-            ctx.emitter.instruction("add sp, sp, #32");                         // retire the aligned temporary frame
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve aligned result and cursor storage
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // retain the fresh result across string appends
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], 0");              // begin with the first registration slot
-            ctx.emitter.label(&scan);
-            ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 8]");             // reload the cursor after an allocating append
-            ctx.emitter.instruction(&format!("cmp r9, {capacity}"));            // bound the scan by the registration table capacity
-            ctx.emitter.instruction(&format!("jae {done}"));                    // finish after inspecting every slot
-            abi::emit_symbol_address(ctx.emitter, "r10", table);
-            ctx.emitter.instruction("shl r9, 5");                               // scale the index by the four-word registration size
-            ctx.emitter.instruction("add r10, r9");                             // address the selected registration
-            ctx.emitter.instruction("mov rsi, QWORD PTR [r10]");                // borrow the registered name bytes
-            ctx.emitter.instruction("test rsi, rsi");                           // test whether this registration slot is occupied
-            ctx.emitter.instruction(&format!("jz {next}"));                     // empty slots contribute no name
-            ctx.emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");            // pass the registration name byte length
-            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // pass the current growable result array
-            abi::emit_call_label(ctx.emitter, "__rt_array_push_str");
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // preserve the possibly relocated result
-            ctx.emitter.label(&next);
-            ctx.emitter.instruction("add QWORD PTR [rsp + 8], 1");              // advance the durable registration cursor
-            ctx.emitter.instruction(&format!("jmp {scan}"));                    // inspect the next registration
-            ctx.emitter.label(&done);
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // return the independently owned name array
-            ctx.emitter.instruction("add rsp, 32");                             // retire the aligned temporary frame
-        }
-    }
+/// Lowers php 8.4's `http_get_last_response_headers()` to its runtime wrapper.
+///
+/// The result is `?array`, so it comes back boxed: the helper answers a Mixed
+/// `null` while no response has been buffered and a Mixed indexed array once one
+/// has. That is a real distinction in php — `NULL` before the first request, not
+/// an empty array.
+pub(crate) fn lower_http_get_last_response_headers(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::super::ensure_arg_count(inst, "http_get_last_response_headers", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_http_get_last_response_headers");
+    store_if_result(ctx, inst)
+}
+
+/// Lowers php 8.4's `http_clear_last_response_headers()` to its runtime wrapper.
+///
+/// php's return type is `void`; the helper writes nothing back, so there is no
+/// result to store beyond whatever the caller's void handling wants.
+pub(crate) fn lower_http_clear_last_response_headers(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::super::ensure_arg_count(inst, "http_clear_last_response_headers", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_http_clear_last_response_headers");
+    store_if_result(ctx, inst)
 }

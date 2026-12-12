@@ -2491,6 +2491,10 @@ fn lower_array_set_aarch64(
             abi::emit_call_label(ctx.emitter, "__rt_array_set_str");
             super::ownership::release_string_byte_stage(ctx, staged);
         }
+        PhpType::Resource(_) => {
+            ctx.load_value_to_reg(value, "x2")?;
+            abi::emit_call_label(ctx.emitter, "__rt_array_set_resource");
+        }
         other if other.is_refcounted() => {
             ctx.load_value_to_reg(value, "x2")?;
             abi::emit_call_label(ctx.emitter, "__rt_array_set_refcounted");
@@ -2645,6 +2649,10 @@ fn lower_array_set_x86_64(
             abi::emit_call_label(ctx.emitter, "__rt_array_set_str");
             super::ownership::release_string_byte_stage(ctx, staged);
         }
+        PhpType::Resource(_) => {
+            ctx.load_value_to_reg(value, "rdx")?;
+            abi::emit_call_label(ctx.emitter, "__rt_array_set_resource");
+        }
         other if other.is_refcounted() => {
             ctx.load_value_to_reg(value, "rdx")?;
             abi::emit_call_label(ctx.emitter, "__rt_array_set_refcounted");
@@ -2700,6 +2708,7 @@ fn emit_array_get_in_bounds_aarch64(
         PhpType::Int
         | PhpType::Bool
         | PhpType::Callable
+        | PhpType::Resource(_)
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
             ctx.emitter
@@ -2842,6 +2851,7 @@ fn emit_array_get_in_bounds_x86_64(
         PhpType::Int
         | PhpType::Bool
         | PhpType::Callable
+        | PhpType::Resource(_)
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
             ctx.emitter
@@ -3274,7 +3284,7 @@ fn lower_array_push_aarch64(
     value: ValueId,
     elem_ty: &PhpType,
 ) -> Result<()> {
-    let value_ty = ctx.value_php_type(value)?;
+    let value_ty = ctx.raw_value_php_type(value)?;
     let scalar_tag = scalar_slot_element_tag(elem_ty, &value_ty);
     if array_push_value_needs_mixed_unbox(elem_ty, &value_ty) {
         return lower_array_push_unboxed_mixed_aarch64(ctx, array, value, elem_ty);
@@ -3291,11 +3301,26 @@ fn lower_array_push_aarch64(
             ctx.load_value_to_reg(array, "x0")?;
             emit_array_push_int_fast_path_aarch64(ctx);
         }
-        PhpType::Int | PhpType::Bool | PhpType::Pointer(_) | PhpType::Buffer(_) => {
+        // `False` joins the boolean arm rather than falling through to the unsupported
+        // catch-all: it is PHP's `false` PSEUDO-TYPE, which `codegen_repr()` already
+        // represents as `Bool` and stores in the same one-word slot. A homogeneous
+        // literal narrows to it — `implode(',', [false, false])` refused to compile
+        // with `array_push for PHP type False` while `[true, false]`, which widens to
+        // `Bool`, compiled fine.
+        PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Pointer(_) | PhpType::Buffer(_) => {
             ctx.load_value_to_reg(value, "x1")?;
             ctx.load_value_to_reg(array, "x9")?;
             ctx.emitter.instruction("mov x0, x9");                              // pass the indexed-array receiver to the append helper
             abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
+        }
+        PhpType::Resource(_) => {
+            ctx.load_value_to_reg(value, "x0")?;
+            abi::emit_call_label(ctx.emitter, "__rt_resource_retain");
+            ctx.emitter.instruction("mov x1, x0");                              // pass the array-owned opaque resource handle to append
+            ctx.load_value_to_reg(array, "x9")?;
+            ctx.emitter.instruction("mov x0, x9");                              // pass the indexed-array receiver to the append helper
+            abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
+            crate::codegen::emit_array_value_type_stamp(ctx.emitter, "x0", &value_ty);
         }
         PhpType::TaggedScalar if elem_ty.codegen_repr() == PhpType::Int => {
             ctx.load_value_to_result(value)?;
@@ -3331,6 +3356,31 @@ fn lower_array_push_aarch64(
             let staged = super::ownership::stage_string_byte_view(ctx, value, "x1", "x2");
             abi::emit_call_label(ctx.emitter, "__rt_array_push_str");
             super::ownership::release_string_byte_stage(ctx, staged);
+        }
+        // A NULLABLE SCALAR ARRIVES AS A UNION, NOT AS `TaggedScalar`. `raw_value_php_type`
+        // answers `int|null` for a `?int`, while its RUNTIME representation is the tagged
+        // immediate word — `codegen_repr()` says `TaggedScalar` for both the value and the
+        // element. The two arms above match the SPELLING `TaggedScalar`, so a `?int`
+        // returned from a function fell through to the refcounted arm below and
+        // `__rt_array_push_refcounted` dereferenced the tagged word as a heap pointer:
+        // `[maybe_int(1)]` crashed in `ldur x10, [x1, #-0x8]`, and `[maybe_int(0)]`
+        // printed the raw null sentinel as `int(9223372036854775806)`.
+        ref other
+            if other.codegen_repr() == PhpType::TaggedScalar
+                && elem_ty.codegen_repr() == PhpType::TaggedScalar =>
+        {
+            lower_array_push_tagged_scalar_aarch64(ctx, array, value)?;
+        }
+        ref other
+            if other.codegen_repr() == PhpType::TaggedScalar
+                && elem_ty.codegen_repr() == PhpType::Int =>
+        {
+            ctx.load_value_to_result(value)?;
+            crate::codegen::sentinels::emit_tagged_scalar_to_int_null_as_zero(ctx.emitter);
+            ctx.emitter.instruction("mov x1, x0");                              // pass the nullable integer payload after PHP null-to-zero coercion
+            ctx.load_value_to_reg(array, "x9")?;
+            ctx.emitter.instruction("mov x0, x9");                              // pass the indexed-array receiver to the append helper
+            abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
         }
         other if other.is_refcounted() => {
             ctx.load_value_to_reg(value, "x1")?;
@@ -3458,7 +3508,7 @@ fn lower_array_push_x86_64(
     value: ValueId,
     elem_ty: &PhpType,
 ) -> Result<()> {
-    let value_ty = ctx.value_php_type(value)?;
+    let value_ty = ctx.raw_value_php_type(value)?;
     let scalar_tag = scalar_slot_element_tag(elem_ty, &value_ty);
     if array_push_value_needs_mixed_unbox(elem_ty, &value_ty) {
         return lower_array_push_unboxed_mixed_x86_64(ctx, array, value, elem_ty);
@@ -3475,11 +3525,21 @@ fn lower_array_push_x86_64(
             ctx.load_value_to_reg(array, "rdi")?;
             emit_array_push_int_fast_path_x86_64(ctx);
         }
-        PhpType::Int | PhpType::Bool | PhpType::Pointer(_) | PhpType::Buffer(_) => {
+        // `False` joins the boolean arm here too; see the AArch64 counterpart.
+        PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Pointer(_) | PhpType::Buffer(_) => {
             ctx.load_value_to_reg(array, "r11")?;
             ctx.load_value_to_reg(value, "rsi")?;
             ctx.emitter.instruction("mov rdi, r11");                            // pass the indexed-array receiver to the append helper
             abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
+        }
+        PhpType::Resource(_) => {
+            ctx.load_value_to_reg(value, "rdi")?;
+            abi::emit_call_label(ctx.emitter, "__rt_resource_retain");
+            ctx.emitter.instruction("mov rsi, rax");                            // pass the array-owned opaque resource handle to append
+            ctx.load_value_to_reg(array, "r11")?;
+            ctx.emitter.instruction("mov rdi, r11");                            // pass the indexed-array receiver to the append helper
+            abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
+            crate::codegen::emit_array_value_type_stamp(ctx.emitter, "rax", &value_ty);
         }
         PhpType::TaggedScalar if elem_ty.codegen_repr() == PhpType::Int => {
             ctx.load_value_to_result(value)?;
@@ -3515,6 +3575,25 @@ fn lower_array_push_x86_64(
             let staged = super::ownership::stage_string_byte_view(ctx, value, "rsi", "rdx");
             abi::emit_call_label(ctx.emitter, "__rt_array_push_str");
             super::ownership::release_string_byte_stage(ctx, staged);
+        }
+        // See the AArch64 counterpart: a `?int` arrives as the union `int|null`, whose
+        // representation is the tagged word, so it must never reach the refcounted arm.
+        ref other
+            if other.codegen_repr() == PhpType::TaggedScalar
+                && elem_ty.codegen_repr() == PhpType::TaggedScalar =>
+        {
+            lower_array_push_tagged_scalar_x86_64(ctx, array, value)?;
+        }
+        ref other
+            if other.codegen_repr() == PhpType::TaggedScalar
+                && elem_ty.codegen_repr() == PhpType::Int =>
+        {
+            ctx.load_value_to_result(value)?;
+            crate::codegen::sentinels::emit_tagged_scalar_to_int_null_as_zero(ctx.emitter);
+            ctx.load_value_to_reg(array, "r11")?;
+            ctx.emitter.instruction("mov rsi, rax");                            // pass the nullable integer payload after PHP null-to-zero coercion
+            ctx.emitter.instruction("mov rdi, r11");                            // pass the indexed-array receiver to the append helper
+            abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
         }
         other if other.is_refcounted() => {
             ctx.load_value_to_reg(array, "r11")?;
@@ -3804,6 +3883,11 @@ fn lower_mixed_array_set_aarch64(
     ctx.load_value_to_reg(array, "x0")?;
     ctx.load_value_to_reg(index, "x1")?;
     abi::emit_pop_reg(ctx.emitter, "x2");
+    // The marker write-through runs for BOTH shapes. Gating it on `fresh_boxed_value` meant a
+    // replacement that was ALREADY a boxed Mixed — everything `ichecked_add` produces, so every
+    // `$out[$i] = $a + $b` — went straight to the runtime setter, which replaces the element and
+    // never follows the marker to the caller's storage. `$out[0] = 99` wrote through and
+    // `$out[$i] = 70 + $i` did not, silently.
     emit_mixed_array_set_ref_marker_writeback_aarch64(ctx, !fresh_boxed_value);
     Ok(())
 }
@@ -3828,6 +3912,7 @@ fn lower_mixed_array_set_x86_64(
     ctx.load_value_to_reg(array, "rdi")?;
     ctx.load_value_to_reg(index, "rsi")?;
     abi::emit_pop_reg(ctx.emitter, "rdx");
+    // See the AArch64 counterpart: the marker write-through runs for both shapes.
     emit_mixed_array_set_ref_marker_writeback_x86_64(ctx, !fresh_boxed_value);
     Ok(())
 }
@@ -3840,12 +3925,23 @@ fn lower_mixed_array_set_x86_64(
 /// retained operand used to bypass this check entirely and overwrite the marker, so
 /// `$rest[0] = f()` with a `mixed` result never reached the caller's variable. It is detached
 /// into a fresh box first, only once a marker is found, so ordinary writes keep sharing it.
+///
+/// THE SCALAR ARM WRITES ONE WORD UNLESS THE CALLER CELL HOLDS A STRING. It used to write two
+/// unconditionally, and a caller variable holding an `int`/`float`/`bool` occupies ONE, so the
+/// second store landed in the NEIGHBOURING caller slot. `function h(&...$v) { $v[0] = 1;
+/// $v[1] = 2; }` therefore answered `(0, 2)`: writing index 1 overwrote index 0's storage with
+/// the high half of the boxed value. Writing them in the other order, or to non-adjacent
+/// indexes, worked — which is what made it look like anything but a width bug.
+///
+/// The rule mirrors `runtime_callable_invoker`'s READ path, which already loads the high word
+/// only for runtime tag 1: a string is `(pointer, length)` and every other scalar is one word.
 fn emit_mixed_array_set_ref_marker_writeback_aarch64(
     ctx: &mut FunctionContext<'_>,
     retained_value: bool,
 ) {
     let runtime_label = ctx.next_label("mixed_array_set_runtime");
     let mixed_cell_label = ctx.next_label("mixed_array_set_ref_mixed_cell");
+    let scalar_done_label = ctx.next_label("mixed_array_set_ref_scalar_done");
     let done_label = ctx.next_label("mixed_array_set_done");
     let tagged_label = ctx.next_label("mixed_array_set_ref_tagged_scalar");
     let published_label = ctx.next_label("mixed_array_set_ref_raw_published");
@@ -3897,17 +3993,20 @@ fn emit_mixed_array_set_ref_marker_writeback_aarch64(
     ctx.emitter.instruction(&format!("b {}", keep_occupant));                   // a scalar word has no occupant to release
     ctx.emitter.label(&release_occupant);
     ctx.emitter.instruction("stp x0, x10, [sp, #-16]!");                        // preserve the array result and ref-cell address
-    ctx.emitter.instruction("str x2, [sp, #-16]!");                             // preserve the fresh wrapper across the release
+    ctx.emitter.instruction("stp x2, x12, [sp, #-16]!");                        // preserve the fresh wrapper and source tag across the release
     ctx.emitter.instruction("ldr x0, [x10]");                                   // the old occupant pointer
     abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-    ctx.emitter.instruction("ldr x2, [sp], #16");                               // restore the fresh wrapper
+    ctx.emitter.instruction("ldp x2, x12, [sp], #16");                          // restore the fresh wrapper and source tag
     ctx.emitter.instruction("ldp x0, x10, [sp], #16");                          // restore the array result and ref-cell address
     ctx.emitter.label(&keep_occupant);
-    ctx.emitter.instruction("ldr x12, [x2, #8]");                               // load the replacement Mixed low payload word
-    ctx.emitter.instruction("str x12, [x10]");                                  // write the replacement low word through the caller ref-cell
-    ctx.emitter.instruction("ldr x12, [x2, #16]");                              // load the replacement Mixed high payload word
-    ctx.emitter.instruction("str x12, [x10, #8]");                              // write the replacement high word through the caller ref-cell
-    ctx.emitter.instruction(&format!("b {published_label}"));                   // ordinary raw pairs already published their high word
+    ctx.emitter.instruction("ldr x9, [x2, #8]");                                // load the replacement Mixed low payload word
+    ctx.emitter.instruction("str x9, [x10]");                                   // write the replacement low word through the caller ref-cell
+    ctx.emitter.instruction(&format!("cmp x12, #{}", runtime_value_tag(&PhpType::Str))); // only a string caller cell is two words wide
+    ctx.emitter.instruction(&format!("b.ne {}", scalar_done_label));            // a one-word cell must not have its NEIGHBOUR overwritten
+    ctx.emitter.instruction("ldr x9, [x2, #16]");                               // load the replacement Mixed high payload word
+    ctx.emitter.instruction("str x9, [x10, #8]");                               // write the string length through the caller ref-cell
+    ctx.emitter.label(&scalar_done_label);
+    ctx.emitter.instruction(&format!("b {}", published_label));                 // skip the tagged-scalar arm after a raw payload write
     ctx.emitter.label(&tagged_label);
     let scalar_valid = ctx.next_label("mixed_array_set_ref_tagged_valid");
     let scalar_invalid = ctx.next_label("mixed_array_set_ref_tagged_invalid");
@@ -3940,10 +4039,9 @@ fn emit_mixed_array_set_ref_marker_writeback_aarch64(
     // Without this the caller's previous box — and the payload it pins — is orphaned at
     // refcount 1 on every write-back, which is the leak reported in issue #1062.
     //
-    // Safe to release AFTER the store and not before: this whole emitter runs only when the
-    // incoming value was freshly boxed here (`fresh_boxed_value`), so the handle in `x2` is a
-    // refcount-1 cell allocated at this store and can never be the occupant being released,
-    // not even for `$items[0] = $items[0]`.
+    // Safe to release AFTER the store and not before: the handle in `x2` is either a box made
+    // at this store or a fresh detach of a retained operand, so it is a refcount-1 cell and can
+    // never be the occupant being released, not even for `$items[0] = $items[0]`.
     ctx.emitter.instruction("ldr x11, [x10]");                                  // load the boxed Mixed the caller ref-cell currently owns
     ctx.emitter.instruction("str x2, [x10]");                                   // transfer the fresh boxed Mixed handle into the caller ref-cell
     ctx.emitter.instruction("str x0, [sp, #-16]!");                             // preserve the array result across the replaced-box release
@@ -3957,13 +4055,18 @@ fn emit_mixed_array_set_ref_marker_writeback_aarch64(
     ctx.emitter.label(&done_label);
 }
 
-/// Stores a fresh boxed-Mixed value through an invoker ref-cell marker on x86_64.
+/// Stores a boxed-Mixed value through an invoker ref-cell marker on x86_64.
+///
+/// Carries the same one-word/two-word rule as the AArch64 body above, for the same reason: a
+/// caller cell holding a scalar is ONE word, and writing two overwrote the neighbouring slot.
+/// `retained_value` has the same detach-before-write meaning as on AArch64.
 fn emit_mixed_array_set_ref_marker_writeback_x86_64(
     ctx: &mut FunctionContext<'_>,
     retained_value: bool,
 ) {
     let runtime_label = ctx.next_label("mixed_array_set_runtime");
     let mixed_cell_label = ctx.next_label("mixed_array_set_ref_mixed_cell");
+    let scalar_done_label = ctx.next_label("mixed_array_set_ref_scalar_done");
     let done_label = ctx.next_label("mixed_array_set_done");
     let tagged_label = ctx.next_label("mixed_array_set_ref_tagged_scalar");
     let published_label = ctx.next_label("mixed_array_set_ref_raw_published");
@@ -4012,22 +4115,27 @@ fn emit_mixed_array_set_ref_marker_writeback_x86_64(
     }
     ctx.emitter.instruction(&format!("jmp {}", keep_occupant));                 // a scalar word has no occupant to release
     ctx.emitter.label(&release_occupant);
-    ctx.emitter.instruction("sub rsp, 32");                                     // reserve an aligned spill for the result, ref-cell and wrapper
+    ctx.emitter.instruction("sub rsp, 32");                                     // reserve an aligned spill for the result, ref-cell, wrapper and tag
     ctx.emitter.instruction("mov QWORD PTR [rsp], rdi");                        // preserve the array result
     ctx.emitter.instruction("mov QWORD PTR [rsp + 8], r10");                    // preserve the ref-cell address
     ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rdx");                   // preserve the fresh wrapper
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 24], r11");                   // preserve the source tag the width check reads
     ctx.emitter.instruction("mov rax, QWORD PTR [r10]");                        // the old occupant pointer
     abi::emit_call_label(ctx.emitter, "__rt_decref_any");
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // restore the array result
     ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 8]");                    // restore the ref-cell address
     ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 16]");                   // restore the fresh wrapper
+    ctx.emitter.instruction("mov r11, QWORD PTR [rsp + 24]");                   // restore the source tag
     ctx.emitter.instruction("add rsp, 32");                                     // release the aligned spill
     ctx.emitter.label(&keep_occupant);
-    ctx.emitter.instruction("mov r11, QWORD PTR [rdx + 8]");                    // load the replacement Mixed low payload word
-    ctx.emitter.instruction("mov QWORD PTR [r10], r11");                        // write the replacement low word through the caller ref-cell
-    ctx.emitter.instruction("mov r11, QWORD PTR [rdx + 16]");                   // load the replacement Mixed high payload word
-    ctx.emitter.instruction("mov QWORD PTR [r10 + 8], r11");                    // write the replacement high word through the caller ref-cell
-    ctx.emitter.instruction(&format!("jmp {published_label}"));                 // ordinary raw pairs already published their high word
+    ctx.emitter.instruction("mov r9, QWORD PTR [rdx + 8]");                     // load the replacement Mixed low payload word
+    ctx.emitter.instruction("mov QWORD PTR [r10], r9");                         // write the replacement low word through the caller ref-cell
+    ctx.emitter.instruction(&format!("cmp r11, {}", runtime_value_tag(&PhpType::Str))); // only a string caller cell is two words wide
+    ctx.emitter.instruction(&format!("jne {}", scalar_done_label));             // a one-word cell must not have its NEIGHBOUR overwritten
+    ctx.emitter.instruction("mov r9, QWORD PTR [rdx + 16]");                    // load the replacement Mixed high payload word
+    ctx.emitter.instruction("mov QWORD PTR [r10 + 8], r9");                     // write the string length through the caller ref-cell
+    ctx.emitter.label(&scalar_done_label);
+    ctx.emitter.instruction(&format!("jmp {}", published_label));               // skip the tagged-scalar arm after a raw payload write
     ctx.emitter.label(&tagged_label);
     let scalar_valid = ctx.next_label("mixed_array_set_ref_tagged_valid");
     let scalar_invalid = ctx.next_label("mixed_array_set_ref_tagged_invalid");
@@ -4045,7 +4153,9 @@ fn emit_mixed_array_set_ref_marker_writeback_x86_64(
     ctx.emitter.instruction("mov QWORD PTR [r10 + 8], r11");                    // preserve null versus integer zero in the tagged slot
     ctx.emitter.label(&published_label);
     abi::emit_push_reg(ctx.emitter, "rdi");
-    ctx.emitter.instruction("mov rax, rdx");                                    // pass the consumed fresh Mixed wrapper to heap_free
+    ctx.emitter.instruction("mov rax, rdx");                                    // the replacement wrapper, now that its payload has been copied out
+    // See the AArch64 counterpart: a retained operand was detached into a fresh, unshared box
+    // before this write, so this wrapper is always owned outright here.
     abi::emit_call_label(ctx.emitter, "__rt_heap_free");
     abi::emit_pop_reg(ctx.emitter, "rax");
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the runtime setter after marker write-through
@@ -4102,6 +4212,9 @@ fn box_value_for_mixed_container(
 /// Returns the PHP element type for an indexed-array operand.
 fn indexed_array_element_type(array_ty: &PhpType, inst: &Instruction) -> Result<PhpType> {
     match array_ty {
+        PhpType::Array(elem_ty) if matches!(elem_ty.as_ref(), PhpType::Resource(_)) => {
+            Ok(elem_ty.as_ref().clone())
+        }
         PhpType::Array(elem_ty) => Ok(elem_ty.codegen_repr()),
         other => Err(CodegenIrError::unsupported(format!(
             "{} for PHP type {:?}",
@@ -4129,8 +4242,14 @@ fn effective_array_set_value_type(
     value_ty: &PhpType,
     inst: &Instruction,
 ) -> Result<PhpType> {
-    let elem_ty = elem_ty.codegen_repr();
-    let value_ty = value_ty.codegen_repr();
+    let elem_ty = match elem_ty {
+        PhpType::Resource(kind) => PhpType::Resource(kind.clone()),
+        other => other.codegen_repr(),
+    };
+    let value_ty = match value_ty {
+        PhpType::Resource(kind) => PhpType::Resource(kind.clone()),
+        other => other.codegen_repr(),
+    };
     if matches!(elem_ty, PhpType::Mixed) {
         return Ok(PhpType::Mixed);
     }
@@ -4165,6 +4284,7 @@ fn require_supported_array_set_value(value_ty: PhpType, inst: &Instruction) -> R
             | PhpType::Float
             | PhpType::Str
             | PhpType::TaggedScalar
+            | PhpType::Resource(_)
             | PhpType::Pointer(_)
             | PhpType::Buffer(_)
     ) {
@@ -4195,6 +4315,9 @@ fn require_integer_like_index(index_ty: PhpType, inst: &Instruction) -> Result<(
 /// Rejects array-get result shapes that do not match the lowered array element type.
 fn require_array_get_result(elem_ty: &PhpType, inst: &Instruction) -> Result<()> {
     let result_ty = inst.result_php_type.codegen_repr();
+    if matches!(elem_ty, PhpType::Resource(_)) && result_ty == PhpType::Int {
+        return Ok(());
+    }
     if crate::codegen::sentinels::null_repr_is_tagged()
         && matches!(elem_ty, PhpType::Int)
         && result_ty == PhpType::TaggedScalar
@@ -4512,7 +4635,16 @@ fn emit_array_elem_addr_result_x86_64(
     Ok(())
 }
 
-/// Returns the local/ref-cell slot loaded by an array operand when it can be written back after growth.
+/// Returns the local/ref-cell/static slot loaded by an array operand when it can be written back
+/// after growth.
+///
+/// `LoadStaticLocal` belongs here for exactly the reason the other two do: every helper below may
+/// return a DIFFERENT container pointer than it was given — a growth reallocates, and a
+/// copy-on-write split allocates a whole new array — and whoever holds the old pointer has to be
+/// told. A static slot was missing, so `function f() { static $s = []; $s[] = 1; return $s; }`
+/// grew a copy and dropped it on the floor: the symbol kept pointing at the pre-growth array and
+/// the second call returned the same one-element result as the first. `store_value_to_local`
+/// routes the write-back to the symbol rather than a frame offset.
 fn source_load_local_slot(
     ctx: &FunctionContext<'_>,
     value: ValueId,
@@ -4526,7 +4658,10 @@ fn source_load_local_slot(
     let Some(inst_ref) = ctx.function.instruction(inst) else {
         return Err(CodegenIrError::missing_entry("instruction", inst.as_raw()));
     };
-    if matches!(inst_ref.op, Op::LoadLocal | Op::LoadRefCell) {
+    if matches!(
+        inst_ref.op,
+        Op::LoadLocal | Op::LoadRefCell | Op::LoadStaticLocal
+    ) {
         if let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate {
             return Ok(Some(slot));
         }

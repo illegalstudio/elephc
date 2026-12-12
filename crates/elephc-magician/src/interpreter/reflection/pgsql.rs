@@ -36,7 +36,7 @@ pub(super) fn pgsql_parameters(contract: &PgsqlSignature, attributes: &[EvalAttr
         required_parameter_count: contract.required_param_count(),
     };
     contract.params.iter().enumerate().map(|(position, parameter)| {
-        let ParamSpec { name, ty, default, by_ref } = *parameter;
+        let ParamSpec { name, ty, default, by_ref, .. } = *parameter;
         let type_metadata = pgsql_type(ty);
         let default_value = default.and_then(pgsql_default);
         EvalReflectionParameterMetadata {

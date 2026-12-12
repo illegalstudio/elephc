@@ -51,10 +51,12 @@ pub(in crate::interpreter) fn eval_builtin_array_rand(
     match args {
         [array] => {
             let array = eval_expr(array, context, scope, values)?;
+            super::array_arg_check::eval_check_array_args("array_rand", &[array], context, values)?;
             eval_array_rand_result(array, None, values)
         }
         [array, num] => {
             let array = eval_expr(array, context, scope, values)?;
+            super::array_arg_check::eval_check_array_args("array_rand", &[array], context, values)?;
             let num = eval_expr(num, context, scope, values)?;
             let num = eval_int_value(num, values)?;
             eval_array_rand_result(array, Some(num), values)

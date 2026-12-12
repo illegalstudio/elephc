@@ -19,6 +19,7 @@ mod bytecode_signals;
 mod builtins_arrays_core;
 mod builtins_arrays_iterators;
 mod builtins_arrays_sets;
+mod builtins_arrays_type_errors;
 mod builtins_bcmath;
 mod builtins_call_user_func_ownership;
 mod builtins_class_metadata;

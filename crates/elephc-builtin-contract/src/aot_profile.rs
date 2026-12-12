@@ -98,6 +98,7 @@ const RANDOM_BYTES_PARAMS: &[ParamSpec] = &[ParamSpec {
     ty: TypeSpec::Int,
     default: Some(DefaultSpec::Int(0)),
     by_ref: false,
+    writes: None,
 }];
 
 /// Name of the random prelude shim's variadic tail.

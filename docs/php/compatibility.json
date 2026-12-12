@@ -22,7 +22,6 @@
       "PHPUnit\\Framework\\TestCase"
     ],
     "constants": [
-      "ARRAY_FILTER_USE_VALUE",
       "MYSQLI_TYPE_VARCHAR"
     ],
     "functions": [
@@ -187,7 +186,7 @@
   ],
   "coverage": {
     "classes": {
-      "have": 218,
+      "have": 219,
       "total": 329
     },
     "constants": {
@@ -195,7 +194,7 @@
       "total": 3189
     },
     "functions": {
-      "have": 1719,
+      "have": 1743,
       "total": 2175
     }
   },
@@ -1462,8 +1461,8 @@
       "docs": null,
       "extension": "sockets",
       "functions": {
-        "eval": 0,
-        "have": 0,
+        "eval": 1,
+        "have": 1,
         "total": 37
       },
       "name": "sockets",
@@ -1526,8 +1525,8 @@
     },
     {
       "classes": {
-        "eval": 3,
-        "have": 3,
+        "eval": 4,
+        "have": 4,
         "total": 6
       },
       "constants": {
@@ -1538,8 +1537,8 @@
       "docs": null,
       "extension": "standard",
       "functions": {
-        "eval": 421,
-        "have": 475,
+        "eval": 422,
+        "have": 479,
         "total": 545
       },
       "name": "standard",
@@ -1768,7 +1767,7 @@
       "extension": "zlib",
       "functions": {
         "eval": 4,
-        "have": 4,
+        "have": 23,
         "total": 30
       },
       "name": "zlib",
@@ -1783,6 +1782,10 @@
       }
     ],
     "constants": [
+      {
+        "name": "ARRAY_FILTER_USE_VALUE",
+        "since": "8.6"
+      },
       {
         "name": "MYSQLI_OPT_COMPRESS",
         "since": "8.6"

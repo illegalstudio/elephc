@@ -28,6 +28,7 @@ mod debug_info;
 mod object_vars;
 mod print_r_object;
 mod stdclass;
+mod string_offset_warning;
 mod weak_reference;
 mod weak_map;
 pub(crate) use weak_map::emit_weak_map;
@@ -61,6 +62,9 @@ pub(crate) use object_not_array::{
 pub(crate) use mixed_array_set::emit_mixed_array_set;
 pub(crate) use mixed_cell_autovivify::emit_mixed_cell_autovivify_array;
 pub(crate) use new_by_name::emit_new_by_name;
+pub(crate) use string_offset_warning::{
+    emit_string_offset_warning, STRING_OFFSET_MSG_CAPACITY, STRING_OFFSET_PREFIX,
+};
 pub(crate) use object_vars::emit_object_to_hash;
 pub(crate) use stdclass::{
     emit_json_encode_stdclass, emit_mixed_property_get, emit_mixed_property_set,

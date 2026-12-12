@@ -234,6 +234,63 @@ fn test_include_does_not_use_const_from_other_namespace() {
     ));
 }
 
+/// A namespaced `sprintf()` is not the global builtin and must not be folded.
+///
+/// The folder used to match only the last name segment, so `App\sprintf(...)` — even when
+/// the program declares its own `App\sprintf` with side effects — was replaced by the
+/// literal format expansion and the resolver included a file php would never load.
+#[test]
+fn test_include_does_not_fold_a_namespaced_sprintf() {
+    assert!(compile_files_fails(
+        &[
+            (
+                "main.php",
+                "<?php\nnamespace App;\nfunction sprintf($format, $value) { return __DIR__ . '/other.php'; }\nrequire sprintf('%s/inc.php', 'lib');\n",
+            ),
+            ("lib/inc.php", "<?php\necho 'wrong';\n"),
+            ("other.php", "<?php\necho 'other';\n"),
+        ],
+        "main.php",
+    ));
+}
+
+/// A fully qualified `\sprintf()` is unmistakably the global builtin and still folds.
+#[test]
+fn test_include_folds_a_fully_qualified_global_sprintf() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php\nnamespace App;\nrequire_once \\sprintf('%s/lib/inc.php', __DIR__);\necho inc_value();\n",
+            ),
+            ("lib/inc.php", "<?php\nfunction inc_value() { return 'folded'; }\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "folded");
+}
+
+/// A call may rewrite a tracked include path through `global`, so the resolver must not keep
+/// folding the value it saw before the call.
+///
+/// `$path = a.php; change_path(); require $path;` used to compile `a.php` even when
+/// `change_path()` assigned `b.php` through `global $path`. A dynamic path is now refused
+/// loudly instead of selecting the wrong file.
+#[test]
+fn test_include_after_a_call_that_changes_a_global_is_refused() {
+    assert!(compile_files_fails(
+        &[
+            (
+                "main.php",
+                "<?php\n$path = __DIR__ . '/a.php';\nfunction change_path() { global $path; $path = __DIR__ . '/b.php'; }\nchange_path();\nrequire $path;\n",
+            ),
+            ("a.php", "<?php\necho 'a';"),
+            ("b.php", "<?php\necho 'b';"),
+        ],
+        "main.php",
+    ));
+}
+
 /// Verifies that a `define()` call inside a function does not feed a
 /// top-level require. Constants defined inside a function have local scope
 /// and cannot be referenced by statements outside that function.
@@ -473,6 +530,32 @@ fn test_included_line_diagnostic_past_16_bit_columns_reports_the_real_column() {
         stderr.contains(":70006]: Undefined function: undefined_wide_fn"),
         "the diagnostic must name column 70006: {stderr}"
     );
+}
+
+/// Verifies a top-level string variable folds into an include path, as php-src's tests use it.
+///
+/// `$file_path = __DIR__; include($file_path."/file.inc");` and its interpolated spelling are how
+/// hundreds of php-src PHPTs reach their helpers; `dirname(__FILE__)` and a `%s`-only
+/// `sprintf()` are the other two spellings they use. All of them are constant strings by the
+/// time the include runs.
+#[test]
+fn test_include_with_top_level_string_variables() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php\n$file_path = __DIR__ . '/lib';\ninclude($file_path . '/a.inc');\n\
+                 require \"$file_path/b.inc\";\ninclude_once sprintf('%s/lib/c.inc', __DIR__);\n\
+                 include_once dirname(__FILE__) . '/lib/d.inc';\necho a(), b(), c(), d();\n",
+            ),
+            ("lib/a.inc", "<?php\nfunction a() { return 'a'; }\n"),
+            ("lib/b.inc", "<?php\nfunction b() { return 'b'; }\n"),
+            ("lib/c.inc", "<?php\nfunction c() { return 'c'; }\n"),
+            ("lib/d.inc", "<?php\nfunction d() { return 'd'; }\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "abcd");
 }
 
 /// A checker error inside an included file names that file (issue #1445).

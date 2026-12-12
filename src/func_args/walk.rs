@@ -343,6 +343,12 @@ impl Rewriter {
         variadic_type: &mut Option<TypeExpr>,
         body: &mut Vec<Stmt>,
     ) {
+        // Compiler-internal `__elephc_*` prelude functions are never user frames: their calls
+        // are emitted by the backend without a collector operand, and `debug_backtrace()` must
+        // not expose them anyway. Adding the collector to them makes every such call arity-broken.
+        let internal_helper = _label
+            .strip_prefix("function '")
+            .is_some_and(|name| name.starts_with("__elephc_"));
         let scope = Scope {
             param_names: params.iter().map(|(name, ..)| name.clone()).collect(),
             optional_param: params
@@ -352,7 +358,7 @@ impl Rewriter {
             // Compiler-provided collectors already contain the passed-count metadata.
             // They must not be snapshotted again as a PHP-declared variadic tail.
             source_variadic: variadic.clone().filter(|name| name != HIDDEN_ARGS_PARAM),
-            used: self.capture_all_frames,
+            used: self.capture_all_frames && !internal_helper,
         };
         let outer = self.scope.replace(scope);
         self.walk_stmts(body);

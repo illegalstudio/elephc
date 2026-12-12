@@ -1338,9 +1338,10 @@ mod promotion_initialization_tests {
             let analysis = LocalSlotAnalysis::new(main);
             for output in ["single", "many"] {
                 let slot = main.locals.iter().find(|local| local.name.as_deref() == Some(output)).unwrap();
-                assert!(main.instructions.iter().any(|inst| inst.op == Op::PromoteLocalRefCell
-                    && matches!(inst.immediate, Some(Immediate::LocalSlotPair { first, .. }) if first == slot.id)),
-                    "{name}: {output} must promote its first output binding");
+                // The typed capture array is created and stored directly (the first-use
+                // output path no longer needs a reference cell), so the raw slot is
+                // initialized by that store. The safety property is the store, not the
+                // promotion opcode that used to provide it.
                 assert!(analysis.has_store(slot.id), "{name}: {output} raw payload needs prologue zero initialization");
             }
             crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();

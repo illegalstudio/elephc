@@ -633,6 +633,9 @@ impl Checker {
                 // branch diverged, or a call inside it purged the narrowing).
                 let mut join_key: Option<String> = None;
                 let mut then_exit_ty: Option<PhpType> = None;
+                // For the local fallback idiom, the member the guard tested for: the else path
+                // proves the value is not it, even where the complement could not drop it.
+                let mut fallback_member: Option<PhpType> = None;
                 // The union a joined local keeps as storage while its read view narrows.
                 let mut join_storage: Option<PhpType> = None;
                 let single_clause = clauses.len() == 1;
@@ -683,10 +686,18 @@ impl Checker {
                             chain_join.exit_clause(env);
                         }
                     }
-                    // Preserve lazy-property joins and nullable locals initialized on their null arm.
+                    // Preserve lazy-property joins, nullable locals initialized on their null arm,
+                    // and the local fallback idiom (`if ($g === false) { $g = []; }`): the guard
+                    // isolated the "no value" member and the branch replaced it, so after the
+                    // `if` the value is the replacement or the complement, never the member the
+                    // guard tested for. `glob()`, `file()` and `scandir()` answer `array|false`,
+                    // and without the join a declared `: array` function that returns the patched
+                    // local was refused.
                     if single_clause && guards.len() == 1 {
                         let guard = &guards[0];
                         let branch_exit = env.get(&guard.var);
+                        let fallback_local = !Self::narrowed_place_key_is_property(&guard.var)
+                            && matches!(guard.then_ty, PhpType::False | PhpType::Void);
                         let nullable_initialized_local = !Self::narrowed_place_key_is_property(&guard.var)
                             && branch_exit.is_some_and(|ty|
                                 (*ty == PhpType::Int || (matches!(ty, PhpType::Object(_))
@@ -707,13 +718,16 @@ impl Checker {
                                 && self.local_flow_read_is_stable(&guard.var)
                                 && branch_exit.is_some_and(|ty| !self.type_contains_values(ty, original)
                                     && self.merged_assignment_type(original, ty).as_ref() == Some(original)));
-                        if (Self::narrowed_place_key_is_property(&guard.var) || nullable_initialized_local
+                        if (Self::narrowed_place_key_is_property(&guard.var)
+                            || fallback_local
+                            || nullable_initialized_local
                             || union_storage.is_some())
                             && !self.body_cannot_fall_through(body)
                             && branch_exit.is_some_and(|ty| *ty != guard.then_ty)
                         {
                             join_key = Some(guard.var.clone());
                             then_exit_ty = branch_exit.cloned();
+                            fallback_member = fallback_local.then(|| guard.then_ty.clone());
                             join_storage = union_storage;
                         }
                     }
@@ -793,16 +807,37 @@ impl Checker {
                 // (the guard complement), so the union is `S` — the singleton pattern.
                 let joined = join_key.as_ref().and_then(|key| {
                     let then_ty = then_exit_ty.clone()?;
+                    // `static $n; if ($n === null) { $n = 0; }`: the pre-`if` type is the tested
+                    // member alone, so the complement kept it and the join brought null back.
+                    let else_exit_ty = match (&else_exit_ty, &fallback_member) {
+                        (Some(Some(PhpType::Union(members))), Some(member)) => {
+                            let kept: Vec<PhpType> =
+                                members.iter().filter(|m| *m != member).cloned().collect();
+                            if kept.is_empty() {
+                                None
+                            } else {
+                                Some(Some(self.normalize_union_type(kept)))
+                            }
+                        }
+                        (Some(Some(else_ty)), Some(member)) if else_ty == member => None,
+                        _ => else_exit_ty.clone(),
+                    };
                     let joined = match &else_exit_ty {
                         None => then_ty,
-                        Some(Some(else_ty)) if matches!((&then_ty, else_ty),
-                            (PhpType::Object(_), PhpType::Object(_))) =>
-                        {
-                            self.join_flow_views(&then_ty, else_ty)
-                        }
-                        Some(Some(else_ty)) => {
-                            self.normalize_union_type(vec![then_ty, else_ty.clone()])
-                        }
+                        // Two indexed arrays are one array: `[]` is `array<never>`, which every
+                        // element type absorbs, so the fallback idiom keeps the complement's type.
+                        Some(Some(else_ty)) => match (&then_ty, else_ty) {
+                            (PhpType::Array(then_elem), PhpType::Array(else_elem)) => {
+                                PhpType::Array(Box::new(
+                                    self.merge_array_element_type(then_elem, else_elem)
+                                        .unwrap_or(PhpType::Mixed),
+                                ))
+                            }
+                            (PhpType::Object(_), PhpType::Object(_)) => {
+                                self.join_flow_views(&then_ty, else_ty)
+                            }
+                            _ => self.normalize_union_type(vec![then_ty, else_ty.clone()]),
+                        },
                         Some(None) => return None,
                     };
                     Some((key.clone(), joined))
@@ -1080,6 +1115,12 @@ impl Checker {
                     if let Some(variable) = &catch_clause.variable {
                         let retired = self.binding_retirement_type(variable, env);
                         self.definitely_bound_locals.insert(variable.clone());
+                        // The clause itself binds the name before its body runs. PHP keeps the
+                        // catch variable in the enclosing scope, and `catch (Throwable $e) {…}
+                        // $e = new A();` is an ordinary (killable) rebind, not a conditional
+                        // group binding: record the depth so the reassignment can abandon the
+                        // old Throwable slot instead of being rejected as a type change.
+                        self.local_binding_depth.insert(variable.clone(), 0);
                         self.record_loop_binding_end(variable);
                         self.invalidate_local_flow_narrowing(variable, env);
                         env.insert(

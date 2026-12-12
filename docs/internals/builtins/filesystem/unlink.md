@@ -37,12 +37,12 @@ description: "Compiler internals for unlink(): lowering path, type checks, and r
 ## Signature summary
 
 ```php
-function unlink(string $filename): bool
+function unlink(string $filename, mixed $context = null): bool
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 1–2 arguments (1 optional).
 
 ## Eval interpreter (magician)
 

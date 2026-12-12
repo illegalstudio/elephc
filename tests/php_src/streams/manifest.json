@@ -1,0 +1,4405 @@
+{
+ "cases": [
+  {
+   "assets": "ext_standard_tests_dir__bug41693__88e1849d",
+   "case": "ext/standard/tests/dir/bug41693.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_bug41693"
+  },
+  {
+   "assets": "ext_standard_tests_dir__bug71542__dbbad79e",
+   "case": "ext/standard/tests/dir/bug71542.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_bug71542"
+  },
+  {
+   "assets": "ext_standard_tests_dir__chdir_basic__73415bad",
+   "case": "ext/standard/tests/dir/chdir_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_chdir_basic"
+  },
+  {
+   "assets": "ext_standard_tests_dir__chdir_variation2__be58094a",
+   "case": "ext/standard/tests/dir/chdir_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_chdir_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_dir__closedir_basic__d7dbdc39",
+   "case": "ext/standard/tests/dir/closedir_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_closedir_basic"
+  },
+  {
+   "assets": "ext_standard_tests_dir__closedir_variation2__f6d1b907",
+   "case": "ext/standard/tests/dir/closedir_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_closedir_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_dir__closedir_variation3__3b1fefd5",
+   "case": "ext/standard/tests/dir/closedir_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_closedir_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_dir__closedir_without_arg__4f045b05",
+   "case": "ext/standard/tests/dir/closedir_without_arg.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_closedir_without_arg"
+  },
+  {
+   "assets": "ext_standard_tests_dir__dir_variation3__ed62ec63",
+   "case": "ext/standard/tests/dir/dir_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_dir_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_dir__dir_variation5__aef65e90",
+   "case": "ext/standard/tests/dir/dir_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_dir_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_dir__dir_variation6__5da5ebcf",
+   "case": "ext/standard/tests/dir/dir_variation6.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_dir_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_dir__dir_variation7__72e8c4a0",
+   "case": "ext/standard/tests/dir/dir_variation7.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_dir_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_dir__dir_variation8__24248233",
+   "case": "ext/standard/tests/dir/dir_variation8.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_dir_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_dir__dir_variation9__88903b2c",
+   "case": "ext/standard/tests/dir/dir_variation9.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_dir_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_dir__getcwd_basic__46c17fd8",
+   "case": "ext/standard/tests/dir/getcwd_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_getcwd_basic"
+  },
+  {
+   "assets": "ext_standard_tests_dir__opendir_basic__08ba4443",
+   "case": "ext/standard/tests/dir/opendir_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_opendir_basic"
+  },
+  {
+   "assets": "ext_standard_tests_dir__opendir_error2__c18944ca",
+   "case": "ext/standard/tests/dir/opendir_error2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_opendir_error2"
+  },
+  {
+   "assets": "ext_standard_tests_dir__opendir_variation3__ac751459",
+   "case": "ext/standard/tests/dir/opendir_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_opendir_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_dir__opendir_variation4__d1bdbe77",
+   "case": "ext/standard/tests/dir/opendir_variation4.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_opendir_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_dir__opendir_variation5__9fb37f47",
+   "case": "ext/standard/tests/dir/opendir_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_opendir_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_dir__opendir_variation6__a3475aca",
+   "case": "ext/standard/tests/dir/opendir_variation6.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_opendir_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_dir__opendir_variation7__a148b0e1",
+   "case": "ext/standard/tests/dir/opendir_variation7.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_opendir_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_dir__readdir_variation2__f2b263ba",
+   "case": "ext/standard/tests/dir/readdir_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_readdir_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_dir__readdir_variation5__4b3ca585",
+   "case": "ext/standard/tests/dir/readdir_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_readdir_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_dir__readdir_variation7__f4526e5e",
+   "case": "ext/standard/tests/dir/readdir_variation7.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_readdir_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_dir__rewinddir_variation2__4e069a11",
+   "case": "ext/standard/tests/dir/rewinddir_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_rewinddir_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_dir__rewinddir_variation3__c47180a1",
+   "case": "ext/standard/tests/dir/rewinddir_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_rewinddir_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_dir__scandir_error2__79fb2f1c",
+   "case": "ext/standard/tests/dir/scandir_error2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_scandir_error2"
+  },
+  {
+   "assets": "ext_standard_tests_dir__scandir_variation5__de564bcc",
+   "case": "ext/standard/tests/dir/scandir_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_scandir_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_dir__scandir_variation6__ed5ffba7",
+   "case": "ext/standard/tests/dir/scandir_variation6.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_scandir_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_dir__scandir_variation7__84e503c9",
+   "case": "ext/standard/tests/dir/scandir_variation7.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_dir_scandir_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_directory__DirectoryClass_cannot_construct__d489c99e",
+   "case": "ext/standard/tests/directory/DirectoryClass_cannot_construct.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_directory_directoryclass_cannot_construct"
+  },
+  {
+   "assets": "ext_standard_tests_directory__DirectoryClass_cannot_serialize__134f389d",
+   "case": "ext/standard/tests/directory/DirectoryClass_cannot_serialize.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_directory_directoryclass_cannot_serialize"
+  },
+  {
+   "assets": "ext_standard_tests_directory__directory_constants__b6e1747e",
+   "case": "ext/standard/tests/directory/directory_constants.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_directory_directory_constants"
+  },
+  {
+   "assets": "ext_standard_tests_directory__gh10992__d763534e",
+   "case": "ext/standard/tests/directory/gh10992.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_directory_gh10992"
+  },
+  {
+   "assets": "ext_standard_tests_file__002__95d3c7d1",
+   "case": "ext/standard/tests/file/002.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_002"
+  },
+  {
+   "assets": "ext_standard_tests_file__003__1887c1fc",
+   "case": "ext/standard/tests/file/003.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_003"
+  },
+  {
+   "assets": "ext_standard_tests_file__005_error__ea39087f",
+   "case": "ext/standard/tests/file/005_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_005_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__006_basic__9acdccd6",
+   "case": "ext/standard/tests/file/006_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_006_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__006_error__8ca30645",
+   "case": "ext/standard/tests/file/006_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_006_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__006_variation1__7be2359f",
+   "case": "ext/standard/tests/file/006_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_006_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__007_basic__4fe7962c",
+   "case": "ext/standard/tests/file/007_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_007_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__007_variation15__51e40b76",
+   "case": "ext/standard/tests/file/007_variation15.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_007_variation15"
+  },
+  {
+   "assets": "ext_standard_tests_file__007_variation16__28e3c1d8",
+   "case": "ext/standard/tests/file/007_variation16.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_007_variation16"
+  },
+  {
+   "assets": "ext_standard_tests_file__007_variation23__999a5461",
+   "case": "ext/standard/tests/file/007_variation23.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_007_variation23"
+  },
+  {
+   "assets": "ext_standard_tests_file__007_variation24__89aa5605",
+   "case": "ext/standard/tests/file/007_variation24.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_007_variation24"
+  },
+  {
+   "assets": "ext_standard_tests_file__007_variation7__2a0eec1a",
+   "case": "ext/standard/tests/file/007_variation7.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_007_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__007_variation8__5143233d",
+   "case": "ext/standard/tests/file/007_variation8.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_007_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__basename__525e24de",
+   "case": "ext/standard/tests/file/basename.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_basename"
+  },
+  {
+   "assets": "ext_standard_tests_file__basename_basic__142c4da3",
+   "case": "ext/standard/tests/file/basename_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_basename_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__basename_variation1__ee2f22c0",
+   "case": "ext/standard/tests/file/basename_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_basename_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__basename_variation2__0bf52ea5",
+   "case": "ext/standard/tests/file/basename_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_basename_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug20424__71aef5e1",
+   "case": "ext/standard/tests/file/bug20424.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug20424"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug22382__847a963b",
+   "case": "ext/standard/tests/file/bug22382.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug22382"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug26003__95c1b1b1",
+   "case": "ext/standard/tests/file/bug26003.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug26003"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug27619__9b0f05f4",
+   "case": "ext/standard/tests/file/bug27619.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug27619"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug30362__ae52a983",
+   "case": "ext/standard/tests/file/bug30362.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug30362"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug32160__d5bffd18",
+   "case": "ext/standard/tests/file/bug32160.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug32160"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug36365__273ef898",
+   "case": "ext/standard/tests/file/bug36365.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug36365"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug37864__448e1d6b",
+   "case": "ext/standard/tests/file/bug37864.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug37864"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug38086__e4b945de",
+   "case": "ext/standard/tests/file/bug38086.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug38086"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug39367__15907269",
+   "case": "ext/standard/tests/file/bug39367.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug39367"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug39538__daa35251",
+   "case": "ext/standard/tests/file/bug39538.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug39538"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug39673__d8d3b672",
+   "case": "ext/standard/tests/file/bug39673.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug39673"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug41815__6f12db58",
+   "case": "ext/standard/tests/file/bug41815.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug41815"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug42560__2d43fca0",
+   "case": "ext/standard/tests/file/bug42560.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug42560"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug43137__a210e5b3",
+   "case": "ext/standard/tests/file/bug43137.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug43137"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug43216__8eeb710e",
+   "case": "ext/standard/tests/file/bug43216.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug43216"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug43522__e45c736d",
+   "case": "ext/standard/tests/file/bug43522.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug43522"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug44607__df35d991",
+   "case": "ext/standard/tests/file/bug44607.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug44607"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug44805__f1b86b2c",
+   "case": "ext/standard/tests/file/bug44805.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug44805"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug45181__8d339c06",
+   "case": "ext/standard/tests/file/bug45181.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug45181"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug45985__cd7c81d2",
+   "case": "ext/standard/tests/file/bug45985.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug45985"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug52335__d1faf6b0",
+   "case": "ext/standard/tests/file/bug52335.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug52335"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug53848__02736edb",
+   "case": "ext/standard/tests/file/bug53848.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug53848"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug55124__c739f12e",
+   "case": "ext/standard/tests/file/bug55124.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug55124"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug61961__d66467c0",
+   "case": "ext/standard/tests/file/bug61961.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug61961"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug65701__013e7801",
+   "case": "ext/standard/tests/file/bug65701.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug65701"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug66509__e1c377ea",
+   "case": "ext/standard/tests/file/bug66509.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug66509"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug66588__4dee0bc3",
+   "case": "ext/standard/tests/file/bug66588.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug66588"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug68335__4b8501a7",
+   "case": "ext/standard/tests/file/bug68335.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug68335"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug68532__f6e317e1",
+   "case": "ext/standard/tests/file/bug68532.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug68532"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug69100__b66d03bc",
+   "case": "ext/standard/tests/file/bug69100.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug69100"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug69628__9c914df5",
+   "case": "ext/standard/tests/file/bug69628.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug69628"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug71882__f60ed047",
+   "case": "ext/standard/tests/file/bug71882.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug71882"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug72666_variation1__1a697a2d",
+   "case": "ext/standard/tests/file/bug72666_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug72666_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug72666_variation3__f2fd1e86",
+   "case": "ext/standard/tests/file/bug72666_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug72666_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug72666_variation4__3720edf3",
+   "case": "ext/standard/tests/file/bug72666_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug72666_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug75679__52ec4ee0",
+   "case": "ext/standard/tests/file/bug75679.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug75679"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug76735__58106f32",
+   "case": "ext/standard/tests/file/bug76735.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug76735"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug78296__894c9eb3",
+   "case": "ext/standard/tests/file/bug78296.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug78296"
+  },
+  {
+   "assets": "ext_standard_tests_file__bug79099__6141961e",
+   "case": "ext/standard/tests/file/bug79099.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_bug79099"
+  },
+  {
+   "assets": "ext_standard_tests_file__chgrp__bab42ee9",
+   "case": "ext/standard/tests/file/chgrp.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_chgrp"
+  },
+  {
+   "assets": "ext_standard_tests_file__chmod_basic__781c2811",
+   "case": "ext/standard/tests/file/chmod_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_chmod_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__chmod_error__0ef40f38",
+   "case": "ext/standard/tests/file/chmod_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_chmod_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__chmod_variation1__520a0d35",
+   "case": "ext/standard/tests/file/chmod_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_chmod_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__chmod_variation2__15d005c6",
+   "case": "ext/standard/tests/file/chmod_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_chmod_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__chown__b90202da",
+   "case": "ext/standard/tests/file/chown.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_chown"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_basic__9821b0b6",
+   "case": "ext/standard/tests/file/copy_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_error__598bdc68",
+   "case": "ext/standard/tests/file/copy_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation1__3bea2baf",
+   "case": "ext/standard/tests/file/copy_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation10__1093ff68",
+   "case": "ext/standard/tests/file/copy_variation10.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation10"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation11__6ebeb4e7",
+   "case": "ext/standard/tests/file/copy_variation11.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation11"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation12__2114552e",
+   "case": "ext/standard/tests/file/copy_variation12.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation12"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation13__243a82fb",
+   "case": "ext/standard/tests/file/copy_variation13.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation13"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation14__eb7c8674",
+   "case": "ext/standard/tests/file/copy_variation14.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation14"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation15__92d5db62",
+   "case": "ext/standard/tests/file/copy_variation15.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation15"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation16__0269c20a",
+   "case": "ext/standard/tests/file/copy_variation16.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation16"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation17__bf71e275",
+   "case": "ext/standard/tests/file/copy_variation17.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation17"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation18__bfb4bc0d",
+   "case": "ext/standard/tests/file/copy_variation18.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation18"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation2__6582ae41",
+   "case": "ext/standard/tests/file/copy_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation3__3f4fb869",
+   "case": "ext/standard/tests/file/copy_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation6__f5ac910f",
+   "case": "ext/standard/tests/file/copy_variation6.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation7__d5bc20ee",
+   "case": "ext/standard/tests/file/copy_variation7.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation8__47443ce7",
+   "case": "ext/standard/tests/file/copy_variation8.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__copy_variation9__0798ff8d",
+   "case": "ext/standard/tests/file/copy_variation9.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_copy_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__dirname_basic__2bea304a",
+   "case": "ext/standard/tests/file/dirname_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_dirname_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__disk_total_space_basic__7564002b",
+   "case": "ext/standard/tests/file/disk_total_space_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_disk_total_space_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__disk_total_space_error__a8e926d6",
+   "case": "ext/standard/tests/file/disk_total_space_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_disk_total_space_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__fclose_variation1__8a8439f9",
+   "case": "ext/standard/tests/file/fclose_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fclose_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__feof_basic__8dc4851d",
+   "case": "ext/standard/tests/file/feof_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_feof_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__fflush_variation1__7279dd2d",
+   "case": "ext/standard/tests/file/fflush_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fflush_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fflush_variation2__3e2f7c64",
+   "case": "ext/standard/tests/file/fflush_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fflush_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fflush_variation3__e89f9ebf",
+   "case": "ext/standard/tests/file/fflush_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fflush_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__fflush_variation4__a234dde3",
+   "case": "ext/standard/tests/file/fflush_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fflush_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetc_variation1__acc9deec",
+   "case": "ext/standard/tests/file/fgetc_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetc_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetc_variation2__1f279165",
+   "case": "ext/standard/tests/file/fgetc_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetc_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetc_variation3__21c23fa0",
+   "case": "ext/standard/tests/file/fgetc_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetc_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetc_variation4__e4dda67d",
+   "case": "ext/standard/tests/file/fgetc_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetc_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv__54e9f31d",
+   "case": "ext/standard/tests/file/fgetcsv.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_default_escape_deprecation__0b6ecf57",
+   "case": "ext/standard/tests/file/fgetcsv_default_escape_deprecation.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_default_escape_deprecation"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_error_conditions__f9e5a0a2",
+   "case": "ext/standard/tests/file/fgetcsv_error_conditions.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_error_conditions"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_tab_delimiter__f7cf0d07",
+   "case": "ext/standard/tests/file/fgetcsv_tab_delimiter.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_tab_delimiter"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation10__ffaacdea",
+   "case": "ext/standard/tests/file/fgetcsv_variation10.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation10"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation11__95dd81b5",
+   "case": "ext/standard/tests/file/fgetcsv_variation11.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation11"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation12__ddbeb2ac",
+   "case": "ext/standard/tests/file/fgetcsv_variation12.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation12"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation13__1eea26b0",
+   "case": "ext/standard/tests/file/fgetcsv_variation13.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation13"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation14__458043c9",
+   "case": "ext/standard/tests/file/fgetcsv_variation14.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation14"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation15__5081c4d5",
+   "case": "ext/standard/tests/file/fgetcsv_variation15.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation15"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation16__878522d9",
+   "case": "ext/standard/tests/file/fgetcsv_variation16.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation16"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation17__acbed627",
+   "case": "ext/standard/tests/file/fgetcsv_variation17.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation17"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation18__1116ec5e",
+   "case": "ext/standard/tests/file/fgetcsv_variation18.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation18"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation19__18175e4c",
+   "case": "ext/standard/tests/file/fgetcsv_variation19.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation19"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation20__6b7d687f",
+   "case": "ext/standard/tests/file/fgetcsv_variation20.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation20"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation21__60a2c184",
+   "case": "ext/standard/tests/file/fgetcsv_variation21.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation21"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation22__683ead51",
+   "case": "ext/standard/tests/file/fgetcsv_variation22.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation22"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation23__530cd994",
+   "case": "ext/standard/tests/file/fgetcsv_variation23.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation23"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation29__b8ff0afc",
+   "case": "ext/standard/tests/file/fgetcsv_variation29.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation29"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation30__ce86fbe0",
+   "case": "ext/standard/tests/file/fgetcsv_variation30.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation30"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation31__f0010641",
+   "case": "ext/standard/tests/file/fgetcsv_variation31.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation31"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation32__18285254",
+   "case": "ext/standard/tests/file/fgetcsv_variation32.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation32"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation7__6ca357ca",
+   "case": "ext/standard/tests/file/fgetcsv_variation7.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation8__9adb8853",
+   "case": "ext/standard/tests/file/fgetcsv_variation8.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgetcsv_variation9__dcdea861",
+   "case": "ext/standard/tests/file/fgetcsv_variation9.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgetcsv_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgets_basic__600bda74",
+   "case": "ext/standard/tests/file/fgets_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgets_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgets_error__afb63f91",
+   "case": "ext/standard/tests/file/fgets_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgets_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgets_variation2__659cff40",
+   "case": "ext/standard/tests/file/fgets_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgets_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgets_variation3__69569801",
+   "case": "ext/standard/tests/file/fgets_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgets_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgets_variation4__abd9097e",
+   "case": "ext/standard/tests/file/fgets_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgets_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgets_variation5__54f96b82",
+   "case": "ext/standard/tests/file/fgets_variation5.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgets_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__fgets_variation6__0e0f2a10",
+   "case": "ext/standard/tests/file/fgets_variation6.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fgets_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_basic__8f00145e",
+   "case": "ext/standard/tests/file/file_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_error__1f63a0b9",
+   "case": "ext/standard/tests/file/file_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_exists_variation1__db4d70fa",
+   "case": "ext/standard/tests/file/file_exists_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_exists_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_basic__868fbc12",
+   "case": "ext/standard/tests/file/file_get_contents_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_basic001__9c05aa04",
+   "case": "ext/standard/tests/file/file_get_contents_basic001.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_basic001"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_error__da528d58",
+   "case": "ext/standard/tests/file/file_get_contents_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_file_put_contents_basic__8e99525a",
+   "case": "ext/standard/tests/file/file_get_contents_file_put_contents_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_file_put_contents_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_file_put_contents_error__e0685d02",
+   "case": "ext/standard/tests/file/file_get_contents_file_put_contents_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_file_put_contents_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_file_put_contents_variation1__0c5bf3a3",
+   "case": "ext/standard/tests/file/file_get_contents_file_put_contents_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_file_put_contents_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_file_put_contents_variation2__27f78f5d",
+   "case": "ext/standard/tests/file/file_get_contents_file_put_contents_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_file_put_contents_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_get_contents_variation9__67f4bc70",
+   "case": "ext/standard/tests/file/file_get_contents_variation9.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_get_contents_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_put_contents_variation1__0a7e0200",
+   "case": "ext/standard/tests/file/file_put_contents_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_put_contents_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_put_contents_variation9__01a3f3a8",
+   "case": "ext/standard/tests/file/file_put_contents_variation9.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_put_contents_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_variation6__f6e4cda2",
+   "case": "ext/standard/tests/file/file_variation6.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_variation7__d2a0a794",
+   "case": "ext/standard/tests/file/file_variation7.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_variation8__3e3bf5a0",
+   "case": "ext/standard/tests/file/file_variation8.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__file_variation9__d7e65262",
+   "case": "ext/standard/tests/file/file_variation9.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_file_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__filegroup_basic__c0c75cda",
+   "case": "ext/standard/tests/file/filegroup_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filegroup_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__filegroup_error__03a8dabb",
+   "case": "ext/standard/tests/file/filegroup_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filegroup_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__filegroup_variation1__deddabf3",
+   "case": "ext/standard/tests/file/filegroup_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filegroup_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fileinode_error__a681eb90",
+   "case": "ext/standard/tests/file/fileinode_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fileinode_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__fileowner_basic__f914e6bf",
+   "case": "ext/standard/tests/file/fileowner_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fileowner_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__fileowner_error__5dcfa701",
+   "case": "ext/standard/tests/file/fileowner_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fileowner_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__fileowner_variation1__b7658b38",
+   "case": "ext/standard/tests/file/fileowner_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fileowner_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fileperms_variation1__8abaee70",
+   "case": "ext/standard/tests/file/fileperms_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fileperms_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__filesize_error__05c13b65",
+   "case": "ext/standard/tests/file/filesize_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filesize_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__filesize_variation1__c8ce4002",
+   "case": "ext/standard/tests/file/filesize_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filesize_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__filesize_variation2__cefa5974",
+   "case": "ext/standard/tests/file/filesize_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filesize_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__filesize_variation4__82824878",
+   "case": "ext/standard/tests/file/filesize_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filesize_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__filetype_basic__cf750fc3",
+   "case": "ext/standard/tests/file/filetype_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filetype_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__filetype_error__e66fd902",
+   "case": "ext/standard/tests/file/filetype_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filetype_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__filetype_variation2__94ff621d",
+   "case": "ext/standard/tests/file/filetype_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_filetype_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fnmatch_basic__0b48852a",
+   "case": "ext/standard/tests/file/fnmatch_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fnmatch_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__fopen_unlink__dfaa5780",
+   "case": "ext/standard/tests/file/fopen_unlink.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fopen_unlink"
+  },
+  {
+   "assets": "ext_standard_tests_file__fopen_variation1__4630444d",
+   "case": "ext/standard/tests/file/fopen_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fopen_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fopen_variation19__3b5fa0ea",
+   "case": "ext/standard/tests/file/fopen_variation19.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fopen_variation19"
+  },
+  {
+   "assets": "ext_standard_tests_file__fopen_variation6__4745e289",
+   "case": "ext/standard/tests/file/fopen_variation6.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fopen_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__fpassthru_basic__b82e82d5",
+   "case": "ext/standard/tests/file/fpassthru_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fpassthru_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv__3eb13ba7",
+   "case": "ext/standard/tests/file/fputcsv.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_002__aedd0141",
+   "case": "ext/standard/tests/file/fputcsv_002.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_002"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_default_escape_deprecation__e1b10f0f",
+   "case": "ext/standard/tests/file/fputcsv_default_escape_deprecation.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_default_escape_deprecation"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation1__6b2ca56d",
+   "case": "ext/standard/tests/file/fputcsv_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation10__b8aa8ee2",
+   "case": "ext/standard/tests/file/fputcsv_variation10.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation10"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation11__a2b9735e",
+   "case": "ext/standard/tests/file/fputcsv_variation11.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation11"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation12__d26741f6",
+   "case": "ext/standard/tests/file/fputcsv_variation12.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation12"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation13__0f812800",
+   "case": "ext/standard/tests/file/fputcsv_variation13.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation13"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation15__a1000ad9",
+   "case": "ext/standard/tests/file/fputcsv_variation15.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation15"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation16__683c5b78",
+   "case": "ext/standard/tests/file/fputcsv_variation16.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation16"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation17__8b5c42e6",
+   "case": "ext/standard/tests/file/fputcsv_variation17.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation17"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation18__c09514a2",
+   "case": "ext/standard/tests/file/fputcsv_variation18.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation18"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation5__68343408",
+   "case": "ext/standard/tests/file/fputcsv_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation6__31535554",
+   "case": "ext/standard/tests/file/fputcsv_variation6.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation7__7a39b8e9",
+   "case": "ext/standard/tests/file/fputcsv_variation7.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation8__45c5357c",
+   "case": "ext/standard/tests/file/fputcsv_variation8.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__fputcsv_variation9__49fedd03",
+   "case": "ext/standard/tests/file/fputcsv_variation9.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fputcsv_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__fread_basic__46595bf5",
+   "case": "ext/standard/tests/file/fread_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fread_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__fread_error__16a108ea",
+   "case": "ext/standard/tests/file/fread_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fread_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation1__0a23cd38",
+   "case": "ext/standard/tests/file/fscanf_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation10__1dcaf0a3",
+   "case": "ext/standard/tests/file/fscanf_variation10.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation10"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation11__5bb74103",
+   "case": "ext/standard/tests/file/fscanf_variation11.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation11"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation12__84d37c46",
+   "case": "ext/standard/tests/file/fscanf_variation12.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation12"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation13__a16b6d79",
+   "case": "ext/standard/tests/file/fscanf_variation13.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation13"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation15__fdfd4b15",
+   "case": "ext/standard/tests/file/fscanf_variation15.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation15"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation16__aebaa165",
+   "case": "ext/standard/tests/file/fscanf_variation16.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation16"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation17__1a954597",
+   "case": "ext/standard/tests/file/fscanf_variation17.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation17"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation18__15627491",
+   "case": "ext/standard/tests/file/fscanf_variation18.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation18"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation19__7441a213",
+   "case": "ext/standard/tests/file/fscanf_variation19.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation19"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation2__451bdb8d",
+   "case": "ext/standard/tests/file/fscanf_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation20__398dfe50",
+   "case": "ext/standard/tests/file/fscanf_variation20.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation20"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation21__38fe6fcd",
+   "case": "ext/standard/tests/file/fscanf_variation21.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation21"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation22__47414b17",
+   "case": "ext/standard/tests/file/fscanf_variation22.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation22"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation23__91341ff5",
+   "case": "ext/standard/tests/file/fscanf_variation23.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation23"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation24__81b19707",
+   "case": "ext/standard/tests/file/fscanf_variation24.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation24"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation25__cacfbdbd",
+   "case": "ext/standard/tests/file/fscanf_variation25.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation25"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation26__3c5c345d",
+   "case": "ext/standard/tests/file/fscanf_variation26.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation26"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation27__7105edc2",
+   "case": "ext/standard/tests/file/fscanf_variation27.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation27"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation28__0f56a371",
+   "case": "ext/standard/tests/file/fscanf_variation28.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation28"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation29__37d1b6d6",
+   "case": "ext/standard/tests/file/fscanf_variation29.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation29"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation30__ba6d9d7c",
+   "case": "ext/standard/tests/file/fscanf_variation30.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation30"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation31__5ea7d751",
+   "case": "ext/standard/tests/file/fscanf_variation31.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation31"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation32__09bdd41e",
+   "case": "ext/standard/tests/file/fscanf_variation32.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation32"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation35__b673ca58",
+   "case": "ext/standard/tests/file/fscanf_variation35.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation35"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation36__1e663d56",
+   "case": "ext/standard/tests/file/fscanf_variation36.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation36"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation37__547cec89",
+   "case": "ext/standard/tests/file/fscanf_variation37.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation37"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation38__5a8a1f86",
+   "case": "ext/standard/tests/file/fscanf_variation38.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation38"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation4__8a5838eb",
+   "case": "ext/standard/tests/file/fscanf_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation41__b1e34dbd",
+   "case": "ext/standard/tests/file/fscanf_variation41.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation41"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation42__038d3dc1",
+   "case": "ext/standard/tests/file/fscanf_variation42.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation42"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation43__398cc40e",
+   "case": "ext/standard/tests/file/fscanf_variation43.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation43"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation44__4e3104c5",
+   "case": "ext/standard/tests/file/fscanf_variation44.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation44"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation45__743cc136",
+   "case": "ext/standard/tests/file/fscanf_variation45.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation45"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation46__a57bb77d",
+   "case": "ext/standard/tests/file/fscanf_variation46.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation46"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation47__c45f41eb",
+   "case": "ext/standard/tests/file/fscanf_variation47.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation47"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation48__5ba295fd",
+   "case": "ext/standard/tests/file/fscanf_variation48.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation48"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation49__dc82f443",
+   "case": "ext/standard/tests/file/fscanf_variation49.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation49"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation5__f32caf4d",
+   "case": "ext/standard/tests/file/fscanf_variation5.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation50__5c15730f",
+   "case": "ext/standard/tests/file/fscanf_variation50.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation50"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation52__c5a55e72",
+   "case": "ext/standard/tests/file/fscanf_variation52.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation52"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation53__1a21f8e1",
+   "case": "ext/standard/tests/file/fscanf_variation53.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation53"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation6__4e5f3a95",
+   "case": "ext/standard/tests/file/fscanf_variation6.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation7__e5f3da65",
+   "case": "ext/standard/tests/file/fscanf_variation7.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__fscanf_variation8__4f69c70f",
+   "case": "ext/standard/tests/file/fscanf_variation8.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fscanf_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_basic1__0878dfcf",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_basic1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_basic1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_basic2__ada9f1c4",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_basic2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_basic2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_error1__07ee508e",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_error1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_error1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_error2__a95447eb",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_error2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_error2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_error3__584619f5",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_error3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_error3"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation1__780774df",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation2__149b5e88",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation3__f9f0f501",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation4__f8d75196",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation5__a42d6c59",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation5.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation6__df3ed6a0",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation6.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation7__06a7cd7c",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation7.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_ftell_rewind_variation8__71c66dd8",
+   "case": "ext/standard/tests/file/fseek_ftell_rewind_variation8.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_ftell_rewind_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__fseek_variation3__90944d52",
+   "case": "ext/standard/tests/file/fseek_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fseek_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__fstat_variation8__dc9a9a6e",
+   "case": "ext/standard/tests/file/fstat_variation8.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fstat_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate__d0704754",
+   "case": "ext/standard/tests/file/ftruncate.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_bug76422__3b419b04",
+   "case": "ext/standard/tests/file/ftruncate_bug76422.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_bug76422"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_bug77081__956f883a",
+   "case": "ext/standard/tests/file/ftruncate_bug77081.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_bug77081"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_error__b99de17f",
+   "case": "ext/standard/tests/file/ftruncate_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_variation1__57c48da7",
+   "case": "ext/standard/tests/file/ftruncate_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_variation3__4bc208fb",
+   "case": "ext/standard/tests/file/ftruncate_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_variation4__8c083f73",
+   "case": "ext/standard/tests/file/ftruncate_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_variation6__08eeae64",
+   "case": "ext/standard/tests/file/ftruncate_variation6.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__ftruncate_variation7__5d9997da",
+   "case": "ext/standard/tests/file/ftruncate_variation7.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_ftruncate_variation7"
+  },
+  {
+   "assets": "ext_standard_tests_file__fwrite_basic__30996c2f",
+   "case": "ext/standard/tests/file/fwrite_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fwrite_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__fwrite_error__6e8d2b13",
+   "case": "ext/standard/tests/file/fwrite_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fwrite_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__fwrite_variation2__dc8a60e0",
+   "case": "ext/standard/tests/file/fwrite_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fwrite_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__fwrite_variation4__1cd67680",
+   "case": "ext/standard/tests/file/fwrite_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_fwrite_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__gh9779__8d462a52",
+   "case": "ext/standard/tests/file/gh9779.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_gh9779"
+  },
+  {
+   "assets": "ext_standard_tests_file__glob_basic__d6fe452c",
+   "case": "ext/standard/tests/file/glob_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_glob_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__glob_variation2__1d144591",
+   "case": "ext/standard/tests/file/glob_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_glob_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__glob_variation3__c99b519a",
+   "case": "ext/standard/tests/file/glob_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_glob_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__glob_variation4__925b9a14",
+   "case": "ext/standard/tests/file/glob_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_glob_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__glob_variation5__a96f4b6c",
+   "case": "ext/standard/tests/file/glob_variation5.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_glob_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_dir_basic__6fba713c",
+   "case": "ext/standard/tests/file/is_dir_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_dir_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_dir_variation1__e224fcf0",
+   "case": "ext/standard/tests/file/is_dir_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_dir_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_dir_variation3__39c393da",
+   "case": "ext/standard/tests/file/is_dir_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_dir_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_executable_basic__33748634",
+   "case": "ext/standard/tests/file/is_executable_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_executable_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_executable_error__7c88d567",
+   "case": "ext/standard/tests/file/is_executable_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_executable_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_executable_variation2__59523703",
+   "case": "ext/standard/tests/file/is_executable_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_executable_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_executable_variation3__c13af059",
+   "case": "ext/standard/tests/file/is_executable_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_executable_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_file_basic__be1e0388",
+   "case": "ext/standard/tests/file/is_file_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_file_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_file_variation1__9729efb0",
+   "case": "ext/standard/tests/file/is_file_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_file_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_file_variation2__e3c37ad7",
+   "case": "ext/standard/tests/file/is_file_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_file_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_readable_basic__e54efb71",
+   "case": "ext/standard/tests/file/is_readable_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_readable_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_readable_error__82767d2c",
+   "case": "ext/standard/tests/file/is_readable_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_readable_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_readable_variation2__054d9bfb",
+   "case": "ext/standard/tests/file/is_readable_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_readable_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_readable_variation3__a1100865",
+   "case": "ext/standard/tests/file/is_readable_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_readable_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_writable_basic__3c0c2ac0",
+   "case": "ext/standard/tests/file/is_writable_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_writable_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_writable_error__b7fea691",
+   "case": "ext/standard/tests/file/is_writable_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_writable_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_writable_variation2__cdf58d41",
+   "case": "ext/standard/tests/file/is_writable_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_writable_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__is_writable_variation3__798e8a24",
+   "case": "ext/standard/tests/file/is_writable_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_is_writable_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__lstat_stat_error__c76ac09b",
+   "case": "ext/standard/tests/file/lstat_stat_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_lstat_stat_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__mkdir-001__a3f4a250",
+   "case": "ext/standard/tests/file/mkdir-001.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_mkdir_001"
+  },
+  {
+   "assets": "ext_standard_tests_file__mkdir-003__a46b9e88",
+   "case": "ext/standard/tests/file/mkdir-003.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_mkdir_003"
+  },
+  {
+   "assets": "ext_standard_tests_file__mkdir-004__96d4b384",
+   "case": "ext/standard/tests/file/mkdir-004.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_mkdir_004"
+  },
+  {
+   "assets": "ext_standard_tests_file__mkdir_rmdir_error__8912962b",
+   "case": "ext/standard/tests/file/mkdir_rmdir_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_mkdir_rmdir_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__mkdir_variation5__5b5a7cb0",
+   "case": "ext/standard/tests/file/mkdir_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_mkdir_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__pathinfo_basic__b0e9e9bb",
+   "case": "ext/standard/tests/file/pathinfo_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_pathinfo_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__pathinfo_basic1__3377262f",
+   "case": "ext/standard/tests/file/pathinfo_basic1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_pathinfo_basic1"
+  },
+  {
+   "assets": "ext_standard_tests_file__pathinfo_basic2__0ba49efd",
+   "case": "ext/standard/tests/file/pathinfo_basic2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_pathinfo_basic2"
+  },
+  {
+   "assets": "ext_standard_tests_file__pathinfo_variation3__57a9bab2",
+   "case": "ext/standard/tests/file/pathinfo_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_pathinfo_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__pathinfo_variaton__e7c09c91",
+   "case": "ext/standard/tests/file/pathinfo_variaton.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_pathinfo_variaton"
+  },
+  {
+   "assets": "ext_standard_tests_file__php_fd_wrapper_01__a0691760",
+   "case": "ext/standard/tests/file/php_fd_wrapper_01.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_php_fd_wrapper_01"
+  },
+  {
+   "assets": "ext_standard_tests_file__php_fd_wrapper_02__f5c19634",
+   "case": "ext/standard/tests/file/php_fd_wrapper_02.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_php_fd_wrapper_02"
+  },
+  {
+   "assets": "ext_standard_tests_file__php_fd_wrapper_03__82a93a4a",
+   "case": "ext/standard/tests/file/php_fd_wrapper_03.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_php_fd_wrapper_03"
+  },
+  {
+   "assets": "ext_standard_tests_file__popen_pclose_error__56b64153",
+   "case": "ext/standard/tests/file/popen_pclose_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_popen_pclose_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__proc_open_with_wrong_resource_type__05e53d8c",
+   "case": "ext/standard/tests/file/proc_open_with_wrong_resource_type.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_proc_open_with_wrong_resource_type"
+  },
+  {
+   "assets": "ext_standard_tests_file__readfile_basic__5ca48f3b",
+   "case": "ext/standard/tests/file/readfile_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_readfile_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__readfile_error__5637d827",
+   "case": "ext/standard/tests/file/readfile_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_readfile_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__readfile_variation1__7d4a456c",
+   "case": "ext/standard/tests/file/readfile_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_readfile_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__readfile_variation2__4e81415e",
+   "case": "ext/standard/tests/file/readfile_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_readfile_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__readfile_variation9__284983a0",
+   "case": "ext/standard/tests/file/readfile_variation9.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_readfile_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__realpath_basic2__a2165848",
+   "case": "ext/standard/tests/file/realpath_basic2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_realpath_basic2"
+  },
+  {
+   "assets": "ext_standard_tests_file__realpath_basic4__43035178",
+   "case": "ext/standard/tests/file/realpath_basic4.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_realpath_basic4"
+  },
+  {
+   "assets": "ext_standard_tests_file__realpath_variation2__6b165ed4",
+   "case": "ext/standard/tests/file/realpath_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_realpath_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_basic__72ff2d64",
+   "case": "ext/standard/tests/file/rename_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation__6707fb51",
+   "case": "ext/standard/tests/file/rename_variation.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation1__45df1249",
+   "case": "ext/standard/tests/file/rename_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation12__b48cb5d2",
+   "case": "ext/standard/tests/file/rename_variation12.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation12"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation13__0b7c8279",
+   "case": "ext/standard/tests/file/rename_variation13.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation13"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation2__1d250799",
+   "case": "ext/standard/tests/file/rename_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation3__a5958e7b",
+   "case": "ext/standard/tests/file/rename_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation4__7a59be71",
+   "case": "ext/standard/tests/file/rename_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation5__9df7103a",
+   "case": "ext/standard/tests/file/rename_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__rename_variation8__009ea739",
+   "case": "ext/standard/tests/file/rename_variation8.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rename_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__rmdir_variation3__b70d84dd",
+   "case": "ext/standard/tests/file/rmdir_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_rmdir_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__statcache-corruption__c9ba72b7",
+   "case": "ext/standard/tests/file/statcache-corruption.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_statcache_corruption"
+  },
+  {
+   "assets": "ext_standard_tests_file__stream_copy_to_stream__b341ed0b",
+   "case": "ext/standard/tests/file/stream_copy_to_stream.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_stream_copy_to_stream"
+  },
+  {
+   "assets": "ext_standard_tests_file__stream_copy_to_stream_empty__9b2a43e9",
+   "case": "ext/standard/tests/file/stream_copy_to_stream_empty.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_stream_copy_to_stream_empty"
+  },
+  {
+   "assets": "ext_standard_tests_file__stream_copy_to_stream_interleaved__47ffe144",
+   "case": "ext/standard/tests/file/stream_copy_to_stream_interleaved.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_stream_copy_to_stream_interleaved"
+  },
+  {
+   "assets": "ext_standard_tests_file__stream_get_line__5be75d8e",
+   "case": "ext/standard/tests/file/stream_get_line.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_stream_get_line"
+  },
+  {
+   "assets": "ext_standard_tests_file__symlink_link_linkinfo_is_link_basic1__cb5e3bde",
+   "case": "ext/standard/tests/file/symlink_link_linkinfo_is_link_basic1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_symlink_link_linkinfo_is_link_basic1"
+  },
+  {
+   "assets": "ext_standard_tests_file__symlink_link_linkinfo_is_link_variation1__496eeb52",
+   "case": "ext/standard/tests/file/symlink_link_linkinfo_is_link_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_symlink_link_linkinfo_is_link_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__symlink_link_linkinfo_is_link_variation3__822cae50",
+   "case": "ext/standard/tests/file/symlink_link_linkinfo_is_link_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_symlink_link_linkinfo_is_link_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__symlink_link_linkinfo_is_link_variation4__02a798fd",
+   "case": "ext/standard/tests/file/symlink_link_linkinfo_is_link_variation4.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_symlink_link_linkinfo_is_link_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__symlink_link_linkinfo_is_link_variation9__e5435dc1",
+   "case": "ext/standard/tests/file/symlink_link_linkinfo_is_link_variation9.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_symlink_link_linkinfo_is_link_variation9"
+  },
+  {
+   "assets": "ext_standard_tests_file__symlink_to_symlink__ceaf18ac",
+   "case": "ext/standard/tests/file/symlink_to_symlink.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_symlink_to_symlink"
+  },
+  {
+   "assets": "ext_standard_tests_file__touch_error__bee2e07d",
+   "case": "ext/standard/tests/file/touch_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_touch_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__touch_variation1__99c0e858",
+   "case": "ext/standard/tests/file/touch_variation1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_touch_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__touch_variation2__e92cb52f",
+   "case": "ext/standard/tests/file/touch_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_touch_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__touch_variation5__69c7a922",
+   "case": "ext/standard/tests/file/touch_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_touch_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__umask_basic__19d0d899",
+   "case": "ext/standard/tests/file/umask_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_umask_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_basic__1642444d",
+   "case": "ext/standard/tests/file/unlink_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_basic"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_error__4a8941aa",
+   "case": "ext/standard/tests/file/unlink_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_error"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation1__46da2421",
+   "case": "ext/standard/tests/file/unlink_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation10__815fbb46",
+   "case": "ext/standard/tests/file/unlink_variation10.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation10"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation2__8c6df131",
+   "case": "ext/standard/tests/file/unlink_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation3__a5b0e83b",
+   "case": "ext/standard/tests/file/unlink_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation4__edae549a",
+   "case": "ext/standard/tests/file/unlink_variation4.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation5__655347b4",
+   "case": "ext/standard/tests/file/unlink_variation5.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation6__91e578b1",
+   "case": "ext/standard/tests/file/unlink_variation6.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation6"
+  },
+  {
+   "assets": "ext_standard_tests_file__unlink_variation8__133cb615",
+   "case": "ext/standard/tests/file/unlink_variation8.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_unlink_variation8"
+  },
+  {
+   "assets": "ext_standard_tests_file__userdirstream__9e09c00c",
+   "case": "ext/standard/tests/file/userdirstream.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_userdirstream"
+  },
+  {
+   "assets": "ext_standard_tests_file__userfilters__bf0873e4",
+   "case": "ext/standard/tests/file/userfilters.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_userfilters"
+  },
+  {
+   "assets": "ext_standard_tests_file__userstreams_006__ec2b4284",
+   "case": "ext/standard/tests/file/userstreams_006.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_userstreams_006"
+  },
+  {
+   "assets": "ext_standard_tests_file__userstreams_007__81846880",
+   "case": "ext/standard/tests/file/userstreams_007.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_file_userstreams_007"
+  },
+  {
+   "assets": "ext_standard_tests_filters__001__7e3ca651",
+   "case": "ext/standard/tests/filters/001.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_001"
+  },
+  {
+   "assets": "ext_standard_tests_filters__basic__54595a07",
+   "case": "ext/standard/tests/filters/basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_basic"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug35916__831b1f74",
+   "case": "ext/standard/tests/filters/bug35916.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug35916"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug46164-1__232584bf",
+   "case": "ext/standard/tests/filters/bug46164-1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug46164_1"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug46164-2__1dc944c6",
+   "case": "ext/standard/tests/filters/bug46164-2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug46164_2"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug50363__a5dd9f1b",
+   "case": "ext/standard/tests/filters/bug50363.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug50363"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug77231__ba219e18",
+   "case": "ext/standard/tests/filters/bug77231.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug77231"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug79468__0bd4d1c0",
+   "case": "ext/standard/tests/filters/bug79468.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug79468"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug81302__9b179242",
+   "case": "ext/standard/tests/filters/bug81302.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug81302"
+  },
+  {
+   "assets": "ext_standard_tests_filters__bug81475__8a9c9729",
+   "case": "ext/standard/tests/filters/bug81475.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_bug81475"
+  },
+  {
+   "assets": "ext_standard_tests_filters__convert__e226db98",
+   "case": "ext/standard/tests/filters/convert.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_convert"
+  },
+  {
+   "assets": "ext_standard_tests_filters__gh17037__fca17f44",
+   "case": "ext/standard/tests/filters/gh17037.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_gh17037"
+  },
+  {
+   "assets": "ext_standard_tests_filters__gh20370_private_stream_property__8ba21fe8",
+   "case": "ext/standard/tests/filters/gh20370_private_stream_property.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_gh20370_private_stream_property"
+  },
+  {
+   "assets": "ext_standard_tests_filters__ghsa-r977-prxv-hc43__02df3324",
+   "case": "ext/standard/tests/filters/ghsa-r977-prxv-hc43.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_ghsa_r977_prxv_hc43"
+  },
+  {
+   "assets": "ext_standard_tests_filters__php_user_filter_01__01b39daa",
+   "case": "ext/standard/tests/filters/php_user_filter_01.phpt",
+   "expectation": "format",
+   "fatal": true,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_php_user_filter_01"
+  },
+  {
+   "assets": "ext_standard_tests_filters__php_user_filter_02__8dee2b1c",
+   "case": "ext/standard/tests/filters/php_user_filter_02.phpt",
+   "expectation": "format",
+   "fatal": true,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_php_user_filter_02"
+  },
+  {
+   "assets": "ext_standard_tests_filters__php_user_filter_03__dc555763",
+   "case": "ext/standard/tests/filters/php_user_filter_03.phpt",
+   "expectation": "format",
+   "fatal": true,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_php_user_filter_03"
+  },
+  {
+   "assets": "ext_standard_tests_filters__php_user_filter_onCreate_failure__c4ab4bc4",
+   "case": "ext/standard/tests/filters/php_user_filter_onCreate_failure.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_php_user_filter_oncreate_failure"
+  },
+  {
+   "assets": "ext_standard_tests_filters__read__63d91db2",
+   "case": "ext/standard/tests/filters/read.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_read"
+  },
+  {
+   "assets": "ext_standard_tests_filters__stream_filter_remove_basic__bbb3ad6d",
+   "case": "ext/standard/tests/filters/stream_filter_remove_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_stream_filter_remove_basic"
+  },
+  {
+   "assets": "ext_standard_tests_filters__stream_filter_remove_error__3c24debf",
+   "case": "ext/standard/tests/filters/stream_filter_remove_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_filters_stream_filter_remove_error"
+  },
+  {
+   "assets": "ext_standard_tests_network__bindto__b6720c48",
+   "case": "ext/standard/tests/network/bindto.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_bindto"
+  },
+  {
+   "assets": "ext_standard_tests_network__bug55472__71846b20",
+   "case": "ext/standard/tests/network/bug55472.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_bug55472"
+  },
+  {
+   "assets": "ext_standard_tests_network__bug80067__dcfd46b8",
+   "case": "ext/standard/tests/network/bug80067.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_bug80067"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyaddr_basic1__3a3c6491",
+   "case": "ext/standard/tests/network/gethostbyaddr_basic1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyaddr_basic1"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyname_basic001__0a51f08b",
+   "case": "ext/standard/tests/network/gethostbyname_basic001.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyname_basic001"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyname_basic003__ca61224a",
+   "case": "ext/standard/tests/network/gethostbyname_basic003.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyname_basic003"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyname_error001__e939cc40",
+   "case": "ext/standard/tests/network/gethostbyname_error001.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyname_error001"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyname_error002__f0b30a47",
+   "case": "ext/standard/tests/network/gethostbyname_error002.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyname_error002"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyname_error003__1bdf0890",
+   "case": "ext/standard/tests/network/gethostbyname_error003.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyname_error003"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyname_error004__db623313",
+   "case": "ext/standard/tests/network/gethostbyname_error004.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyname_error004"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostbyname_error006__787b9d6c",
+   "case": "ext/standard/tests/network/gethostbyname_error006.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostbyname_error006"
+  },
+  {
+   "assets": "ext_standard_tests_network__gethostname__bd251993",
+   "case": "ext/standard/tests/network/gethostname.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gethostname"
+  },
+  {
+   "assets": "ext_standard_tests_network__getprotobyname_basic__39d06288",
+   "case": "ext/standard/tests/network/getprotobyname_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_getprotobyname_basic"
+  },
+  {
+   "assets": "ext_standard_tests_network__getprotobyname_error__3415a538",
+   "case": "ext/standard/tests/network/getprotobyname_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_getprotobyname_error"
+  },
+  {
+   "assets": "ext_standard_tests_network__getprotobynumber_basic__1e783767",
+   "case": "ext/standard/tests/network/getprotobynumber_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_getprotobynumber_basic"
+  },
+  {
+   "assets": "ext_standard_tests_network__getprotobynumber_error__90668ab0",
+   "case": "ext/standard/tests/network/getprotobynumber_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_getprotobynumber_error"
+  },
+  {
+   "assets": "ext_standard_tests_network__gh12190__4a171802",
+   "case": "ext/standard/tests/network/gh12190.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_gh12190"
+  },
+  {
+   "assets": "ext_standard_tests_network__ip_x86_64__8e7f0fea",
+   "case": "ext/standard/tests/network/ip_x86_64.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_ip_x86_64"
+  },
+  {
+   "assets": "ext_standard_tests_network__udgloop__749018eb",
+   "case": "ext/standard/tests/network/udgloop.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_udgloop"
+  },
+  {
+   "assets": "ext_standard_tests_network__unixloop__70af6de0",
+   "case": "ext/standard/tests/network/unixloop.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_network_unixloop"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug44712__7240b270",
+   "case": "ext/standard/tests/streams/bug44712.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug44712"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug44818__c785e8f7",
+   "case": "ext/standard/tests/streams/bug44818.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug44818"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug46147__c11c4a40",
+   "case": "ext/standard/tests/streams/bug46147.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug46147"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug46426__f452939f",
+   "case": "ext/standard/tests/streams/bug46426.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug46426"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug48309__7e0d47b5",
+   "case": "ext/standard/tests/streams/bug48309.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug48309"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug54946__b156d3f6",
+   "case": "ext/standard/tests/streams/bug54946.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug54946"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug60455_01__8bf2b22e",
+   "case": "ext/standard/tests/streams/bug60455_01.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug60455_01"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug60455_02__553e5400",
+   "case": "ext/standard/tests/streams/bug60455_02.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug60455_02"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug60455_04__8ea2342c",
+   "case": "ext/standard/tests/streams/bug60455_04.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug60455_04"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug60817__6b1c4964",
+   "case": "ext/standard/tests/streams/bug60817.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug60817"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug61019__37998b6b",
+   "case": "ext/standard/tests/streams/bug61019.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug61019"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug61115-2__3c73422a",
+   "case": "ext/standard/tests/streams/bug61115-2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug61115_2"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug62922__30df18cf",
+   "case": "ext/standard/tests/streams/bug62922.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug62922"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug63240__a35fdb17",
+   "case": "ext/standard/tests/streams/bug63240.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug63240"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug64166__60107fe7",
+   "case": "ext/standard/tests/streams/bug64166.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug64166"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug64166_2__ff8312b1",
+   "case": "ext/standard/tests/streams/bug64166_2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug64166_2"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug64166_3__cb6efe49",
+   "case": "ext/standard/tests/streams/bug64166_3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug64166_3"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug65483__8ef3178e",
+   "case": "ext/standard/tests/streams/bug65483.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug65483"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug67626__5025161a",
+   "case": "ext/standard/tests/streams/bug67626.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug67626"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug68948__742f7f86",
+   "case": "ext/standard/tests/streams/bug68948.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug68948"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug69521__c838eafa",
+   "case": "ext/standard/tests/streams/bug69521.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug69521"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug71884__1e3d9375",
+   "case": "ext/standard/tests/streams/bug71884.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug71884"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug72221__03bbf6c2",
+   "case": "ext/standard/tests/streams/bug72221.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug72221"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug72534__a73e984a",
+   "case": "ext/standard/tests/streams/bug72534.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug72534"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug74556__6d52f58a",
+   "case": "ext/standard/tests/streams/bug74556.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug74556"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug74951__35482a0f",
+   "case": "ext/standard/tests/streams/bug74951.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug74951"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug75031__d59d1aee",
+   "case": "ext/standard/tests/streams/bug75031.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug75031"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug76859__073fd091",
+   "case": "ext/standard/tests/streams/bug76859.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug76859"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug76943__b3ec2ad5",
+   "case": "ext/standard/tests/streams/bug76943.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug76943"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug78326_1__f7df96c1",
+   "case": "ext/standard/tests/streams/bug78326_1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug78326_1"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug78506__2de1dd47",
+   "case": "ext/standard/tests/streams/bug78506.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug78506"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug78662__fa5a018f",
+   "case": "ext/standard/tests/streams/bug78662.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug78662"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug79000__e2d6f5db",
+   "case": "ext/standard/tests/streams/bug79000.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug79000"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug79467__eee0a1e5",
+   "case": "ext/standard/tests/streams/bug79467.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug79467"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug79984__57dfd3da",
+   "case": "ext/standard/tests/streams/bug79984.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug79984"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug81346__1e68c028",
+   "case": "ext/standard/tests/streams/bug81346.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug81346"
+  },
+  {
+   "assets": "ext_standard_tests_streams__bug81659__bbfd6bc3",
+   "case": "ext/standard/tests/streams/bug81659.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_bug81659"
+  },
+  {
+   "assets": "ext_standard_tests_streams__eagain_is_not_an_error__de399cb7",
+   "case": "ext/standard/tests/streams/eagain_is_not_an_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_eagain_is_not_an_error"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh10406__33555e20",
+   "case": "ext/standard/tests/streams/gh10406.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh10406"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh14930__d064386e",
+   "case": "ext/standard/tests/streams/gh14930.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh14930"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh15980__2ef7c777",
+   "case": "ext/standard/tests/streams/gh15980.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh15980"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh16889__691bfb70",
+   "case": "ext/standard/tests/streams/gh16889.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh16889"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh17067__138a04c1",
+   "case": "ext/standard/tests/streams/gh17067.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh17067"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh17650__f7e7f0d0",
+   "case": "ext/standard/tests/streams/gh17650.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh17650"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh19705__5972568b",
+   "case": "ext/standard/tests/streams/gh19705.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh19705"
+  },
+  {
+   "assets": "ext_standard_tests_streams__gh8472__24689b48",
+   "case": "ext/standard/tests/streams/gh8472.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_gh8472"
+  },
+  {
+   "assets": "ext_standard_tests_streams__nonblocking_stdin__8a59eb7b",
+   "case": "ext/standard/tests/streams/nonblocking_stdin.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_nonblocking_stdin"
+  },
+  {
+   "assets": "ext_standard_tests_streams__set_file_buffer__4198dd42",
+   "case": "ext/standard/tests/streams/set_file_buffer.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_set_file_buffer"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_context_create_error__3b99b956",
+   "case": "ext/standard/tests/streams/stream_context_create_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_context_create_error"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_context_set_option_basic__2fe1209d",
+   "case": "ext/standard/tests/streams/stream_context_set_option_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_context_set_option_basic"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_context_set_option_error__48e7b879",
+   "case": "ext/standard/tests/streams/stream_context_set_option_error.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_context_set_option_error"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_context_set_options_basic__a4df255d",
+   "case": "ext/standard/tests/streams/stream_context_set_options_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_context_set_options_basic"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_copy_to_stream_socket__aefb17a8",
+   "case": "ext/standard/tests/streams/stream_copy_to_stream_socket.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_copy_to_stream_socket"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_filter_register__524e9fd4",
+   "case": "ext/standard/tests/streams/stream_filter_register.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_filter_register"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_contents_001__fd3c5984",
+   "case": "ext/standard/tests/streams/stream_get_contents_001.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_contents_001"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_contents_002__4a100fb0",
+   "case": "ext/standard/tests/streams/stream_get_contents_002.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_contents_002"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_contents_negative_length__ede18a63",
+   "case": "ext/standard/tests/streams/stream_get_contents_negative_length.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_contents_negative_length"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_line_NUL_delimiter__98edc0d0",
+   "case": "ext/standard/tests/streams/stream_get_line_NUL_delimiter.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_line_nul_delimiter"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_line_nb__760bd3ac",
+   "case": "ext/standard/tests/streams/stream_get_line_nb.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_line_nb"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_file_basic__32e3d642",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_file_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_file_basic"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_file_error__c5329060",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_file_error.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_file_error"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_file_variation1__6f197bff",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_file_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_file_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_file_variation2__229b0624",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_file_variation2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_file_variation2"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_file_variation4__c5b787cb",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_file_variation4.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_file_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_file_variation5__198272ac",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_file_variation5.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_file_variation5"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_process_basic__660db6f5",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_process_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_process_basic"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_socket_basic__13a69268",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_socket_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_socket_basic"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_socket_variation1__520f3d97",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_socket_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_socket_variation1"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_socket_variation3__e9a229c1",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_socket_variation3.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_socket_variation3"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_meta_data_socket_variation4__0499a16c",
+   "case": "ext/standard/tests/streams/stream_get_meta_data_socket_variation4.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_meta_data_socket_variation4"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_transports__c1e29259",
+   "case": "ext/standard/tests/streams/stream_get_transports.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_transports"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_get_wrappers__e44f517a",
+   "case": "ext/standard/tests/streams/stream_get_wrappers.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_get_wrappers"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_multi_filters_close__b125d15e",
+   "case": "ext/standard/tests/streams/stream_multi_filters_close.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_multi_filters_close"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_read_object_return__3a70609b",
+   "case": "ext/standard/tests/streams/stream_read_object_return.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_read_object_return"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_select_null_usec__55ae91e8",
+   "case": "ext/standard/tests/streams/stream_select_null_usec.phpt",
+   "expectation": "format",
+   "fatal": true,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_select_null_usec"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_set_chunk_size__86cc5cc1",
+   "case": "ext/standard/tests/streams/stream_set_chunk_size.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_set_chunk_size"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_socket_get_name__5ecb6f65",
+   "case": "ext/standard/tests/streams/stream_socket_get_name.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_socket_get_name"
+  },
+  {
+   "assets": "ext_standard_tests_streams__stream_socket_recvfrom__500a82d3",
+   "case": "ext/standard/tests/streams/stream_socket_recvfrom.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_stream_socket_recvfrom"
+  },
+  {
+   "assets": "ext_standard_tests_streams__temp_stream_seek__9203be5d",
+   "case": "ext/standard/tests/streams/temp_stream_seek.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_standard_tests_streams_temp_stream_seek"
+  },
+  {
+   "assets": "ext_zlib_tests__001__e76c9c34",
+   "case": "ext/zlib/tests/001.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_001"
+  },
+  {
+   "assets": "ext_zlib_tests__002__5a75953f",
+   "case": "ext/zlib/tests/002.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_002"
+  },
+  {
+   "assets": "ext_zlib_tests__003__ccc60538",
+   "case": "ext/zlib/tests/003.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_003"
+  },
+  {
+   "assets": "ext_zlib_tests__bug61287__3ccf6a11",
+   "case": "ext/zlib/tests/bug61287.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_bug61287"
+  },
+  {
+   "assets": "ext_zlib_tests__bug_34821__107aa46a",
+   "case": "ext/zlib/tests/bug_34821.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_bug_34821"
+  },
+  {
+   "assets": "ext_zlib_tests__compress_zlib_wrapper__f71b1e42",
+   "case": "ext/zlib/tests/compress_zlib_wrapper.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_compress_zlib_wrapper"
+  },
+  {
+   "assets": "ext_zlib_tests__gzcompress_basic1__a2d6bfbb",
+   "case": "ext/zlib/tests/gzcompress_basic1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzcompress_basic1"
+  },
+  {
+   "assets": "ext_zlib_tests__gzdeflate_basic1__a7df156c",
+   "case": "ext/zlib/tests/gzdeflate_basic1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzdeflate_basic1"
+  },
+  {
+   "assets": "ext_zlib_tests__gzencode_invalid__931d1a64",
+   "case": "ext/zlib/tests/gzencode_invalid.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzencode_invalid"
+  },
+  {
+   "assets": "ext_zlib_tests__gzeof_basic__65f30fb8",
+   "case": "ext/zlib/tests/gzeof_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzeof_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__gzfile-mb__e07d59e2",
+   "case": "ext/zlib/tests/gzfile-mb.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzfile_mb"
+  },
+  {
+   "assets": "ext_zlib_tests__gzfile_open_gz__fbed4bc6",
+   "case": "ext/zlib/tests/gzfile_open_gz.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzfile_open_gz"
+  },
+  {
+   "assets": "ext_zlib_tests__gzgetc_basic_1__1a5bb6aa",
+   "case": "ext/zlib/tests/gzgetc_basic_1.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzgetc_basic_1"
+  },
+  {
+   "assets": "ext_zlib_tests__gzopen_basic__edb09ba6",
+   "case": "ext/zlib/tests/gzopen_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzopen_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__gzopen_variation7__5b7141d5",
+   "case": "ext/zlib/tests/gzopen_variation7.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzopen_variation7"
+  },
+  {
+   "assets": "ext_zlib_tests__gzpassthru_basic__a4aa8ced",
+   "case": "ext/zlib/tests/gzpassthru_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzpassthru_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__gzread_basic__c2e75950",
+   "case": "ext/zlib/tests/gzread_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzread_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__gzrewind_basic__ba04beeb",
+   "case": "ext/zlib/tests/gzrewind_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzrewind_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__gzrewind_basic2__d14cd83b",
+   "case": "ext/zlib/tests/gzrewind_basic2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzrewind_basic2"
+  },
+  {
+   "assets": "ext_zlib_tests__gzseek_basic__630cabc7",
+   "case": "ext/zlib/tests/gzseek_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzseek_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__gzseek_seek_oob__83b27001",
+   "case": "ext/zlib/tests/gzseek_seek_oob.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzseek_seek_oob"
+  },
+  {
+   "assets": "ext_zlib_tests__gzseek_variation2__3a3d6f69",
+   "case": "ext/zlib/tests/gzseek_variation2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzseek_variation2"
+  },
+  {
+   "assets": "ext_zlib_tests__gzseek_variation3__e4389b2c",
+   "case": "ext/zlib/tests/gzseek_variation3.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzseek_variation3"
+  },
+  {
+   "assets": "ext_zlib_tests__gztell_basic__5f891962",
+   "case": "ext/zlib/tests/gztell_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gztell_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__gztell_basic2__e0bfe6d1",
+   "case": "ext/zlib/tests/gztell_basic2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gztell_basic2"
+  },
+  {
+   "assets": "ext_zlib_tests__gzwrite_error2__e5302f60",
+   "case": "ext/zlib/tests/gzwrite_error2.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_gzwrite_error2"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_get_coding_type_basic__1ad8d69f",
+   "case": "ext/zlib/tests/zlib_get_coding_type_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_get_coding_type_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_scheme_file_basic__6bda2032",
+   "case": "ext/zlib/tests/zlib_scheme_file_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_scheme_file_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_scheme_file_get_contents_basic__bc43f17c",
+   "case": "ext/zlib/tests/zlib_scheme_file_get_contents_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_scheme_file_get_contents_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_scheme_file_read_file_basic__5c68853e",
+   "case": "ext/zlib/tests/zlib_scheme_file_read_file_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_scheme_file_read_file_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_scheme_fopen_basic__76f25c0a",
+   "case": "ext/zlib/tests/zlib_scheme_fopen_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_scheme_fopen_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_scheme_fopen_variation1__38a13baf",
+   "case": "ext/zlib/tests/zlib_scheme_fopen_variation1.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_scheme_fopen_variation1"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_scheme_stat_basic__fb697103",
+   "case": "ext/zlib/tests/zlib_scheme_stat_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_scheme_stat_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_scheme_stat_basic2__a60df074",
+   "case": "ext/zlib/tests/zlib_scheme_stat_basic2.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_scheme_stat_basic2"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_wrapper_flock_basic__23e69636",
+   "case": "ext/zlib/tests/zlib_wrapper_flock_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_wrapper_flock_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_wrapper_fstat_basic__d68736cb",
+   "case": "ext/zlib/tests/zlib_wrapper_fstat_basic.phpt",
+   "expectation": "exact",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_wrapper_fstat_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_wrapper_ftruncate_basic__92b9bc7f",
+   "case": "ext/zlib/tests/zlib_wrapper_ftruncate_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_wrapper_ftruncate_basic"
+  },
+  {
+   "assets": "ext_zlib_tests__zlib_wrapper_meta_data_basic__b07391a6",
+   "case": "ext/zlib/tests/zlib_wrapper_meta_data_basic.phpt",
+   "expectation": "format",
+   "fatal": false,
+   "status": "SAME",
+   "test": "test_php_src_streams_ext_zlib_tests_zlib_wrapper_meta_data_basic"
+  }
+ ],
+ "corpus": "scratchpad/php-8.5.6/php-src-php-8.5.6",
+ "generator": "tools/php_oracle/migrate_streams_cases.py",
+ "skipped": [
+  {
+   "case": "ext/standard/tests/file/001.phpt",
+   "reason": "environment-dependent output (readdir() order follows the host directory layout)"
+  },
+  {
+   "case": "ext/standard/tests/file/bug24313.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/bug24482.phpt",
+   "reason": "environment-dependent output (glob() lists the host filesystem itself)"
+  },
+  {
+   "case": "ext/standard/tests/file/bug41655_1.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/bug41655_2.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/bug43248.phpt",
+   "reason": "environment-dependent output (realpath() reaches the corpus sibling directory the temp fixture tree cannot recreate)"
+  },
+  {
+   "case": "ext/standard/tests/file/bug43353.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/bug74357.phpt",
+   "reason": "environment-dependent output (lchown() to uid 1000 needs root; CI ran as root)"
+  },
+  {
+   "case": "ext/standard/tests/file/copy_variation5.phpt",
+   "reason": "environment-dependent output (case-variant copy()/unlink() names collide on a case-insensitive filesystem (macOS APFS))"
+  },
+  {
+   "case": "ext/standard/tests/file/file_get_contents_error002.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/file_get_contents_with_large_length.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/proc_open01.phpt",
+   "reason": "environment-dependent output (spawns the php interpreter named by TEST_PHP_EXECUTABLE_ESCAPED, which a compiled binary does not provide)"
+  },
+  {
+   "case": "ext/standard/tests/file/stream_rfc2397_001.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/stream_rfc2397_003.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/file/stream_rfc2397_007.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/filters/chunked_001.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/streams/bug40459.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/streams/bug47997.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/streams/bug71323.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/streams/bug78326.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/streams/bug78902.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  },
+  {
+   "case": "ext/standard/tests/streams/stream_get_meta_data_dir_basic.phpt",
+   "reason": "lists __DIR__ (harness artifacts change the listing)"
+  },
+  {
+   "case": "ext/zlib/tests/bug_40189.phpt",
+   "reason": "--INI-- (not migrated yet)"
+  }
+ ],
+ "status": "SAME"
+}

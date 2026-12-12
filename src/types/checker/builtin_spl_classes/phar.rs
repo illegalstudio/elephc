@@ -642,9 +642,25 @@ fn phar_get_signature_body() -> Vec<crate::parser::ast::Stmt> {
 /// throws before touching the archive instead of converting it into an executable phar.
 fn phar_set_stub_body(is_data: bool) -> Vec<crate::parser::ast::Stmt> {
     if is_data {
+        // php names the container: "A Phar stub cannot be set in a plain tar archive"
+        // (and "plain zip archive" for a ZIP PharData) — MEASURED on `php -n` 8.5.10.
+        // A PharData only exists for a `.zip` or a tar family path, so the suffix is
+        // the format php reports.
+        let kind = expr(ExprKind::Ternary {
+            condition: Box::new(function_call(
+                "str_contains",
+                vec![property_access(this_expr(), "path"), string_expr(".zip")],
+            )),
+            then_expr: Box::new(string_expr("zip")),
+            else_expr: Box::new(string_expr("tar")),
+        });
         return vec![throw_stmt(new_object_expr(
             "UnexpectedValueException",
-            vec![string_expr("A Phar stub cannot be set in a plain archive")],
+            vec![binary_expr(
+                binary_expr(string_expr("A Phar stub cannot be set in a plain "), BinOp::Concat, kind),
+                BinOp::Concat,
+                string_expr(" archive"),
+            )],
         ))];
     }
     vec![

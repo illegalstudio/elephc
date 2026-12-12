@@ -42,6 +42,7 @@ pub(crate) mod clone_with;
 pub(crate) mod ctype;
 pub(crate) mod curl;
 pub(crate) mod debug;
+pub(crate) mod diagnostics;
 pub(super) mod eval;
 /// Installing the compiled OPcache configuration is a STARTUP concern rather than an eval
 /// one, so `crate::codegen::frame` reaches it from the prologue. Re-exported here because
@@ -52,6 +53,7 @@ pub(crate) mod iconv;
 pub(crate) mod io;
 mod isset;
 mod count_empty;
+mod expect_array_arg;
 mod function_queries;
 mod member_queries;
 mod scalar_metadata;
@@ -87,6 +89,7 @@ pub(crate) mod tokenizer;
 pub(crate) mod types;
 
 pub(crate) use count_empty::*;
+pub(crate) use expect_array_arg::*;
 pub(in crate::codegen::lower_inst) use eval_facade::*;
 // The eval inventory helper lives at the `codegen` level, so the facade entry
 // point that reaches the eval registration body has to be visible there too.

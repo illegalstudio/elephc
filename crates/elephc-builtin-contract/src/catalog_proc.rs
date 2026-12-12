@@ -34,10 +34,10 @@ pub fn contract_names() -> impl Iterator<Item = &'static str> {
 /// One ordinary by-value parameter.
 macro_rules! param {
     ($name:literal, $ty:expr) => {
-        ParamSpec { name: $name, ty: $ty, default: None, by_ref: false }
+        ParamSpec { name: $name, ty: $ty, default: None, by_ref: false, writes: None }
     };
     ($name:literal, $ty:expr, $default:expr) => {
-        ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false }
+        ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false, writes: None }
     };
 }
 
@@ -53,6 +53,7 @@ macro_rules! proc_contract {
             kind: BuiltinKind::Function,
             params: &[$($param),*],
             variadic: None,
+            variadic_writes: None,
             variadic_by_ref: false,
             min_args: None,
             max_args: None,
@@ -96,7 +97,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         params: &[
             param!("command", TypeSpec::Union(&[TypeSpec::Array, TypeSpec::Str])),
             param!("descriptor_spec", TypeSpec::Array),
-            ParamSpec { name: "pipes", ty: TypeSpec::Mixed, default: None, by_ref: true },
+            ParamSpec { name: "pipes", ty: TypeSpec::Mixed, default: None, by_ref: true, writes: Some(TypeSpec::Array) },
             param!("cwd", NULLABLE_STRING, DefaultSpec::Null),
             param!("env_vars", NULLABLE_ARRAY, DefaultSpec::Null),
             param!("options", NULLABLE_ARRAY, DefaultSpec::Null),

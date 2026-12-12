@@ -26,12 +26,17 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_http_response_code(emitter, features.web);
     io::emit_header(emitter, features.web, mbstring);
     io::emit_cstr(emitter);
+    io::emit_path_cstr(emitter);
+    io::emit_path_diag_name(emitter);
+    io::emit_path_op_warning(emitter);
+    io::emit_rename_warning(emitter);
     io::emit_disk_space(emitter);
-    io::emit_fopen(emitter, features.user_stream_wrapper);
+    io::emit_fopen(emitter);
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);
     io::emit_fgets(emitter);
     io::emit_feof(emitter);
+    io::emit_stream_eof_known(emitter);
     io::emit_stream_isatty(emitter);
     io::emit_stream_select(emitter);
     io::emit_stream_set_blocking(emitter);
@@ -52,6 +57,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_format_sockaddr_unix(emitter);
     io::emit_data_stream(emitter);
     io::emit_apply_stream_filter(emitter);
+    io::emit_stream_filter_default_mode(emitter);
     io::emit_ftp(emitter);
     io::emit_http(emitter);
     io::emit_https(emitter);
@@ -61,6 +67,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_registry(emitter);
     io::emit_stream_socket_server(emitter);
     io::emit_stream_socket_client(emitter);
+    io::emit_socket_strerror(emitter);
     io::emit_unix_socket_server(emitter);
     io::emit_unix_socket_client(emitter);
     io::emit_stream_socket_accept(emitter);
@@ -72,10 +79,37 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_popen(emitter, features.web);
     io::emit_pclose(emitter);
     io::emit_opendir(emitter);
+    io::emit_glob_dir_next(emitter);
+    io::emit_path_is_glob_url(emitter);
+    io::emit_brigade_remove(emitter);
+    io::emit_read_failed_notice(emitter);
+    io::emit_not_writable_notice(emitter);
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);
-    io::emit_stream_get_meta_data(emitter, features.user_stream_wrapper);
+    io::emit_fd_set_append(emitter);
+    io::emit_fd_set_append_if_mode(emitter);
+    io::emit_resource_id_burn(emitter);
+    io::emit_resource_id_rewind(emitter);
+    io::emit_stream_record_fsockopen_meta(emitter);
+    io::emit_filter_absorb_params(emitter);
+    io::emit_asf_params_load(emitter);
+    io::emit_filter_param_warning(emitter);
+    io::emit_filter_create_warning(emitter);
+    io::emit_filter_mark_inert(emitter);
+    io::emit_stream_pending_put(emitter);
+    io::emit_stream_pending_append(emitter);
+    io::emit_stream_pending_take(emitter);
+    io::emit_stream_pending_clear(emitter);
+    io::emit_stream_pending_held(emitter);
+    io::emit_stream_pending_consume(emitter);
+    io::emit_stream_pending_fill(emitter);
+    io::emit_stream_temp_eof_probe(emitter);
+    io::emit_stream_drains_eof_early(emitter);
+    io::emit_stream_select_cast_warning(emitter);
+    io::emit_stream_select_memory_guard(emitter);
+    io::emit_stream_context_options_shape_ok(emitter);
+    io::emit_stream_get_meta_data(emitter);
     if features.user_stream_wrapper {
         io::emit_zip_register_stream_meta(emitter);
     }
@@ -92,7 +126,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_copy_to_stream(emitter);
     io::emit_stream_context_set_option_4(emitter);
     io::emit_get_string_context_option(emitter);
+    io::emit_context_option_present(emitter);
     io::emit_get_int_context_option(emitter);
+    io::emit_get_usec_context_option(emitter);
     io::emit_apply_socket_client_opts(emitter);
     io::emit_apply_socket_server_opts(emitter);
     io::emit_socket_backlog(emitter);
@@ -100,7 +136,13 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_get_ssl_peer_name(emitter);
     io::emit_http_build_request(emitter);
     io::emit_fread(emitter);
+    io::emit_fread_filtered(emitter);
+    io::emit_php_wrapper_open(emitter);
+    io::emit_php_fd_open(emitter);
+    io::emit_php_filter_dynamic(emitter);
+    io::emit_data_stream_dynamic(emitter);
     io::emit_fwrite(emitter);
+    io::emit_wrapper_missing_hook_warning(emitter);
     io::emit_wrapper_unbox_int(emitter);
     io::emit_stream_close_mode(emitter);
     io::emit_user_wrapper_fclose(emitter);
@@ -115,12 +157,18 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_box_wrapper_stat_result(emitter);
     io::emit_user_wrapper_fstat(emitter);
     io::emit_user_wrapper_url_stat(emitter);
+    io::emit_clear_stat_cache(emitter);
+    io::emit_wrapper_context_notice(emitter);
+    io::emit_uw_post_read_eof(emitter);
+    io::emit_user_wrapper_url_stat_readers(emitter);
     io::emit_user_wrapper_url_stat_field(emitter);
     io::emit_stat_mode_access(emitter);
     io::emit_path_is_wrapper(emitter);
     io::emit_readfile_wrapper(emitter);
+    io::emit_copy_wrapper(emitter);
     io::emit_user_wrapper_path_op(emitter);
     io::emit_user_wrapper_rename(emitter);
+    io::emit_user_wrapper_construct(emitter);
     io::emit_user_wrapper_set_option(emitter);
     io::emit_user_wrapper_opendir(emitter);
     io::emit_user_wrapper_dir_readdir(emitter);
@@ -139,7 +187,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_filter_attach_user(emitter);
     io::emit_apply_user_stream_filter(emitter);
     io::emit_user_filter_brigade_invoke(emitter);
+    io::emit_stream_write_chain_close_flush(emitter);
     io::emit_user_filter_release_fd(emitter);
+    io::emit_user_filter_close_unwind(emitter);
     io::emit_var_dump_array_int(emitter);
     io::emit_var_dump_array_str(emitter);
     io::emit_var_dump_array_bool(emitter);
@@ -169,6 +219,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_var_dump_emit_bool_line(emitter);
     io::emit_var_dump_emit_float_line(emitter);
     io::emit_var_dump_emit_null_line(emitter);
+    io::emit_var_dump_emit_resource_line(emitter);
     io::emit_print_r_spaces(emitter);
     io::emit_print_r_open(emitter);
     io::emit_print_r_close(emitter);
@@ -206,6 +257,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_file(emitter);
     io::emit_stat(emitter);
     io::emit_stat_ext(emitter);
+    io::emit_same_file(emitter);
     io::emit_stat_array(emitter);
     io::emit_fs(emitter);
     io::emit_getcwd(emitter);
@@ -216,11 +268,12 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_fd_write(emitter);
     io::emit_phar_write(emitter);
     io::emit_phar_read(emitter);
-    io::emit_file_get_contents_url(emitter, features.user_stream_wrapper);
+    io::emit_file_get_contents_url(emitter);
     if features.user_stream_wrapper {
         io::emit_file_get_contents_wrapper(emitter);
     }
     io::emit_fputcsv(emitter);
+    io::emit_filter_output_buffer(emitter);
     io::emit_basename(emitter);
     io::emit_dirname(emitter);
     io::emit_dirname_levels(emitter);

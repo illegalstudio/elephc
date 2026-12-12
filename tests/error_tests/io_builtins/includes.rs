@@ -147,5 +147,27 @@ fn test_error_include_property_path_is_explicitly_rejected() {
     );
 }
 
+/// Verifies a top-level string variable stops folding once a loop body mentions it.
+///
+/// Loop and branch bodies resolve in an isolated scope whose assignments never reach the
+/// top-level walk, so the walk forgets every tracked name such a body mentions rather than keep
+/// a value the program may have replaced.
+#[test]
+fn test_error_include_variable_a_loop_reassigns_is_rejected() {
+    expect_runtime_dynamic_include_path_error(
+        "<?php $p = __DIR__; foreach ([1] as $i) { $p = '/elsewhere'; } include $p . '/a.inc';",
+        "variable `$p` is resolved at runtime",
+    );
+}
+
+/// Verifies a function body does not see the caller's top-level string variables.
+#[test]
+fn test_error_include_variable_is_not_visible_in_a_function_body() {
+    expect_runtime_dynamic_include_path_error(
+        "<?php $p = __DIR__; function load() { include $p . '/a.inc'; }",
+        "variable `$p` is resolved at runtime",
+    );
+}
+
 // --- INF/NAN function errors ---
 

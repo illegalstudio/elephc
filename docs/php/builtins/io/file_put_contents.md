@@ -6,17 +6,18 @@ description: "Writes data to a file."
 ## file_put_contents()
 
 ```php
-function file_put_contents(string $filename, string $data, int $flags = 0): int
+function file_put_contents(string $filename, mixed $data, int $flags = 0, mixed $context = null): mixed
 ```
 
 Writes data to a file.
 
 **Parameters**:
 - `$filename` (`string`)
-- `$data` (`string`)
+- `$data` (`mixed`)
 - `$flags` (`int`), default `0`, optional
+- `$context` (`mixed`), default `null`, optional
 
-**Returns**: `int`
+**Returns**: `mixed`
 
 ## Availability
 

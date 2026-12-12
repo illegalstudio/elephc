@@ -45,9 +45,12 @@ fn shared_runtime_calls_balance_operand_owners() {
 /// Operand evaluation and runtime-hook failures retire all previously evaluated arguments.
 #[test]
 fn shared_runtime_call_failures_release_evaluated_operands() {
+    // A missing function is php's catchable `Error`, and a non-array haystack no longer reaches
+    // the runtime hook: php's `TypeError` is raised by the shared argument check first. Both
+    // failures have to retire the operands just the same.
     for (source, expected) in [
         ("return array_key_exists('released', missingSharedOperand());", EvalStatus::UncaughtThrowable),
-        ("return array_key_exists('released', 0);", EvalStatus::UnsupportedConstruct),
+        ("return array_key_exists('released', 0);", EvalStatus::UncaughtThrowable),
     ] {
         let mut values = FakeOps::default();
         let mut context = ElephcEvalContext::new();
@@ -68,7 +71,8 @@ fn shared_runtime_call_failures_release_evaluated_operands() {
 fn shared_runtime_operand_cleanup_preserves_primary_errors() {
     for (source, expected) in [
         ("return array_key_exists('released', []);", EvalStatus::UncaughtThrowable),
-        ("return array_key_exists('released', 0);", EvalStatus::UnsupportedConstruct),
+        // php's `TypeError` for the non-array haystack is the primary error here.
+        ("return array_key_exists('released', 0);", EvalStatus::UncaughtThrowable),
     ] {
         let mut values = FakeOps { fail_release_call: Some(0), ..FakeOps::default() };
         let mut context = ElephcEvalContext::new();

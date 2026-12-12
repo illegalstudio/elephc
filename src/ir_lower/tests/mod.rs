@@ -295,7 +295,11 @@ fn try_lower_source_at_for_target_with_reachability(
         &mut prelude_inventory,
     );
     let ast = crate::image_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::dir_prelude::inject_if_used(ast);
+    let ast = crate::gz_prelude::inject_if_used(ast);
     let ast = crate::hash_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::scanf_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::similar_text_prelude::inject_if_used(ast, &mut prelude_inventory);
     // Mirrors `pipeline::compile`: the URI surface is declared before the core prelude.
     let ast = crate::uri_prelude::inject_if_used_for_version(
         ast,

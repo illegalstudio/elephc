@@ -776,7 +776,7 @@ var_dump(isset($copy->foo), $copy->foo);
         "bool(false)\nM Object\n(\n    [keep] => 2\n)\nNULL\n\
          bool(false)\nbool(true)\nstring(5) \"again\"\n"
     );
-    assert_eq!(out.stderr.matches("Undefined property: M::$foo").count(), 1);
+    assert_eq!(out.diagnostics.matches("Undefined property: M::$foo").count(), 1);
 }
 
 /// Verifies a missing untyped boxed slot can converge into a nullable scalar result safely.
@@ -803,7 +803,7 @@ var_dump(isset($pair->{$name}), $pair->{$name});
         "bool(false)\nNULL\nbool(false)\nNULL\n"
     );
     assert_eq!(
-        out.stderr.matches("Undefined property: Pair::$value").count(),
+        out.diagnostics.matches("Undefined property: Pair::$value").count(),
         1
     );
 }
@@ -855,7 +855,7 @@ echo "|";
         "r:absent:NULL\n|w:absent:17|u:absent:absent|"
     );
     assert_eq!(
-        out.stderr
+        out.diagnostics
             .matches("Undefined property: ReentrantFixedOwner::$value")
             .count(),
         1,
@@ -1123,7 +1123,7 @@ echo $plain->{$key};
     );
     assert_eq!(out.stdout, "false;1/5/1;true;1/6;3");
     assert_eq!(
-        out.stderr
+        out.diagnostics
             .matches("Creation of dynamic property C::$n is deprecated")
             .count(),
         1,
@@ -1131,7 +1131,7 @@ echo $plain->{$key};
         out.stderr
     );
     assert!(
-        !out.stderr.contains("Open::$n") && !out.stderr.contains("stdClass::$n"),
+        !out.diagnostics.contains("Open::$n") && !out.diagnostics.contains("stdClass::$n"),
         "an opted-in class and stdClass must not deprecate: {}",
         out.stderr
     );

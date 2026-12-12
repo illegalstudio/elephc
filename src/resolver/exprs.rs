@@ -257,12 +257,13 @@ pub(super) fn resolve_expr(
             variadic_by_ref,
             variadic_type,
             return_type,
+            // A closure body has a scope of its own: the caller's string locals do not follow it.
             body: resolve_isolated(
                 body,
                 base_dir,
                 declared_once,
                 include_chain,
-                state,
+                &state.for_function_body(),
                 function_variants,
             )?,
             is_arrow,

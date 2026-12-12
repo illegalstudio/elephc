@@ -1030,7 +1030,11 @@ fn dynamic_property_unset_action(
 /// remaining arguments are left alone.
 ///
 /// Returns `None` when nothing needed rewriting, which is the overwhelmingly common case.
-fn rewrite_literal_param_bindings(sig: &FunctionSig, args: &[Expr]) -> Option<Vec<Expr>> {
+fn rewrite_literal_param_bindings(
+    sig: &FunctionSig,
+    args: &[Expr],
+    include_builtins: bool,
+) -> Option<Vec<Expr>> {
     let regular_param_count = crate::types::call_args::regular_param_count(sig);
     let mut rewritten: Option<Vec<Expr>> = None;
     let mut positional_idx = 0usize;
@@ -1062,7 +1066,7 @@ fn rewrite_literal_param_bindings(sig: &FunctionSig, args: &[Expr]) -> Option<Ve
             }
         };
         if param_idx >= regular_param_count
-            || !sig.declared_params.get(param_idx).copied().unwrap_or(false)
+            || (!include_builtins && !sig.declared_params.get(param_idx).copied().unwrap_or(false))
             || sig.ref_params.get(param_idx).copied().unwrap_or(false)
         {
             continue;

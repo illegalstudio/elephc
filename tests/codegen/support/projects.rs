@@ -404,6 +404,9 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
         false,
         &mut prelude_inventory,
     );
+    // `eval()` can materialize the whole builtin catalog, including SPL's `SplFileObject::fscanf`
+    // body, which calls the scanf engine. Mirror the pipeline's post-core injection.
+    let resolved = elephc::scanf_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
@@ -636,6 +639,11 @@ fn compile_and_run_files_with_defines_per_argv(
         &mut prelude_inventory,
     );
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    // `eval()` can materialize the whole builtin catalog, including SPL's `SplFileObject::fscanf`
+    // body, which calls the scanf engine. The pipeline injects this prelude before name
+    // resolution; without it the multi-file fixture lowers a call to an undeclared
+    // `__elephc_scanf`.
+    let resolved = elephc::scanf_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     let resolved =
         elephc::autoload::run(resolved, base_dir, &autoload_registry).expect("autoload failed");
@@ -924,6 +932,9 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
         false,
         &mut prelude_inventory,
     );
+    // `eval()` can materialize the whole builtin catalog, including SPL's `SplFileObject::fscanf`
+    // body, which calls the scanf engine. Mirror the pipeline's post-core injection.
+    let resolved = elephc::scanf_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);

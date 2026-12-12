@@ -260,7 +260,7 @@ try { var_dump(XMLWriter::toUri("/nonexistent-elephc-dir/x.xml")); } catch (Valu
         out.stdout
     );
     assert_eq!(
-        out.stderr.matches("Warning: fopen(): Failed to open stream").count(),
+        out.diagnostics.matches("Warning: fopen(): Failed to open stream").count(),
         3,
         "each failed open reports through the stream layer's fopen() warning: {}",
         out.stderr
@@ -306,7 +306,7 @@ $w->writeElement("out"); var_dump($w->flush());
         "bool(false)\nbool(false)\nbool(false)\nValueError: XMLWriter::toUri(): Argument #1 ($uri) must resolve to a valid file path\nValueError: XMLWriter::toUri(): Argument #1 ($uri) must resolve to a valid file path\nbool(true)\n<out/>int(6)\n"
     );
     assert_eq!(
-        out.stderr.matches("Warning: fopen(): Failed to open stream").count(),
+        out.diagnostics.matches("Warning: fopen(): Failed to open stream").count(),
         4,
         "the two schemes fail through the stream layer, once per open: {}",
         out.stderr

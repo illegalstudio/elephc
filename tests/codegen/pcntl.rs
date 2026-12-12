@@ -408,14 +408,14 @@ fn test_pcntl_priority_os_failures_emit_warnings() {
     );
     assert_eq!(output.stdout, "bool(false)\nbool(false)\n");
     assert!(
-        output.stderr.contains(
+        output.diagnostics.contains(
             "Warning: pcntl_getpriority(): Error 3: No process was located using the given parameters"
         ),
         "{}",
         output.stderr
     );
     assert!(
-        output.stderr.contains(
+        output.diagnostics.contains(
             "Warning: pcntl_setpriority(): Error 3: No process was located using the given parameters"
         ),
         "{}",
@@ -517,7 +517,7 @@ fn test_pcntl_signal_masks_accept_php_coercible_variable_arrays() {
     );
     assert_eq!(out.stdout, "indexed|assoc|done");
     assert!(
-        out.stderr.contains("Warning: A non-numeric value encountered"),
+        out.diagnostics.contains("Warning: A non-numeric value encountered"),
         "{}",
         out.stderr
     );
@@ -534,7 +534,7 @@ fn test_pcntl_signal_float_string_precision_loss_is_deprecated() {
     );
     assert_eq!(out.stdout, "blocked|done");
     assert!(
-        out.stderr.contains(
+        out.diagnostics.contains(
             "Deprecated: Implicit conversion from float-string \"9.7\" to int loses precision"
         ),
         "{}",
@@ -559,7 +559,7 @@ fn test_pcntl_signal_float_precision_loss_is_deprecated() {
     );
     assert_eq!(out.stdout, "aot|eval");
     assert_eq!(
-        out.stderr
+        out.diagnostics
             .matches("Deprecated: Implicit conversion from float 9.7 to int loses precision")
             .count(),
         2,
@@ -581,33 +581,33 @@ fn test_pcntl_signal_nonrepresentable_float_diagnostics() {
     );
     assert_eq!(out.stdout, "value|value|value|");
     assert!(
-        out.stderr
+        out.diagnostics
             .contains("Warning: The float INF is not representable as an int, cast occurred"),
         "{}",
         out.stderr
     );
     assert!(
-        out.stderr
+        out.diagnostics
             .contains("Warning: The float NAN is not representable as an int, cast occurred"),
         "{}",
         out.stderr
     );
     assert!(
-        out.stderr
+        out.diagnostics
             .contains("Deprecated: Implicit conversion from float NAN to int loses precision"),
         "{}",
         out.stderr
     );
     assert!(
-        out.stderr.contains(
+        out.diagnostics.contains(
             "Warning: The float 1.0E+20 is not representable as an int, cast occurred"
         ),
         "{}",
         out.stderr
     );
-    assert_eq!(out.stderr.matches("Warning: The float ").count(), 3);
+    assert_eq!(out.diagnostics.matches("Warning: The float ").count(), 3);
     assert_eq!(
-        out.stderr
+        out.diagnostics
             .matches("Deprecated: Implicit conversion from float ")
             .count(),
         1
@@ -641,7 +641,7 @@ fn test_pcntl_eval_signal_mask_accepts_leading_numeric_string() {
     );
     assert_eq!(out.stdout, "blocked");
     assert!(
-        out.stderr.contains("Warning: A non-numeric value encountered"),
+        out.diagnostics.contains("Warning: A non-numeric value encountered"),
         "{}",
         out.stderr
     );
@@ -660,7 +660,7 @@ fn test_pcntl_eval_signal_float_string_precision_loss_is_deprecated() {
     );
     assert_eq!(out.stdout, "blocked");
     assert!(
-        out.stderr.contains(
+        out.diagnostics.contains(
             "Deprecated: Implicit conversion from float-string \"9.7\" to int loses precision"
         ),
         "{}",
@@ -971,7 +971,7 @@ fn test_pcntl_exec_stringifies_nested_array_arguments() {
     );
     assert_eq!(out.stdout, "Array Array\nArray tail\n");
     assert_eq!(
-        out.stderr.matches("Warning: Array to string conversion").count(),
+        out.diagnostics.matches("Warning: Array to string conversion").count(),
         3,
         "{}",
         out.stderr
@@ -998,7 +998,7 @@ fn test_pcntl_exec_stringifies_array_and_resource_environment_values() {
         out.stdout
     );
     assert_eq!(
-        out.stderr.matches("Warning: Array to string conversion").count(),
+        out.diagnostics.matches("Warning: Array to string conversion").count(),
         1,
         "{}",
         out.stderr
@@ -1354,7 +1354,7 @@ fn test_pcntl_exec_failure_returns_false_and_records_errno() {
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "false|2");
     assert!(
-        out.stderr.contains(
+        out.diagnostics.contains(
             "Warning: pcntl_exec(): Error has occurred: (errno 2) No such file or directory"
         ),
         "unexpected stderr: {}",
@@ -1834,11 +1834,11 @@ fn test_pcntl_eval_scalar_status_and_exec_failure() {
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "exited|29|false|2|nullable");
     assert!(
-        out.stderr.contains(
+        out.diagnostics.contains(
             "Warning: pcntl_exec(): Error has occurred: (errno 2) No such file or directory"
         ),
         "unexpected stderr: {}",
-        out.stderr
+        out.diagnostics
     );
 }
 
@@ -1969,7 +1969,7 @@ fn test_pcntl_detached_eval_handler_cannot_escape_to_aot() {
     assert!(!out.success, "foreign eval handler unexpectedly escaped");
     assert_eq!(out.stdout, "before|");
     assert!(
-        out.stderr
+        out.diagnostics
             .contains("Fatal error: PCNTL handler/closure cannot escape its eval context"),
         "unexpected stderr: {}",
         out.stderr
@@ -1996,7 +1996,7 @@ fn test_pcntl_detached_eval_handler_cannot_escape_in_returned_array() {
     assert!(!out.success, "array-wrapped eval handler unexpectedly escaped");
     assert_eq!(out.stdout, "before|");
     assert!(
-        out.stderr
+        out.diagnostics
             .contains("Fatal error: PCNTL handler/closure cannot escape its eval context"),
         "unexpected stderr: {}",
         out.stderr
@@ -2026,7 +2026,7 @@ fn test_pcntl_detached_eval_handler_cannot_escape_in_returned_object() {
     assert!(!out.success, "object-wrapped eval handler unexpectedly escaped");
     assert_eq!(out.stdout, "before|");
     assert!(
-        out.stderr
+        out.diagnostics
             .contains("Fatal error: PCNTL handler/closure cannot escape its eval context"),
         "unexpected stderr: {}",
         out.stderr
@@ -2054,7 +2054,7 @@ fn test_pcntl_detached_eval_handler_cannot_escape_through_globals() {
     assert!(!out.success, "global eval handler unexpectedly escaped");
     assert_eq!(out.stdout, "before|");
     assert!(
-        out.stderr
+        out.diagnostics
             .contains("Fatal error: PCNTL handler/closure cannot escape its eval context"),
         "unexpected stderr: {}",
         out.stderr
@@ -2324,7 +2324,7 @@ fn test_pcntl_eval_exec_stringifies_array_and_resource_values() {
     );
     assert!(out.stdout.ends_with("\nstatus=0"), "{}", out.stdout);
     assert_eq!(
-        out.stderr.matches("Warning: Array to string conversion").count(),
+        out.diagnostics.matches("Warning: Array to string conversion").count(),
         1,
         "{}",
         out.stderr

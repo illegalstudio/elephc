@@ -17,11 +17,9 @@ pub(super) use callables::callback_args_have_opaque_placeholder;
 pub(crate) mod catalog;
 pub(crate) mod io;
 mod language_constructs;
+pub(crate) mod out_params;
 pub(crate) mod spl;
 
-pub(crate) use arg_type_checks::{
-    is_non_numeric_string_literal, reject_hooked_arg_type, reject_hooked_array_args_at_string_params,
-};
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
@@ -330,6 +328,9 @@ impl Checker {
                     ),
                 ));
             }
+            // A by-reference output needs storage to write back into. Derived from the `ref(T)`
+            // declaration so the rule holds for every such builtin without being restated.
+            out_params::check_write_only_args(name, args)?;
             let requirement_input = crate::builtins::semantics::BuiltinRequirementInput {
                 args,
             };
@@ -360,32 +361,41 @@ impl Checker {
                 def.spec.semantics.validation,
                 crate::builtins::semantics::BuiltinValidation::CheckerHook { .. }
             ) {
+                // A write-only by-ref argument is a definition, not a use, so it is not read
+                // here; its type comes from the parameter's declaration. `Mixed` stands in for
+                // the argument type the shared validators see, matching PHP's pre-call `null`.
+                let write_only = out_params::write_only_variable_args(name, args);
                 let mut arg_types = Vec::with_capacity(args.len());
-                for (index, arg) in args.iter().enumerate() {
+                for (idx, arg) in args.iter().enumerate() {
+                    if write_only.iter().any(|out| out.index == idx) {
+                        arg_types.push(PhpType::Mixed);
+                        continue;
+                    }
                     // A never-declared variable at a by-reference parameter is created by the
                     // binding; reading it here would report `Undefined variable` before the
                     // callee can write it. Registry builtins whose pass-by-reference surface is
                     // provided by a synthetic prelude declaration (the Intl object entry points)
                     // hit this path instead of the shared user-call validator.
-                    let undefined_by_ref = def.ref_params.get(index).copied().unwrap_or(false)
+                    let undefined_by_ref = def.ref_params.get(idx).copied().unwrap_or(false)
                         && !matches!(
                             builtin_arg_plan
                                 .as_ref()
-                                .and_then(|plan| plan.regular_args.get(index)),
+                                .and_then(|plan| plan.regular_args.get(idx)),
                             Some(crate::types::call_args::PlannedRegularArg::Default(_))
                         )
                         && matches!(&arg.kind, ExprKind::Variable(name) if !env.contains_key(name));
                     if undefined_by_ref {
                         let expected = def
                             .params
-                            .get(index)
+                            .get(idx)
                             .map(|(_, ty)| ty.clone())
                             .unwrap_or(PhpType::Mixed);
                         self.record_undefined_by_ref_argument(arg, &expected, span);
                         arg_types.push(expected);
                         continue;
                     }
-                    arg_types.push(self.infer_type(arg, env)?);
+                    let inferred = self.infer_type(arg, env)?;
+                    arg_types.push(null_coerced_builtin_arg_type(def, idx, inferred));
                 }
                 reject_array_at_string_param(name, &def.params, def.variadic.is_some(), args, &arg_types)?;
                 let semantic_input = crate::builtins::semantics::BuiltinSemanticInput {
@@ -438,8 +448,11 @@ impl Checker {
                 // before checking its body. Pre-inferring it here would check that body
                 // once against the unhinted parameter fallback and reject valid PHP.
                 let contextual = contextual_callback_arg_positions(name);
+                // Likewise for a write-only by-ref position: reading it would reject the
+                // undeclared variable PHP's own out-parameter idiom passes there.
+                let write_only = out_params::write_only_variable_args(name, args);
                 for (idx, arg) in args.iter().enumerate() {
-                    if contextual.contains(&idx) {
+                    if contextual.contains(&idx) || write_only.iter().any(|out| out.index == idx) {
                         continue;
                     }
                     self.infer_type(arg, env)?;
@@ -461,6 +474,43 @@ impl Checker {
             return language_constructs::check(self, &builtin_key, args, span, env).map(Some);
         }
         Ok(None)
+    }
+}
+
+/// Applies php's null-to-scalar coercion to ONE builtin argument type, for validation.
+///
+/// php coerces a written `null` into a non-nullable scalar parameter of an INTERNAL function
+/// rather than refusing: `strlen(null)` and `strlen($x)` with `$x = null` both answer `int(0)`,
+/// after a `Passing null to parameter #1 ($string) of type string is deprecated` notice.
+/// MEASURED on `php -n` 8.5.6.
+///
+/// The LOWERING already knows this — `coerce_null_operands_to_builtin_params` replaces the
+/// operand with the parameter's zero value — but the checker ran first and saw a bare `Void`,
+/// so the shared validators refused the program before the coercion could happen:
+/// `error: strlen() argument must be string`. The two layers now read the same rule.
+///
+/// The conditions are the lowering's, for the same reasons it states them: a BY-REFERENCE
+/// parameter receives storage rather than a value, and a parameter php spells `?T $x = null`
+/// accepts null as a VALUE of its own rather than coercing it.
+fn null_coerced_builtin_arg_type(
+    def: &crate::builtins::registry::BuiltinDef,
+    index: usize,
+    inferred: PhpType,
+) -> PhpType {
+    if !matches!(inferred, PhpType::Void) {
+        return inferred;
+    }
+    let Some(param) = def.spec.params.get(index) else {
+        return inferred;
+    };
+    if param.by_ref
+        || matches!(param.default, Some(crate::builtins::spec::DefaultSpec::Null))
+    {
+        return inferred;
+    }
+    match crate::builtins::convert::builtin_param_php_type(def.spec, &param.ty) {
+        scalar @ (PhpType::Int | PhpType::Str | PhpType::Float | PhpType::Bool) => scalar,
+        _ => inferred,
     }
 }
 

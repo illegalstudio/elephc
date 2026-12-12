@@ -36,7 +36,7 @@
 use crate::ir::{Immediate, Op, PhpTypePredicate, RuntimeCallTarget, RuntimeFnId, Terminator, ValueId};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
 use crate::names::Name;
-use crate::parser::ast::{Expr, ExprKind};
+use crate::parser::ast::{Expr, ExprKind, TypeExpr};
 use crate::types::{FunctionSig, PhpType};
 
 mod key_sort;
@@ -166,7 +166,7 @@ fn rewrite_property_ref_args(
         let typed_element = typed_property_element_place(ctx, place_arg, &expected_ty);
         if element_needs_write_back_refusal(ctx, place_arg, &expected_ty) {
             // The write-back cannot validate a pointer word or a hash of containers/objects.
-            crate::ir_lower::diagnostics::refuse(
+            crate::ir_lower::diagnostics::refuse_always(
                 place_arg.span,
                 "A typed array element holding pointers, or whose own entries are arrays or \
                  objects, cannot be passed to a wider by-reference parameter; declare the \
@@ -354,7 +354,7 @@ fn shared_element_root(ctx: &LoweringContext<'_, '_>, place: &Expr) -> bool {
 /// held, and binding the entry would box every pointer of the container), or a hash whose
 /// values are themselves containers or objects (a hash's entries are checked against a scalar
 /// value kind only).
-fn element_needs_write_back_refusal(
+pub(super) fn element_needs_write_back_refusal(
     ctx: &LoweringContext<'_, '_>,
     place: &Expr,
     expected: &PhpType,
@@ -371,10 +371,59 @@ fn element_needs_write_back_refusal(
     element_layout_needs_refusal(&element)
 }
 
+/// Resolves a DECLARED type annotation into the layout the refusal check needs.
+///
+/// A by-reference parameter's storage type is deliberately `array<mixed>` (the caller boxes the
+/// array), so the declared element layout survives only in `param_type_exprs`. This resolves the
+/// pointer/container shapes that write-back cannot validate; unknown shapes answer `None` and
+/// leave the ordinary lowering to decide.
+pub(super) fn declared_type_layout(ty: &TypeExpr) -> Option<PhpType> {
+    Some(match ty {
+        TypeExpr::Int => PhpType::Int,
+        TypeExpr::Float => PhpType::Float,
+        TypeExpr::Bool => PhpType::Bool,
+        TypeExpr::False => PhpType::False,
+        TypeExpr::Str => PhpType::Str,
+        TypeExpr::Void => PhpType::Void,
+        TypeExpr::Never => PhpType::Never,
+        TypeExpr::Iterable => PhpType::Iterable,
+        TypeExpr::Array(inner) => PhpType::Array(Box::new(declared_type_layout(inner)?)),
+        TypeExpr::AssocArray { key, value } => PhpType::AssocArray {
+            key: Box::new(declared_type_layout(key)?),
+            value: Box::new(declared_type_layout(value)?),
+        },
+        TypeExpr::Ptr(name) => PhpType::Pointer(name.as_ref().map(|n| n.as_str().to_string())),
+        TypeExpr::Buffer(inner) => PhpType::Buffer(Box::new(declared_type_layout(inner)?)),
+        TypeExpr::Nullable(inner) => {
+            PhpType::Union(vec![declared_type_layout(inner)?, PhpType::Void])
+        }
+        TypeExpr::Union(members) => PhpType::Union(
+            members
+                .iter()
+                .map(declared_type_layout)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        TypeExpr::Named(name) => match name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str() {
+            "int" => PhpType::Int,
+            "float" => PhpType::Float,
+            "bool" => PhpType::Bool,
+            "false" => PhpType::False,
+            "string" => PhpType::Str,
+            "mixed" => PhpType::Mixed,
+            "void" => PhpType::Void,
+            "never" => PhpType::Never,
+            "iterable" => PhpType::Iterable,
+            "array" => PhpType::Array(Box::new(PhpType::Mixed)),
+            _ => PhpType::Object(name.as_str().trim_start_matches('\\').to_string()),
+        },
+        _ => return None,
+    })
+}
+
 /// Walks an element layout, through nested indexed arrays, for a pointer word or a hash whose
 /// values are not scalars: the write-back checks indexed arrays recursively and a hash's
 /// entries against a scalar kind, and nothing else.
-fn element_layout_needs_refusal(element: &PhpType) -> bool {
+pub(super) fn element_layout_needs_refusal(element: &PhpType) -> bool {
     match element.codegen_repr() {
         PhpType::Pointer(_) => true,
         PhpType::Array(inner) => element_layout_needs_refusal(&inner),

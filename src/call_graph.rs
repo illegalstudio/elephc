@@ -41,6 +41,15 @@ pub(crate) struct GraphNode {
     pub io_inclusive: u64,
     #[serde(default)]
     pub io_exclusive: u64,
+    /// Exact inclusive/exclusive STREAM operation counts — `fopen`, `fread`,
+    /// `fwrite`, `fgets`, `fclose`, `file_get_contents`, `file_put_contents`
+    /// (`--instrument`). Separate from the query counts on purpose: a function
+    /// that reads a file a thousand times and one that runs a thousand
+    /// statements are different problems with the same shape.
+    #[serde(default)]
+    pub stream_inclusive: u64,
+    #[serde(default)]
+    pub stream_exclusive: u64,
     /// Exact retained objects — allocated minus freed (`--instrument`). Signed:
     /// a function that releases more than it takes reports negative.
     #[serde(default)]
@@ -149,6 +158,13 @@ pub(crate) struct CallGraph {
     /// runs only), hottest first — the SQL panel / N+1 view. Empty otherwise.
     #[serde(default)]
     pub queries: Vec<(String, u64)>,
+    /// Distinct STREAM operations and how many times each ran, most-run first.
+    ///
+    /// The count alone says a function performed 1,200 stream operations; this
+    /// says whether that is one `fopen` and 1,199 `fgets` — a read loop — or
+    /// 1,200 `fopen` calls, which is a different bug with the same total.
+    #[serde(default)]
+    pub stream_ops: Vec<(String, u64)>,
     /// For each query of `queries`, by its text: the functions that ran it, where
     /// they are declared and how many times, most first — what the Queries
     /// panel lists when a statement is opened.
@@ -537,6 +553,8 @@ pub(crate) fn render_html_page_with_timeline(
                         "allocExclN": node.alloc_exclusive,
                         "ioInclN": node.io_inclusive,
                         "ioExclN": node.io_exclusive,
+                        "streamInclN": node.stream_inclusive,
+                        "streamExclN": node.stream_exclusive,
                         "retInclN": node.retained_inclusive,
                         "retExclN": node.retained_exclusive,
                         "waitInclN": node.wait_inclusive,
@@ -581,6 +599,11 @@ pub(crate) fn render_html_page_with_timeline(
                     serde_json::json!({"sql": sql, "count": count, "callers": callers})
                 })
                 .collect();
+            let stream_ops: Vec<serde_json::Value> = g
+                .stream_ops
+                .iter()
+                .map(|(op, count)| serde_json::json!({"op": op, "count": count}))
+                .collect();
             serde_json::json!({
                 "ts": (*ts as u64),
                 "total": g.total,
@@ -588,6 +611,7 @@ pub(crate) fn render_html_page_with_timeline(
                 "nodes": nodes,
                 "edges": edges,
                 "queries": queries,
+                "streamOps": stream_ops,
             })
         })
         .collect();
@@ -1379,6 +1403,7 @@ const ICONS = {
   outbound: '<path d="M7 17L17 7M9 7h8v8"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.5 3.5 5.5 3.5 9s-1.1 6.5-3.5 9c-2.4-2.5-3.5-5.5-3.5-9s1.1-6.5 3.5-9z"/>',
   hash: '<path d="M5 9h14M5 15h14M10.5 4l-2 16M15.5 4l-2 16"/>',
+  stream: '<path d="M3 12c2-3 4-3 6 0s4 3 6 0 4-3 6 0M3 18c2-3 4-3 6 0s4 3 6 0 4-3 6 0"/>',
 };
 function icon(name) { return '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[name] + '</svg>'; }
 // The page's chrome — theme, header hints, the ☰ menu — set up apart from the
@@ -1544,6 +1569,12 @@ const PAGE = (function() {
   const LINES = DATA.lines || null;
   const ASSERTS = DATA.asserts || [];
   const hasQueries = FRAMES.some(f => (f.queries || []).length > 0);
+  const hasStreamOps = FRAMES.some(f => (f.streamOps || []).length > 0);
+  // One panel for the work a program sends OUTSIDE itself. Queries and stream
+  // operations are the same question asked of two subsystems, and splitting them
+  // into two views would ask the reader to know which one to open before knowing
+  // what the program does.
+  const hasOutside = hasQueries || hasStreamOps;
   const hasGroups = FRAMES.some(f => f.nodes.some(n => n.name.indexOf('::') > 0 || n.name.indexOf('\\') > 0));
   let scale = 1, tx = 20, ty = 20, panning = false, psx = 0, psy = 0;
   // Whether the pointer travelled far enough between press and release for it
@@ -1560,6 +1591,7 @@ const PAGE = (function() {
   let scope = 'self';
   const hasMem = !!DATA.exact && FRAMES.some(f => f.totalAllocs > 0);
   const hasIo = !!DATA.exact && FRAMES.some(f => f.nodes.some(n => (n.ioInclN || 0) > 0));
+  const hasStream = !!DATA.exact && FRAMES.some(f => f.nodes.some(n => (n.streamInclN || 0) > 0));
   const hasRet = !!DATA.exact && FRAMES.some(f => f.nodes.some(n => (n.retInclN || 0) !== 0));
   const hasWait = !!DATA.exact && FRAMES.some(f => f.nodes.some(n => (n.waitInclN || 0) > 0));
   const hasNetwork = !!DATA.exact && FRAMES.some(f => f.nodes.some(n => (n.networkInclN || 0) > 0));
@@ -1573,13 +1605,16 @@ const PAGE = (function() {
     { key: 'io',    label: 'SQL',      icon: 'db', on: hasIo },
     { key: 'network', label: 'Network', icon: 'outbound', on: hasNetwork },
     { key: 'networkWait', label: 'Net wait', icon: 'globe', on: hasNetworkWait },
+    { key: 'strm',  label: 'Streams',  icon: 'stream', on: hasStream },
     { key: 'calls', label: 'Calls',    icon: 'hash', on: !!DATA.exact },
   ];
-  // Per-frame scales used to color the io / calls / retained dimensions.
-  let frameIoTotal = 0, frameNetworkTotal = 0, frameCallMax = 1, frameRetMax = 1;
+  // Per-frame scales used to color the io / network / streams / calls / retained dimensions.
+  let frameIoTotal = 0, frameNetworkTotal = 0, frameStreamTotal = 0, frameCallMax = 1, frameRetMax = 1;
   function computeScales(fN) {
-    frameIoTotal = 0; frameNetworkTotal = 0; frameCallMax = 1; frameRetMax = 1;
-    fN.forEach(n => { frameIoTotal += (n.ioExclN || 0); frameNetworkTotal += (n.networkExclN || 0); if ((n.calls || 0) > frameCallMax) frameCallMax = n.calls;
+    frameIoTotal = 0; frameNetworkTotal = 0; frameStreamTotal = 0; frameCallMax = 1; frameRetMax = 1;
+    fN.forEach(n => { frameIoTotal += (n.ioExclN || 0); frameNetworkTotal += (n.networkExclN || 0);
+      frameStreamTotal += (n.streamExclN || 0);
+      if ((n.calls || 0) > frameCallMax) frameCallMax = n.calls;
       const r = Math.abs(n.retInclN || 0); if (r > frameRetMax) frameRetMax = r; });
   }
   function nodeShare(n) {
@@ -1587,6 +1622,7 @@ const PAGE = (function() {
     if (metric === 'io') return frameIoTotal ? 100 * (n.ioExclN || 0) / frameIoTotal : 0;
     if (metric === 'network') return frameNetworkTotal ? 100 * (n.networkExclN || 0) / frameNetworkTotal : 0;
     if (metric === 'networkWait') return waitShare(n.networkWaitExclN);
+    if (metric === 'strm') return frameStreamTotal ? 100 * (n.streamExclN || 0) / frameStreamTotal : 0;
     if (metric === 'calls') return frameCallMax ? 100 * (n.calls || 0) / frameCallMax : 0;
     // Retained is signed; only net GROWTH is "hot" (a net release is cold).
     if (metric === 'ret') return frameRetMax ? 100 * Math.max(0, n.retExclN || 0) / frameRetMax : 0;
@@ -1612,6 +1648,7 @@ const PAGE = (function() {
     if (metric === 'io') return frameIoTotal ? 100 * (n.ioInclN || 0) / frameIoTotal : 0;
     if (metric === 'network') return frameNetworkTotal ? 100 * (n.networkInclN || 0) / frameNetworkTotal : 0;
     if (metric === 'networkWait') return waitShare(n.networkWaitInclN);
+    if (metric === 'strm') return frameStreamTotal ? 100 * (n.streamInclN || 0) / frameStreamTotal : 0;
     if (metric === 'calls') return frameCallMax ? 100 * (n.calls || 0) / frameCallMax : 0;
     if (metric === 'ret') return frameRetMax ? 100 * Math.max(0, n.retInclN || 0) / frameRetMax : 0;
     if (metric === 'wait') return waitShare(n.waitInclN);
@@ -1650,6 +1687,7 @@ const PAGE = (function() {
     if (metric === 'io') return (n.ioExclN || 0) + ' q';
     if (metric === 'network') return (n.networkExclN || 0) + ' ops';
     if (metric === 'networkWait') return fmtNs(n.networkWaitExclN || 0);
+    if (metric === 'strm') return (n.streamExclN || 0) + ' io';
     if (metric === 'calls') return fmtK(n.calls || 0);
     if (metric === 'ret') return fmtSigned(n.retExclN || 0);
     if (metric === 'wait') return fmtNs(n.waitExclN || 0);
@@ -1660,6 +1698,7 @@ const PAGE = (function() {
     if (metric === 'io') return 'incl ' + (n.ioInclN || 0) + ' q';
     if (metric === 'network') return 'incl ' + (n.networkInclN || 0) + ' network ops';
     if (metric === 'networkWait') return 'incl network wait ' + fmtNs(n.networkWaitInclN || 0);
+    if (metric === 'strm') return 'incl ' + (n.streamInclN || 0) + ' stream ops';
     if (metric === 'calls') return 'self ' + n.excl.toFixed(1) + '% time';
     if (metric === 'ret') return 'incl ' + fmtSigned(n.retInclN || 0) + ' retained';
     if (metric === 'wait') return 'non-DB ' + fmtNs(nonDbNs(n)) + ' · incl wait ' + fmtNs(n.waitInclN || 0);
@@ -1670,6 +1709,7 @@ const PAGE = (function() {
     if (metric === 'io') return (n.ioExclN || 0) + ' queries';
     if (metric === 'network') return (n.networkExclN || 0) + ' network ops · incl ' + (n.networkInclN || 0);
     if (metric === 'networkWait') return 'network wait ' + fmtNs(n.networkWaitExclN || 0) + ' · incl ' + fmtNs(n.networkWaitInclN || 0);
+    if (metric === 'strm') return (n.streamExclN || 0) + ' stream ops · incl ' + (n.streamInclN || 0);
     if (metric === 'calls') return (n.calls || 0) + ' calls';
     if (metric === 'ret') return fmtSigned(n.retExclN || 0) + ' retained · incl ' + fmtSigned(n.retInclN || 0);
     if (metric === 'wait') return 'wait ' + fmtNs(n.waitExclN || 0) + ' · non-DB ' + fmtNs(nonDbNs(n));
@@ -1881,6 +1921,10 @@ const PAGE = (function() {
         html += '<div class="row"><span>network wait incl</span><b>' + fmtNs(n.networkWaitInclN || 0) + '</b></div>';
         html += '<div class="row"><span>network wait self</span><b>' + fmtNs(n.networkWaitExclN || 0) + '</b></div>';
       }
+      if (hasStream) {
+        html += '<div class="row"><span>streams incl</span><b>' + (n.streamInclN || 0) + '</b></div>';
+        html += '<div class="row"><span>streams self</span><b>' + (n.streamExclN || 0) + '</b></div>';
+      }
       n.causes.forEach(c => { html += '<div class="cause">' + esc(c.name) + ' — ' + c.pct.toFixed(1) + '%<div class="bar" style="width:' + Math.min(100, c.pct*2) + '%"></div></div>'; });
     }
     tip.innerHTML = html; tip.style.display = 'block';
@@ -2001,9 +2045,10 @@ const PAGE = (function() {
       let sub = scopedSub(n);
       if (n.calls != null && metric !== 'calls') sub += ' · ' + n.calls + (n.calls === 1 ? ' call' : ' calls');
       const qb = (n.ioExclN > 0 && metric !== 'io') ? '<span class="qbadge">' + n.ioExclN + ' q</span>' : '';
+      const sb = (n.streamExclN > 0 && metric !== 'strm') ? '<span class="qbadge">' + n.streamExclN + ' io</span>' : '';
       li.innerHTML =
         '<span class="sw"><i style="height:' + gaugePct(share) + '%;background:' + heat(share) + '"></i></span>' +
-        '<span class="nm"><span class="n"><span class="nt" title="' + escAttr(r.name) + '">' + esc(r.name) + '</span>' + qb + '</span><span class="m2">' + sub + '</span></span>' +
+        '<span class="nm"><span class="n"><span class="nt" title="' + escAttr(r.name) + '">' + esc(r.name) + '</span>' + qb + sb + '</span><span class="m2">' + sub + '</span></span>' +
         '<span class="val"><span class="pv">' + val + '</span><span class="mini"><i style="width:' + Math.min(100, 100 * scopedShare(n) / topShare).toFixed(1) + '%"></i></span></span>';
       if (r.v === selected) li.classList.add('open');
       // A second click on the open function folds it.
@@ -2419,39 +2464,47 @@ const PAGE = (function() {
     const qs = (FRAMES[cur].queries || []).slice().sort((a, b) => b.count - a.count);
     const total = qs.reduce((s, q) => s + q.count, 0);
     const max = qs.length ? qs[0].count : 1;
-    let html = '<div class="phead"><span class="pt">Queries</span><span class="pnote"><b>' + qs.length + '</b> distinct ' +
-      (qs.length === 1 ? 'statement' : 'statements') + ' &middot; <b>' + total + '</b> executions</span></div>';
-    if (!qs.length) { sqlpanel.innerHTML = html + '<div class="pcard pempty">no DB queries recorded</div>'; return; }
-    html += '<div class="pcard"><table><thead><tr><th>Runs</th><th>Share</th><th>Statement</th></tr></thead><tbody>';
-    qs.forEach((q, i) => {
-      const share = q.count / max;
-      const callers = q.callers || [];
-      const open = callers.length > 0 && sqlOpen.has(q.sql);
-      // Flag a likely N+1: the same statement executed many times.
-      const cls = (q.count >= 20 ? 'warn' : '') + (callers.length ? ' qopen' : '') + (open ? ' open' : '');
-      const badge = q.count >= 20 ? '<span class="qn1">N+1?</span>' : '';
-      const chevron = callers.length
-        ? '<svg class="ic qchev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>' : '';
-      html += '<tr class="' + cls + '" data-q="' + i + '"' + (callers.length ? ' aria-expanded="' + open + '" tabindex="0"' : '') + '>' +
-        '<td class="qc">' + chevron + '×' + q.count + '</td>' +
-        '<td class="qbar"><span class="qtrack"><i style="width:' + Math.max(4, share * 100) + '%;background:' + heat(share * 33) + '"></i></span></td>' +
-        '<td class="qsql"><code>' + esc(q.sql) + '</code>' + badge +
-        (callers.length ? '<span class="qfromn">' + callers.length + (callers.length === 1 ? ' caller' : ' callers') + '</span>' : '') + '</td></tr>';
-      if (open) {
-        // Who ran it: the application function above the driver, where it is
-        // declared, and how many of the statement's executions it made.
-        html += '<tr class="qfrom"><td></td><td colspan="2"><div class="qlist">' +
-          '<div class="qlh"><span>Called from</span><span>File</span><span>Runs</span><span>Share</span></div>' +
-          callers.map(c => {
-            const at = c.loc || '', cut = at.lastIndexOf('/'), short = cut >= 0 ? at.slice(cut + 1) : at;
-            return '<button class="qcaller" data-fn="' + escAttr(c.fn) + '"><span class="qfn">' + esc(c.fn) + '</span>' +
-              '<span class="qloc" title="' + escAttr(at) + '">' + (short ? esc(short) : '&mdash;') + '</span>' +
-              '<span class="qn">×' + c.n + '</span>' +
-              '<span class="qtrack"><i style="width:' + Math.max(3, 100 * c.n / q.count).toFixed(1) + '%"></i></span></button>';
-          }).join('') + '</div></td></tr>';
-      }
-    });
-    sqlpanel.innerHTML = html + '</tbody></table></div>';
+    // A section is written only when its subsystem was used. A program that
+    // never touched a database should not be told it ran no queries — the empty
+    // half reads as a finding, and there is nothing to find.
+    let html = '';
+    if (qs.length) {
+      html += '<div class="phead"><span class="pt">Queries</span><span class="pnote"><b>' + qs.length + '</b> distinct ' +
+        (qs.length === 1 ? 'statement' : 'statements') + ' &middot; <b>' + total + '</b> executions</span></div>';
+      html += '<div class="pcard"><table><thead><tr><th>Runs</th><th>Share</th><th>Statement</th></tr></thead><tbody>';
+      qs.forEach((q, i) => {
+        const share = q.count / max;
+        const callers = q.callers || [];
+        const open = callers.length > 0 && sqlOpen.has(q.sql);
+        // Flag a likely N+1: the same statement executed many times.
+        const cls = (q.count >= 20 ? 'warn' : '') + (callers.length ? ' qopen' : '') + (open ? ' open' : '');
+        const badge = q.count >= 20 ? '<span class="qn1">N+1?</span>' : '';
+        const chevron = callers.length
+          ? '<svg class="ic qchev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>' : '';
+        html += '<tr class="' + cls + '" data-q="' + i + '"' + (callers.length ? ' aria-expanded="' + open + '" tabindex="0"' : '') + '>' +
+          '<td class="qc">' + chevron + '×' + q.count + '</td>' +
+          '<td class="qbar"><span class="qtrack"><i style="width:' + Math.max(4, share * 100) + '%;background:' + heat(share * 33) + '"></i></span></td>' +
+          '<td class="qsql"><code>' + esc(q.sql) + '</code>' + badge +
+          (callers.length ? '<span class="qfromn">' + callers.length + (callers.length === 1 ? ' caller' : ' callers') + '</span>' : '') + '</td></tr>';
+        if (open) {
+          // Who ran it: the application function above the driver, where it is
+          // declared, and how many of the statement's executions it made.
+          html += '<tr class="qfrom"><td></td><td colspan="2"><div class="qlist">' +
+            '<div class="qlh"><span>Called from</span><span>File</span><span>Runs</span><span>Share</span></div>' +
+            callers.map(c => {
+              const at = c.loc || '', cut = at.lastIndexOf('/'), short = cut >= 0 ? at.slice(cut + 1) : at;
+              return '<button class="qcaller" data-fn="' + escAttr(c.fn) + '"><span class="qfn">' + esc(c.fn) + '</span>' +
+                '<span class="qloc" title="' + escAttr(at) + '">' + (short ? esc(short) : '&mdash;') + '</span>' +
+                '<span class="qn">×' + c.n + '</span>' +
+                '<span class="qtrack"><i style="width:' + Math.max(3, 100 * c.n / q.count).toFixed(1) + '%"></i></span></button>';
+            }).join('') + '</div></td></tr>';
+        }
+      });
+      html += '</tbody></table></div>';
+    }
+    html += buildStreamSection(html !== '');
+    if (!html) html = '<div class="pcard pempty">no DB queries or stream operations recorded</div>';
+    sqlpanel.innerHTML = html;
     sqlpanel.querySelectorAll('tr.qopen').forEach(row => {
       const toggle = () => { const q = qs[+row.dataset.q]; if (sqlOpen.has(q.sql)) sqlOpen.delete(q.sql); else sqlOpen.add(q.sql); buildSql(); };
       row.addEventListener('click', toggle);
@@ -2462,6 +2515,40 @@ const PAGE = (function() {
       const v = nameId.get(b.dataset.fn); if (v == null) return;
       selected = v; highlight(v); buildList(); save();
     }));
+  }
+  // --- the stream half of the I/O panel: which stream calls ran, and how often.
+  //
+  // The counts in the graph say a function performed N stream operations; this
+  // says WHICH, and the two answer different questions about one total. Sixty
+  // operations is a read loop as one `fopen` and fifty-nine `fgets`, and a REOPEN
+  // loop as twenty of each — the same number, a different bug — so the opens are
+  // flagged rather than the total.
+  function buildStreamSection(spaced) {
+    const ops = (FRAMES[cur].streamOps || []).slice().sort((a, b) => b.count - a.count);
+    if (!ops.length) return '';
+    const total = ops.reduce((s, o) => s + o.count, 0);
+    const max = ops[0].count;
+    const opens = ops.filter(o => o.op === 'fopen').reduce((s, o) => s + o.count, 0);
+    let html = '<div class="phead"' + (spaced ? ' style="padding-top:1.1rem"' : '') +
+      '><span class="pt">Streams</span><span class="pnote"><b>' + ops.length + '</b> distinct stream ' +
+      (ops.length === 1 ? 'operation' : 'operations') + ' &middot; <b>' + total + '</b> performed</span></div>';
+    html += '<div class="pcard"><table><thead><tr><th>Runs</th><th>Share</th><th>Operation</th></tr></thead><tbody>';
+    ops.forEach(o => {
+      const share = o.count / max;
+      // A handle reopened many times is the stream N+1, and it is the `fopen`
+      // count that says so — not the total, which a plain read loop also raises.
+      const cls = (o.op === 'fopen' && o.count >= 20) ? 'warn' : '';
+      const badge = (o.op === 'fopen' && o.count >= 20) ? '<span class="qn1">reopened?</span>' : '';
+      html += '<tr class="' + cls + '"><td class="qc">×' + o.count + '</td>' +
+        '<td class="qbar"><span class="qtrack"><i style="width:' + Math.max(4, share * 100) + '%;background:' + heat(share * 33) + '"></i></span></td>' +
+        '<td class="qsql"><code>' + esc(o.op) + '</code>' + badge + '</td></tr>';
+    });
+    html += '</tbody></table></div>';
+    if (opens >= 20) {
+      html += '<div class="pnote" style="padding-top:1.1rem">' + opens + ' opens for ' + total +
+        ' operations — a handle kept open would turn most of these into reads.</div>';
+    }
+    return html;
   }
   function setSql(on) {
     sqlOn = on;
@@ -2657,7 +2744,7 @@ const PAGE = (function() {
   scopeEls.forEach(b => b.addEventListener('click', () => { if (scope === b.dataset.scope) return; scope = b.dataset.scope; paint(cur); }));
   // The graph-only tools are meaningless without exact per-edge weights.
   if (!DATA.exact) { critbtn.classList.add('off'); document.getElementById('prunerow').classList.add('off'); }
-  if (hasQueries) sqlbtn.style.display = '';
+  if (hasOutside) sqlbtn.style.display = '';
   if (LINES && LINES.source && LINES.source.length) srcbtn.style.display = '';
   // Offer grouping only when names actually carry a class or namespace.
   // (Explicit value: the default `display:none` lives in a CSS rule, so ''
@@ -2753,8 +2840,8 @@ const PAGE = (function() {
       hint: 'Who calls whom, one box per function' },
     { key: 'flame', label: 'Flame',   icon: 'flame', on: () => !!DATA.exact,
       hint: 'The same tree as nested bars, width = time. Click to zoom (f)' },
-    { key: 'sql',   label: 'Queries', icon: 'db', on: () => hasQueries,
-      hint: 'Every distinct DB statement and how many times it ran (q)' },
+    { key: 'sql',   label: 'I/O',     icon: 'db', on: () => hasOutside,
+      hint: 'Every distinct DB statement and stream operation, and how often each ran (q)' },
     { key: 'src',   label: 'Source',  icon: 'code', on: () => !!LINES,
       hint: 'Your PHP file with the cost of each line (s)' },
     { key: 'chk',   label: 'Checks',  icon: 'check', on: () => ASSERTS.length > 0,
@@ -2815,7 +2902,7 @@ const PAGE = (function() {
     if (FRAMES.length > 1) rows.push(['d', 'diff against the previous capture']);
     if (availMetrics.length > 1) rows.push(['m', 'cycle the cost dimension']);
     if (DATA.exact) rows.push(['f', 'flame graph'], ['p', 'critical path']);
-    if (hasQueries) rows.push(['q', 'DB queries']);
+    if (hasOutside) rows.push(['q', 'DB queries and stream operations']);
     if (LINES) rows.push(['s', 'source, per line']);
     if (ASSERTS.length) rows.push(['c', 'the performance budget']);
     rows.push(['0', 'fit the graph in view']);
@@ -2845,7 +2932,7 @@ const PAGE = (function() {
     else if (ev.key === 'd' || ev.key === 'D') { diffOn = !diffOn; diffBox.checked = diffOn; paint(cur); }
     else if (ev.key === 'p' || ev.key === 'P') critbtn.click();
     else if ((ev.key === 'f' || ev.key === 'F') && DATA.exact) flamebtn.click();
-    else if ((ev.key === 'q' || ev.key === 'Q') && hasQueries) sqlbtn.click();
+    else if ((ev.key === 'q' || ev.key === 'Q') && hasOutside) sqlbtn.click();
     else if ((ev.key === 's' || ev.key === 'S') && LINES) setSrc(!srcOn);
     else if ((ev.key === 'c' || ev.key === 'C') && ASSERTS.length) setChk(!chkOn);
     else if (ev.key === '0' || ev.key === 'Home') fitView(false);
@@ -3094,7 +3181,7 @@ const PAGE = (function() {
   else { let idx = FRAMES.findIndex(f => f.ts === saved.selTs); if (idx < 0) idx = FRAMES.length - 1; follow = false; paint(idx); }
   // View + selection from the shared link, once the layout/names exist.
   if (hash.v === 'flame' && DATA.exact) { if (hash.fr && nameId.has(hash.fr)) flameRoot = nameId.get(hash.fr); setFlame(true); }
-  else if (hash.v === 'sql' && hasQueries) setSql(true);
+  else if (hash.v === 'sql' && hasOutside) setSql(true);
   else if (hash.v === 'src' && LINES) setSrc(true);
   else if (hash.v === 'chk' && ASSERTS.length) setChk(true);
   // First visit: frame the graph rather than open at a fixed corner, which on a
@@ -3130,6 +3217,8 @@ mod tests {
                     alloc_exclusive: 1,
                     io_inclusive: 0,
                     io_exclusive: 0,
+                    stream_inclusive: 0,
+                    stream_exclusive: 0,
                     retained_inclusive: 0,
                     retained_exclusive: 0,
                     wait_inclusive: 0,
@@ -3149,6 +3238,8 @@ mod tests {
                     alloc_exclusive: 40,
                     io_inclusive: 0,
                     io_exclusive: 0,
+                    stream_inclusive: 0,
+                    stream_exclusive: 0,
                     retained_inclusive: 0,
                     retained_exclusive: 0,
                     wait_inclusive: 0,
@@ -3163,6 +3254,7 @@ mod tests {
             edges: vec![GraphEdge { from: 0, to: 1, weight: 80, count: None }],
             total: 100,
             queries: Vec::new(),
+            stream_ops: Vec::new(),
             query_callers: Default::default(),
             lines: None,
             trace: None,
@@ -3179,6 +3271,45 @@ mod tests {
         assert!(dot.contains("calls 40"), "{dot}");
         assert!(dot.contains("heap allocation: 30%"), "{dot}");
         assert!(dot.contains("n0 -> n1 [label=\"80%\"]"), "{dot}");
+    }
+
+    #[test]
+    /// Every colour dimension the viewer offers is a key the viewer's own code
+    /// still tests for, in BOTH directions.
+    ///
+    /// A metric key is written in the `METRICS` array and then compared against
+    /// in a dozen places, some `===` and some `!==`. Renaming one and missing the
+    /// other leaves a live viewer with no error and a wrong answer: the badge
+    /// guarded by `metric !== 'old'` can never turn off, so a node shows its
+    /// count twice while the dimension that is actually colouring the graph says
+    /// nothing. Nothing throws, so only a reader comparing the two numbers would
+    /// ever notice. This pins the shape instead: the two sets must be equal.
+    fn every_metric_key_is_declared_and_every_comparison_names_a_declared_key() {
+        let graph = sample_graph();
+        let html = render_html_page(&[(0, &graph)], "t", false, 0, true, &[], None);
+        let declared: std::collections::BTreeSet<String> = html
+            .match_indices("{ key: '")
+            .map(|(at, _)| {
+                let rest = &html[at + "{ key: '".len()..];
+                rest[..rest.find('\'').expect("closing quote")].to_string()
+            })
+            .collect();
+        let mut compared = std::collections::BTreeSet::new();
+        for op in ["metric === '", "metric !== '"] {
+            for (at, _) in html.match_indices(op) {
+                let rest = &html[at + op.len()..];
+                compared.insert(rest[..rest.find('\'').expect("closing quote")].to_string());
+            }
+        }
+        // `declared` also holds the view and theme keys, which are switched on
+        // elsewhere; every key a `metric` comparison names must be among them.
+        let undeclared: Vec<_> = compared.difference(&declared).collect();
+        assert!(
+            undeclared.is_empty(),
+            "viewer compares `metric` against keys no METRICS entry declares: {undeclared:?}"
+        );
+        // And the dimension this branch added is really wired, not merely listed.
+        assert!(compared.contains("strm"), "compared: {compared:?}");
     }
 
     #[test]
@@ -3433,6 +3564,8 @@ mod tests {
                 alloc_exclusive: 0,
                 io_inclusive: 0,
                 io_exclusive: 0,
+                stream_inclusive: 0,
+                stream_exclusive: 0,
                 retained_inclusive: 0,
                 retained_exclusive: 0,
                 wait_inclusive: 0,
@@ -3446,6 +3579,7 @@ mod tests {
             edges: vec![],
             total: 1,
             queries: Vec::new(),
+            stream_ops: Vec::new(),
             query_callers: Default::default(),
             lines: None,
             trace: None,

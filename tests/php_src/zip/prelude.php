@@ -1145,7 +1145,10 @@ final class __ElephcZipMemoryStream {
     public function stream_read(int $count): string|false {
         if (!isset(self::$streams[$this->__elephc_key])) { return false; }
         if (self::$streams[$this->__elephc_key]['closed']) {
-            __elephc_builtin_warning('stream_get_contents(): Zip stream error: Containing zip archive was closed');
+            if (!self::$streams[$this->__elephc_key]['closed_warned']) {
+                self::$streams[$this->__elephc_key]['closed_warned'] = true;
+                __elephc_builtin_warning('stream_get_contents(): Zip stream error: Containing zip archive was closed');
+            }
             return '';
         }
         if (self::$streams[$this->__elephc_key]['crc_error']) {
@@ -1228,7 +1231,7 @@ final class __ElephcZipStreamWrapper {
         $archive = new ZipArchive();
         $opened = $archive->open($archive_name, ZipArchive::RDONLY);
         if ($opened !== true) { return false; }
-        $context = stream_context_get_default();
+        $context = $this->context === null ? stream_context_get_default() : $this->context;
         $context_options = stream_context_get_options($context);
         if (isset($context_options['zip']['password'])) { $archive->setPassword((string) $context_options['zip']['password']); }
         $stream = $archive->getStream($entry);
@@ -1256,10 +1259,7 @@ final class __ElephcZipStreamWrapper {
         return $this->__elephc_position;
     }
     public function stream_seek(int $offset, int $whence = 0): bool {
-        if (!$this->__elephc_seekable) {
-            __elephc_builtin_warning('fseek(): Stream does not support seeking');
-            return false;
-        }
+        if (!$this->__elephc_seekable) { return false; }
         if ($whence === 1) {
             $offset = $offset + $this->__elephc_position;
         } elseif ($whence === 2) {

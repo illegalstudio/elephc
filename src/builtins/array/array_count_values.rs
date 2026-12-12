@@ -40,6 +40,9 @@ builtin! {
 /// re-inferred here to drive the return type, and arity is pre-validated by the registry.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    // An `array|false` union (scandir, glob, file) reads through to its array member;
+    // the argument lowering pairs the acceptance with an unbox-or-throw for the `false`.
+    let ty = ty.array_or_false_member().cloned().unwrap_or(ty);
     // A bare `array` reaches the runtime as the `array<mixed>` list of its values
     // (`BuiltinArgumentLowering::BareArrayValues`); counting never looks at keys.
     let ty = if ty.is_php_array() { PhpType::Array(Box::new(PhpType::Mixed)) } else { ty };

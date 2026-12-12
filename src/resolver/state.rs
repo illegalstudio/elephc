@@ -24,9 +24,24 @@ pub(super) struct ResolveState {
     pub(super) const_imports: HashMap<String, String>,
     /// Invocation-level symbols used to select `ifdef` branches in every physical file.
     pub(super) conditional_defines: HashSet<String>,
+    /// Top-level variables whose current value is a known string, for include paths.
+    ///
+    /// `$file_path = __DIR__; include $file_path . "/file.inc";` is how php-src's own tests reach
+    /// their helpers. Only straight-line top-level assignments feed it; see
+    /// `engine::track_string_locals` for what forgets a name.
+    pub(super) string_locals: HashMap<String, String>,
 }
 
 impl ResolveState {
+    /// The state a function or method body starts from: the caller's constants and namespace,
+    /// but none of its variables, since a body has a scope of its own.
+    pub(super) fn for_function_body(&self) -> Self {
+        Self {
+            string_locals: HashMap::new(),
+            ..self.clone()
+        }
+    }
+
     /// Creates resolver state carrying the conditional symbols for subsequently loaded files.
     pub(super) fn with_conditional_defines(defines: &HashSet<String>) -> Self {
         Self {

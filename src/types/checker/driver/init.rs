@@ -44,6 +44,14 @@ impl Checker {
         for (name, _) in pcntl_int_constants(target) {
             constants.insert(name.to_string(), PhpType::Int);
         }
+        // The stream layer's own tables fill in what the shared catalog does not carry yet:
+        // `SEEK_*`, `SCANDIR_SORT_*`, ext-zlib's encodings and the output-handler flags.
+        for (name, _value) in elephc_builtin_contract::php_constants::ALL_INT_CONSTANT_TABLES
+            .iter()
+            .flat_map(|table| table.iter())
+        {
+            constants.entry((*name).to_string()).or_insert(PhpType::Int);
+        }
 
         Self {
             target,
@@ -55,6 +63,9 @@ impl Checker {
             rewalk_failed_body_at_next_call: HashSet::new(),
             refreshed_inferred_callees: None,
             functions: HashMap::new(),
+            unset_without_kill: HashSet::new(),
+            by_ref_widened_params: HashSet::new(),
+            resolving_by_ref_widening: HashSet::new(),
             function_name_indices: Default::default(),
             resolving_functions: HashSet::new(),
             functions_called_directly: HashSet::new(),
@@ -66,6 +77,7 @@ impl Checker {
             callable_param_sigs: HashMap::new(),
             declared_callable_names: std::collections::BTreeSet::new(),
             strict_types: false,
+            tolerated_null_receiver: false,
             allow_undefined_method_calls: false,
             internal_callback_binding: false,
             param_specialization_seen: HashSet::new(),
@@ -151,6 +163,7 @@ impl Checker {
             current_loop_storage_scope: crate::types::TOP_LEVEL_SCOPE.to_string(),
             warnings: Vec::new(),
             reference_property_promotions: HashSet::new(),
+            fallthrough_return_types: HashMap::new(),
             pending_class_parents: HashMap::new(),
             declared_class_ancestry: HashMap::new(),
             method_property_refinements: None,
@@ -177,7 +190,10 @@ impl Checker {
             loop_storage_types: HashMap::new(),
             loop_storage_scope_spans: HashMap::new(),
             string_incdec_locals: HashSet::new(),
+            widened_scalar_locals: HashSet::new(),
             typed_scalar_store_sites: HashMap::new(),
+            tentative_return_deprecations: Vec::new(),
+            link_time_fatal: None,
             strict_locals: false,
             local_conditional_depth: 0,
             local_binding_depth: HashMap::new(),

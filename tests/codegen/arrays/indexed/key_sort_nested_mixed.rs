@@ -189,37 +189,43 @@ foreach ($original[0] as $key => $value) {
 /// Verifies a scalar Mixed child reaches a controlled `ksort()` array TypeError.
 #[test]
 fn test_ksort_scalar_child_of_mixed_parent_reports_type_error() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture(
         r#"<?php
 $grid = [["b" => 2, "a" => 1], "sentinel"];
 ksort($grid[1]);
 "#,
     );
     assert!(!out.success, "scalar nested value should fail");
+    // The fatal travels on the DIAGNOSTIC stream, which is php's stdout: the harness splits
+    // that one stream into the program's own output and the diagnostics, and a program whose
+    // only output is the fatal has an EMPTY `stdout`.
     assert!(
-        out.stdout.contains("ksort()")
-            && out.stdout.contains("Argument #1")
-            && out.stdout.contains("array"),
+        out.diagnostics.contains("ksort()")
+            && out.diagnostics.contains("Argument #1")
+            && out.diagnostics.contains("array"),
         "expected a controlled ksort array TypeError, got: {}",
-        out.stdout,
+        out.diagnostics,
     );
 }
 
 /// Verifies a missing Mixed child reaches a controlled `ksort()` array TypeError.
 #[test]
 fn test_ksort_missing_child_of_mixed_parent_reports_type_error() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture(
         r#"<?php
 $grid = [["b" => 2, "a" => 1], "sentinel"];
 ksort($grid[9]);
 "#,
     );
     assert!(!out.success, "missing nested value should fail");
+    // The fatal travels on the DIAGNOSTIC stream, which is php's stdout: the harness splits
+    // that one stream into the program's own output and the diagnostics, and a program whose
+    // only output is the fatal has an EMPTY `stdout`.
     assert!(
-        out.stdout.contains("ksort()")
-            && out.stdout.contains("Argument #1")
-            && out.stdout.contains("array"),
+        out.diagnostics.contains("ksort()")
+            && out.diagnostics.contains("Argument #1")
+            && out.diagnostics.contains("array"),
         "expected a controlled ksort array TypeError, got: {}",
-        out.stdout,
+        out.diagnostics,
     );
 }

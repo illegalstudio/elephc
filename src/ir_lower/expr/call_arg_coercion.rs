@@ -78,7 +78,21 @@ pub(super) fn lower_arg_with_signature(
     index: usize,
     arg: &Expr,
 ) -> crate::ir::ValueId {
-    let value = lower_signature_argument(ctx, sig, index, arg);
+    lower_arg_with_signature_for(ctx, sig, index, arg, None)
+}
+
+/// [`lower_arg_with_signature`] knowing the callee php would NAME in a TypeError.
+///
+/// Only the user-call sites can supply it, and only they need it: a builtin's own argument
+/// refusals are composed elsewhere.
+pub(super) fn lower_arg_with_signature_for(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+    callee: Option<&str>,
+) -> crate::ir::ValueId {
+    let value = lower_signature_argument(ctx, sig, index, arg, callee);
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         root_reference_value_view(ctx, value, arg.span);
     }
@@ -88,6 +102,7 @@ pub(super) fn lower_arg_with_signature(
 /// Normalizes one argument while allowing recursive rewrites of addressable places.
 fn lower_signature_argument(
     ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
+    callee: Option<&str>,
 ) -> crate::ir::ValueId {
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && index < crate::types::call_args::regular_param_count(sig)
@@ -221,7 +236,7 @@ fn lower_signature_argument(
         )
     {
         if let Some((alias, aliases)) = prepare_scoped_addressable_ref_array_receiver(ctx, place_arg) {
-            let value = lower_arg_with_signature(ctx, sig, index, &alias);
+            let value = lower_arg_with_signature_for(ctx, sig, index, &alias, callee);
             retire_scoped_ref_receiver_aliases(ctx, &aliases);
             return value;
         }
@@ -381,7 +396,178 @@ fn lower_signature_argument(
         None => lower_expr(ctx, arg),
     });
     record_pointer_reference_argument(ctx, sig, index, arg);
-    coerce_scalar_arg_to_param_storage(ctx, sig, index, lowered, arg).value
+    coerce_scalar_arg_to_param_storage(ctx, sig, index, lowered, arg, callee).value
+}
+
+/// Creates the variables a call's BY-REFERENCE parameters are about to bind.
+///
+/// Binding a name by reference creates it in PHP rather than reading it, so no diagnostic is
+/// raised and the variable is NULL afterwards: `function f(&$x) { $x = 7; } f($nope);` prints
+/// `int(7)` in silence — MEASURED on `php -n` 8.5.6, against the by-VALUE spelling of the same
+/// call, which warns. Without the store the argument reached the backend as an
+/// `warned_null`, which has no by-reference form, and the program was refused.
+///
+/// It lives in `lower_args_with_signature` so every call shape gets it from one place: plain
+/// functions, instance and static methods, nullable method calls and closure calls all lower
+/// their arguments through there. Placing it at the function-call site only left the method,
+/// static-method and closure spellings of the same program warning twice and answering NULL.
+///
+/// This is only the CREATION. `prepare_by_ref_null_out_locals` keeps its own narrower rule
+/// about converting the slot to a Mixed cell, which answers a different question — what the
+/// callee will WRITE — and deliberately does not run for builtins.
+pub(super) fn create_by_ref_arg_locals(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+) {
+    let regular = crate::types::call_args::regular_param_count(sig);
+    let by_ref_variadic = super::variadic_args::variadic_param_is_by_ref(sig);
+    for (index, arg) in args.iter().enumerate() {
+        let binds_by_ref = if index >= regular {
+            by_ref_variadic
+        } else {
+            sig.ref_params.get(index).copied().unwrap_or(false)
+        };
+        if !binds_by_ref {
+            continue;
+        }
+        let ExprKind::Variable(name) = &arg.kind else {
+            continue;
+        };
+        let declared = sig.params.get(index).map(|(_, ty)| ty.clone());
+        create_by_ref_arg_local(ctx, name, declared.as_ref(), arg, None);
+    }
+}
+
+/// Creates ONE by-reference argument's variable, in storage the callee can write through.
+///
+/// The value is usually PHP's null, because that is what the variable holds until the callee
+/// writes. The STORAGE follows the parameter's declared type: a `mixed` out-parameter — which
+/// is how every builtin with an out-parameter declares one, `stream_socket_server`'s
+/// `$error_code` and `$error_message` included — needs a boxed cell, and creating a bare null
+/// slot for it made the backend refuse with `by-ref string output written into a null slot`,
+/// taking `examples/udp-socket` and `examples/udg-socket` from wrong output to no output. An
+/// untyped user parameter keeps the plain null slot, which is what its caller reads back.
+///
+/// `filled` overrides that null, because SOME callees do not write a value into the caller's
+/// slot at all — they FILL the array the caller handed over, in place. `preg_match` is the one
+/// such builtin: MEASURED, `preg_match("/(a)?(b)/", "b", $matches)` on an undeclared `$matches`
+/// answered `bool(true)` where php answers the three-element array, because the boxed null cell
+/// was written through as though it were an array. The type is not decided here — it is the one
+/// shared answer `by_ref_fill` gives the checker too.
+pub(super) fn create_by_ref_arg_local(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    declared: Option<&PhpType>,
+    arg: &Expr,
+    filled: Option<PhpType>,
+) {
+    // A name `global` bound has no frame slot and is not undefined: the global symbol holds it.
+    if !ctx.local_name_is_undefined(name) || ctx.local_uses_global_storage(name) {
+        return;
+    }
+    if let Some(filled) = filled {
+        let empty = Expr::new(ExprKind::ArrayLiteral(Vec::new()), arg.span);
+        // Build the empty array AT the filled element type: the runtime layout the callee
+        // writes into is chosen from the ArrayNew's PHP type, not from the later store.
+        let lowered = match &filled {
+            PhpType::Array(elem) => {
+                super::indexed_array_literals::lower_array_literal_with_expected_type(
+                    ctx,
+                    &empty,
+                    (**elem).clone(),
+                )
+            }
+            _ => lower_expr(ctx, &empty),
+        };
+        ctx.set_local_type(name, filled.clone());
+        ctx.store_local(name, lowered, filled, Some(arg.span));
+        return;
+    }
+    if matches!(declared, Some(PhpType::Mixed)) {
+        let null = lower_boxed_null(ctx, arg);
+        ctx.set_local_type(name, PhpType::Mixed);
+        ctx.store_local(name, null, PhpType::Mixed, Some(arg.span));
+        return;
+    }
+    let null = lower_null(ctx, arg);
+    ctx.store_local(name, null, PhpType::Void, Some(arg.span));
+}
+
+/// Converts every local holding NULL that a USER function's by-reference parameter WRITES.
+///
+/// This is php's out-parameter idiom — `$x = null; f($x);` with `function f(&$a) { $a = 5; }` —
+/// and the whole point of it is that `$x` is `int(5)` afterwards. The checker widened the
+/// parameter to `mixed` when it saw the body write, and re-typed its own view of the caller's
+/// variable; the LOWERING keeps its own local-type map, so without this the load after the call
+/// still carried `php=null` and every read of it constant-folded to NULL. The write itself
+/// always happened — the callee stores through the pointer — which is why nothing warned.
+///
+/// It runs from the USER-function call site only, and deliberately NOT from the shared argument
+/// lowering that builtins also reach. A builtin's by-reference `mixed` parameter carries its own
+/// convention for what the caller hands over: `stream_select($r, $w, $e, 0)` passes `null` for
+/// the write and except sets, which the runtime reads as EMPTY sets, so boxing them into Mixed
+/// cells made it read a cell header as an array length — it polled fourteen uninitialized
+/// entries and answered 15 where php answers 1.
+pub(super) fn prepare_by_ref_null_out_locals(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+) {
+    let Some(sig) = sig else {
+        return;
+    };
+    // The name has to EXIST before the load below, or that load is an undefined read and what
+    // gets boxed into the Mixed cell is the warning's null rather than the caller's slot.
+    create_by_ref_arg_locals(ctx, sig, args);
+    // A by-reference VARIADIC needs the same treatment past its fixed parameters: every argument
+    // in the tail binds to `&...$out`, and `$out[$i] = …` writes through to the caller's cell. A
+    // caller local still holding `null` has no Mixed storage for that write to land in, so
+    // `foreach ($out as $i => $_) { $out[$i] = …; }` over `$a = null` left every variable NULL.
+    let regular = crate::types::call_args::regular_param_count(sig);
+    let by_ref_variadic = super::variadic_args::variadic_param_is_by_ref(sig);
+    for (index, arg) in args.iter().enumerate() {
+        let in_variadic_tail = index >= regular;
+        if in_variadic_tail {
+            if !by_ref_variadic {
+                continue;
+            }
+        } else {
+            if !sig.ref_params.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some((_, param_ty)) = sig.params.get(index) else {
+                continue;
+            };
+            if !matches!(param_ty, PhpType::Mixed) {
+                continue;
+            }
+        }
+        let ExprKind::Variable(name) = &arg.kind else {
+            continue;
+        };
+        // A name `global` bound lives in the global symbol, not in a frame slot: it has no local
+        // type to read, and it is NOT undefined — nulling it here would erase the global.
+        if ctx.local_uses_global_storage(name) {
+            continue;
+        }
+        if !matches!(ctx.local_type(name), PhpType::Void) {
+            continue;
+        }
+        let local = ctx.load_local(name, Some(arg.span));
+        // The slot really is converted, not merely re-typed: the callee writes a boxed value
+        // through the pointer, so what the caller hands over has to already be a Mixed cell.
+        // This mirrors the `ArrayToMixed` the by-reference array path emits for the same reason.
+        let boxed = ctx.emit_value(
+            Op::MixedBox,
+            vec![local.value],
+            None,
+            PhpType::Mixed,
+            Op::MixedBox.default_effects(),
+            Some(arg.span),
+        );
+        ctx.store_call_normalized_local(name, boxed, PhpType::Mixed, Some(arg.span));
+    }
 }
 
 /// Shares the checker's XML selection classification before any argument is evaluated.
@@ -508,12 +694,24 @@ pub(super) fn lower_arg_with_signature_options(
     arg: &Expr,
     capture_values: bool,
 ) -> crate::ir::ValueId {
+    lower_arg_with_signature_options_for(ctx, sig, index, arg, capture_values, None)
+}
+
+/// [`lower_arg_with_signature_options`] knowing the callee php would NAME in a TypeError.
+fn lower_arg_with_signature_options_for(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+    capture_values: bool,
+    callee: Option<&str>,
+) -> crate::ir::ValueId {
     if !capture_values {
-        return lower_arg_with_signature(ctx, sig, index, arg);
+        return lower_arg_with_signature_for(ctx, sig, index, arg, callee);
     }
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         promote_captured_reference_argument(ctx, arg);
-        return lower_arg_with_signature(ctx, sig, index, arg);
+        return lower_arg_with_signature_for(ctx, sig, index, arg, callee);
     }
     let lowered = lower_expr(ctx, arg);
     capture_call_argument_value(ctx, lowered, index, arg.span).value
@@ -993,6 +1191,7 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     index: usize,
     value: LoweredValue,
     arg: &Expr,
+    callee: Option<&str>,
 ) -> LoweredValue {
     let Some((_, param_ty)) = sig.params.get(index) else {
         return value;
@@ -1080,19 +1279,125 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         _ => false,
     };
     if param_ty == PhpType::Str
+        && !by_reference
         && (matches!(source_ty, PhpType::Mixed | PhpType::Union(_)) || simple_xml_object)
     {
         // The native SimpleXML views reach a string parameter through their prelude
         // `__toString`; userland Stringable objects stay on the backend's explicit
-        // refusal path, which the inet/explode diagnostics assert.
+        // refusal path, which the inet/explode diagnostics assert. A by-reference parameter
+        // keeps the caller's storage instead: a converted temporary would receive the write
+        // and leave the variable behind (`stream_socket_client(..., $errstr)`).
         return coerce_to_string(ctx, value, arg);
     }
-    if bindable {
+    if bindable
+        && matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+        && matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
+    {
+        return coerce_mixed_to_array_param(ctx, sig, index, value, arg, callee);
+    }
+    // Builtins do not carry `declared_params` (that flag belongs to source type hints), but
+    // PHP's weak-mode coercion still applies to their concrete scalar parameters:
+    // `strtoupper(true)` reads "1" and `fsockopen($host, '63844')` takes the numeric string
+    // as the port. Without this cast the raw I64 bool / Str word reached a runtime helper
+    // that had declared the coerced storage, which the EIR validator then rejected.
+    if !by_reference {
         if let Some(casted) = apply_declared_scalar_cast(ctx, &declared_param_ty, value, Some(arg.span)) {
             return casted;
         }
+        // A literal that PHP binds to a DIFFERENT scalar (`fsockopen($host, '63844')`) is a
+        // constant binding, not a cast: the classifier rewrites it to `int(63844)` and the
+        // runtime helper never sees the string. Re-lowering a literal has no side effects.
+        if let Some(bound) =
+            crate::types::param_binding::rewrite_literal_param_binding(&declared_param_ty, arg)
+        {
+            return lower_expr(ctx, &bound);
+        }
     }
     value
+}
+
+/// Unboxes a `Mixed` argument into a declared `array` parameter, throwing php's TypeError if it
+/// holds anything else.
+///
+/// TWO TYPE MAPS disagreed here, in silence. A foreach over a nested literal gives the loop
+/// variable the INNER array's inferred type while its STORAGE stays a boxed Mixed, so the checker
+/// was happy and the call handed the callee the BOX where it expected the array. MEASURED on
+/// `php -n` 8.5.6:
+///
+/// ```text
+/// function takesArray(array $f): string { return implode("|", $f); }
+/// foreach ([["plain", "two"]] as $r) { echo takesArray($r); }
+/// php:    plain|two
+/// elephc: |||
+/// ```
+///
+/// The callee read the box's own header as an array of FOUR empty strings, one of them
+/// `string(33794)`. The same value reaching `SplFileObject::fputcsv()` SEGFAULTED `__rt_fputcsv`
+/// on a null element pointer, while the plain `fputcsv($h, $r, …)` builtin took it correctly —
+/// which is what proved the value was fine and the BINDING was not.
+///
+/// `__rt_expect_array_arg` is the same helper the `array|false` builtin arguments use: it unboxes
+/// tag 4 (indexed) and tag 5 (assoc) and throws with the caller's message otherwise. The result is
+/// BORROWED — the unboxed pointer is the box's own storage, so an owned release would free the
+/// array under the box.
+fn coerce_mixed_to_array_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    arg: &Expr,
+    callee: Option<&str>,
+) -> LoweredValue {
+    let Some(callee) = callee else {
+        return value;
+    };
+    let Some((param, param_ty)) = sig.params.get(index) else {
+        return value;
+    };
+    let param_ty = param_ty.clone();
+    // php's own wording, MEASURED: `takesArray(): Argument #1 ($fields) must be of type array,
+    // string given, called in FILE on line N`. The location tail is the throw site's, which
+    // `__rt_expect_array_arg` appends from the instruction's own span.
+    let message = format!(
+        "{}(): Argument #{} (${}) must be of type array, given value is not an array",
+        callee,
+        index + 1,
+        param
+    );
+    let data = ctx.intern_string(&message);
+    let message = ctx
+        .builder
+        .emit_with_effects(
+            Op::ConstStr,
+            Vec::new(),
+            Some(Immediate::Data(data)),
+            IrType::Str,
+            PhpType::Str,
+            Ownership::Persistent,
+            Op::ConstStr.default_effects(),
+            Some(arg.span),
+        )
+        .expect("const_str produces a value");
+    let member_ir = crate::ir_lower::context::return_ir_type(&param_ty);
+    let unboxed = ctx
+        .builder
+        .emit_with_effects(
+            Op::RuntimeCall,
+            vec![value.value, message],
+            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+                crate::builtins::array_or_false::EXPECT_ARRAY_ARG,
+            ))),
+            member_ir,
+            param_ty,
+            Ownership::Borrowed,
+            Op::RuntimeCall.default_effects(),
+            Some(arg.span),
+        )
+        .expect("expect_array_arg produces a value");
+    LoweredValue {
+        value: unboxed,
+        ir_type: member_ir,
+    }
 }
 
 /// Checks a `mixed` or `object|null` argument against a class-like parameter it reaches
@@ -2738,20 +3043,23 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
             return Some(convert_packed_local_for_reference(ctx, sig, index, arg, name, storage_ty));
         }
     }
-    if !by_ref_array_arg_needs_mixed_storage(ctx, name, param_ty) {
-        return None;
-    }
-    let array_ty = PhpType::Array(Box::new(PhpType::Mixed));
+    let (op, array_ty) = by_ref_array_arg_storage_conversion(ctx, name, param_ty)?;
     let local = ctx.load_local(name, Some(arg.span));
-    let converted = ctx.emit_value(
-        Op::ArrayToMixed,
-        vec![local.value],
-        None,
-        array_ty.clone(),
-        Op::ArrayToMixed.default_effects(),
-        Some(arg.span),
-    );
-    ctx.store_call_normalized_local(name, converted, array_ty, Some(arg.span));
+    // No op for an EMPTY array: `array<never>` has no element slots to box, so the caller only
+    // needs its LOCAL re-typed to what the callee will fill it with. Emitting `ArrayToMixed`
+    // there would tag the storage `mixed` when the callee is about to write raw ints into it.
+    let normalized = match op {
+        Some(op) => ctx.emit_value(
+            op,
+            vec![local.value],
+            None,
+            array_ty.clone(),
+            op.default_effects(),
+            Some(arg.span),
+        ),
+        None => local,
+    };
+    ctx.store_call_normalized_local(name, normalized, array_ty, Some(arg.span));
     promote_reference_return_local_argument(ctx, sig, index, arg);
     Some(ctx.load_local(name, Some(arg.span)).value)
 }
@@ -2832,6 +3140,47 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
     };
     let local_ty = ctx.local_type(array_name).codegen_repr();
     let (_, param_ty) = sig.params.get(index)?;
+    // The boxed storage of a by-reference parameter/alias reports `Array(Mixed)` even when the
+    // declared layout is `array<ptr<T>>` or a nested container hash. Recover the declared
+    // element through the static place type, and — for a by-reference PARAMETER — through the
+    // enclosing function signature, which keeps the declared array shape the boxed slot lost.
+    // Refuse a widening no write-back can validate before any branch leases or widens the cell.
+    // The EIR signature has already widened a by-reference parameter to `array<mixed>`; the
+    // DECLARED element layout survives in the source signature's `param_type_exprs` (the
+    // checker keeps the annotation while collapsing the storage hint).
+    let enclosing_name = ctx.builder.function().name.clone();
+    let declared_element = ctx
+        .functions
+        .get(&enclosing_name)
+        .and_then(|signature| {
+            let index = signature
+                .params
+                .iter()
+                .position(|(name, _)| name == array_name)?;
+            let annotation = signature.param_type_exprs.get(index)?.as_ref()?;
+            match annotation {
+                crate::parser::ast::TypeExpr::Array(inner) => {
+                    super::ref_place_args::declared_type_layout(inner)
+                }
+                crate::parser::ast::TypeExpr::AssocArray { value, .. } => {
+                    super::ref_place_args::declared_type_layout(value)
+                }
+                _ => None,
+            }
+        });
+    if super::ref_place_args::element_needs_write_back_refusal(ctx, arg, param_ty)
+        || declared_element
+            .as_ref()
+            .is_some_and(super::ref_place_args::element_layout_needs_refusal)
+    {
+        crate::ir_lower::diagnostics::refuse_always(
+            arg.span,
+            "A typed array element holding pointers, or whose own entries are arrays or \
+             objects, cannot be passed to a wider by-reference parameter; declare the \
+             parameter with the element's exact type",
+        );
+        return None;
+    }
     if let PhpType::AssocArray { key, value } = &local_ty {
         // A ref-bound table is shared with another frame that keeps its declared layout; the
         // typed write-back rewrite in `ref_place_args` handles those elements instead.
@@ -2840,7 +3189,7 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         {
             // Widening boxes raw pointer, buffer and packed words as plain integers, which would
             // corrupt every entry of the hash before the callee even runs.
-            crate::ir_lower::diagnostics::refuse(
+            crate::ir_lower::diagnostics::refuse_always(
                 arg.span,
                 "A typed array element holding pointers, or whose own entries are arrays or \
                  objects, cannot be passed to a wider by-reference parameter; declare the \
@@ -2881,6 +3230,19 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
     }
     if matches!(local_ty, PhpType::Mixed | PhpType::Union(_)) {
+        // The slot of a by-reference parameter/alias is boxed, so `local_ty` is Mixed even when
+        // the declared array layout is known. A pointer/container element bound to a wider
+        // `mixed &` cannot be widened, and the write-back cannot validate it: refuse before
+        // leasing the cell. The static place type recovers the declared element layout.
+        if super::ref_place_args::element_needs_write_back_refusal(ctx, arg, param_ty) {
+            crate::ir_lower::diagnostics::refuse_always(
+                arg.span,
+                "A typed array element holding pointers, or whose own entries are arrays or \
+                 objects, cannot be passed to a wider by-reference parameter; declare the \
+                 parameter with the element's exact type",
+            );
+            return None;
+        }
         // A declared PHP array reads back as one boxed value, so neither concrete branch above
         // matches even though the element is a managed cell just the same. Leasing it here is
         // what puts the cell in the call's unwind ledger: without that, a later argument whose
@@ -2914,6 +3276,18 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
     }
     if param_ty.codegen_repr() == PhpType::Mixed && elem_ty.codegen_repr() != PhpType::Mixed {
+        // Widening boxes the element word. A pointer/buffer/packed word or a nested container
+        // cannot survive that, and no later write-back can validate it: refuse definitively so a
+        // speculative retry cannot discard the diagnostic.
+        if super::ref_place_args::element_layout_needs_refusal(&elem_ty) {
+            crate::ir_lower::diagnostics::refuse_always(
+                arg.span,
+                "A typed array element holding pointers, or whose own entries are arrays or \
+                 objects, cannot be passed to a wider by-reference parameter; declare the \
+                 parameter with the element's exact type",
+            );
+            return None;
+        }
         // The callee replaces a Mixed pointer through this element's actual slot, not a
         // detached temporary. Widen the outer array's slots before exposing that address.
         // Retaining the borrowed source lets the consuming conversion separate COW aliases.
@@ -2966,22 +3340,78 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
     Some(value)
 }
 
-/// Returns true when a local array must be converted before a by-reference call.
-pub(super) fn by_ref_array_arg_needs_mixed_storage(
+/// Returns the conversion, if any, that puts a by-reference argument's storage in the element
+/// representation its callee was compiled for, and the type the caller's local then carries.
+///
+/// Three cases, all measured against `php -n` 8.5.6:
+/// - a LIST whose elements must become boxed needs `Op::ArrayToMixed`;
+/// - a HASH needs `Op::HashToMixed`. Leaving the hash out meant `f($assoc)` with
+///   `function f(array &$a)` handed a raw-slot hash to a body compiled for boxed ones, and
+///   `["x" => 1, "y" => 2]` came back as two ADDRESSES;
+/// - an EMPTY array — `array<never>` — needs NO op at all. It has no element slots, so the
+///   caller only has to READ it as whatever the callee fills it with. `$e = []; fill($e);`
+///   answered an empty array (and segfaulted before the by-reference widening landed) because
+///   the caller kept reading `array<never>` storage the callee had already appended to.
+fn by_ref_array_arg_storage_conversion(
     ctx: &LoweringContext<'_, '_>,
     name: &str,
     param_ty: &PhpType,
-) -> bool {
-    let PhpType::Array(param_elem) = param_ty.codegen_repr() else {
-        return false;
-    };
-    if param_elem.codegen_repr() != PhpType::Mixed {
-        return false;
+) -> Option<(Option<Op>, PhpType)> {
+    let local_ty = ctx.local_type(name).codegen_repr();
+    match (param_ty.codegen_repr(), local_ty) {
+        (PhpType::Array(param_elem), PhpType::Array(local_elem)) => {
+            let param_elem = param_elem.codegen_repr();
+            let local_elem = local_elem.codegen_repr();
+            if local_elem == PhpType::Void && param_elem != PhpType::Void {
+                return Some((None, PhpType::Array(Box::new(param_elem))));
+            }
+            (param_elem == PhpType::Mixed && local_elem != PhpType::Mixed).then(|| {
+                (
+                    Some(Op::ArrayToMixed),
+                    PhpType::Array(Box::new(PhpType::Mixed)),
+                )
+            })
+        }
+        (
+            PhpType::AssocArray {
+                value: param_value, ..
+            },
+            PhpType::AssocArray {
+                key: local_key,
+                value: local_value,
+            },
+        ) => {
+            let param_value = param_value.codegen_repr();
+            let local_value = local_value.codegen_repr();
+            if local_value == PhpType::Void && param_value != PhpType::Void {
+                return Some((
+                    None,
+                    PhpType::AssocArray {
+                        key: local_key,
+                        value: Box::new(param_value),
+                    },
+                ));
+            }
+            (param_value == PhpType::Mixed && local_value != PhpType::Mixed).then(|| {
+                (
+                    Some(Op::HashToMixed),
+                    PhpType::AssocArray {
+                        key: local_key,
+                        value: Box::new(PhpType::Mixed),
+                    },
+                )
+            })
+        }
+        // An empty LIST the callee fills by KEY has to become a hash before the call: the
+        // callee is compiled for bucket storage and would otherwise write string keys into a
+        // packed vector. `$h = []; fill_keyed($h);` read back as `[10, 13]` without this.
+        (PhpType::AssocArray { .. }, PhpType::Array(local_elem))
+            if local_elem.codegen_repr() == PhpType::Void =>
+        {
+            Some((Some(Op::ArrayToHash), param_ty.codegen_repr()))
+        }
+        _ => None,
     }
-    let PhpType::Array(local_elem) = ctx.local_type(name).codegen_repr() else {
-        return false;
-    };
-    local_elem.codegen_repr() != PhpType::Mixed
 }
 
 /// Lowers positional call arguments with omitted optional defaults and variadic tail packing.
@@ -3001,6 +3431,18 @@ pub(super) fn lower_args_with_signature_trimming_trailing_defaults(
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     lower_args_with_signature_options(ctx, sig, args, true, false)
+}
+
+/// [`lower_args_with_signature`] knowing the callee PHP would name in a TypeError.
+///
+/// User-defined functions and methods provide the name; builtins retain their own diagnostics.
+pub(super) fn lower_args_with_signature_for(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    callee: Option<&str>,
+) -> Vec<crate::ir::ValueId> {
+    lower_args_with_signature_options_impl(ctx, sig, args, false, false, None, callee)
 }
 
 /// Applies shared argument planning with optional elision of trailing defaults.
@@ -3025,11 +3467,27 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     capture_values: bool,
     capture_output_index: Option<(usize, PhpType)>,
 ) -> Vec<crate::ir::ValueId> {
+    lower_args_with_signature_options_impl(
+        ctx, sig, args, trim_trailing_defaults, capture_values, capture_output_index, None,
+    )
+}
+
+/// Shared argument planning; `callee` names the function php would cite in a TypeError.
+fn lower_args_with_signature_options_impl(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    trim_trailing_defaults: bool,
+    capture_values: bool,
+    capture_output_index: Option<(usize, PhpType)>,
+    callee: Option<&str>,
+) -> Vec<crate::ir::ValueId> {
     let unrecorded_sources = std::mem::take(&mut ctx.scalar_guards_unrecorded);
     let Some(sig) = sig else {
         return lower_args(ctx, args);
     };
-    let literal_bound = rewrite_literal_param_bindings(sig, args);
+    create_by_ref_arg_locals(ctx, sig, args);
+    let literal_bound = rewrite_literal_param_bindings(sig, args, callee.is_none());
     let args = literal_bound.as_deref().unwrap_or(args);
     // A sorted list stored as an int-keyed hash unpacks its values, as the packed list did.
     let spread_bound = super::int_keyed_hash_adapters::spread_values_for_signature(ctx, sig, args);
@@ -3072,7 +3530,7 @@ pub(super) fn lower_args_with_signature_options_for_capture(
                     let lowered = lower_expr(ctx, arg);
                     capture_call_argument_value(ctx, lowered, index, arg.span).value
                 } else {
-                    lower_arg_with_signature_options(ctx, sig, index, arg, true)
+                    lower_arg_with_signature_options_for(ctx, sig, index, arg, true, callee)
                 }
             }).collect();
         }
@@ -3103,7 +3561,7 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     begin_deferred_object_param_checks(ctx);
     let operands = lower_positional_operands(
         ctx, sig, args, trim_trailing_defaults, capture_values, capture_output_index,
-        regular_param_count, fixed_arg_count,
+        regular_param_count, fixed_arg_count, callee,
     );
     ctx.scalar_guard_deferral = previous_deferral;
     let object_checks = finish_deferred_object_param_checks(ctx);
@@ -3222,6 +3680,7 @@ fn lower_positional_operands(
     capture_output_index: Option<(usize, PhpType)>,
     regular_param_count: usize,
     fixed_arg_count: usize,
+    callee: Option<&str>,
 ) -> Vec<crate::ir::ValueId> {
     if sig.variadic.is_none() && fixed_arg_count >= regular_param_count {
         let operands = args
@@ -3232,7 +3691,7 @@ fn lower_positional_operands(
                     .and_then(|(_, ty)| if capture_values {
                         promote_captured_reference_argument(ctx, arg); None
                     } else { prepare_captured_output_argument(ctx, arg, ty) });
-                let value = lower_arg_with_signature_options(ctx, sig, index, arg, capture_values);
+                let value = lower_arg_with_signature_options_for(ctx, sig, index, arg, capture_values, callee);
                 if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
                 if !capture_values && index + 1 < args.len() {
                     root_prior_argument_preserving_reference_place(
@@ -3253,7 +3712,7 @@ fn lower_positional_operands(
                 .and_then(|(_, ty)| if capture_values {
                     promote_captured_reference_argument(ctx, arg); None
                 } else { prepare_captured_output_argument(ctx, arg, ty) });
-            let value = lower_arg_with_signature_options(ctx, sig, index, arg, capture_values);
+            let value = lower_arg_with_signature_options_for(ctx, sig, index, arg, capture_values, callee);
             if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
             // Omitted defaults execute after every caller expression, including the last one.
             let deferred_default = !trim_trailing_defaults

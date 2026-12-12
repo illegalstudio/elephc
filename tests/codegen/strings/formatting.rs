@@ -206,7 +206,10 @@ echo $r[0];
     assert_eq!(out, "3.14");
 }
 
-/// %f accepts a leading sign and a scientific exponent.
+/// %f accepts a leading sign and a scientific exponent and returns the parsed float.
+///
+/// MEASURED on `php -n` 8.5.10: `sscanf("-2.5e3", "%f")[0]` is `float(-2500)`, so echoing it
+/// prints the canonical integer spelling rather than the source slice.
 #[test]
 fn test_sscanf_float_negative_and_exponent() {
     let out = compile_and_run(
@@ -215,7 +218,7 @@ $r = sscanf("-2.5e3", "%f");
 echo $r[0];
 "#,
     );
-    assert_eq!(out, "-2.5e3");
+    assert_eq!(out, "-2500");
 }
 
 /// %f composes with %s and %d in one format, each capturing its slice.

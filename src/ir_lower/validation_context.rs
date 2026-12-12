@@ -27,6 +27,12 @@ pub(super) fn describe(module: &Module, error: ValidationError) -> LoweringError
                 };
                 format!("; value={value:?}; instruction={instruction:?}")
             }).unwrap_or_default(),
+            // An operand's type is what the failing instruction asked for; name the instruction
+            // so a lowering bug can be located without rebuilding with a debug print.
+            ValidationError::OperandTypeMismatch { inst, .. } => function
+                .instruction(*inst)
+                .map(|instruction| format!("; instruction={instruction:?}"))
+                .unwrap_or_default(),
             _ => String::new(),
         };
         return LoweringError::ValidationInFunction { function: function.name.clone(), error: failure, detail };

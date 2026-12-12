@@ -8883,6 +8883,124 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "__elephc_deprecated",
+    "description": "Raises one php `Deprecated:` diagnostic from an injected prelude body.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_deprecated` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/__elephc_deprecated.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_deprecated",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_deprecated"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "__elephc_deprecated"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "void",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_deprecated",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "class",
           "optional": false,
           "type": "mixed"
@@ -15149,7 +15267,7 @@
           "default": null,
           "name": "algo",
           "optional": false,
-          "type": "string"
+          "type": "int"
         }
       ],
       "required_param_count": 2,
@@ -15260,7 +15378,7 @@
           "default": null,
           "name": "algo",
           "optional": false,
-          "type": "string"
+          "type": "int"
         }
       ],
       "return_type": "bool",
@@ -18882,6 +19000,130 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "__elephc_zip_stat_entries",
+    "description": "Serializes every ZIP entry's stat fields for ZipArchive.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_zip_stat_entries` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/io/__elephc_zip_stat_entries.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_zip_stat_entries",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_zip_stat_entries"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": [
+          {
+            "kind": "bridge",
+            "name": "elephc_phar"
+          }
+        ]
+      },
+      "result_type": "checked",
+      "runtime_functions": [
+        "__elephc_zip_stat_entries"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "checker_hook",
+        "lazy": false
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "array",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_zip_stat_entries",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "zval",
           "optional": false,
           "type": "pointer"
@@ -21665,7 +21907,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -22078,7 +22322,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -22302,7 +22548,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -23732,7 +23980,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -23956,7 +24206,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -26868,7 +27120,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -27184,7 +27438,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -28591,7 +28847,9 @@
       },
       "effects": {
         "kind": "static",
-        "names": []
+        "names": [
+          "may_throw"
+        ]
       },
       "lowering": {
         "kind": "runtime_call",
@@ -38786,7 +39044,7 @@
           "default": null,
           "name": "group",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -38820,7 +39078,7 @@
           "default": null,
           "name": "group",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -38920,7 +39178,7 @@
           "default": null,
           "name": "group",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "return_type": "bool",
@@ -39253,7 +39511,7 @@
           "default": null,
           "name": "user",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -39287,7 +39545,7 @@
           "default": null,
           "name": "user",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -39387,7 +39645,7 @@
           "default": null,
           "name": "user",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "return_type": "bool",
@@ -41436,11 +41694,11 @@
           "by_ref": false,
           "default": null,
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
@@ -41461,13 +41719,13 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -41554,9 +41812,9 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "resource"
         }
       ],
@@ -42904,6 +43162,13 @@
           "name": "to",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -42938,6 +43203,13 @@
           "name": "to",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -43037,6 +43309,13 @@
           "name": "to",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "bool",
@@ -53330,6 +53609,81 @@
   },
   {
     "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "directory",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "dir",
+    "description": "Opens a directory and returns a Directory object, or false.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/dir_prelude.rs",
+      "codegen_function": "dir",
+      "notes": [
+        "Implemented by the compiler-injected dir prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "standard",
+    "name": "dir",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "directory",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "dir",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
       "kind": "registry",
       "params": [
         {
@@ -57318,8 +57672,9 @@
       "codegen_file": "src/builtins/semantics.rs",
       "codegen_function": "lower_registry_call",
       "notes": [
-        "Uses the `eir_graph` strategy from the single-source builtin descriptor.",
-        "Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`."
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.fgetcsv` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
       ],
       "runtime_helpers": [],
       "sig_arm": null,
@@ -57355,7 +57710,8 @@
         ]
       },
       "lowering": {
-        "kind": "eir"
+        "kind": "runtime_call",
+        "target": "fgetcsv"
       },
       "ownership": {
         "argument_indexes": [],
@@ -57369,7 +57725,7 @@
       "runtime_functions": [
         "fgetcsv"
       ],
-      "target_strategy": "eir_graph",
+      "target_strategy": "runtime_call",
       "target_support": [
         "macos-aarch64",
         "ios-arm64",
@@ -57438,6 +57794,13 @@
           "name": "stream",
           "optional": false,
           "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -57464,6 +57827,13 @@
           "default": null,
           "name": "stream",
           "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
           "type": "mixed"
         }
       ],
@@ -57558,6 +57928,13 @@
           "name": "stream",
           "optional": false,
           "type": "resource"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -57584,6 +57961,13 @@
           "name": "flags",
           "optional": true,
           "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -57618,6 +58002,13 @@
           "name": "flags",
           "optional": true,
           "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -57679,11 +58070,10 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
-        "kind": "static",
-        "values": []
+        "kind": "shared"
       },
       "result_type": "checked",
       "runtime_functions": [
@@ -57718,6 +58108,13 @@
           "name": "flags",
           "optional": true,
           "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -58103,7 +58500,7 @@
           "default": null,
           "name": "data",
           "optional": false,
-          "type": "string"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -58111,6 +58508,13 @@
           "name": "flags",
           "optional": true,
           "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -58144,7 +58548,7 @@
           "default": null,
           "name": "data",
           "optional": false,
-          "type": "string"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -58152,6 +58556,13 @@
           "name": "flags",
           "optional": true,
           "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -58250,7 +58661,7 @@
           "default": null,
           "name": "data",
           "optional": false,
-          "type": "string"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -58258,9 +58669,16 @@
           "name": "flags",
           "optional": true,
           "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
-      "return_type": "int",
+      "return_type": "mixed",
       "variadic": null
     },
     "since": null,
@@ -62347,8 +62765,9 @@
       "codegen_file": "src/builtins/semantics.rs",
       "codegen_function": "lower_registry_call",
       "notes": [
-        "Uses the `eir_graph` strategy from the single-source builtin descriptor.",
-        "Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`."
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.fputcsv` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
       ],
       "runtime_helpers": [],
       "sig_arm": null,
@@ -62384,7 +62803,8 @@
         ]
       },
       "lowering": {
-        "kind": "eir"
+        "kind": "runtime_call",
+        "target": "fputcsv"
       },
       "ownership": {
         "argument_indexes": [],
@@ -62398,7 +62818,7 @@
       "runtime_functions": [
         "fputcsv"
       ],
-      "target_strategy": "eir_graph",
+      "target_strategy": "runtime_call",
       "target_support": [
         "macos-aarch64",
         "ios-arm64",
@@ -62481,6 +62901,13 @@
           "name": "data",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -62490,7 +62917,7 @@
     },
     "area": "IO",
     "canonical_name": "fputs",
-    "description": "Alias of fwrite().",
+    "description": "Binary-safe file write (alias of fwrite).",
     "eval": {
       "adapter_reason": "runtime-state-or-resource",
       "area": "filesystem",
@@ -62515,6 +62942,13 @@
           "name": "data",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -62615,6 +63049,13 @@
           "name": "data",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -62777,7 +63218,7 @@
           "type": "int"
         }
       ],
-      "return_type": "string",
+      "return_type": "mixed",
       "variadic": null
     },
     "since": null,
@@ -62942,9 +63383,8 @@
       "codegen_file": "src/builtins/semantics.rs",
       "codegen_function": "lower_registry_call",
       "notes": [
-        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
-        "Emits the typed EIR target `runtime.fscanf` through `BuiltinLoweringContext`.",
-        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+        "Uses the `eir_primitive` strategy from the single-source builtin descriptor.",
+        "Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`."
       ],
       "runtime_helpers": [],
       "sig_arm": null,
@@ -62956,46 +63396,25 @@
       "argument_lowering": "standard",
       "callable": {
         "kind": "static_only",
-        "reason": "typed backend operation has no runtime-selected wrapper contract"
+        "reason": "fscanf is scanned by an injected prelude function, which a runtime-selected callable cannot reach"
       },
       "effects": {
-        "kind": "static",
-        "names": [
-          "reads_local",
-          "writes_local",
-          "reads_heap",
-          "writes_heap",
-          "reads_global",
-          "reads_fs",
-          "writes_fs",
-          "reads_process",
-          "writes_process",
-          "output",
-          "alloc_heap",
-          "alloc_concat",
-          "may_throw",
-          "may_fatal",
-          "may_warn",
-          "may_deopt"
-        ]
+        "kind": "shared"
       },
       "lowering": {
-        "kind": "runtime_call",
-        "target": "fscanf"
+        "kind": "eir"
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
         "values": []
       },
       "result_type": "checked",
-      "runtime_functions": [
-        "fscanf"
-      ],
-      "target_strategy": "runtime_call",
+      "runtime_functions": [],
+      "target_strategy": "eir_primitive",
       "target_support": [
         "macos-aarch64",
         "ios-arm64",
@@ -63026,7 +63445,7 @@
           "type": "string"
         }
       ],
-      "return_type": "array",
+      "return_type": "mixed",
       "variadic": "vars"
     },
     "since": null,
@@ -63227,9 +63646,9 @@
         },
         {
           "by_ref": false,
-          "default": null,
+          "default": -1,
           "name": "port",
-          "optional": false,
+          "optional": true,
           "type": "int"
         },
         {
@@ -63254,7 +63673,7 @@
           "type": "mixed"
         }
       ],
-      "required_param_count": 2,
+      "required_param_count": 1,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
@@ -63281,9 +63700,9 @@
         },
         {
           "by_ref": false,
-          "default": null,
+          "default": "-1",
           "name": "port",
-          "optional": false,
+          "optional": true,
           "type": "int"
         },
         {
@@ -63308,7 +63727,7 @@
           "type": "mixed"
         }
       ],
-      "required_param_count": 2,
+      "required_param_count": 1,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -63402,9 +63821,9 @@
         },
         {
           "by_ref": false,
-          "default": null,
+          "default": "-1",
           "name": "port",
-          "optional": false,
+          "optional": true,
           "type": "int"
         },
         {
@@ -63534,7 +63953,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -68696,6 +69115,13 @@
           "name": "data",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -68730,6 +69156,13 @@
           "name": "data",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -68830,6 +69263,13 @@
           "name": "data",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -74072,6 +74512,13 @@
           "name": "pattern",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "flags",
+          "optional": true,
+          "type": "int"
         }
       ],
       "required_param_count": 1,
@@ -74099,6 +74546,13 @@
           "name": "pattern",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
         }
       ],
       "required_param_count": 1,
@@ -74192,9 +74646,16 @@
           "name": "pattern",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
         }
       ],
-      "return_type": "array",
+      "return_type": "mixed",
       "variadic": null
     },
     "since": null,
@@ -84765,6 +85226,67 @@
   },
   {
     "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzclose",
+    "description": "Closes an open gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzclose",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzclose",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzclose",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
       "kind": "registry",
       "params": [
         {
@@ -84925,6 +85447,81 @@
     },
     "since": null,
     "slug": "gzcompress",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "max_length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "gzdecode",
+    "description": "Decodes a gzip-framed string.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzdecode",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzdecode",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "max_length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzdecode",
     "sub_area": "String"
   },
   {
@@ -85093,6 +85690,367 @@
   },
   {
     "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": -1,
+          "name": "level",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": 31,
+          "name": "encoding",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "gzencode",
+    "description": "Compresses a string with the gzip framing.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzencode",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzencode",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "-1",
+          "name": "level",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "31",
+          "name": "encoding",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzencode",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzeof",
+    "description": "Tests for end-of-file on a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzeof",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzeof",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzeof",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "use_include_path",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzfile",
+    "description": "Reads an entire gz-file into an array of lines.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzfile",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzfile",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "use_include_path",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzfile",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzgetc",
+    "description": "Gets one character from a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzgetc",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzgetc",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzgetc",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzgets",
+    "description": "Gets one line from a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzgets",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzgets",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzgets",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
       "kind": "registry",
       "params": [
         {
@@ -85258,6 +86216,531 @@
   },
   {
     "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "mode",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "use_include_path",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzopen",
+    "description": "Opens a gz-file pointer on the zlib compression wrapper.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzopen",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzopen",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "mode",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "use_include_path",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzopen",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzpassthru",
+    "description": "Outputs all remaining data on a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzpassthru",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzpassthru",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "int",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzpassthru",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzputs",
+    "description": "Alias of gzwrite().",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzputs",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzputs",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzputs",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzread",
+    "description": "Reads up to length bytes from a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzread",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzread",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzread",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzrewind",
+    "description": "Rewinds the position of a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzrewind",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzrewind",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzrewind",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "offset",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "whence",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzseek",
+    "description": "Seeks on a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzseek",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzseek",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "offset",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "whence",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "int",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzseek",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gztell",
+    "description": "Tells the read/write position of a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gztell",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gztell",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gztell",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
       "kind": "registry",
       "params": [
         {
@@ -85420,6 +86903,95 @@
     "since": null,
     "slug": "gzuncompress",
     "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "gzwrite",
+    "description": "Writes a string to a gz-file pointer.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "gzwrite",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "gzwrite",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "gzwrite",
+    "sub_area": "IO"
   },
   {
     "aot": {
@@ -88922,6 +90494,210 @@
     "since": null,
     "slug": "http_build_query",
     "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "http_clear_last_response_headers",
+    "description": "Clears the last HTTP response headers captured by an http:// stream.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.http_clear_last_response_headers` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/io/http_clear_last_response_headers.rs"
+    },
+    "module": "standard",
+    "name": "http_clear_last_response_headers",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "http_clear_last_response_headers"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "http_clear_last_response_headers"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "void",
+      "variadic": null
+    },
+    "since": "8.4",
+    "slug": "http_clear_last_response_headers",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "http_get_last_response_headers",
+    "description": "Returns the last HTTP response headers, or null when no request was made.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.http_get_last_response_headers` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/io/http_get_last_response_headers.rs"
+    },
+    "module": "standard",
+    "name": "http_get_last_response_headers",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "http_get_last_response_headers"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "http_get_last_response_headers"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": "8.4",
+    "slug": "http_get_last_response_headers",
+    "sub_area": "IO"
   },
   {
     "aot": {
@@ -113740,7 +115516,7 @@
           "default": null,
           "name": "group",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -113774,7 +115550,7 @@
           "default": null,
           "name": "group",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -113874,7 +115650,7 @@
           "default": null,
           "name": "group",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "return_type": "bool",
@@ -113900,7 +115676,7 @@
           "default": null,
           "name": "user",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -113934,7 +115710,7 @@
           "default": null,
           "name": "user",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "required_param_count": 2,
@@ -114034,7 +115810,7 @@
           "default": null,
           "name": "user",
           "optional": false,
-          "type": "string"
+          "type": "string|int"
         }
       ],
       "return_type": "bool",
@@ -118004,7 +119780,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -131639,6 +133415,13 @@
           "name": "recursive",
           "optional": true,
           "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -131680,6 +133463,13 @@
           "name": "recursive",
           "optional": true,
           "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -131786,6 +133576,13 @@
           "name": "recursive",
           "optional": true,
           "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "bool",
@@ -145779,6 +147576,13 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -145806,6 +147610,13 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -145899,6 +147710,13 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -152561,9 +154379,9 @@
         },
         {
           "by_ref": false,
-          "default": null,
+          "default": -1,
           "name": "port",
-          "optional": false,
+          "optional": true,
           "type": "int"
         },
         {
@@ -152588,7 +154406,7 @@
           "type": "mixed"
         }
       ],
-      "required_param_count": 2,
+      "required_param_count": 1,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
@@ -152615,9 +154433,9 @@
         },
         {
           "by_ref": false,
-          "default": null,
+          "default": "-1",
           "name": "port",
-          "optional": false,
+          "optional": true,
           "type": "int"
         },
         {
@@ -152642,7 +154460,7 @@
           "type": "mixed"
         }
       ],
-      "required_param_count": 2,
+      "required_param_count": 1,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -152736,9 +154554,9 @@
         },
         {
           "by_ref": false,
-          "default": null,
+          "default": "-1",
           "name": "port",
-          "optional": false,
+          "optional": true,
           "type": "int"
         },
         {
@@ -174357,11 +176175,11 @@
           "by_ref": false,
           "default": null,
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
@@ -174382,13 +176200,13 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -174447,7 +176265,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -174475,9 +176293,9 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "resource"
         }
       ],
@@ -174498,6 +176316,20 @@
           "name": "filename",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "use_include_path",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -174525,6 +176357,20 @@
           "name": "filename",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "use_include_path",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -174589,8 +176435,7 @@
         "kind": "may_alias_arguments"
       },
       "requirements": {
-        "kind": "static",
-        "values": []
+        "kind": "shared"
       },
       "result_type": "checked",
       "runtime_functions": [
@@ -174618,6 +176463,20 @@
           "name": "filename",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "use_include_path",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -174626,6 +176485,81 @@
     "since": null,
     "slug": "readfile",
     "sub_area": "Filesystem"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "use_include_path",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "readgzfile",
+    "description": "Outputs a gz-file and answers the byte count.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "readgzfile",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "readgzfile",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "filename",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "use_include_path",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "readgzfile",
+    "sub_area": "IO"
   },
   {
     "aot": {
@@ -177315,11 +179249,11 @@
           "by_ref": false,
           "default": null,
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "signature_override_reason": null,
       "supported": true,
       "variadic": null
@@ -177340,13 +179274,13 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "mixed"
         }
       ],
-      "required_param_count": 1,
+      "required_param_count": 0,
       "runtime_builtin_id": null,
       "signature_override_reason": null,
       "supported": true,
@@ -177433,9 +179367,9 @@
       "params": [
         {
           "by_ref": false,
-          "default": null,
+          "default": "null",
           "name": "dir_handle",
-          "optional": false,
+          "optional": true,
           "type": "resource"
         }
       ],
@@ -177456,6 +179390,13 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -177483,6 +179424,13 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -177575,6 +179523,13 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "bool",
@@ -178044,6 +179999,20 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "sorting_order",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -178071,6 +180040,20 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "sorting_order",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -178164,9 +180147,23 @@
           "name": "directory",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "sorting_order",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
-      "return_type": "array",
+      "return_type": "mixed",
       "variadic": null
     },
     "since": null,
@@ -183174,6 +185171,165 @@
     },
     "since": null,
     "slug": "socket_get_status",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "enable",
+          "optional": false,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "socket_set_block",
+    "description": "Set blocking mode on a socket stream (alias of stream_set_blocking).",
+    "eval": {
+      "adapter_reason": "runtime-state-or-resource",
+      "area": "filesystem",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/filesystem/socket_set_block.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "enable",
+          "optional": false,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.stream_set_blocking` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/io/socket_set_block.rs"
+    },
+    "module": "sockets",
+    "name": "socket_set_block",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "stream_set_blocking"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "stream_set_blocking"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "stream",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "enable",
+          "optional": false,
+          "type": "bool"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "socket_set_block",
     "sub_area": "IO"
   },
   {
@@ -202184,9 +204340,8 @@
       "codegen_file": "src/builtins/semantics.rs",
       "codegen_function": "lower_registry_call",
       "notes": [
-        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
-        "Emits the typed EIR target `runtime.sscanf` through `BuiltinLoweringContext`.",
-        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+        "Uses the `eir_primitive` strategy from the single-source builtin descriptor.",
+        "Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`."
       ],
       "runtime_helpers": [],
       "sig_arm": null,
@@ -202198,46 +204353,25 @@
       "argument_lowering": "standard",
       "callable": {
         "kind": "static_only",
-        "reason": "typed backend operation has no runtime-selected wrapper contract"
+        "reason": "sscanf is scanned by an injected prelude function, which a runtime-selected callable cannot reach"
       },
       "effects": {
-        "kind": "static",
-        "names": [
-          "reads_local",
-          "writes_local",
-          "reads_heap",
-          "writes_heap",
-          "reads_global",
-          "reads_fs",
-          "writes_fs",
-          "reads_process",
-          "writes_process",
-          "output",
-          "alloc_heap",
-          "alloc_concat",
-          "may_throw",
-          "may_fatal",
-          "may_warn",
-          "may_deopt"
-        ]
+        "kind": "shared"
       },
       "lowering": {
-        "kind": "runtime_call",
-        "target": "sscanf"
+        "kind": "eir"
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
         "values": []
       },
       "result_type": "checked",
-      "runtime_functions": [
-        "sscanf"
-      ],
-      "target_strategy": "runtime_call",
+      "runtime_functions": [],
+      "target_strategy": "eir_primitive",
       "target_support": [
         "macos-aarch64",
         "ios-arm64",
@@ -202268,7 +204402,7 @@
           "type": "string"
         }
       ],
-      "return_type": "array",
+      "return_type": "mixed",
       "variadic": "vars"
     },
     "since": null,
@@ -202373,7 +204507,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -202898,8 +205032,9 @@
       "codegen_file": "src/builtins/semantics.rs",
       "codegen_function": "lower_registry_call",
       "notes": [
-        "Uses the `eir_graph` strategy from the single-source builtin descriptor.",
-        "Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`."
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.str_getcsv` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
       ],
       "runtime_helpers": [],
       "sig_arm": null,
@@ -202935,7 +205070,8 @@
         ]
       },
       "lowering": {
-        "kind": "eir"
+        "kind": "runtime_call",
+        "target": "str_getcsv"
       },
       "ownership": {
         "argument_indexes": [],
@@ -202945,11 +205081,11 @@
         "kind": "static",
         "values": []
       },
-      "result_type": "checked",
+      "result_type": "shared",
       "runtime_functions": [
         "str_getcsv"
       ],
-      "target_strategy": "eir_graph",
+      "target_strategy": "runtime_call",
       "target_support": [
         "macos-aarch64",
         "ios-arm64",
@@ -203130,7 +205266,7 @@
           "type": "string"
         },
         {
-          "by_ref": false,
+          "by_ref": true,
           "default": null,
           "name": "count",
           "optional": true,
@@ -203146,7 +205282,7 @@
     "canonical_name": "str_ireplace",
     "description": "Case-insensitive version of str_replace().",
     "eval": {
-      "adapter_reason": "interpreter-specific-value-semantics",
+      "adapter_reason": "by-reference-or-lvalue",
       "area": "string",
       "execution": "interpreter-adapter",
       "home_file": "crates/elephc-magician/src/interpreter/builtins/string/str_ireplace.rs",
@@ -203178,7 +205314,7 @@
           "type": "string"
         },
         {
-          "by_ref": false,
+          "by_ref": true,
           "default": "null",
           "name": "count",
           "optional": true,
@@ -203218,8 +205354,7 @@
         "reason": "typed backend operation has no runtime-selected wrapper contract"
       },
       "effects": {
-        "kind": "static",
-        "names": []
+        "kind": "shared"
       },
       "lowering": {
         "kind": "runtime_call",
@@ -203233,7 +205368,7 @@
         "kind": "static",
         "values": []
       },
-      "result_type": "declared",
+      "result_type": "checked",
       "runtime_functions": [
         "str_ireplace"
       ],
@@ -203247,7 +205382,8 @@
       ],
       "target_support_kind": "all",
       "validation": {
-        "kind": "signature"
+        "kind": "checker_hook",
+        "lazy": false
       }
     },
     "sig": {
@@ -203274,7 +205410,7 @@
           "type": "string"
         },
         {
-          "by_ref": false,
+          "by_ref": true,
           "default": "null",
           "name": "count",
           "optional": true,
@@ -203627,14 +205763,14 @@
           "default": null,
           "name": "search",
           "optional": false,
-          "type": "string"
+          "type": "mixed"
         },
         {
           "by_ref": false,
           "default": null,
           "name": "replace",
           "optional": false,
-          "type": "string"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -203644,7 +205780,7 @@
           "type": "string"
         },
         {
-          "by_ref": false,
+          "by_ref": true,
           "default": null,
           "name": "count",
           "optional": true,
@@ -203660,7 +205796,7 @@
     "canonical_name": "str_replace",
     "description": "Replaces all occurrences of a search string with a replacement string.",
     "eval": {
-      "adapter_reason": "interpreter-specific-value-semantics",
+      "adapter_reason": "by-reference-or-lvalue",
       "area": "string",
       "execution": "interpreter-adapter",
       "home_file": "crates/elephc-magician/src/interpreter/builtins/string/str_replace.rs",
@@ -203675,14 +205811,14 @@
           "default": null,
           "name": "search",
           "optional": false,
-          "type": "string"
+          "type": "mixed"
         },
         {
           "by_ref": false,
           "default": null,
           "name": "replace",
           "optional": false,
-          "type": "string"
+          "type": "mixed"
         },
         {
           "by_ref": false,
@@ -203692,7 +205828,7 @@
           "type": "string"
         },
         {
-          "by_ref": false,
+          "by_ref": true,
           "default": "null",
           "name": "count",
           "optional": true,
@@ -203732,8 +205868,7 @@
         "reason": "typed backend operation has no runtime-selected wrapper contract"
       },
       "effects": {
-        "kind": "static",
-        "names": []
+        "kind": "shared"
       },
       "lowering": {
         "kind": "runtime_call",
@@ -203747,7 +205882,7 @@
         "kind": "static",
         "values": []
       },
-      "result_type": "declared",
+      "result_type": "checked",
       "runtime_functions": [
         "str_replace"
       ],
@@ -203761,7 +205896,8 @@
       ],
       "target_support_kind": "all",
       "validation": {
-        "kind": "signature"
+        "kind": "checker_hook",
+        "lazy": false
       }
     },
     "sig": {
@@ -203788,7 +205924,7 @@
           "type": "string"
         },
         {
-          "by_ref": false,
+          "by_ref": true,
           "default": "null",
           "name": "count",
           "optional": true,
@@ -206115,7 +208251,7 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "context",
+          "name": "stream_or_context",
           "optional": false,
           "type": "mixed"
         }
@@ -206142,7 +208278,7 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "context",
+          "name": "stream_or_context",
           "optional": false,
           "type": "mixed"
         }
@@ -206235,7 +208371,7 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "context",
+          "name": "stream_or_context",
           "optional": false,
           "type": "resource"
         }
@@ -206744,6 +208880,165 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "options",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "stream_context_set_options",
+    "description": "Sets several options on the specified context from an array.",
+    "eval": {
+      "adapter_reason": "runtime-state-or-resource",
+      "area": "filesystem",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/filesystem/stream_context_set_options.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "options",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.stream_context_set_options` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/io/stream_context_set_options.rs"
+    },
+    "module": "standard",
+    "name": "stream_context_set_options",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "stream_context_set_options"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "may_alias_arguments"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "stream_context_set_options"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "options",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": "8.3",
+    "slug": "stream_context_set_options",
+    "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": false,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
           "name": "params",
           "optional": false,
           "type": "mixed"
@@ -206918,7 +209213,7 @@
         },
         {
           "by_ref": false,
-          "default": -1,
+          "default": 0,
           "name": "offset",
           "optional": true,
           "type": "int"
@@ -206966,7 +209261,7 @@
         },
         {
           "by_ref": false,
-          "default": "-1",
+          "default": "0",
           "name": "offset",
           "optional": true,
           "type": "int"
@@ -207080,7 +209375,7 @@
         },
         {
           "by_ref": false,
-          "default": "-1",
+          "default": "0",
           "name": "offset",
           "optional": true,
           "type": "int"
@@ -207107,14 +209402,14 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "filtername",
+          "name": "filter_name",
           "optional": false,
           "type": "string"
         },
         {
           "by_ref": false,
-          "default": 3,
-          "name": "read_write",
+          "default": 0,
+          "name": "mode",
           "optional": true,
           "type": "int"
         },
@@ -207155,14 +209450,14 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "filtername",
+          "name": "filter_name",
           "optional": false,
           "type": "string"
         },
         {
           "by_ref": false,
-          "default": "3",
-          "name": "read_write",
+          "default": "0",
+          "name": "mode",
           "optional": true,
           "type": "int"
         },
@@ -207268,14 +209563,14 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "filtername",
+          "name": "filter_name",
           "optional": false,
           "type": "string"
         },
         {
           "by_ref": false,
-          "default": "3",
-          "name": "read_write",
+          "default": "0",
+          "name": "mode",
           "optional": true,
           "type": "int"
         },
@@ -207308,14 +209603,14 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "filtername",
+          "name": "filter_name",
           "optional": false,
           "type": "string"
         },
         {
           "by_ref": false,
-          "default": 3,
-          "name": "read_write",
+          "default": 0,
+          "name": "mode",
           "optional": true,
           "type": "int"
         },
@@ -207356,14 +209651,14 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "filtername",
+          "name": "filter_name",
           "optional": false,
           "type": "string"
         },
         {
           "by_ref": false,
-          "default": "3",
-          "name": "read_write",
+          "default": "0",
+          "name": "mode",
           "optional": true,
           "type": "int"
         },
@@ -207469,14 +209764,14 @@
         {
           "by_ref": false,
           "default": null,
-          "name": "filtername",
+          "name": "filter_name",
           "optional": false,
           "type": "string"
         },
         {
           "by_ref": false,
-          "default": "3",
-          "name": "read_write",
+          "default": "0",
+          "name": "mode",
           "optional": true,
           "type": "int"
         },
@@ -208264,7 +210559,7 @@
           "type": "string"
         }
       ],
-      "return_type": "string",
+      "return_type": "mixed",
       "variadic": null
     },
     "since": null,
@@ -209266,11 +211561,11 @@
           "default": null,
           "name": "seconds",
           "optional": false,
-          "type": "int"
+          "type": "?int"
         },
         {
           "by_ref": false,
-          "default": 0,
+          "default": null,
           "name": "microseconds",
           "optional": true,
           "type": "int"
@@ -209320,11 +211615,11 @@
           "default": null,
           "name": "seconds",
           "optional": false,
-          "type": "int"
+          "type": "?int"
         },
         {
           "by_ref": false,
-          "default": "0",
+          "default": "null",
           "name": "microseconds",
           "optional": true,
           "type": "int"
@@ -209440,17 +211735,17 @@
           "default": null,
           "name": "seconds",
           "optional": false,
-          "type": "int"
+          "type": "?int"
         },
         {
           "by_ref": false,
-          "default": "0",
+          "default": "null",
           "name": "microseconds",
           "optional": true,
           "type": "int"
         }
       ],
-      "return_type": "int",
+      "return_type": "mixed",
       "variadic": null
     },
     "since": null,
@@ -210465,6 +212760,41 @@
           "name": "address",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "error_code",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": true,
+          "default": null,
+          "name": "error_message",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "timeout",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": 4,
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -210476,7 +212806,7 @@
     "canonical_name": "stream_socket_client",
     "description": "Open Internet or Unix domain socket connection.",
     "eval": {
-      "adapter_reason": "runtime-state-or-resource",
+      "adapter_reason": "by-reference-or-lvalue",
       "area": "filesystem",
       "execution": "interpreter-adapter",
       "home_file": "crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_client.rs",
@@ -210492,6 +212822,41 @@
           "name": "address",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_code",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_message",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "timeout",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "4",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -210585,6 +212950,41 @@
           "name": "address",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_code",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": true,
+          "default": "null",
+          "name": "error_message",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "timeout",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "4",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "mixed",
@@ -210794,7 +213194,7 @@
           "type": "resource"
         }
       ],
-      "return_type": "bool",
+      "return_type": "mixed",
       "variadic": null
     },
     "since": null,
@@ -211168,10 +213568,10 @@
         },
         {
           "by_ref": true,
-          "default": "",
+          "default": null,
           "name": "address",
           "optional": true,
-          "type": "string"
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -211215,10 +213615,10 @@
         },
         {
           "by_ref": true,
-          "default": "\"\"",
+          "default": "null",
           "name": "address",
           "optional": true,
-          "type": "string"
+          "type": "mixed"
         }
       ],
       "required_param_count": 2,
@@ -211329,7 +213729,7 @@
         },
         {
           "by_ref": true,
-          "default": "''",
+          "default": "null",
           "name": "address",
           "optional": true,
           "type": "string"
@@ -211568,6 +213968,20 @@
           "name": "error_message",
           "optional": true,
           "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": 12,
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -211607,6 +214021,20 @@
           "by_ref": true,
           "default": "null",
           "name": "error_message",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "12",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
           "optional": true,
           "type": "mixed"
         }
@@ -211691,7 +214119,7 @@
       "target_support_kind": "all",
       "validation": {
         "kind": "checker_hook",
-        "lazy": true
+        "lazy": false
       }
     },
     "sig": {
@@ -211714,6 +214142,20 @@
           "by_ref": true,
           "default": "null",
           "name": "error_message",
+          "optional": true,
+          "type": "mixed"
+        },
+        {
+          "by_ref": false,
+          "default": "12",
+          "name": "flags",
+          "optional": true,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
           "optional": true,
           "type": "mixed"
         }
@@ -216919,7 +219361,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -222724,6 +225166,13 @@
           "name": "filename",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -222751,6 +225200,13 @@
           "name": "filename",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "required_param_count": 1,
@@ -222843,6 +225299,13 @@
           "name": "filename",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
         }
       ],
       "return_type": "bool",
@@ -233045,6 +235508,215 @@
     "since": null,
     "slug": "zip_read",
     "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": 0,
+          "name": "max_length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "zlib_decode",
+    "description": "Decompresses a raw, zlib or gzip framed string, detecting which.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "zlib_decode",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "zlib_decode",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "0",
+          "name": "max_length",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "zlib_decode",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "encoding",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": -1,
+          "name": "level",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "zlib_encode",
+    "description": "Compresses a string with the requested zlib framing.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "zlib_encode",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "zlib_encode",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "data",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "encoding",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": "-1",
+          "name": "level",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "zlib_encode",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "zlib_get_coding_type",
+    "description": "Returns the compression the output layer applied, or false when none did.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/gz_prelude.rs",
+      "codegen_function": "zlib_get_coding_type",
+      "notes": [
+        "Implemented by the compiler-injected zlib prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+    },
+    "module": "zlib",
+    "name": "zlib_get_coding_type",
+    "semantics": null,
+    "sig": {
+      "params": [],
+      "return_type": "mixed",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "zlib_get_coding_type",
+    "sub_area": "String"
   },
   {
     "aot": {
