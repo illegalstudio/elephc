@@ -196,6 +196,10 @@ pub fn emit_stack_overflow(emitter: &mut Emitter) {
         // A PHP host receives the recoverable error after native cleanup, without a raw fatal line.
         abi::emit_cdylib_exit_escape(emitter);
     }
+    if emitter.cdylib_boundary {
+        emit_stack_overflow_cdylib(emitter, msg_len);
+        return;
+    }
     match emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_symbol_address(emitter, "x1", "_uncaught_exc_nl");
@@ -209,12 +213,46 @@ pub fn emit_stack_overflow(emitter: &mut Emitter) {
             emitter.syscall(1);
         }
         Arch::X86_64 => {
+            // Prologues branch here with whatever rsp their frame left; every `call` below must
+            // sit on a 16-byte boundary (this path never returns, so the realignment is free).
+            emitter.instruction("and rsp, -16");                                // align the stack for the frameless writer's own C-ABI calls
             abi::emit_symbol_address(emitter, "rsi", "_uncaught_exc_nl");
             emitter.instruction("mov edx, 1");                                  // php starts the report with a blank line
             emitter.instruction("call __rt_fatal_raw_write");                   // frameless write to the stream display_errors selects (nothing when off)
             abi::emit_symbol_address(emitter, "rsi", "_stack_err_msg");
             emitter.instruction(&format!("mov edx, {}", msg_len));              // byte length of the call-stack overflow message
             emitter.instruction("call __rt_fatal_raw_write");                   // frameless write to the stream display_errors selects (nothing when off)
+            abi::emit_cdylib_exit_escape(emitter);
+            emitter.instruction("mov edi, 255");                                // exit status 255, matching PHP's uncaught fatal error
+            emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall number 60 = exit
+            emitter.instruction("syscall");                                     // terminate the process after reporting the overflow
+        }
+    }
+}
+
+/// Emits the cdylib flavour of `__rt_stack_overflow` after its (optional) PHP-host escape.
+///
+/// A library has no `display_errors` contract with its host, so the diagnostic goes to stderr
+/// with raw syscalls (no helper calls, hence no stack-alignment requirement) and never to the
+/// host's stdout; an active host boundary is then escaped with a runtime-failure status, and a
+/// process with no active boundary exits 255 like an executable.
+fn emit_stack_overflow_cdylib(emitter: &mut Emitter, msg_len: usize) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x1", "_stack_err_msg");
+            emitter.instruction(&format!("mov x2, #{}", msg_len));              // byte length of the call-stack overflow message
+            emitter.instruction("mov x0, #2");                                  // write the diagnostic to stderr, never to the host's stdout
+            emitter.syscall(4);
+            abi::emit_cdylib_exit_escape(emitter);
+            emitter.instruction("mov x0, #255");                                // exit status 255, matching PHP's uncaught fatal error
+            emitter.syscall(1);
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "rsi", "_stack_err_msg");
+            emitter.instruction(&format!("mov edx, {}", msg_len));              // byte length of the call-stack overflow message
+            emitter.instruction("mov edi, 2");                                  // write the diagnostic to stderr, never to the host's stdout
+            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall number 1 = write
+            emitter.instruction("syscall");                                     // emit the call-stack overflow diagnostic
             abi::emit_cdylib_exit_escape(emitter);
             emitter.instruction("mov edi, 255");                                // exit status 255, matching PHP's uncaught fatal error
             emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall number 60 = exit
@@ -271,6 +309,10 @@ mod tests {
                 "{target:?}: {asm}"
             );
             assert!(asm.contains("__rt_throw_current"), "{target:?}: {asm}");
+            assert!(
+                !asm.contains("__rt_fatal_raw_write"),
+                "{target:?}: a library must not route the fatal onto the host's stdout: {asm}"
+            );
             assert!(
                 asm.contains(if target.arch == Arch::X86_64 {
                     "mov edi, 255"
