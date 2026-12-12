@@ -1017,3 +1017,136 @@ fn open_error_reports_the_c_library_reason() {
     let (root, root_len) = arg(b"/");
     assert_eq!(unsafe { elephc_ftp_open_error(root, root_len, 0) }, -1);
 }
+
+/// What the hostile test server does once the client sends its command.
+#[derive(Clone, Copy)]
+enum Hostile {
+    /// Answers `SYST` with `215-x` lines forever.
+    EndlessContinuation,
+    /// Answers `SYST` with a legal three-line reply.
+    LegalMultiline,
+    /// Answers `NLST` with this many listing lines (`abcdefg\r\n`, 9 bytes each).
+    Listing(usize),
+}
+
+/// Starts a one-connection fake server speaking just enough FTP for these tests:
+/// greeting, `TYPE`, `PASV`, `SYST`, `NLST`. Returns the control port.
+fn hostile_server(mode: Hostile) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let Ok((control, _)) = listener.accept() else { return };
+        let mut writer = control.try_clone().unwrap();
+        let _ = writer.write_all(b"220 hi\r\n");
+        let mut reader = BufReader::new(control);
+        let mut data_listener: Option<TcpListener> = None;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            let command = line.trim_end().to_string();
+            if command == "SYST" {
+                match mode {
+                    Hostile::EndlessContinuation => loop {
+                        if writer.write_all(b"215-x\r\n").is_err() {
+                            return;
+                        }
+                    },
+                    Hostile::LegalMultiline => {
+                        let _ = writer.write_all(b"215-one\r\n two\r\n215 UNIX\r\n");
+                    }
+                    Hostile::Listing(_) => {
+                        let _ = writer.write_all(b"215 UNIX\r\n");
+                    }
+                }
+            } else if command.starts_with("TYPE") {
+                let _ = writer.write_all(b"200 OK\r\n");
+            } else if command == "PASV" {
+                let data = TcpListener::bind("127.0.0.1:0").unwrap();
+                let data_port = data.local_addr().unwrap().port();
+                data_listener = Some(data);
+                let reply = format!("227 Entering (127,0,0,1,{},{})\r\n", data_port >> 8, data_port & 255);
+                let _ = writer.write_all(reply.as_bytes());
+            } else if command.starts_with("NLST") {
+                let Hostile::Listing(count) = mode else { return };
+                let _ = writer.write_all(b"150 here\r\n");
+                let Some(data) = data_listener.take() else { return };
+                let Ok((mut stream, _)) = data.accept() else { return };
+                for _ in 0..count {
+                    if stream.write_all(b"abcdefg\r\n").is_err() {
+                        return;
+                    }
+                }
+                drop(stream);
+                let _ = writer.write_all(b"226 done\r\n");
+            } else {
+                let _ = writer.write_all(b"500 no\r\n");
+            }
+        }
+    });
+    port
+}
+
+/// An endless `NNN-` continuation sequence fails the command at the line cap
+/// instead of reading forever; the same bound applies to `ftp_raw()`.
+#[test]
+fn endless_reply_continuation_is_bounded() {
+    let handle = connect_port(hostile_server(Hostile::EndlessContinuation), 90, false);
+    assert!(handle > 0, "{:?}", warnings());
+    assert_eq!(elephc_ftp_systype(handle), -1);
+    assert!(warnings().iter().any(|text| text.contains("too many lines")));
+    elephc_ftp_close(handle);
+    let handle = connect_port(hostile_server(Hostile::EndlessContinuation), 90, false);
+    assert!(raw(handle, b"SYST").is_none());
+    assert!(warnings().iter().any(|text| text.contains("too many lines")));
+    elephc_ftp_close(handle);
+}
+
+/// A normal multi-line reply still completes under the bounds.
+#[test]
+fn legal_multiline_reply_still_works() {
+    let handle = connect_port(hostile_server(Hostile::LegalMultiline), 90, false);
+    assert!(handle > 0);
+    assert_eq!(raw(handle, b"SYST").unwrap().len(), 3);
+    assert!(warnings().is_empty());
+    elephc_ftp_close(handle);
+}
+
+/// A listing the host's memory limit refuses fails with a warning and releases what it
+/// charged; one within the limit still works and leaves nothing charged. Each line is nine
+/// bytes, and the listing is charged twice (accumulated, then split into lines).
+#[test]
+fn oversized_listing_is_bounded_by_the_memory_limit() {
+    elephc_memory_contract::fake::reset();
+    elephc_memory_contract::fake::set_limit(2 * 9 * 1000);
+    let handle = connect_port(hostile_server(Hostile::Listing(1001)), 90, false);
+    assert_eq!(elephc_ftp_pasv(handle, 1), 1);
+    assert!(list(handle, 0, b"").is_none());
+    assert!(warnings().iter().any(|text| text.contains("too large")));
+    assert_eq!(elephc_memory_contract::fake::refused(), 1);
+    assert_eq!(elephc_memory_contract::fake::live(), 0);
+    elephc_ftp_close(handle);
+    let handle = connect_port(hostile_server(Hostile::Listing(1000)), 90, false);
+    assert_eq!(elephc_ftp_pasv(handle, 1), 1);
+    assert_eq!(list(handle, 0, b"").unwrap().len(), 1000);
+    assert!(warnings().is_empty(), "{:?}", warnings());
+    assert_eq!(elephc_memory_contract::fake::live(), 0);
+    elephc_ftp_close(handle);
+    elephc_memory_contract::fake::reset();
+}
+
+/// No fixed ceiling remains: with no host limit the listing is accepted whatever its size,
+/// and the host alone decides.
+#[test]
+fn listing_has_no_fixed_cap_below_the_memory_limit() {
+    elephc_memory_contract::fake::reset();
+    let handle = connect_port(hostile_server(Hostile::Listing(2000)), 90, false);
+    assert_eq!(elephc_ftp_pasv(handle, 1), 1);
+    assert_eq!(list(handle, 0, b"").unwrap().len(), 2000);
+    assert_eq!(elephc_memory_contract::fake::refused(), 0);
+    elephc_ftp_close(handle);
+}

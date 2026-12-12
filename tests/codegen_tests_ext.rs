@@ -60,6 +60,8 @@ mod codegen {
     mod tokenizer;
     mod calendar;
     mod system;
+    mod date_range;
+    mod spl_unserialize_internal;
     mod json;
     mod preg_errors_grep;
     mod preg_runtime_parity;
@@ -102,6 +104,7 @@ mod codegen {
     mod tidy;
     mod zip_php_src;
     mod zip;
+    mod nul_byte_preludes;
     mod preg_replace_callback_throw;
     mod autoload_preludes;
     mod autoload_files_functions;

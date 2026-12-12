@@ -284,7 +284,7 @@ impl Checker {
                             err.message.as_str(),
                         )
                     })?;
-                self.register_bound_callable_param_sig(owner, sig);
+                self.register_bound_callable_param_sig(owner, sig)?;
                 Ok(())
             }
             ParamBinding::ObjectGuard => Ok(()),
@@ -315,7 +315,7 @@ impl Checker {
                                 err.message.as_str(),
                             )
                         })?;
-                    self.register_bound_callable_param_sig(owner, sig);
+                    self.register_bound_callable_param_sig(owner, sig)?;
                     return Ok(());
                 }
                 self.require_compatible_arg_type(expected, actual, arg.span, context)
@@ -726,6 +726,35 @@ impl Checker {
         context: &str,
         owner: Option<(&str, &str)>,
     ) -> Result<(), CompileError> {
+        let events_before = self.callable_param_record_events;
+        self.bind_declared_callable_arg(expected, actual, arg, env, context, owner)?;
+        // A closure or callable array was recorded (or poisoned) by the call walk before it got
+        // here. Any other value (a runtime string, an object, a boxed value, a ternary of
+        // names) reached the parameter without a signature, so the record must stop
+        // describing the other callers' callbacks as if they were the only ones.
+        if let Some((owner_name, param_name)) = owner {
+            if self.callable_param_record_events == events_before
+                && actual.codegen_repr() != PhpType::Callable
+            {
+                if self.poison_callable_param_sig((owner_name.to_string(), param_name.to_string())) {
+                    self.reresolve_after_callable_record_change(owner_name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Binds one argument to a declared `callable` parameter (see
+    /// [`Self::require_declared_callable_arg`], which adds the record of an unresolved one).
+    fn bind_declared_callable_arg(
+        &mut self,
+        expected: &PhpType,
+        actual: &PhpType,
+        arg: &Expr,
+        env: &TypeEnv,
+        context: &str,
+        owner: Option<(&str, &str)>,
+    ) -> Result<(), CompileError> {
         // A spread element bound through a projection (`["ucfirst", ...][0]`) is not a bare
         // literal; record what it may carry, since the projected type can be `mixed`.
         self.record_static_callable_literals(arg);
@@ -774,7 +803,7 @@ impl Checker {
                 .map_err(|err| {
                     Self::param_binding_error(expected, actual, arg, context, err.message.as_str())
                 })?;
-            self.register_bound_callable_param_sig(owner, sig);
+            self.register_bound_callable_param_sig(owner, sig)?;
             if let crate::parser::ast::CallableTarget::Function(name) = &target {
                 self.declared_callable_names.insert(name.as_str().to_string());
             }
@@ -976,18 +1005,88 @@ impl Checker {
         self.declared_callable_names.insert(function.as_str().to_string());
     }
 
+    /// Records the signature a bound callable gives the owner's parameter and, when that
+    /// changes the merged record of a function already resolved, walks the callee again: its
+    /// body and return type were inferred from the previous record (`return $f($s)` typed by
+    /// the first caller's callback).
     fn register_bound_callable_param_sig(
         &mut self,
         owner: Option<(&str, &str)>,
         sig: FunctionSig,
-    ) {
+    ) -> Result<(), CompileError> {
         let Some((owner_name, param_name)) = owner else {
-            return;
+            return Ok(());
         };
         let key = (owner_name.to_string(), param_name.to_string());
-        if self.callable_param_sigs.get(&key) != Some(&sig) {
-            self.callable_param_sigs.insert(key, sig);
+        if self.record_callable_param_sig(key, sig) {
+            self.reresolve_after_callable_record_change(owner_name)?;
         }
+        Ok(())
+    }
+
+    /// Returns whether callbacks can reach function `owner` from a call the checker does not
+    /// see, so one visible call site proves nothing about what its callable parameters hold.
+    ///
+    /// That is the case for a function named outside a direct call (string literal, literal
+    /// callable argument, first-class callable: `call_user_func('f', $cb)`, `f(...)`), for an
+    /// `#[Export]`ed function (a library caller supplies the callback), for a function a
+    /// literal `eval` fragment calls, and for every function when an `eval` of a runtime
+    /// string is present or Reflection that can invoke a function is (see
+    /// `callbacks_reach_from_unseen_code`). A callee
+    /// reached through a callable whose NAME is only computed at run time is not detectable
+    /// here.
+    fn callable_param_has_unseen_callers(&self, owner: &str) -> bool {
+        if self.callbacks_reach_from_unseen_code {
+            return true;
+        }
+        let key = crate::names::php_symbol_key(owner.trim_start_matches('\\'));
+        if self.indirect_function_names.contains(&key) {
+            return true;
+        }
+        self.fn_decls
+            .get(owner)
+            .is_some_and(|decl| crate::exports::attributes_mark_export(&decl.attributes))
+    }
+
+    /// Records the signature of one callback bound to a callable parameter, merged with what
+    /// every other caller bound before.
+    ///
+    /// A fact recorded here must hold for EVERY callback that can reach the parameter: two
+    /// callbacks that disagree on any part of their contract (parameter list, by-reference
+    /// flags, defaults, variadics, result type) degrade the record to the opaque placeholder,
+    /// which readers treat as "no signature" (boxed `mixed` result, untyped arguments), and so
+    /// does a parameter whose function has callers the checker cannot see. Returns whether the
+    /// record changed, so a respecialization loop converges: opaque is absorbing.
+    pub(crate) fn record_callable_param_sig(
+        &mut self,
+        key: (String, String),
+        sig: FunctionSig,
+    ) -> bool {
+        self.callable_param_record_events += 1;
+        let incoming = if self.callable_param_has_unseen_callers(&key.0) {
+            FunctionSig::opaque_callable()
+        } else {
+            sig
+        };
+        let merged = match self.callable_param_sigs.get(&key) {
+            None => incoming,
+            Some(_) if self.callable_param_declared_origin.remove(&key) => incoming,
+            Some(existing) if existing.is_opaque_callable() => return false,
+            Some(_) if incoming.is_opaque_callable() => incoming,
+            Some(existing) if existing.same_callback_contract(&incoming) => return false,
+            Some(_) => FunctionSig::opaque_callable(),
+        };
+        if self.callable_param_sigs.get(&key) == Some(&merged) {
+            return false;
+        }
+        self.callable_param_sigs.insert(key, merged);
+        true
+    }
+
+    /// Degrades a callable parameter's record because a callback bound to it has no
+    /// statically known signature. Returns whether the record changed.
+    pub(crate) fn poison_callable_param_sig(&mut self, key: (String, String)) -> bool {
+        self.record_callable_param_sig(key, FunctionSig::opaque_callable())
     }
 }
 

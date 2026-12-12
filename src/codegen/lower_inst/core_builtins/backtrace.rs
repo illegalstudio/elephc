@@ -129,7 +129,12 @@ pub(super) fn prepare_deferred_call_site(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    publish_call_site(ctx, inst)
+    // The deferred branch runs on a cold path that rejoins the hot path: a site cached by the hot
+    // path must not suppress this publication, and nothing published here is valid after the join.
+    ctx.alloc_site_line = None;
+    let result = publish_call_site(ctx, inst);
+    ctx.alloc_site_line = None;
+    result
 }
 
 /// Publishes the diagnostic and backtrace metadata for one instruction.
@@ -146,8 +151,18 @@ fn publish_call_site(
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
     let compiler_generated = inst.span.is_some_and(|span| !span.is_from_source());
-    if (instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site) && !compiler_generated {
-        publish_span_site(ctx, inst.span);
+    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site {
+        // The callee (or the warning handler) publishes its own sites over this one.
+        ctx.alloc_site_line = None;
+        if !compiler_generated {
+            publish_span_site(ctx, inst.span);
+        }
+    } else if allocates_outside_a_call(inst) {
+        if !compiler_generated {
+            publish_allocation_site(ctx, inst);
+        }
+    } else if !preserves_published_site(inst) {
+        ctx.alloc_site_line = None;
     }
     if !ctx.backtrace_enabled || !instruction_may_enter_php_frame(ctx, inst) {
         return Ok(());
@@ -161,6 +176,72 @@ fn publish_call_site(
     // function-level frame reader (`[24]`); a call site must never overwrite either word, or every
     // frame would report the line of its own next call instead of the line it was called from.
     Ok(())
+}
+
+/// Returns whether an instruction can grow the heap or the concat buffer without being a call.
+///
+/// A concatenation, an interpolation, a scalar-to-string conversion or an array append is not a
+/// PHP call, yet it can exhaust `memory_limit`; the memory-exhausted fatal reads the last
+/// published diagnostic site, so these operations publish theirs like a call does. The set is an
+/// explicit list, not "any allocation effect": checked integer arithmetic and local-slot releases
+/// carry those bits too (some carry every bit), cannot raise the fatal, and are hot. `$s++` on a
+/// string lives on the cold generic path of an increment and grows a value by one byte, so it is
+/// left out as well.
+fn allocates_outside_a_call(inst: &Instruction) -> bool {
+    matches!(
+        inst.op,
+        Op::StrConcat
+            | Op::StrInterpolate
+            | Op::StrAppend
+            | Op::IToStr
+            | Op::ArrayPush
+            | Op::HashAppend
+            | Op::MixedArrayAppend
+    )
+}
+
+/// Returns whether an instruction cannot run PHP code, so a site published before it stays live.
+///
+/// Anything that can refcount-release a value (a destructor), throw, warn or print may enter a
+/// frame that publishes its own site, so only plain local/heap traffic and allocation qualify.
+fn preserves_published_site(inst: &Instruction) -> bool {
+    use crate::ir::Effects;
+    let may_run_php = Effects::REFCOUNT_OP
+        .union(Effects::MAY_THROW)
+        .union(Effects::MAY_WARN)
+        .union(Effects::MAY_FATAL)
+        .union(Effects::OUTPUT)
+        .union(Effects::WRITES_GLOBAL)
+        .union(Effects::WRITES_PROCESS)
+        .union(Effects::BLOCKING_IO)
+        .union(Effects::NETWORK_IO)
+        .union(Effects::MAY_DEOPT);
+    !inst.effects.intersects(may_run_php)
+}
+
+/// Publishes the site of an allocating non-call instruction, once per line within a basic block.
+///
+/// A module whose spans all belong to the entry file (no `include`, no eval bridge that writes
+/// the file slot) stores the line alone: the file slot already names the entry file, or is empty
+/// and read as the entry file. Other modules publish file and line together, like a call site.
+/// An instruction without a source line publishes nothing rather than claiming line 0.
+fn publish_allocation_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    let Some(line) = inst.span.map(|span| span.line).filter(|line| *line > 0) else {
+        return;
+    };
+    if ctx.alloc_site_line == Some(line) {
+        return;
+    }
+    let single_file = ctx.module.source_paths.len() <= 1
+        && !ctx.module.required_runtime_features.eval_bridge;
+    if single_file {
+        let scratch = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(line));
+        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
+    } else {
+        publish_span_site(ctx, inst.span);
+    }
+    ctx.alloc_site_line = Some(line);
 }
 
 /// Reads the file published by the nearest real PHP call site into the string result registers.

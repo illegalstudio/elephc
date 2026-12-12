@@ -624,6 +624,62 @@ impl Checker {
         }
     }
 
+    /// Makes a declared array property independently referenceable by a mutating builtin or
+    /// a callable that may bind it by reference.
+    ///
+    /// EIR evaluates the object expression once; the property's managed cell can then outlive
+    /// the object. Only the storage is promoted, never a passing mode, so by-value callees still
+    /// snapshot their argument. A readonly property stays unpromoted: lowering raises PHP's
+    /// `Cannot indirectly modify readonly property` Error at the reference-binding point.
+    /// With `live_receiver` (the argument is the mutated receiver of `array_unshift`), a
+    /// receiver whose class is unknown also widens every untyped slot of that name.
+    pub(crate) fn promote_array_property_reference_slot(
+        &mut self,
+        arg: &Expr,
+        env: &TypeEnv,
+        live_receiver: bool,
+    ) -> Result<(), CompileError> {
+        let arg = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        };
+        let ExprKind::PropertyAccess { object, property } = &arg.kind else {
+            return Ok(());
+        };
+        let ty = self.infer_type(arg, env)?;
+        if !ty.is_php_array()
+            && !matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed)
+        {
+            return Ok(());
+        }
+        match self.ref_property_slot_addressability(object, property, env)? {
+            Some((class, true)) => {
+                if self.classes.get(&class).is_some_and(|info| info.readonly_properties.contains(property)) {
+                    return Ok(());
+                }
+                self.reference_property_promotions.insert((class, property.clone()));
+            }
+            Some(_) => {}
+            None if live_receiver => {
+                // The receiver's class is only known at run time. The call then lowers through
+                // its read/mutate/write-back sequence, whose write-back stores a boxed value;
+                // every untyped slot of that name must accept one.
+                let candidates: Vec<String> = self.classes.iter()
+                    .filter(|(_, info)| !info.is_internal
+                        && info.visible_property(property).is_some()
+                        && !info.visible_property_is_declared(property)
+                        && !info.readonly_properties.contains(property))
+                    .map(|(class, _)| class.clone())
+                    .collect();
+                for class in candidates {
+                    self.reference_property_storage_widenings.insert((class, property.clone()));
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     /// Returns whether a named property is a declared slot under a stable object root.
     fn is_addressable_ref_property(
         &mut self,

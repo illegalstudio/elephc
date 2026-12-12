@@ -157,6 +157,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "x10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
     abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("bl __rt_ob_flush_all");                                // drain every open output buffer before the report is written
+    emitter.instruction("bl __rt_fatal_route_enable");                          // the report text follows display_errors (stdout, stderr or nothing)
 
     abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
     abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
@@ -208,6 +209,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.label("__rt_uncaught_exit");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
+    // The report is complete: what a shutdown function prints is ordinary output again,
+    // whatever display_errors did to the report text.
+    emitter.instruction("mov x9, #0");                                          // route 0 = ordinary output
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_rt_fatal_route", 0);         // stop routing writes as report text
     abi::emit_shutdown_functions_call(emitter, false);
     emitter.instruction("bl __rt_ob_flush_all");                                // drain buffers a shutdown function opened
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
@@ -218,8 +223,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.label("__rt_uncaught_fallback");
     abi::emit_symbol_address(emitter, "x1", "_uncaught_exc_msg");
     emitter.instruction(&format!("mov x2, #{}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
-    emitter.instruction("mov x0, #1");                                          // fd = stdout
-    emitter.syscall(4);
+    emitter.instruction("bl __rt_fatal_raw_write");                             // write the constant message to the stream display_errors selects (nothing when off)
     emitter.instruction("b __rt_uncaught_exit");                                // shutdown functions, extension shutdown and the same status
 
     // -- chain length: x0 = Throwable; returns the number of links before one repeats --
@@ -606,6 +610,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("call __rt_ob_flush_all");                              // drain every open output buffer before the report is written
+    emitter.instruction("call __rt_fatal_route_enable");                        // the report text follows display_errors (stdout, stderr or nothing)
 
     abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
     abi::emit_load_symbol_to_reg(emitter, "r8", "_exc_value", 0);
@@ -660,6 +665,10 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
     emitter.instruction("and rsp, -16");                                        // align the stack for the runtime calls (this path never returns)
+    // The report is complete: what a shutdown function prints is ordinary output again,
+    // whatever display_errors did to the report text.
+    emitter.instruction("xor r11d, r11d");                                      // route 0 = ordinary output
+    abi::emit_store_reg_to_symbol(emitter, "r11", "_rt_fatal_route", 0);        // stop routing writes as report text
     abi::emit_shutdown_functions_call(emitter, false);
     emitter.instruction("call __rt_ob_flush_all");                              // drain buffers a shutdown function opened
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
@@ -672,9 +681,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_uncaught_fallback");
     abi::emit_symbol_address(emitter, "rsi", "_uncaught_exc_msg");
     emitter.instruction(&format!("mov edx, {}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
-    emitter.instruction("mov edi, 1");                                          // fd = stdout
-    emitter.instruction("mov eax, 1");                                          // syscall 1 = write
-    emitter.instruction("syscall");                                             // write the constant fallback diagnostic to stdout
+    emitter.instruction("call __rt_fatal_raw_write");                           // write the constant message to the stream display_errors selects (nothing when off)
     emitter.instruction("jmp __rt_uncaught_exit");                              // shutdown functions, extension shutdown and the same status
 
     // -- chain length: rax = Throwable; returns the number of links before one repeats --

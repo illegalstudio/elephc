@@ -718,6 +718,7 @@ fn validate_instruction_immediate(
         | PackedFieldMixedToBool
         | ReturnBoundaryMixedToInt
         | ScalarParamGuard
+        | StrNulGuard
         | PropertyBoundaryCheckedToInt
         | PropInitialized
         | StaticPropInitialized
@@ -992,7 +993,7 @@ fn validate_opcode_rules(
         ResourceToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 resource"),
         FToI | FToStr => check_unary(function, inst_id, inst, IrType::F64, "F64"),
         BoolToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 bool"),
-        StrToI | StrToF | StrToNumber | StrLen | StrPersist => {
+        StrToI | StrToF | StrToNumber | StrLen | StrPersist | StrNulGuard | StrNulToEmpty => {
             check_unary(function, inst_id, inst, IrType::Str, "Str")
         }
         StrAppend | StrConcat | StrEq | StrCmp | StrLooseEq => {

@@ -7,6 +7,8 @@
 //!
 //! Key details:
 //! - Hash helpers must normalize PHP keys and preserve bucket layout, ownership, and iteration conventions.
+//! - `__rt_hash_compact[_owned]` rebuilds the entries at the SAME capacity to drop tombstones;
+//!   `__rt_hash_set` calls it when a long probe chain contains one.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -19,6 +21,10 @@ use crate::codegen_support::platform::Arch;
 /// - x86_64 input/output: rdi = hash header, returned in rax.
 /// Calls `__rt_hash_ensure_unique` before rehash to split shared storage, then
 /// iterates via `__rt_hash_iter_next` and inserts via `__rt_hash_insert_owned`.
+///
+/// `__rt_hash_compact` / `__rt_hash_compact_owned` share the whole body but keep the old
+/// capacity: the rebuild drops every tombstone, restores short probe chains and preserves
+/// the header identity, insertion order, lifetime pins and next-index word.
 pub fn emit_hash_grow(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_hash_grow_linux_x86_64(emitter);
@@ -33,8 +39,18 @@ pub fn emit_hash_grow(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_ensure_unique");                          // split ordinary shared PHP values before growing
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore caller linkage
     emitter.instruction("b __rt_hash_grow_owned");                              // grow the resulting unique header
+    emitter.label_global("__rt_hash_compact");
+    emitter.instruction("stp x29, x30, [sp, #-16]!");                           // preserve linkage during normal copy-on-write separation
+    emitter.instruction("mov x29, sp");                                         // establish the separation frame
+    emitter.instruction("bl __rt_hash_ensure_unique");                          // split ordinary shared PHP values before compacting
+    emitter.instruction("ldp x29, x30, [sp], #16");                             // restore caller linkage
+    emitter.instruction("b __rt_hash_compact_owned");                           // compact the resulting unique header
     emitter.label_global("__rt_hash_grow_owned");
-
+    emitter.instruction("mov x11, #0");                                         // growth mode: the replacement storage doubles the capacity
+    emitter.instruction("b __rt_hash_rebuild_entry");                           // share the rebuild body with compaction
+    emitter.label_global("__rt_hash_compact_owned");
+    emitter.instruction("mov x11, #1");                                         // compaction mode: the replacement storage keeps the capacity
+    emitter.label_shared("__rt_hash_rebuild_entry");
 
     // -- set up stack frame --
     // Stack layout:
@@ -55,7 +71,8 @@ pub fn emit_hash_grow(emitter: &mut Emitter) {
 
     // -- create new table with 2x capacity --
     emitter.instruction("lsl x0, x9, #1");                                      // x0 = old_capacity * 2
-                                           // x1 = value_type (already set)
+    emitter.instruction("cmp x11, #0");                                         // is this a compaction rather than a growth?
+    emitter.instruction("csel x0, x9, x0, ne");                                 // compaction keeps the old capacity, growth keeps the doubled one
     emitter.instruction("cmp x0, #0");                                          // detect an empty source capacity
     emitter.instruction("mov x10, #1");                                         // choose a minimum grown capacity
     emitter.instruction("csel x0, x0, x10, ne");                                // allow the first insertion into an empty hash
@@ -112,7 +129,19 @@ fn emit_hash_grow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // forward the separated header to owned growth
     emitter.instruction("pop rbp");                                             // restore caller linkage
     emitter.instruction("jmp __rt_hash_grow_owned");                            // grow the resulting unique header
+    emitter.label_global("__rt_hash_compact");
+    emitter.instruction("push rbp");                                            // preserve linkage during normal copy-on-write separation
+    emitter.instruction("mov rbp, rsp");                                        // establish the separation frame
+    emitter.instruction("call __rt_hash_ensure_unique");                        // split ordinary shared PHP values before compacting
+    emitter.instruction("mov rdi, rax");                                        // forward the separated header to owned compaction
+    emitter.instruction("pop rbp");                                             // restore caller linkage
+    emitter.instruction("jmp __rt_hash_compact_owned");                         // compact the resulting unique header
     emitter.label_global("__rt_hash_grow_owned");
+    emitter.instruction("xor r11d, r11d");                                      // growth mode: the replacement storage doubles the capacity
+    emitter.instruction("jmp __rt_hash_rebuild_entry_x");                       // share the rebuild body with compaction
+    emitter.label_global("__rt_hash_compact_owned");
+    emitter.instruction("mov r11d, 1");                                         // compaction mode: the replacement storage keeps the capacity
+    emitter.label_shared("__rt_hash_rebuild_entry_x");
     emitter.instruction("mov rax, rdi");                                        // accept the declared SysV input independently of the caller's return register
 
 
@@ -134,6 +163,8 @@ fn emit_hash_grow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, QWORD PTR [rax + 8]");                        // load the old table capacity
     emitter.instruction("mov rsi, QWORD PTR [rax + 16]");                       // load the table-wide runtime value tag
     emitter.instruction("lea rdi, [r12 + r12]");                                // requested capacity = old capacity * 2
+    emitter.instruction("test r11, r11");                                       // is this a compaction rather than a growth?
+    emitter.instruction("cmovne rdi, r12");                                     // compaction keeps the old capacity, growth keeps the doubled one
     emitter.instruction("test rdi, rdi");                                       // protect callers that grow a zero-capacity hash
     emitter.instruction("jne __rt_hash_grow_capacity_ready_x");                 // non-zero capacities can be used as-is
     emitter.instruction("mov rdi, 1");                                          // minimum grown capacity for an empty table
@@ -180,4 +211,33 @@ fn emit_hash_grow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 48");                                         // release the grow spill frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return with rax = new table
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Growth and compaction share one rebuild body and both entry points exist on every target.
+    #[test]
+    fn hash_grow_exposes_compaction_entries_on_every_target() {
+        for name in [
+            "macos-aarch64",
+            "ios-arm64",
+            "ios-sim-arm64",
+            "linux-aarch64",
+            "linux-x86_64",
+        ] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_hash_grow(&mut emitter);
+            let assembly = emitter.output();
+            for label in ["__rt_hash_compact:\n", "__rt_hash_compact_owned:\n", "__rt_hash_grow_owned:\n"] {
+                assert!(assembly.contains(label), "{name}: missing {label}");
+            }
+            assert!(
+                assembly.matches("__rt_hash_new").count() == 1,
+                "{name}: growth and compaction must share one rebuild body"
+            );
+        }
+    }
 }

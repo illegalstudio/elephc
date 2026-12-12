@@ -3736,7 +3736,7 @@ fn lower_array_push_unboxed_mixed_x86_64(
 }
 
 /// Materializes the appended value as an owned boxed Mixed cell.
-fn prepare_boxed_mixed_value_for_container(
+pub(super) fn prepare_boxed_mixed_value_for_container(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
 ) -> Result<()> {

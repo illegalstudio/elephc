@@ -11,6 +11,7 @@
 //! - Child modules import the interpreter entry points from their parent module.
 
 mod array_literals;
+mod array_reference_keys;
 mod array_references;
 mod bytecode;
 mod bytecode_calls;
@@ -59,6 +60,7 @@ mod builtins_stream_wrapper_path_ops;
 mod builtins_stream_wrappers;
 mod builtins_strings_binary;
 mod builtins_strings_encoding;
+mod builtins_hash_files;
 mod builtins_strings_openssl;
 mod builtins_strings_text;
 mod builtins_symbols;

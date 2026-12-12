@@ -470,13 +470,21 @@ pub(super) fn interface_satisfies_interface(
 /// A boxed array a skipping integer key promoted at run time (`__rt_mixed_array_set`) is a
 /// kind-3 hash: it is already the `array<mixed>` representation a promoted indexed array has
 /// (per-entry tagged values), so it is kept as is instead of being walked as packed slots.
+///
+/// The unboxed payload is BORROWED: the Mixed cell keeps its own reference to the array.
+/// `__rt_array_to_mixed` consumes one owner through `__rt_array_ensure_unique`, so the payload is
+/// retained first. Without that, the conversion of a shared array stole the cell's reference and
+/// the cell's later release freed an array the caller still held (issue #1790, php bug #67633).
+/// Every path, including the kept promoted hash, then returns an owned reference.
 pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let mixed_array_ty = PhpType::Array(Box::new(PhpType::Mixed));
     let keep_hash = ctx.next_label("mixed_to_indexed_keep_hash");
     let done = ctx.next_label("mixed_to_indexed_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed indexed-array payload to the Mixed conversion helper
+            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);       // give the conversion its own owner before it consumes one
             ctx.emitter.instruction("ldr x1, [x0, #-8]");                       // load indexed-array metadata before Mixed-slot conversion
             ctx.emitter.instruction("and x9, x1, #0xff");                       // isolate the runtime storage kind
             ctx.emitter.instruction("cmp x9, #3");                              // kind 3 = a hash promoted by a skipping key
@@ -485,6 +493,9 @@ pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) 
             ctx.emitter.instruction("and x1, x1, #0x7f");                       // isolate the indexed-array value_type tag
         }
         Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed indexed-array payload into the incref argument register
+            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);       // give the conversion its own owner before it consumes one
+            ctx.emitter.instruction("mov rdi, rax");                            // pass the retained indexed-array payload to the conversion helper
             ctx.emitter.instruction("mov rsi, QWORD PTR [rdi - 8]");            // load indexed-array metadata before Mixed-slot conversion
             ctx.emitter.instruction("mov r10, rsi");                            // copy the header to test the storage kind
             ctx.emitter.instruction("and r10, 0xff");                           // isolate the runtime storage kind
@@ -501,27 +512,33 @@ pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) 
         ctx.emitter.instruction("mov rax, rdi");                                // the promoted hash is the result payload
     }
     ctx.emitter.label(&done);
-    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
     Ok(())
 }
 
 /// Converts an untyped boxed Mixed payload into associative-array storage with Mixed values.
+///
+/// Same ownership rule as [`lower_mixed_to_mixed_indexed_array`]: `__rt_hash_to_mixed` consumes an
+/// owner through `__rt_hash_ensure_unique`, so the borrowed unboxed hash is retained first or the
+/// conversion decrements the Mixed cell's reference and the cell's release double-frees the
+/// caller's array (issue #1790).
 pub(super) fn lower_mixed_to_mixed_assoc_array(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let mixed_hash_ty = PhpType::AssocArray {
+        key: Box::new(PhpType::Mixed),
+        value: Box::new(PhpType::Mixed),
+    };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed associative-array payload to the Mixed conversion helper
+            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_hash_ty);        // give the conversion its own owner before it consumes one
         }
-        Arch::X86_64 => {}
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed associative-array payload into the incref argument register
+            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_hash_ty);        // give the conversion its own owner before it consumes one
+            ctx.emitter.instruction("mov rdi, rax");                            // pass the retained associative-array payload to the conversion helper
+        }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
-    abi::emit_incref_if_refcounted(
-        ctx.emitter,
-        &PhpType::AssocArray {
-            key: Box::new(PhpType::Mixed),
-            value: Box::new(PhpType::Mixed),
-        },
-    );
     Ok(())
 }
 

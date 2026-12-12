@@ -873,7 +873,7 @@ pub(super) fn stmt_contains_eval_call(stmt: &Stmt) -> bool {
 }
 
 /// Returns true when an expression contains an `eval(...)` call.
-pub(super) fn expr_contains_eval_call(expr: &Expr) -> bool {
+pub(crate) fn expr_contains_eval_call(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Runtime(runtime) => runtime.exprs().any(expr_contains_eval_call),
         ExprKind::Reference(inner) => expr_contains_eval_call(inner),

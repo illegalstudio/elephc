@@ -17,7 +17,7 @@ use crate::codegen_support::{abi, platform::Arch};
 pub(crate) fn publish_tls_function_pointers(emitter: &mut Emitter) {
     const ENTRIES: &[(&str, &str)] = &[
         ("elephc_tls_connect", "_elephc_tls_connect_fn"),
-        ("elephc_tls_connect_insecure", "_elephc_tls_connect_insecure_fn"),
+        ("elephc_tls_connect_relaxed", "_elephc_tls_connect_relaxed_fn"),
         ("elephc_tls_connect_cafile", "_elephc_tls_connect_cafile_fn"),
         ("elephc_tls_connect_capath", "_elephc_tls_connect_capath_fn"),
         ("elephc_tls_connect_peer_name", "_elephc_tls_connect_peer_name_fn"),

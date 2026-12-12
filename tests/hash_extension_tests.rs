@@ -1070,7 +1070,7 @@ bool(false)
 bool(false)
 [2] hash_file(missing.txt): Failed to open stream: No such file or directory
 bool(false)
-ValueError: hash_file(): Argument #2 ($filename) must not contain any null bytes
+ValueError: hash_file(): Argument #1 ($algo) must not contain any null bytes
 5d41402abc4b2a76b9719d911017c592 5d41402abc4b2a76b9719d911017c592
 "####,
     );

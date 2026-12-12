@@ -29,6 +29,7 @@ mod codegen {
     mod standard_constants;
     mod array_basics;
     mod float_sort;
+    mod merge_sort;
     mod numeric_scalars;
     mod type_builtins;
     mod casts_and_constants;

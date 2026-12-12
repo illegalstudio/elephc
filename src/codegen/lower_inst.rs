@@ -52,6 +52,7 @@ mod enums;
 pub(super) mod exceptions;
 mod mixed_narrowing;
 mod scalar_param_guard;
+mod str_nul_guard;
 pub(in crate::codegen) use scalar_param_guard::{
     invoker_numeric_status_reg, INVOKER_FLOAT_PARAM_HELPER, INVOKER_INT_PARAM_HELPER,
 };
@@ -336,6 +337,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::StrLen => strings::lower_str_len(ctx, &inst),
         Op::StrCharAt => strings::lower_str_char_at(ctx, &inst),
         Op::StrPersist => strings::lower_str_persist(ctx, &inst),
+        Op::StrNulGuard | Op::StrNulToEmpty => str_nul_guard::lower_str_nul_guard(ctx, &inst),
         Op::ArrayNew => arrays::lower_array_new(ctx, &inst),
         Op::ArrayLen => arrays::lower_array_len(ctx, &inst),
         Op::ArrayGet => arrays::lower_array_get(ctx, &inst, true),

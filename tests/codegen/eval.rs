@@ -13,6 +13,7 @@
 
 use crate::support::*;
 
+mod array_reference_keys;
 mod buffers;
 mod declaring_class_reflectors;
 mod early_binding;

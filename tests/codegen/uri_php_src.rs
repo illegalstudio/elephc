@@ -104,6 +104,7 @@ fn test_uri_php_src_bundle() {
         } else {
             output.stderr
         };
+        let actual = strip_fatal_backtrace(&actual);
         if !matches_expected(&actual, prepared.case.expected, prepared.case.expectf) {
             failures.push(failure_message(prepared.case, &actual));
         }
@@ -256,6 +257,16 @@ function zend_test_uri_parser(string $uri, string $parser): array
     return ["normalized" => $normalized, "raw" => $raw, "struct" => $raw];
 }
 "#;
+
+/// Reduces a fatal report to its first line, as php-src's run-tests sees it.
+///
+/// run-tests passes `fatal_error_backtraces=0`, so the `.phpt` expectations carry no
+/// `Stack trace:` block and no leading blank line; elephc prints php's default report with both.
+fn strip_fatal_backtrace(actual: &str) -> String {
+    let trimmed = actual.trim_start_matches('\n');
+    let cut = trimmed.find("\nStack trace:\n").map_or(trimmed.len(), |at| at + 1);
+    trimmed[..cut].to_string()
+}
 
 /// Matches one case's actual output against its expectation.
 fn matches_expected(actual: &str, expected: &str, expectf: bool) -> bool {

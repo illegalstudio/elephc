@@ -1137,6 +1137,9 @@ class XMLWriter {
     }
 
     public function __elephc_open_uri(string $uri, string $function): bool {
+        if (strpos($uri, "\0") !== false) {
+            throw new ValueError($function . "(): Argument #1 (\$uri) must not contain any null bytes");
+        }
         if ($uri === "") {
             throw new ValueError($function . "(): Argument #1 (\$uri) must not be empty");
         }

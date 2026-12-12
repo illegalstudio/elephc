@@ -185,6 +185,17 @@ pub struct CheckResult {
     /// later remove. EIR lowering keeps an unresolved declared-initializer constant on the
     /// eval-aware runtime lookup instead of reading native global storage when this is set.
     pub program_contains_eval: bool,
+    /// Whether the program can build objects of its own classes from data it does not write
+    /// itself (`unserialize()` by any spelling, session decoding, PDO or mysqli object fetches,
+    /// `eval()`). The checker typed every untyped instance property `Mixed` for it, and lowering
+    /// and codegen keep every declared class and the SPL hooks for runtime-named hydration on
+    /// the same fact (`Module::can_hydrate_objects`).
+    pub program_can_hydrate_objects: bool,
+    /// The part of `program_can_hydrate_objects` that does not come from `eval()`: the program
+    /// names `unserialize` by some spelling or injects the session decoder. Lowering and codegen
+    /// keep every declared class and the SPL hooks on this fact (`Module::can_hydrate_objects`);
+    /// a literal `eval()` is tracked by the eval-demand analysis instead.
+    pub program_names_unserialize: bool,
     /// Literal names a compiled `define()` declares anywhere in the checked source, including
     /// calls inside functions. These names keep the native global lookup even in an eval-aware
     /// program, because the compiled call writes native storage rather than an eval context.

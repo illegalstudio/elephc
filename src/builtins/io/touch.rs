@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` delegates to the relocated `check_touch` helper, which validates that
 //!   the optional `mtime`/`atime` timestamp arguments are `int` or `null` and that
 //!   `mtime` is not `null` when `atime` is provided.

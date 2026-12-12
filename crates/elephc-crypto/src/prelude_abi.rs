@@ -29,17 +29,8 @@ use std::cell::RefCell;
 /// an out-of-range index).
 pub const PRELUDE_ERR_INVALID: i64 = -1;
 
-/// The result would not fit in memory.
-pub const PRELUDE_ERR_TOO_LARGE: i64 = -2;
-
 /// How many staged byte-string operands one operation may read.
 const OPERAND_SLOTS: usize = 3;
-
-/// The largest result an operation will build, in bytes. PHP fails such a request with a
-/// memory-limit fatal long before this; refusing here keeps the bridge from aborting.
-/// Public so a caller that reaches `kdf` / `mhash` directly (the eval interpreter)
-/// applies the same ceiling as the prelude ABI.
-pub const MAX_OUTPUT: usize = 1 << 30;
 
 thread_local! {
     /// The staged byte-string operands of the next operation, by position.
@@ -73,13 +64,11 @@ fn operand(index: usize) -> Vec<u8> {
     OPERANDS.with(|operands| operands.borrow()[index].clone())
 }
 
-/// Converts a PHP length to `usize`, refusing negatives and absurd sizes.
+/// Converts a PHP length to `usize`, refusing negatives. There is no fixed ceiling: the
+/// derivation charges its output against `memory_limit`, so an enormous length ends in
+/// PHP's memory fatal exactly like an oversized PHP allocation.
 fn output_length(length: i64) -> Result<usize, i64> {
-    match usize::try_from(length) {
-        Ok(length) if length <= MAX_OUTPUT => Ok(length),
-        Ok(_) => Err(PRELUDE_ERR_TOO_LARGE),
-        Err(_) => Err(PRELUDE_ERR_INVALID),
-    }
+    usize::try_from(length).map_err(|_| PRELUDE_ERR_INVALID)
 }
 
 /// Stages the byte string `ptr[..len]` as operand `index` of the next operation.
@@ -326,14 +315,38 @@ mod tests {
             assert_eq!(elephc_crypto_pbkdf2("crc32".as_ptr(), 5, 1, 0, 0), PRELUDE_ERR_INVALID);
             assert_eq!(elephc_crypto_pbkdf2("sha1".as_ptr(), 4, 0, 0, 0), PRELUDE_ERR_INVALID);
             assert_eq!(elephc_crypto_pbkdf2("sha1".as_ptr(), 4, 1, -1, 0), PRELUDE_ERR_INVALID);
+            // The charge is refused by the test host, standing in for the memory fatal.
+            elephc_memory_contract::fake::set_limit(1 << 20);
             assert_eq!(
                 elephc_crypto_pbkdf2("sha1".as_ptr(), 4, 1, i64::MAX, 1),
-                PRELUDE_ERR_TOO_LARGE
+                PRELUDE_ERR_INVALID
             );
+            assert_eq!(elephc_memory_contract::fake::refused(), 1);
+            elephc_memory_contract::fake::reset();
             assert_eq!(elephc_crypto_hkdf("sha256".as_ptr(), 6, 8161), PRELUDE_ERR_INVALID);
         }
         assert_eq!(elephc_crypto_mhash_algo(4), PRELUDE_ERR_INVALID);
         assert_eq!(elephc_crypto_mhash_s2k(99, 4), PRELUDE_ERR_INVALID);
+    }
+
+    /// A key derivation charges its output against the host and gives it back on return;
+    /// past the limit it refuses instead of allocating, with no fixed ceiling in between.
+    #[test]
+    fn derived_key_output_is_charged_against_memory_limit() {
+        elephc_memory_contract::fake::reset();
+        elephc_memory_contract::fake::set_limit(64);
+        assert_eq!(kdf::pbkdf2("sha1", b"p", b"s", 1, 64, true).unwrap().len(), 64);
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        assert!(kdf::pbkdf2("sha1", b"p", b"s", 1, 65, true).is_none());
+        assert!(mhash::keygen_s2k("sha1", b"p", b"s", 64).is_some());
+        assert!(mhash::keygen_s2k("sha1", b"p", b"s", 65).is_none());
+        assert_eq!(elephc_memory_contract::fake::refused(), 2);
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        // A length far above the old one-GiB cap now reaches the charge, not a ValueError.
+        elephc_memory_contract::fake::set_limit(1 << 20);
+        assert!(kdf::pbkdf2("sha1", b"p", b"s", 1, 1 << 31, true).is_none());
+        assert_eq!(elephc_memory_contract::fake::refused(), 3);
+        elephc_memory_contract::fake::reset();
     }
 
     /// HKDF reads key, info and salt from slots 0, 1 and 2.

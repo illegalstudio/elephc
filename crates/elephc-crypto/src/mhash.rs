@@ -104,16 +104,26 @@ pub fn keygen_s2k(algo: &str, password: &[u8], salt: &[u8], length: usize) -> Op
     let used = salt.len().min(S2K_SALT_SIZE);
     padded_salt[..used].copy_from_slice(&salt[..used]);
     let blocks = length.div_ceil(digest_size);
-    let mut key = Vec::with_capacity(blocks * digest_size);
+    // Charged against `memory_limit` and fallible: an unsatisfiable length is refused
+    // (`None`), not an abort. The charge is released when this function returns.
+    let mut key = elephc_memory_contract::charged_with_capacity(length)?;
+    // One reusable zero buffer feeds the `block` leading zero bytes in bounded slices.
+    let zeros = [0u8; 4096];
     for block in 0..blocks {
         let mut state = make(algo)?;
-        state.update(&vec![0u8; block]);
+        let mut remaining = block;
+        while remaining > 0 {
+            let step = remaining.min(zeros.len());
+            state.update(&zeros[..step]);
+            remaining -= step;
+        }
         state.update(&padded_salt);
         state.update(password);
-        key.extend_from_slice(&state.finalize_box());
+        let digest = state.finalize_box();
+        let room = length - key.len();
+        key.extend_from_slice(&digest[..digest.len().min(room)]);
     }
-    key.truncate(length);
-    Some(key)
+    Some(key.into_parts().0)
 }
 
 #[cfg(test)]
@@ -148,6 +158,19 @@ mod tests {
             assert!(make(algorithm).is_some(), "MHASH_{name} maps to unknown {algorithm}");
         }
         assert_eq!(constants().count(), 39);
+    }
+
+    /// A key long enough that the leading zero run exceeds the 4096-byte reusable buffer
+    /// still matches php, and an unsatisfiable length is refused instead of aborting.
+    #[test]
+    fn keygen_s2k_long_keys_and_bounds() {
+        let key = keygen_s2k("md5", b"password", b"salt", 70000).unwrap();
+        assert_eq!(key.len(), 70000);
+        let mut md5 = make("md5").unwrap();
+        md5.update(&key);
+        assert_eq!(hex_string(&md5.finalize_box()), "ff299facf5d31a2f60fba6ac851d2b85");
+        assert!(keygen_s2k("md5", b"p", b"s", usize::MAX / 2).is_none());
+        assert!(keygen_s2k("md5", b"p", b"s", usize::MAX).is_none());
     }
 
     /// S2K vectors from PHP 8: multi-block output, a salt longer than 8 bytes, an empty

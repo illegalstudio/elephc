@@ -413,6 +413,11 @@ fn emit_gc_state_reset(emitter: &mut Emitter) {
         "_gc_pending_throw",
         "_gc_freeing_unreachable",
         "_gc_release_suppressed",
+        "_free_pending",
+        "_gc_mark_active",
+        "_gc_mark_stack_count",
+        "_cmp_guard_obj",
+        "_cmp_guard_depth",
         "_gc_runs",
         "_gc_collected",
         "_gc_safe_point_credit",
@@ -456,8 +461,14 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, value, "_gc_allocs", 0);
     abi::emit_store_reg_to_symbol(emitter, value, "_gc_frees", 0);
     abi::emit_store_zero_to_symbol(emitter, "_gc_live", 0);
+    // Bridge allocations are released by their owners' destructors, but a request that dies
+    // mid-call must not leave its charge behind for the next one.
+    abi::emit_store_zero_to_symbol(emitter, "_bridge_live", 0);
     // `memory_get_peak_usage()` is per request in PHP, so its watermark starts over with the arena.
     abi::emit_store_zero_to_symbol(emitter, "_gc_peak", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_bridge_peak", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_gc_peak_all", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_bridge_live_max", 0);
 }
 
 #[cfg(test)]

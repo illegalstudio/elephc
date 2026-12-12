@@ -67,9 +67,21 @@ fn emit_instr_throw_hook(emitter: &mut Emitter) {
 /// x86_64 takes its own path: the two architectures differ in which register
 /// carries the helper's single argument, which is not a detail the shared
 /// body can paper over.
+#[cfg(test)]
 pub fn emit_throw_current(emitter: &mut Emitter) {
+    emit_throw_current_for(emitter, false);
+}
+
+/// Emits `__rt_throw_current` with or without the `--web` exit targeting.
+///
+/// A `--web` binary ends a request on `exit()`/`die()` by raising an unwind that php would not
+/// let any `catch` or `finally` see. While the bridge reports an exit in flight, the helper
+/// aims the unwind at the OLDEST handler of the current chain: the request's catch-all in the
+/// main chain, or the boundary handler of a fiber, whose resumer throws again and so
+/// re-targets in its own chain. Handlers in between are abandoned like activation frames are.
+pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_throw_current_linux_x86_64(emitter);
+        emit_throw_current_linux_x86_64(emitter, web);
         return;
     }
 
@@ -91,6 +103,9 @@ pub fn emit_throw_current(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_throw_current_no_debuginfo");                // a newer handler (a `try` inside the method) catches it as usual
     emitter.instruction("b __rt_report_debuginfo_exception");                   // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
     emitter.label("__rt_throw_current_no_debuginfo");
+    if web {
+        emit_web_exit_target(emitter);
+    }
     emitter.instruction("cbz x19, __rt_throw_current_uncaught");                // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("bl __rt_pcntl_abort_dispatch");                        // restore PCNTL mask/guard state before a handler exception longjmps
     emitter.instruction("ldr x0, [x19, #8]");                                   // x0 = activation record that should survive this catch
@@ -112,7 +127,7 @@ pub fn emit_throw_current(emitter: &mut Emitter) {
 /// `__rt_exception_cleanup_frames` for frame unwinding, then invokes `longjmp` to transfer
 /// control to the saved catch resume point. The uncaught path writes 32 bytes to stderr via
 /// syscall 1 (write) and terminates via syscall 231 (`exit_group`).
-fn emit_throw_current_linux_x86_64(emitter: &mut Emitter) {
+fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.blank();
     emitter.comment("--- runtime: throw_current ---");
     emitter.label_global("__rt_throw_current");
@@ -132,6 +147,9 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, r11");                                        // did the exception escape the __debugInfo() call without a newer handler?
     emitter.instruction("je __rt_report_debuginfo_exception");                  // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
     emitter.label("__rt_throw_current_no_debuginfo");
+    if web {
+        emit_web_exit_target(emitter);
+    }
     emitter.instruction("test r12, r12");                                       // is there an active exception handler to receive this throw?
     emitter.instruction("jz __rt_throw_current_uncaught");                      // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("call __rt_pcntl_abort_dispatch");                      // restore PCNTL mask/guard state before a handler exception longjmps
@@ -145,6 +163,45 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_throw_current_uncaught");
     emitter.instruction("jmp __rt_dispatch_uncaught_exception");                // invoke a registered PHP handler or report the uncaught Throwable
     emit_uncaught_exception_handler_x86_64(emitter);
+}
+
+/// Re-aims a throw at the oldest handler of the current chain while an `exit()` is unwinding.
+///
+/// Runs inside `__rt_throw_current` with the handler top in the helper's handler register
+/// (`x19` / `r12`, callee-saved, so the bridge call keeps it). Nothing changes when the bridge
+/// reports no exit in flight, or when the chain is empty (the uncaught path decides then).
+fn emit_web_exit_target(emitter: &mut Emitter) {
+    emitter.bl_c("elephc_web_exit_pending");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cbz x0, __rt_throw_current_not_exiting");      // no exit() in flight: the nearest handler receives the throw
+            emitter.instruction("cbz x19, __rt_throw_current_not_exiting");     // no handler at all: the uncaught path decides
+            abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
+            emitter.label("__rt_throw_current_exit_walk");
+            emitter.instruction("ldr x10, [x19]");                              // x10 = the next older handler record
+            emitter.instruction("cbz x10, __rt_throw_current_not_exiting");     // x19 is the oldest handler: the exit lands there
+            emitter.instruction("cmp x10, x11");                                // is the older record the request-wide exit handler?
+            emitter.instruction("b.eq __rt_throw_current_not_exiting");         // yes: x19 is the catch-all, the last handler before it
+            emitter.instruction("mov x19, x10");                                // skip the newer handler: user catch and finally never see an exit
+            emitter.instruction("b __rt_throw_current_exit_walk");              // keep walking toward the oldest handler
+        }
+        Arch::X86_64 => {
+            emitter.instruction("test rax, rax");                               // is an exit() unwinding the request?
+            emitter.instruction("jz __rt_throw_current_not_exiting");           // no exit() in flight: the nearest handler receives the throw
+            emitter.instruction("test r12, r12");                               // is there any handler at all?
+            emitter.instruction("jz __rt_throw_current_not_exiting");           // no handler: the uncaught path decides
+            abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
+            emitter.label("__rt_throw_current_exit_walk");
+            emitter.instruction("mov r10, QWORD PTR [r12]");                    // r10 = the next older handler record
+            emitter.instruction("test r10, r10");                               // is r12 the oldest handler?
+            emitter.instruction("jz __rt_throw_current_not_exiting");           // yes: the exit lands there
+            emitter.instruction("cmp r10, r11");                                // is the older record the request-wide exit handler?
+            emitter.instruction("je __rt_throw_current_not_exiting");           // yes: r12 is the catch-all, the last handler before it
+            emitter.instruction("mov r12, r10");                                // skip the newer handler: user catch and finally never see an exit
+            emitter.instruction("jmp __rt_throw_current_exit_walk");            // keep walking toward the oldest handler
+        }
+    }
+    emitter.label("__rt_throw_current_not_exiting");
 }
 
 /// Emits the AArch64 terminal dispatcher for a registered PHP exception handler.
@@ -272,6 +329,25 @@ mod tests {
         let mut emitter = Emitter::new(Target::new(platform, arch));
         emit_throw_current(&mut emitter);
         emitter.output()
+    }
+
+    /// Only a `--web` runtime asks the bridge whether an `exit()` is unwinding, and walks the
+    /// handler chain to its oldest record when it is, on every target; the plain runtime is
+    /// byte-for-byte what it was.
+    #[test]
+    fn web_exit_targeting_is_emitted_only_for_web_runtimes() {
+        for (platform, arch, call, walk) in [
+            (Platform::MacOS, Arch::AArch64, "bl _elephc_web_exit_pending", "ldr x10, [x19]"),
+            (Platform::Linux, Arch::AArch64, "bl elephc_web_exit_pending", "ldr x10, [x19]"),
+            (Platform::Linux, Arch::X86_64, "call elephc_web_exit_pending", "mov r10, QWORD PTR [r12]"),
+        ] {
+            let mut web = Emitter::new(Target::new(platform, arch));
+            emit_throw_current_for(&mut web, true);
+            let asm = web.output();
+            assert!(asm.contains(call), "{platform:?} {arch:?}: no exit query\n{asm}");
+            assert!(asm.contains(walk), "{platform:?} {arch:?}: no oldest-handler walk\n{asm}");
+            assert!(!emitted(platform, arch).contains("elephc_web_exit_pending"));
+        }
     }
 
     /// Tail branches and ordinary calls both enter an unwinder that makes aligned SysV calls.

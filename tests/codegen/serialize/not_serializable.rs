@@ -370,3 +370,169 @@ throw new RuntimeException("later");
         out.stdout
     );
 }
+
+/// PHP statements probing every forged-FFI wire shape: the plain, `C:`, nested array, nested
+/// property, and private-handle payloads for `FFI`, `FFI\CType`, and `FFI\CData`. Shared by the
+/// AOT and eval tests so both refuse the same payloads.
+const FORGED_FFI_PROBE: &str = r#"
+class Holder { public $slot; }
+function attempt(string $label, string $wire): void {
+    try {
+        $value = unserialize($wire);
+        echo $label, ": ", gettype($value), "\n";
+    } catch (Exception $e) {
+        echo $label, ": ", get_class($e), " ", $e->getMessage(), "\n";
+    }
+}
+$key = "\0FFI\0__elephc_context";
+attempt("handle", 'O:3:"FFI":1:{s:' . strlen($key) . ':"' . $key . '";i:4919;}');
+$key = "\0FFI\\CType\0__elephc_handle";
+attempt("type-handle", 'O:9:"FFI\CType":1:{s:' . strlen($key) . ':"' . $key . '";i:99999999;}');
+attempt("ffi", 'O:3:"FFI":0:{}');
+attempt("ffi-spelling", 'O:3:"ffi":0:{}');
+attempt("ffi-c", 'C:3:"FFI":0:{}');
+attempt("ctype", 'O:9:"FFI\CType":0:{}');
+attempt("ctype-c", 'C:9:"FFI\CType":0:{}');
+attempt("cdata", 'O:9:"FFI\CData":0:{}');
+attempt("cdata-c", 'C:9:"FFI\CData":0:{}');
+attempt("nested-array", 'a:1:{i:0;O:3:"FFI":0:{}}');
+attempt("nested-ctype", 'a:1:{i:0;O:9:"FFI\CType":0:{}}');
+attempt("nested-property", 'O:6:"Holder":1:{s:4:"slot";O:3:"FFI":0:{}}');
+attempt("nested-cdata", 'O:6:"Holder":1:{s:4:"slot";O:9:"FFI\CData":0:{}}');
+"#;
+
+/// Expected output of [`FORGED_FFI_PROBE`], measured on PHP 8.5.10.
+const FORGED_FFI_EXPECTED: &str = "handle: Exception Unserialization of 'FFI' is not allowed\n\
+     type-handle: Exception Unserialization of 'FFI\\CType' is not allowed\n\
+     ffi: Exception Unserialization of 'FFI' is not allowed\n\
+     ffi-spelling: Exception Unserialization of 'FFI' is not allowed\n\
+     ffi-c: Exception Unserialization of 'FFI' is not allowed\n\
+     ctype: Exception Unserialization of 'FFI\\CType' is not allowed\n\
+     ctype-c: Exception Unserialization of 'FFI\\CType' is not allowed\n\
+     cdata: Exception Unserialization of 'FFI\\CData' is not allowed\n\
+     cdata-c: Exception Unserialization of 'FFI\\CData' is not allowed\n\
+     nested-array: Exception Unserialization of 'FFI' is not allowed\n\
+     nested-ctype: Exception Unserialization of 'FFI\\CType' is not allowed\n\
+     nested-property: Exception Unserialization of 'FFI' is not allowed\n\
+     nested-cdata: Exception Unserialization of 'FFI\\CData' is not allowed\n";
+
+/// A forged `FFI` / `FFI\CType` / `FFI\CData` payload is refused by `unserialize()` before an
+/// object around an attacker-chosen handle exists, even when the program never names FFI.
+#[test]
+fn test_unserialize_refuses_forged_ffi_objects() {
+    let source = format!("<?php\n{FORGED_FFI_PROBE}");
+    assert_eq!(compile_and_run(&source), FORGED_FFI_EXPECTED);
+}
+
+/// The same forged payloads are refused when `unserialize()` runs inside an `eval()` fragment
+/// whose source is only known at run time.
+#[test]
+fn test_eval_unserialize_refuses_forged_ffi_objects() {
+    let source = format!(
+        "<?php\n$code = $argc > 1 ? $argv[1] : <<<'CODE'\n{FORGED_FFI_PROBE}\nCODE;\neval($code);\n"
+    );
+    assert_eq!(compile_and_run(&source), FORGED_FFI_EXPECTED);
+}
+
+/// Live FFI objects refuse `serialize()` and `clone` like php: `FFI` and `FFI\CType` are
+/// uncloneable, `FFI\CData` clones, and all three throw on serialization.
+#[test]
+fn test_ffi_objects_refuse_serialize_and_clone() {
+    let out = compile_and_run(
+        r#"<?php
+$ffi = FFI::cdef("int abs(int x);");
+$data = $ffi->new("int");
+$type = $ffi->type("int");
+foreach (['ffi' => $ffi, 'cdata' => $data, 'ctype' => $type] as $label => $object) {
+    try { serialize($object); } catch (Throwable $e) { echo $label, " ", get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { clone $object; echo $label, " cloned\n"; } catch (Throwable $e) { echo $label, " ", get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "ffi Exception: Serialization of 'FFI' is not allowed\n\
+         ffi Error: Trying to clone an uncloneable object of class FFI\n\
+         cdata Exception: Serialization of 'FFI\\CData' is not allowed\n\
+         cdata cloned\n\
+         ctype Exception: Serialization of 'FFI\\CType' is not allowed\n\
+         ctype Error: Trying to clone an uncloneable object of class FFI\\CType\n"
+    );
+}
+
+/// The PHP wire spelling of an empty-bodied object of `class`, or one that forges an ICU handle.
+fn intl_wire(class: &str, forged_handle: bool) -> String {
+    if forged_handle {
+        format!("O:{}:\"{}\":1:{{s:15:\"__elephc_handle\";i:1;}}", class.len(), class)
+    } else {
+        format!("O:{}:\"{}\":0:{{}}", class.len(), class)
+    }
+}
+
+/// Every `ext/intl` class that wraps a native ICU handle refuses `unserialize()` with PHP's
+/// message, including a payload that forges the handle slot. The wire strings are full literals,
+/// so the program never names an Intl class and links no ICU archive; the refusal comes from the
+/// per-program table alone.
+#[test]
+fn test_unserialize_refuses_intl_handle_classes_and_forged_handles() {
+    let classes = [
+        "Collator", "IntlBreakIterator", "IntlCalendar", "IntlCodePointBreakIterator",
+        "IntlDateFormatter", "IntlDatePatternGenerator", "IntlGregorianCalendar", "IntlIterator",
+        "IntlListFormatter", "IntlPartsIterator", "IntlRuleBasedBreakIterator", "IntlTimeZone",
+        "MessageFormatter", "NumberFormatter", "ResourceBundle", "Spoofchecker", "Transliterator",
+        "UConverter",
+    ];
+    let mut wires = String::new();
+    let mut expected = String::new();
+    for class in classes {
+        for forged in [false, true] {
+            wires.push_str(&format!("    '{}',\n", intl_wire(class, forged)));
+            expected.push_str(&format!("Exception Unserialization of '{class}' is not allowed\n"));
+        }
+    }
+    let source = format!(
+        r#"<?php
+$wires = [
+{wires}];
+foreach ($wires as $wire) {{
+    try {{
+        unserialize($wire);
+        echo "hydrated\n";
+    }} catch (Exception $e) {{
+        echo get_class($e), " ", $e->getMessage(), "\n";
+    }}
+}}
+"#
+    );
+    assert_eq!(compile_and_run(&source), expected);
+}
+
+/// The `eval()` interpreter refuses the same Intl payloads: its `unserialize()` shares the
+/// runtime parser and the per-program refusal table. The source is runtime-unknown so it really
+/// goes through the interpreter, and it never names an Intl class, so no ICU archive is linked.
+#[test]
+fn test_eval_unserialize_refuses_intl_handle_classes() {
+    let wires = [
+        intl_wire("NumberFormatter", true),
+        intl_wire("IntlDateFormatter", true),
+        intl_wire("Collator", false),
+    ];
+    let calls: String = wires
+        .iter()
+        .map(|wire| {
+            format!(
+                "try {{ unserialize('{wire}'); echo \"hydrated\\n\"; }} catch (Exception $e) {{ echo get_class($e), \" \", $e->getMessage(), \"\\n\"; }}\n"
+            )
+        })
+        .collect();
+    let source = format!(
+        "<?php\n$code = $argc > 0 ? '{}' : '';\neval($code);\n",
+        calls.replace('\\', "\\\\").replace('\'', "\\'")
+    );
+    assert_eq!(
+        compile_and_run(&source),
+        "Exception Unserialization of 'NumberFormatter' is not allowed\n\
+         Exception Unserialization of 'IntlDateFormatter' is not allowed\n\
+         Exception Unserialization of 'Collator' is not allowed\n"
+    );
+}

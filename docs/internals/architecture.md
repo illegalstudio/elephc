@@ -674,6 +674,7 @@ crates/
 ├── elephc-instr/              Exact profiling instrumentation runtime
 ├── elephc-magician/           Embedded PHP interpreter, EvalIR bytecode and tree-walk execution, native bridge, and REPL input
 ├── elephc-mbstring/           Shared mbstring engine and native bridge with managed Oniguruma-backed mbregex
+├── elephc-memory-contract/    Charges bridge allocations against the program's memory_limit
 ├── elephc-monitoring-contract/ Typed monitoring policy shared by the compiler and every bridge
 ├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider
 ├── elephc-pcntl/              Unix process control, wait, exec, priority, and signal bridge staticlib
