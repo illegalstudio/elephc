@@ -244,11 +244,24 @@ fn test_core_symbols_enum_forbidden_magic_method_order() {
             "enum E implements BackedEnum { case A; function __clone() {} }",
             "Non-backed enum E cannot implement interface BackedEnum",
         ),
+        (
+            "interface I { function f(); } enum E implements I { case A; function __clone() {} function f() {} }",
+            "Enum E cannot include magic method __clone",
+        ),
     ];
     for (source, expected) in cases {
         let source = format!("<?php {source}");
         assert_eq!(check_source(&source).unwrap_err(), expected, "Source: {source}");
     }
+}
+
+/// A missing interface method is reported ahead of a forbidden magic method, as in PHP.
+#[test]
+fn test_core_symbols_missing_enum_method_precedes_forbidden_magic_method() {
+    let error = check_source(
+        "<?php interface I { function f(); } enum E implements I { case A; function __clone() {} }",
+    ).unwrap_err();
+    assert!(error.contains("::f") && !error.contains("magic method"), "{error}");
 }
 
 /// PHP allows `__call`, `__callStatic` and `__invoke` in an enum.

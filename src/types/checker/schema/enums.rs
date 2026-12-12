@@ -319,8 +319,9 @@ pub(crate) fn build_enum_info(
 
     // PHP compiles the enum body before linking its interfaces.
     validate_enum_interface_names(name, implements, resolved_backing.is_some(), span, checker)?;
-    reject_forbidden_magic_methods(name, user_methods)?;
     if let Some(error) = case_value_error {
+        // This enum never reaches the driver's own call, and PHP reports the method first.
+        reject_forbidden_magic_methods(name, user_methods)?;
         return Err(EnumBuildError::CaseValue(error));
     }
 
@@ -439,7 +440,10 @@ const FORBIDDEN_ENUM_MAGIC_METHODS: [&str; 14] = [
 
 /// Rejects the magic methods PHP forbids in an enum, whether declared there or imported from a
 /// trait. With several, the one PHP looks for first is named, not the first one declared.
-fn reject_forbidden_magic_methods(name: &str, methods: &[ClassMethod]) -> Result<(), CompileError> {
+///
+/// PHP runs this once the enum's interfaces are linked, so the driver calls it after the
+/// interface contracts hold: a missing interface method is reported first.
+pub(crate) fn reject_forbidden_magic_methods(name: &str, methods: &[ClassMethod]) -> Result<(), CompileError> {
     for forbidden in FORBIDDEN_ENUM_MAGIC_METHODS {
         if let Some(method) =
             methods.iter().find(|method| method.name.eq_ignore_ascii_case(forbidden))
