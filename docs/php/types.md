@@ -603,7 +603,7 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 - `+=`, `.=` and `++`/`--` refuse to create an array inside a null typed property whose declaration excludes arrays, raising a `TypeError` before mutation. PHP 8.5 can instead leave an array in a field declared as `?ArrayObject`, `?string` or another incompatible type. Elephc preserves the declared type so later typed reads remain safe. The same guard applies to supported dimension-write syntax in opaque `eval()`. Initialize the object first or declare an array-bearing type, such as `ArrayObject|array|null`.
 
 - A guarded `++` or `--` on an incoming `?int &$value` reference raises a runtime storage error on integer overflow, where PHP promotes the value to float. Use `mixed &$value` when the reference must support float promotion.
-- A `$GLOBALS` read projects only the globals defined at that point. A literal `$GLOBALS["name"]` write updates the shared program storage from any scope, `unset($GLOBALS["name"])` removes the binding, and `global $name` creates it. A direct read of a never-defined name emits PHP's `Undefined global variable` warning. A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time; nested element writes through a literal key (`$GLOBALS["a"][0] = ...`) still do not write back.
+- A `$GLOBALS` read projects only the globals defined at that point. A literal `$GLOBALS["name"]` write updates the shared program storage from any scope, `unset($GLOBALS["name"])` removes the binding, and `global $name` creates it. A direct read of a never-defined name emits PHP's `Undefined global variable` warning. A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time. Nested element writes, appends, compound assignments and `unset()` through a literal key (`$GLOBALS["a"][0] = ...`) update the global array in place.
 - `$argv[0]` returns the compiled binary path, not the `.php` file path.
 - Dynamic property names accept statically typed strings, integers, and `mixed` values. A statically typed `Stringable` object is still rejected rather than converted through `__toString()` as PHP does.
 - A runtime-name property lookup that misses declared object slots can return `null` without PHP's `Undefined property` warning. This separate diagnostic gap also applies when a later write correctly throws an `Error` for that null result.
@@ -774,7 +774,8 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
   stay encoded. The exception is a literal string whose entities are all numeric references,
   decoded at compile time when `$flags` is omitted or the constant `ENT_NOQUOTES`, `ENT_COMPAT`,
   `ENT_QUOTES` or `ENT_QUOTES | ENT_SUBSTITUTE`, and `$encoding` is omitted, `"UTF-8"` or
-  `"UTF8"`. `$encoding` must be `null` or a literal `"UTF-8"`, `"UTF8"` or `"CP65001"`. The
+  `"UTF8"`; the quote flags still apply, so `ENT_NOQUOTES` keeps `&#34;` and `&#39;` encoded and
+  `ENT_COMPAT` keeps `&#39;`. `$encoding` must be `null` or a literal `"UTF-8"`, `"UTF8"` or `"CP65001"`. The
   `ENT_HTML5`, `ENT_XML1` and `ENT_XHTML` doctype flags are a compile error in a constant
   `$flags` and throw an `Error` at run time in a variable one.
 
