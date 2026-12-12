@@ -185,10 +185,12 @@ fn test_repl_recovers_reported_eval_failures() {
     let out = String::from_utf8_lossy(&output.stdout);
     let error = String::from_utf8_lossy(&output.stderr);
     // The E_USER_ERROR display copy is a diagnostic on stdout, so compare the submission
-    // RESULTS as a sequence with the display lines removed.
+    // RESULTS as a sequence with the display lines removed. php separates the report from the
+    // previous output with a blank line (`php -r 'var_dump(0); trigger_error("x", E_USER_ERROR);'`
+    // prints `int(0)`, an empty line, then the diagnostic), so empty lines are display text too.
     let results: String = out
         .lines()
-        .filter(|line| !line.starts_with("Fatal error:"))
+        .filter(|line| !line.starts_with("Fatal error:") && !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
