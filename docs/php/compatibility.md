@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1726 / 2175** (79%), classes **218 / 329** (66%), constants **2052 / 3189** (64%).
+Overall coverage: functions **1727 / 2175** (79%), classes **218 / 329** (66%), constants **2052 / 3189** (64%).
 
 ## Coverage by PHP module
 
@@ -70,7 +70,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 482 / 545 · 88% | 3 / 6 · 50% | 318 / 400 · 80% |
+| `standard` | 483 / 545 · 89% | 3 / 6 · 50% | 318 / 400 · 80% |
 | [`sysvmsg`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | 5 / 5 · 100% |
 | [`sysvsem`](./sysv.md#functions) | 4 / 4 · 100% | 1 / 1 · 100% | - |
 | [`sysvshm`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | - |
@@ -100,7 +100,7 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 482 / 427
+- `standard` functions: 483 / 428
 - `standard` constants: 318 / 288
 - `zip` functions: 10 / 0
 

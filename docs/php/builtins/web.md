@@ -43,5 +43,6 @@ sidebar:
 | [`session_unset()`](./web/session_unset.md) | `(): bool` | `bool` | ✓ | - |
 | [`session_write_close()`](./web/session_write_close.md) | `(): bool` | `bool` | ✓ | - |
 | [`set_include_path()`](./web/set_include_path.md) | `(string $include_path): string|false` | `string|false` | ✓ | ✓ |
+| [`set_time_limit()`](./web/set_time_limit.md) | `(int $seconds): bool` | `bool` | ✓ | ✓ |
 | [`setcookie()`](./web/setcookie.md) | `(mixed $name, mixed $value = '', mixed $expires = 0, mixed $path = '', mixed $domain = '', mixed $secure = false, mixed $httponly = false): mixed` | `mixed` | ✓ | - |
 | [`setrawcookie()`](./web/setrawcookie.md) | `(mixed $name, mixed $value = '', mixed $expires = 0, mixed $path = '', mixed $domain = '', mixed $secure = false, mixed $httponly = false): mixed` | `mixed` | ✓ | - |
