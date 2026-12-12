@@ -145,6 +145,9 @@ pub struct ElephcEvalContext {
     /// Interned eval file (pointer, length) the running fragment publishes with each line marker;
     /// `(0, 0)` while no fragment runs.
     pub(super) site_file: (usize, u64),
+    /// Addresses of the `ArrayGet` nodes that must read without PHP's `Undefined array key`
+    /// warning: the array reads on the access spine of a `??` operand. Empty outside one.
+    pub(super) quiet_array_gets: Vec<usize>,
     /// Deprecation notices captured during eager constant-expression evaluation.
     pub(super) deprecation_notices: super::deprecation_notices::EvalDeprecationNotices,
     /// Class lookups made by the override checks of the class being bound early, if any.
@@ -259,6 +262,7 @@ impl ElephcEvalContext {
             call_line: 0,
             file_magic_override: None,
             site_file: (0, 0),
+            quiet_array_gets: Vec::new(),
             deprecation_notices: Default::default(),
             override_lookups: Default::default(),
         }
@@ -369,6 +373,7 @@ impl ElephcEvalContext {
             call_line: 0,
             file_magic_override: None,
             site_file: (0, 0),
+            quiet_array_gets: Vec::new(),
             deprecation_notices: Default::default(),
             override_lookups: Default::default(),
         }

@@ -839,6 +839,18 @@ impl ElephcEvalContext {
         (file, line)
     }
 
+    /// Replaces the set of `ArrayGet` node addresses that read quietly (empty to clear) and
+    /// returns the previous set: the array reads on a `??` operand's access spine never warn
+    /// `Undefined array key`, and a nested `??` restores its enclosing probe's set afterwards.
+    pub(crate) fn set_quiet_array_gets(&mut self, nodes: Vec<usize>) -> Vec<usize> {
+        std::mem::replace(&mut self.quiet_array_gets, nodes)
+    }
+
+    /// Returns whether the `ArrayGet` node at `node` was marked quiet by its enclosing probe.
+    pub(crate) fn is_quiet_array_get(&self, node: usize) -> bool {
+        !self.quiet_array_gets.is_empty() && self.quiet_array_gets.contains(&node)
+    }
+
     /// Runs `run` as one eval fragment: the native diagnostic site names the fragment's
     /// `FILE(N) : eval()'d code` while it executes, and the caller's site is restored on every
     /// way out (including `?` returns and thrown outcomes, which leave through `run`'s result).

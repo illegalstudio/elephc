@@ -77,6 +77,22 @@ pub(in crate::interpreter) fn eval_isset_arg(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
+    // The access chain of an `isset` operand reads quietly, like `??`.
+    let mut spine = Vec::new();
+    crate::interpreter::expressions::quiet_array_spine(arg, &mut spine);
+    let enclosing = context.set_quiet_array_gets(spine);
+    let answer = eval_isset_arg_chain(arg, context, scope, values);
+    context.set_quiet_array_gets(enclosing);
+    answer
+}
+
+/// Evaluates one `isset` operand with its access chain already marked quiet.
+fn eval_isset_arg_chain(
+    arg: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
     if let EvalExpr::LoadVar(name) = arg {
         let Some(value) = visible_scope_cell(context, scope, name) else {
             return Ok(false);
