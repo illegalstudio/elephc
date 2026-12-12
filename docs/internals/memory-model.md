@@ -1604,8 +1604,14 @@ The allocator entry `__rt_heap_exhausted` (alias `__rt_heap_allocation_failed`) 
 never called, with the tried size in `x0` (AArch64) or `rax` (x86_64). It sets the re-entry guard
 `_heap_fatal_active` and branches to `__rt_memory_fatal_report`, which first raises `_heap_limit`
 to `_heap_max` (php also lifts the limit while it reports; the exceeded limit is kept in
-`_heap_fail_limit`) so the report never fails the check it is describing. A second exhaustion
-while the report runs, or a hosted-PHP build, takes the minimal stderr message
+`_heap_fail_limit`) so the report never fails the check it is describing. It drops the open
+output buffers, composes the message in its own frame and hands it to the shared
+`__rt_fatal_report_message` (`runtime/exceptions/fatal_report.rs`), which writes the report,
+records it for `error_get_last()` (`E_ERROR`, the message, the last published site) and leaves
+through `__rt_uncaught_exit`: the route is reset, `register_shutdown_function()` callbacks run
+(php restores the limit for them; here it stays lifted), buffers are flushed, the exit hook
+runs and the process exits 255. A second exhaustion
+while the report runs (including inside a shutdown function), or a hosted-PHP build, takes the minimal stderr message
 (`Fatal error: Allowed memory size of N bytes exhausted (tried to allocate M bytes) in Unknown on
 line 0`) and exits 255.
 

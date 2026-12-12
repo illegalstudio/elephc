@@ -118,7 +118,12 @@ echo descend(0);
     let output = Command::new(dir.join("main"))
         .output()
         .expect("run recursion fixture");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    // php shows a fatal on stdout by default (display_errors=1): read both streams.
+    let stderr = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!output.status.success(), "the recursion guard must terminate execution");
     assert_eq!(
         output.status.code(),
@@ -170,7 +175,12 @@ fn large_frames_report_runtime_recursion_limit_before_stack_overflow() {
     let output = Command::new(dir.join("main"))
         .output()
         .expect("run large-frame recursion fixture");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    // php shows a fatal on stdout by default (display_errors=1): read both streams.
+    let stderr = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!output.status.success(), "large-frame recursion must be bounded");
     assert_eq!(
         output.status.code(),
