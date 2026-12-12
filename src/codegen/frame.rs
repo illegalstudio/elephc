@@ -497,6 +497,7 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     register_main_instr(ctx);
     emit_instr_init(ctx);
     emit_display_errors_configuration(ctx);
+    emit_time_limit_configuration(ctx);
     emit_opcache_configuration(ctx);
     if ctx.heap_debug {
         ctx.emitter.comment("enable heap debug flag");
@@ -860,8 +861,10 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_stream_registry_cleanup");
     // php-src frees the string `strtok()` holds at request shutdown.
     abi::emit_call_label(ctx.emitter, "__rt_strtok_release");
-    // php-src restores the ini directives a script changed at request shutdown.
+    // php-src restores the ini directives a script changed at request shutdown, and its
+    // `max_execution_time` handler disarms the timer there, after the shutdown functions.
     abi::emit_call_label(ctx.emitter, "__rt_include_path_release");
+    abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
     // php-src frees the last error at request shutdown (`php_free_request_globals`).
     abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
     // The exact root brackets every PHP callback that shutdown can invoke:
@@ -1105,6 +1108,7 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
         abi::emit_call_label(ctx.emitter, &symbol);
     }
     emit_display_errors_configuration(ctx);
+    emit_time_limit_configuration(ctx);
     emit_opcache_configuration(ctx);
     emit_opcache_restart_boundary(ctx);
     capture_concat_base(ctx);
@@ -1136,6 +1140,39 @@ fn emit_display_errors_configuration(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("install the compiled display_errors mode");
     abi::emit_load_int_immediate(ctx.emitter, scratch, mode as i64);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_display_errors", 0);
+}
+
+/// Selects the CPU timer behind `max_execution_time` and arms the startup value.
+///
+/// php-src arms `max_execution_time` at request startup with `ITIMER_PROF`. A program arms it
+/// in main's prologue, a `--web` worker in the handler prologue of every request, which the
+/// handler epilogue disarms again. A `--with-monitoring` build's sampler owns `ITIMER_PROF`,
+/// so the limit runs on `ITIMER_VIRTUAL` there, which counts user time only. Libraries and
+/// `--web-lifecycle=application` arm nothing: the timer and its signal belong to the host
+/// process, and an application worker has no per-request PHP prologue to restart it.
+fn emit_time_limit_configuration(ctx: &mut FunctionContext<'_>) {
+    if ctx.emitter.cdylib_boundary || ctx.module.web_application {
+        return;
+    }
+    let mode = if ctx.shared.probe_table.is_some() {
+        crate::codegen_support::runtime::TIME_LIMIT_MODE_VIRTUAL
+    } else {
+        crate::codegen_support::runtime::TIME_LIMIT_MODE_PROF
+    };
+    let scratch = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r11",
+    };
+    ctx.emitter.comment("select the max_execution_time CPU timer");
+    abi::emit_load_int_immediate(ctx.emitter, scratch, mode);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, crate::codegen_support::runtime::TIME_LIMIT_WORDS[3], 0);
+    let seconds = crate::codegen_support::startup_time_limit_seconds();
+    if seconds > 0 {
+        ctx.emitter.comment("arm the startup max_execution_time");
+        let argument = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        abi::emit_load_int_immediate(ctx.emitter, argument, seconds);
+        abi::emit_call_label(ctx.emitter, "__rt_time_limit_arm");
+    }
 }
 
 /// Installs the compiled OPcache configuration before any of the program's code runs.
@@ -1251,6 +1288,11 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // the request's `{main}` frame just like process-exit teardown does.
     if ctx.module.extern_decls.iter().any(|d| d.name == "elephc_pg_ini_boot") {
         ctx.emitter.bl_c("elephc_pg_request_end");
+    }
+    // The request's CPU timer stops with the request: the worker's idle time and the server's
+    // own threads must not count against the next request's limit.
+    if !ctx.module.web_application {
+        abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
     }
     emit_instr_exit(ctx);
     // Under `--web` the handler returns to the bridge server loop instead of

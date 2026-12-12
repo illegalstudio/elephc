@@ -394,6 +394,8 @@ mod registry_arity;
 mod ini_config;
 #[path = "error_tests/memory_metrics.rs"]
 mod memory_metrics;
+#[path = "error_tests/time_limit.rs"]
+mod time_limit;
 #[path = "error_tests/callables.rs"]
 mod callables;
 #[path = "error_tests/never.rs"]

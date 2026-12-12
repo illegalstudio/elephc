@@ -114,9 +114,9 @@ and stream wrapper/filter definitions, also remain worker state. Applications
 that install a registration temporarily must restore it in `finally`.
 Native extern callback bindings also remain worker state. Final teardown releases
 them after PHP and resource cleanup, then collects cycles detached by their captures.
-Session deployment settings, request parser controls and `include_path` are prepared
-afresh: a request starts from the startup `include_path` (`--ini`), whatever bootstrap or an
-earlier request set.
+Session deployment settings, request parser controls, `include_path` and `max_execution_time`
+are prepared afresh: a request starts from their startup values (`--ini`), whatever bootstrap or
+an earlier request set. The application lifecycle records `set_time_limit()` but arms no timer.
 Ambient stream-context options and notification callbacks are request scoped;
 create them inside `handle()` when needed. Replacing those registrations and
 ending a request release their preceding owners.

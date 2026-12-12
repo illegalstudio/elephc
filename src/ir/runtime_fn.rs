@@ -496,6 +496,8 @@ pub enum RuntimeFnId {
     ElephcSetDisplayErrors,
     ElephcSetMemoryLimit,
     ElephcIniSetIncludePath,
+    ElephcIniTimeLimitGet,
+    ElephcIniTimeLimitSet,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -993,6 +995,7 @@ pub enum RuntimeFnId {
     PhpIniLoadedFile,
     PhpIniScannedFiles,
     SetIncludePath,
+    SetTimeLimit,
     Exec,
     ExtensionLoaded,
     Getdate,
@@ -1933,6 +1936,35 @@ impl RuntimeFnId {
                     | crate::ir::Effects::READS_HEAP.bits()
                     | crate::ir::Effects::WRITES_HEAP.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            // The `max_execution_time` reader copies the runtime's text of the directive.
+            RuntimeFnId::ElephcIniTimeLimitGet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // `set_time_limit()` and the internal `ini_set()` entry replace that text and rearm
+            // the process CPU timer, so neither may be dropped when its answer is unused.
+            RuntimeFnId::ElephcIniTimeLimitSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_PROCESS.bits(),
+            ),
+            // `set_time_limit()` also binds its `int` argument as PHP does: a refused value throws
+            // `TypeError` (so the caller links its temporary arguments for release) and a
+            // float-string or fractional float emits the precision deprecation first.
+            RuntimeFnId::SetTimeLimit => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_PROCESS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
                     | crate::ir::Effects::MAY_THROW.bits(),
             ),
             RuntimeFnId::SplAutoloadExtensions => crate::ir::Effects::from_bits_retain(
@@ -2894,6 +2926,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
+                | RuntimeFnId::SetTimeLimit
                 | RuntimeFnId::Getmypid
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
@@ -2968,6 +3001,7 @@ impl RuntimeFnId {
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
+            RuntimeFnId::SetTimeLimit => source.is_none_or(|ty| matches!(ty, PhpType::Int)),
             // ctype accepts PHP's whole `mixed` surface and implements the non-string
             // fallback itself, so a dynamically selected source value always fits.
             RuntimeFnId::CtypeAlnum
@@ -3248,8 +3282,9 @@ impl RuntimeFnId {
                 // `error_clear_last()` answers nothing and `dl()` a bare `false`.
                 | RuntimeFnId::ErrorClearLast
                 | RuntimeFnId::Dl
-                // `ini_parse_quantity()` answers a bare integer.
+                // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`.
                 | RuntimeFnId::IniParseQuantity
+                | RuntimeFnId::SetTimeLimit
                 // `buffer_ptr()` answers the raw payload address of a scalar buffer handle.
                 | RuntimeFnId::BufferPtr
                 // The clone override reference guard answers nothing at all: it returns or
@@ -3552,6 +3587,9 @@ impl RuntimeFnId {
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
                 | RuntimeFnId::ElephcIniSetIncludePath
+                // The `max_execution_time` accessors answer a copy of the runtime's text.
+                | RuntimeFnId::ElephcIniTimeLimitGet
+                | RuntimeFnId::ElephcIniTimeLimitSet
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -4136,6 +4174,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcSetDisplayErrors => "__elephc_set_display_errors",
             RuntimeFnId::ElephcSetMemoryLimit => "__elephc_set_memory_limit",
             RuntimeFnId::ElephcIniSetIncludePath => "__elephc_ini_set_include_path",
+            RuntimeFnId::ElephcIniTimeLimitGet => "__elephc_ini_time_limit_get",
+            RuntimeFnId::ElephcIniTimeLimitSet => "__elephc_ini_time_limit_set",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4493,6 +4533,7 @@ impl RuntimeFnId {
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
             RuntimeFnId::SetIncludePath => "set_include_path",
+            RuntimeFnId::SetTimeLimit => "set_time_limit",
             RuntimeFnId::Exec => "exec",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",

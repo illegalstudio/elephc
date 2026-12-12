@@ -27,11 +27,12 @@ sidebar:
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
 | `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
-| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit` and `include_path`, see below |
+| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, `include_path` and `max_execution_time`, see below |
 | `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
 | `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
+| `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object) throws `TypeError` and leaves the limit as it was. See `max_execution_time` below |
 | `get_cfg_var()` | `get_cfg_var(string $option): string\|array\|false` | The configured value of a directive as `--ini` / `elephc.toml` gave it (the last one for a repeated name), or `false`. Outside `--web` it also answers the entries the PHP CLI configures itself (`display_errors` `1`, `html_errors` `0`, `implicit_flush` `1`, `output_buffering` `0`, `max_execution_time` `0`, `max_input_time` `-1`), which `--ini` overrides. Array entries (`name[]=value`) are not modeled and read as `false` |
 | `php_ini_loaded_file()` | `php_ini_loaded_file(): string\|false` | `false`: a compiled program loads no php.ini |
 | `php_ini_scanned_files()` | `php_ini_scanned_files(): string\|false` | `false`: no additional .ini directory is scanned |
@@ -279,6 +280,31 @@ and the reported string changes only after that restore succeeds.
 `ini_get_all()` reports it in the Core rows with access `7`. As in php-src, `ini_set()` stores
 a value that holds a NUL byte, which `set_include_path()` refuses with a `ValueError`. The
 directive returns to its startup value at the end of every `--web` request.
+
+`max_execution_time` is runtime-mutable as well, through `set_time_limit()`, `ini_set()` and
+`ini_alter()`, and `ini_restore()` reinstalls the startup value (`0` unless `--ini
+max_execution_time=…` sets another). As in php-src the directive keeps the text it was given
+and reads its seconds as `strtol()` does, so `" 12x"` arms twelve seconds and `"abc"` none; a
+value below zero or above 999999999 arms nothing. Setting it restarts the limit from zero. The
+limit counts CPU time on `ITIMER_PROF`, like PHP on Linux and macOS, and a program that reaches
+it ends with PHP's `Fatal error: Maximum execution time of N seconds exceeded` and status 255,
+written where `display_errors` sends errors and only when `error_reporting` includes `E_ERROR`.
+As in php-src, child processes (`exec()`, `proc_open()`, `pcntl_fork()`) start without the
+timer, but `pcntl_exec()` keeps it: the program that replaces the process still receives the
+signal when the remaining time runs out, and ends on it without PHP's error.
+The differences from php-src:
+
+- the error reports `in Unknown on line 0`, because the signal that ends the program does not
+  know the statement it interrupted, and prints no `Stack trace:` block;
+- the program ends at once, so shutdown functions, destructors, the output-buffer flush and
+  `error_get_last()` never see the error;
+- a `--with-monitoring` build counts user CPU time only (`ITIMER_VIRTUAL`), because its sampler
+  owns `ITIMER_PROF`;
+- a library (`--emit cdylib`, `staticlib` or `phpext`) and a `--web` application lifecycle never arm the
+  limit, and a `--web` request writes the error to the server's stdout or stderr rather than the
+  response. A request lifecycle arms the startup limit for each request, counts only the time
+  that request runs, and returns the directive to its startup value when the request ends; an
+  application lifecycle starts every request at the startup value.
 
 ### Availability
 
