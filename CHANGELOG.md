@@ -30,7 +30,6 @@ Releases are listed newest first.
 - Fixed `new $class(...)` with surplus arguments: user constructors now run, and built-in constructors throw `ArgumentCountError`.
 - Fixed PHPDoc `@template` classes to report their written name in `get_class()`, `::class`, dumps and serialization, to resolve that name in callable arrays, `Class::method` strings, `is_callable()` and `Closure::bind()`, and accepted `new` of a template class in parameter defaults.
 - Fixed callable arrays held in a variable, such as `[$this, 'method']` passed to `preg_replace_callback()`, `array_map()` or `new Fiber()`, to resolve in the calling class, so its private methods are found as in PHP.
-- Fixed deprecated builtins such as `lcg_value()` to raise their deprecation notice through first-class callables, string callables and callbacks, not only on direct calls.
 - Fixed `new Exception($message, $code, $previous)` with a nullable or `mixed` `$previous`, which returned garbage from `getPrevious()`. Parameter `TypeError`s now name the line where the call starts and the class that declares the method.
 - Fixed `var_dump()` of a missing element of an object array, which crashed, and property reads on a null `?C` parameter, which printed a garbage integer. A local initialized to `null` and assigned inside an `if` now keeps its `null` possibility after the branch.
 - Fixed `file_get_contents()` on a directory, which crashed, and named-argument calls to builtins such as `str_replace(search: ..., replace: ..., subject: ...)`.
