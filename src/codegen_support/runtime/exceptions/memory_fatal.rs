@@ -22,11 +22,13 @@
 //!   report after dropping them. Destructors do not run and a user error handler is not called.
 //! - This routine only prepares the state and composes the message in its own frame; the report
 //!   itself (display_errors routing, location, trace, `error_get_last()` record, shutdown
-//!   functions, flush, exit hook, exit 255) is the shared `__rt_fatal_report_message`. A second
-//!   exhaustion inside a shutdown function finds `_heap_fatal_active` set and takes the minimal
-//!   stderr fallback, so it terminates instead of looping.
-//! - php restores the limit once the report is written, so a shutdown function that allocates
-//!   past it fails again; here the limit stays lifted for the callbacks (see below).
+//!   functions, flush, exit hook, exit 255) is the shared `__rt_fatal_report_message`.
+//! - php restores the limit once the report is written. The shared report does the same: after
+//!   recording the error it restores `_heap_limit` from `_heap_fail_limit` and clears
+//!   `_heap_fatal_active`, so an allocation past the limit inside a shutdown function raises a
+//!   second full report (php 8.5 prints one too); that report's exit tail finds the shutdown run
+//!   in progress, skips the remaining callbacks and exits 255. Only an exhaustion while the
+//!   report itself runs (`_heap_fatal_active` still set) takes the minimal stderr fallback.
 //! - The location is the last diagnostic site published by compiled code (`_php_diagnostic_file` /
 //!   `_php_diagnostic_line`, the same slots a `Warning: ... on line N` reads). It is omitted when no
 //!   site was ever published rather than invented. Calls publish a site, and so do the allocating
@@ -36,10 +38,11 @@
 //!   Measured against the previous compiler: +0.5% to +0.95% instructions on a concat-heavy loop,
 //!   +0.6% on an append loop, 0% on a call-heavy one.
 //! - php lifts the limit while it reports; the equivalent here raises `_heap_limit` to `_heap_max`
-//!   before anything is written. The configured limit is kept in `_heap_fail_limit` for the text;
-//!   it is `_heap_limit + _bridge_live`, because bridge charges lower the live ceiling.
-//!   The routine itself allocates nothing (the recorder in the shared report does, which is why
-//!   the limit is lifted first). The caller sets `_heap_fatal_active` first.
+//!   before anything is written. The configured limit is kept in `_heap_fail_limit` for the text
+//!   and for the restore; it is `_heap_limit + _bridge_live`, because bridge charges lower the
+//!   live ceiling (the restore installs it net of `_bridge_live` again). The routine itself
+//!   allocates nothing (the recorder in the shared report does, which is why the limit is lifted
+//!   first). The caller sets `_heap_fatal_active` first.
 //! - Never returns. The trace walker reads `_exc_call_frame_top`, so frames only appear in modules
 //!   that publish frame readers (the same condition as an uncaught exception's trace).
 
