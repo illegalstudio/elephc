@@ -62,6 +62,86 @@ pub(crate) fn intern(text: &str) -> &'static str {
     leaked
 }
 
+/// Capacity of the site table the native location decoder indexes (entry 0 is never used).
+const SITE_CAPACITY: usize = 1 << 14;
+
+/// The process-wide table of eval file strings: one 16-byte `{ptr, len}` entry per distinct site.
+struct SiteTable {
+    base: usize,
+    ids: HashMap<usize, u32>,
+    next: u32,
+}
+
+/// Lazily created table; its address is published once to the native `_eval_site_table` word.
+static SITES: Mutex<Option<SiteTable>> = Mutex::new(None);
+
+thread_local! {
+    /// Site id of the eval fragment running on this thread, or 0 outside eval.
+    static ACTIVE_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(not(test))]
+unsafe extern "C" {
+    // Defined by the generated runtime next to the diagnostic words; same Mach-O naming rule.
+    #[cfg_attr(target_vendor = "apple", link_name = "eval_site_table")]
+    #[cfg_attr(not(target_vendor = "apple"), link_name = "_eval_site_table")]
+    static mut _eval_site_table: usize;
+    fn __elephc_eval_throwable_set_site(cell: *mut crate::value::RuntimeCell, site_id: u64, line: u64);
+}
+
+/// Returns the table id of an eval site, registering it on first use; 0 when the table is full.
+///
+/// The native `getFile()` decoder reads `{file ptr, file len}` at `base + id * 16`, so entries
+/// are written once and never moved: the table is a fixed-capacity leaked allocation.
+pub(crate) fn site_id(site: Site) -> u32 {
+    let mut guard = SITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let table = guard.get_or_insert_with(|| {
+        let entries: &'static mut [(usize, u64)] =
+            Box::leak(vec![(0usize, 0u64); SITE_CAPACITY].into_boxed_slice());
+        let base = entries.as_mut_ptr() as usize;
+        #[cfg(not(test))]
+        unsafe {
+            std::ptr::addr_of_mut!(_eval_site_table).write(base);
+        }
+        SiteTable { base, ids: HashMap::new(), next: 1 }
+    });
+    if let Some(id) = table.ids.get(&site.file) {
+        return *id;
+    }
+    if table.next as usize >= SITE_CAPACITY {
+        return 0;
+    }
+    let id = table.next;
+    table.next += 1;
+    unsafe {
+        let entry = (table.base as *mut (usize, u64)).add(id as usize);
+        entry.write((site.file, site.file_len));
+    }
+    table.ids.insert(site.file, id);
+    id
+}
+
+/// Replaces the active eval site id and returns the previous one.
+pub(crate) fn set_active_id(id: u32) -> u32 {
+    ACTIVE_ID.with(|cell| cell.replace(id))
+}
+
+/// Stamps a freshly allocated Throwable with the running eval fragment's file and current line.
+///
+/// A no-op outside eval, for non-Throwable objects (the native setter checks) and in unit tests.
+pub(crate) fn stamp_throwable(cell: *mut crate::value::RuntimeCell) {
+    let id = ACTIVE_ID.with(|active| active.get());
+    if id == 0 {
+        return;
+    }
+    #[cfg(not(test))]
+    unsafe {
+        __elephc_eval_throwable_set_site(cell, u64::from(id), current().line & 0xffff_ffff);
+    }
+    #[cfg(test)]
+    let _ = cell;
+}
+
 /// Reads the currently published native site.
 pub(crate) fn current() -> Site {
     #[cfg(not(test))]

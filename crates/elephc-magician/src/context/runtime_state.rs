@@ -853,7 +853,9 @@ impl ElephcEvalContext {
         let site = crate::diag_site::site_for(&magic, line);
         self.site_file = (site.file, site.file_len);
         crate::diag_site::publish(site);
+        let saved_id = crate::diag_site::set_active_id(crate::diag_site::site_id(site));
         let result = run(self);
+        crate::diag_site::set_active_id(saved_id);
         self.site_file = saved_file;
         crate::diag_site::publish(saved_site);
         result

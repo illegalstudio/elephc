@@ -104,3 +104,63 @@ eval($c);
          \nWarning: Undefined variable $undef2 in F(9) : eval()'d code on line 4\n"
     );
 }
+
+/// Runs a fixture that ends in an uncaught exception, merged output with the path replaced by `F`.
+fn run_normalized_fatal(source: &str) -> String {
+    let out = compile_and_run_capture_merged(source);
+    assert!(!out.success, "the fixture must end in an uncaught exception");
+    let (path, rest) = out.stdout.split_once('\n').expect("fixture prints its path first");
+    rest.replace(path, "F")
+}
+
+/// An exception created inside eval reports the eval'd code file and line; one created by a
+/// compiled function that eval calls keeps the compiled file and line; nested evals chain.
+#[test]
+fn test_eval_exceptions_report_the_evald_code_location() {
+    let out = run_normalized(
+        r#"<?php
+echo __FILE__, "\n";
+function mk() { return new RuntimeException("c"); }
+$c = $argc > 0 ? '
+try { throw new Exception("a"); } catch (Exception $e) { echo $e->getFile(), ":", $e->getLine(), "\n"; }
+$z = mk(); echo $z->getFile(), ":", $z->getLine(), "\n";
+try { eval("throw new LogicException(\"n\");"); } catch (Exception $e) { echo $e->getFile(), ":", $e->getLine(), "\n"; }
+class MyEx extends Exception {}
+function thrower() { throw new MyEx("m"); }
+try { throw new MyEx("x"); } catch (Exception $e) { echo $e->getFile(), ":", $e->getLine(), "\n"; }
+try { thrower(); } catch (Exception $e) { echo $e->getFile(), ":", $e->getLine(), "\n"; }
+$p = new Exception("prev"); $o = new RuntimeException("o", 0, $p); echo $o->getPrevious()->getLine(), "\n";
+' : '';
+eval($c);
+"#,
+    );
+    assert_eq!(
+        out,
+        "F(14) : eval()'d code:2\n\
+         F:3\n\
+         F(14) : eval()'d code(4) : eval()'d code:1\n\
+         F(14) : eval()'d code:7\n\
+         F(14) : eval()'d code:6\n\
+         9\n"
+    );
+}
+
+/// An uncaught exception raised by eval code names the eval'd code in `in` and `thrown in`.
+#[test]
+fn test_eval_uncaught_exception_names_the_evald_code_location() {
+    let out = run_normalized_fatal(
+        r#"<?php
+echo __FILE__, "\n";
+$c = $argc > 0 ? '
+$x = 1;
+throw new Exception("boom");
+' : '';
+eval($c);
+"#,
+    );
+    assert!(
+        out.contains("Uncaught Exception: boom in F(7) : eval()'d code:3\n")
+            && out.contains("  thrown in F(7) : eval()'d code on line 3\n"),
+        "{out}"
+    );
+}
