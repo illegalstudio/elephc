@@ -147,6 +147,41 @@ string(1) "0"
     );
 }
 
+/// Verifies the ini configuration functions resolve case-insensitively and from a namespace
+/// through the global fallback, `ini_alter()` included, which the compiler injects only when the
+/// program names it. Compiled through the CLI so the real pipeline's prelude probe decides, and
+/// compared with `php -n -d include_path=.`.
+#[test]
+fn test_core_ini_config_names_resolve_from_a_namespace() {
+    let out = compile_cli_file_and_run(
+        r#"<?php
+namespace App;
+var_dump(SET_INCLUDE_PATH("/n") === ".", Get_Include_Path());
+var_dump(INI_PARSE_QUANTITY("2K"), Get_Cfg_Var(option: "nope"), PHP_INI_LOADED_FILE(), Php_Ini_Scanned_Files());
+var_dump(INI_ALTER("include_path", "/m"), \get_include_path());
+"#,
+        &[],
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nstring(2) \"/n\"\nint(2048)\nbool(false)\nbool(false)\nbool(false)\nstring(2) \"/n\"\nstring(2) \"/m\"\n"
+    );
+}
+
+/// Verifies the injected `ini_alter()` keeps PHP's signature: a missing or surplus argument and
+/// an array option fail to compile. Through the CLI, whose pipeline declares the wrapper's helpers.
+#[test]
+fn test_core_ini_config_ini_alter_argument_errors() {
+    for (call, expected) in [
+        ("ini_alter(\"include_path\")", "expects 2 arguments, got 1"),
+        ("ini_alter(\"include_path\", \"a\", \"b\")", "expects 2 arguments, got 3"),
+        ("ini_alter([], \"x\")", "parameter $option expects string"),
+    ] {
+        let error = compile_cli_file_with_flags_expect_failure(&format!("<?php {call};\n"), &[]);
+        assert!(error.contains("ini_alter") && error.contains(expected), "{call}: {error}");
+    }
+}
+
 /// Verifies `ini_parse_quantity()` against PHP 8.5.10 on every branch of php-src's parser:
 /// prefixes, signs, whitespace, multipliers, `strtoul` overflow, and each warning with its
 /// escaped quoting, also through dynamic calls and an integer argument.
