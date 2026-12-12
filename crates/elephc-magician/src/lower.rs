@@ -47,6 +47,7 @@ pub(crate) fn lower_fragment_in_scope(
     namespace: &str,
     imports: &crate::parser::state::NamespaceImports,
     strict_types: bool,
+    emit_lines: bool,
 ) -> Result<(Vec<EvalStmt>, bool, bool), SharedParseFailure> {
     let input = tokens::adapt_fragment(tokens, lines).ok_or(SharedParseFailure::Tokens)?;
     let (ast, strict_types, syntax) = parser::parse_runtime_fragment_in_scope(&input, namespace, strict_types)
@@ -57,7 +58,7 @@ pub(crate) fn lower_fragment_in_scope(
     });
     let source = templates::TemplateSource {
         tokens, lines, phpdoc, syntax: &syntax, uses_native_generics: uses_native_generics.into(),
-        invalid_jump: false.into(),
+        invalid_jump: false.into(), emit_lines,
     };
     let statements = scope::lower_program(ast, strict_types, namespace, imports, &source).ok_or_else(|| {
         if source.invalid_jump.get() {
@@ -101,6 +102,12 @@ pub(crate) fn type_parameter_names(
 /// Lowers statements in source order and expands multi-argument echo sequences.
 fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, statements: &mut Vec<EvalStmt>) -> Option<()> {
     for stmt in ast {
+        // The eval entry marks each executable statement with its line (declarations run no code).
+        let marker = scope.source.emit_lines
+            && !matches!(stmt.kind, StmtKind::ClassDecl { .. } | StmtKind::InterfaceDecl { .. }
+                | StmtKind::TraitDecl { .. } | StmtKind::EnumDecl { .. } | StmtKind::FunctionDecl { .. }
+                | StmtKind::Synthetic(_));
+        let line = stmt.span.line;
         let stmt = match stmt.kind {
             StmtKind::Echo(value) => EvalStmt::Echo(lower_expression(scope, value)?),
             StmtKind::Return(Some(value)) => EvalStmt::Return(Some(lower_expression(scope, value)?)),
@@ -251,6 +258,13 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
             }
             _ => return None,
         };
+        let last_marked = statements.iter().rev().find_map(|stmt| match stmt {
+            EvalStmt::Line(previous) => Some(*previous),
+            _ => None,
+        });
+        if marker && line > 0 && last_marked != Some(line) {
+            statements.push(EvalStmt::Line(line));
+        }
         statements.push(stmt);
     }
     Some(())

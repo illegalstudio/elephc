@@ -255,7 +255,7 @@ fn execute_program_reports_unhandled_user_error_as_fatal() {
     assert_eq!(result, Err(EvalStatus::UserFatal));
     assert_eq!(
         values.warnings,
-        ["Fatal error: boom in /tmp/eval-fatal.php on line 17\n"]
+        ["\nFatal error: boom in /tmp/eval-fatal.php on line 17\n"]
     );
 }
 

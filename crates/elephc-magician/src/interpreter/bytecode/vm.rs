@@ -184,6 +184,7 @@ fn step(
     };
     match op {
         Op::StatementBoundary => eval_pcntl_maybe_dispatch(context, values)?,
+        Op::Line(line) => context.publish_site_line(line),
         Op::Null => vm.stack.push(values.null()?),
         Op::Bool(value) => vm.stack.push(values.bool_value(value)?),
         Op::Int(value) => vm.stack.push(values.int(value)?),

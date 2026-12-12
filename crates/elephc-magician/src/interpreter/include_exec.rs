@@ -35,9 +35,23 @@ pub(super) fn eval_nested_eval(
     let code = code.and_then(|code| released.map(|()| code))?;
     let program = parse_fragment_cached(&code).map_err(EvalParseError::status)?;
     context.push_eval_backtrace_boundary();
-    let outcome = with_executable_cache_key(&code, || {
-        execute_program_with_context(context, program.as_ref(), scope, values)
+    // A nested `eval()` runs as `<enclosing eval file>(<line of the call>) : eval()'d code`.
+    let previous = context.call_site();
+    let enclosing = context.eval_file_magic();
+    let line = i64::try_from(crate::diag_site::current().line).unwrap_or(previous.2);
+    let moved_site = !enclosing.is_empty();
+    if moved_site {
+        context.set_call_site(enclosing, previous.1.clone(), line);
+    }
+    let outcome = context.with_eval_site(|context| {
+        with_executable_cache_key(&code, || {
+            execute_program_with_context(context, program.as_ref(), scope, values)
+        })
     });
+    if moved_site {
+        context.set_call_site(previous.0, previous.1, previous.2);
+        context.set_file_magic_override(previous.3);
+    }
     context.pop_eval_backtrace_boundary();
     outcome
 }
