@@ -640,6 +640,8 @@ fn emit_default_user_error(
     }
     abi::emit_call_label(ctx.emitter, "__rt_diag_write");
     emit_user_error_fragment(ctx, if html { b"</b><br />\n" as &[u8] } else { b"\n" });
+    // End of the displayed diagnostic: log it (log_errors) and write its deferred display copy.
+    abi::emit_call_label(ctx.emitter, "__rt_log_flush");
     ctx.emitter.label(&skip_output);
     load_integer_operand(ctx, level)?;
     let level_reg = abi::int_result_reg(ctx.emitter);

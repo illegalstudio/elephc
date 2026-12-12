@@ -172,7 +172,7 @@ pub fn emit_fatal_report_message(emitter: &mut Emitter) {
     a.li(t2, 0);
     abi::emit_store_reg_to_symbol(a.e, t2, "_heap_fatal_active", 0);
     a.label("limit_kept");
-    abi::emit_jump(a.e, "__rt_uncaught_exit");
+    abi::emit_jump(a.e, "__rt_uncaught_exit_shared");
 }
 
 /// Writes `len` bytes of the data symbol through `__rt_stdout_write`.

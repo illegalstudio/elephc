@@ -326,7 +326,11 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_pcntl_dispatch_done");
     emitter.instruction("ret");                                                 // return to the Rust interpreter
     label_c_global(emitter, "__elephc_eval_warning_raw");
-    emitter.instruction("jmp __rt_diag_write");                                 // do not redispatch already-filtered trigger_error output
+    emitter.instruction("push rbp");                                            // align the stack and keep the Rust caller's frame pointer
+    emitter.instruction("call __rt_diag_write");                                // do not redispatch already-filtered trigger_error output
+    emitter.instruction("call __rt_log_flush");                                 // end the collected diagnostic for log_errors
+    emitter.instruction("pop rbp");                                             // restore the Rust caller's frame pointer
+    emitter.instruction("ret");                                                 // return to the Rust interpreter
     label_c_global(emitter, "__elephc_eval_record_last_error");
     emitter.instruction("jmp __rt_last_error_record");                          // record eval's default-path error with the same six C arguments
 

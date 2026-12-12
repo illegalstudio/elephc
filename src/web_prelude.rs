@@ -155,10 +155,24 @@ pub(crate) fn web_wrap_stmt() -> Stmt {
             vec![(
                 vec!["\\Throwable"],
                 Some(crate::apm_prelude::WEB_CATCH_VAR),
-                vec![s_expr(e_call(
-                    "elephc_web_handle_uncaught_exception",
-                    vec![],
-                ))],
+                // A real failure (not an `exit()`) is also written to the server error log when
+                // `log_errors` is on, like `php -S`; the status/answer logic stays in the handler.
+                vec![
+                    s_if(
+                        e_binop(
+                            e_call("elephc_web_exit_pending", vec![]),
+                            BinOp::StrictEq,
+                            e_int(0),
+                        ),
+                        vec![s_expr(e_call(
+                            "__elephc_log_uncaught",
+                            vec![crate::synthetic_class::e_var(crate::apm_prelude::WEB_CATCH_VAR)],
+                        ))],
+                        vec![],
+                        None,
+                    ),
+                    s_expr(e_call("elephc_web_handle_uncaught_exception", vec![])),
+                ],
             )],
             Some(vec![s_if(
                 e_binop(

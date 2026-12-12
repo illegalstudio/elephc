@@ -179,6 +179,21 @@ pub(crate) fn lower_set_error_log(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `__elephc_log_uncaught(exception)`: writes the `log_errors` copy of the exception's
+/// uncaught report through `__rt_log_uncaught_exception` (a no-op while `log_errors` is off) and
+/// returns, so the `--web` catch-all can still answer the request. The runtime helper takes the
+/// throwable in the integer result register and restores the exception state it borrows.
+pub(crate) fn lower_log_uncaught(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    shared::ensure_arg_count(inst, "__elephc_log_uncaught", 1)?;
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    ctx.emitter.comment("__elephc_log_uncaught()");
+    abi::emit_call_label(ctx.emitter, "__rt_log_uncaught_exception");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `__elephc_set_memory_limit(bytes)` by publishing a request that the fixed arena can
 /// honor as the allocator's live ceiling.
 ///

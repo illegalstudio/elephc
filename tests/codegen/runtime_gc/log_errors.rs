@@ -264,3 +264,61 @@ fn test_eval_diagnostics_are_logged() {
     assert_eq!(run.stdout, "done\n");
     assert!(run.stderr.starts_with("PHP Warning:  Undefined variable $inside in "), "{:?}", run.stderr);
 }
+
+/// A newline inside a message (or ending it) does not end the log record early: each of the
+/// three records matches php's byte for byte, including the lone-newline message.
+#[test]
+fn test_log_message_containing_newlines_is_one_record() {
+    let source = "<?php\ntrigger_error(\"a\\nb\", E_USER_WARNING);\ntrigger_error(\"c\\n\", E_USER_NOTICE);\ntrigger_error(\"\\n\", E_USER_NOTICE);\necho \"done\\n\";\n";
+    let (logged, _) = run("elephc_log_newlines", source, &["display_errors=0", "log_errors=1"], None);
+    let file = logged.dir.join("main.php").to_string_lossy().into_owned();
+    assert_eq!(logged.stdout, "done\n");
+    assert_eq!(
+        logged.stderr,
+        format!(
+            "PHP Warning:  a\nb in {file} on line 2\nPHP Notice:  c\n in {file} on line 3\nPHP Notice:  \n in {file} on line 4\n"
+        )
+    );
+    let (shown, _) = run("elephc_log_newlines_display", source, &["display_errors=1", "log_errors=1"], None);
+    let file = shown.dir.join("main.php").to_string_lossy().into_owned();
+    assert!(
+        shown.stdout.starts_with(&format!("\nWarning: a\nb in {file} on line 2\n\nNotice: c\n in {file} on line 3\n")),
+        "{:?}",
+        shown.stdout
+    );
+}
+
+/// Messages past the old 4 KiB (warning) and 64 KiB (fatal) buffers are logged whole, like php.
+#[test]
+fn test_large_messages_are_logged_without_truncation() {
+    let warning = "<?php\ntrigger_error(str_repeat(\"w\", 10000), E_USER_WARNING);\necho \"done\\n\";\n";
+    let (run_warning, _) = run("elephc_log_big_warning", warning, &["display_errors=0", "log_errors=1"], None);
+    let file = run_warning.dir.join("main.php").to_string_lossy().into_owned();
+    assert_eq!(
+        run_warning.stderr,
+        format!("PHP Warning:  {} in {file} on line 2\n", "w".repeat(10_000))
+    );
+    let fatal = "<?php\nthrow new Exception(str_repeat(\"f\", 100000));\n";
+    let (run_fatal, _) = run("elephc_log_big_fatal", fatal, &["display_errors=0", "log_errors=1"], None);
+    let file = run_fatal.dir.join("main.php").to_string_lossy().into_owned();
+    assert_eq!(
+        run_fatal.stderr,
+        format!(
+            "PHP Fatal error:  Uncaught Exception: {} in {file}:2\nStack trace:\n#0 {{main}}\n  thrown in {file} on line 2\n",
+            "f".repeat(100_000)
+        )
+    );
+}
+
+/// `ini_restore('display_errors')` republishes the compiled display mode like `ini_set` does.
+#[test]
+fn test_ini_restore_display_errors_republishes_the_runtime_mode() {
+    let source = "<?php\nini_set('display_errors', '0');\necho $a;\nini_restore('display_errors');\necho $b;\necho \"end\\n\";\n";
+    let (restored, _) = run("elephc_log_restore_display", source, &["display_errors=1"], None);
+    let file = restored.dir.join("main.php").to_string_lossy().into_owned();
+    assert_eq!(
+        restored.stdout,
+        format!("\nWarning: Undefined variable $b in {file} on line 5\nend\n")
+    );
+    assert_eq!(restored.stderr, "");
+}
