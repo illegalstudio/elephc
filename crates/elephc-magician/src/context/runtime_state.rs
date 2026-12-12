@@ -867,7 +867,9 @@ impl ElephcEvalContext {
         crate::diag_site::publish(site);
         // The `eval()` frame of a trace sits below everything this fragment calls; its own call
         // site is the enclosing code's current line (an eval site when evals nest).
+        let mut frame_words = [0u64; 8];
         let frame = crate::diag_site::EvalFrame::enter(
+            &mut frame_words,
             crate::diag_site::enclosing_call_site_word(line),
         );
         let saved_id = crate::diag_site::set_active_id(crate::diag_site::site_id(site));

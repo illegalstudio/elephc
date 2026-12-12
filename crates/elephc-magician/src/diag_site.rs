@@ -130,14 +130,20 @@ pub(crate) fn publish_next_call_site() {
 /// Layout follows the compiled activation prefix (`[0]` link, `[8]` cleanup, `[16]` frame,
 /// `[24]` reader, `[32]` caller line, `[40]` owner visitor) plus the `eval()` call-site word at
 /// `[48]`. Cleanup, frame, line and visitor stay zero, so only trace walkers act on it.
-pub(crate) struct EvalFrame {
-    words: Box<[u64; 8]>,
+///
+/// The record lives in storage the caller keeps on the running native stack (never the Rust heap):
+/// the collector walking a suspended coroutine's saved chain accepts only records inside that
+/// coroutine's mapped stack, and stops at the first foreign one, which would hide every compiled
+/// activation below it and leak the owners they hold.
+pub(crate) struct EvalFrame<'a> {
+    words: &'a mut [u64; 8],
 }
 
-impl EvalFrame {
-    /// Links an `eval()` pseudo-frame whose call site is `caller_word`, hiding nothing else.
-    pub(crate) fn enter(caller_word: u64) -> Self {
-        let mut words = Box::new([0u64; 8]);
+impl<'a> EvalFrame<'a> {
+    /// Links an `eval()` pseudo-frame stored in `words` whose call site is `caller_word`,
+    /// hiding nothing else.
+    pub(crate) fn enter(words: &'a mut [u64; 8], caller_word: u64) -> Self {
+        *words = [0u64; 8];
         words[6] = caller_word;
         #[cfg(not(test))]
         unsafe {
@@ -149,7 +155,7 @@ impl EvalFrame {
     }
 }
 
-impl Drop for EvalFrame {
+impl Drop for EvalFrame<'_> {
     /// Unlinks the record, restoring the chain head the fragment started from.
     fn drop(&mut self) {
         #[cfg(not(test))]
