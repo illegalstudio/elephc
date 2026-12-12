@@ -19,6 +19,68 @@ use super::super::super::Checker;
 use super::super::syntactic::wider_type_syntactic;
 
 impl Checker {
+    /// Returns `ArrayIterator` for `getIterator()` on an `ArrayObject` whose subtree can only
+    /// return an `ArrayIterator`.
+    ///
+    /// PHP declares `ArrayObject::getIterator(): Iterator`, and so does the synthesized method,
+    /// so a subclass may override it with that signature. The built-in body only ever returns
+    /// the configured iterator class, which is `ArrayIterator` or a subclass, so a caller may
+    /// rely on that: `$o->getIterator()->label()` then resolves through `ArrayIterator`'s
+    /// descendants and dispatches on the runtime class. Every class below the receiver's must
+    /// still use the built-in body or an override declared to return an `ArrayIterator`-family
+    /// class (covariant, as releases before the `Iterator` declaration required), since any
+    /// other override may return any `Iterator`; eval-declared subclasses are outside that
+    /// closed-world scan. A declared return already in that family is kept, being narrower.
+    fn array_object_iterator_return(
+        &mut self,
+        class_name: &str,
+        method: &str,
+        declared: &PhpType,
+    ) -> Option<PhpType> {
+        if php_symbol_key(method) != "getiterator" {
+            return None;
+        }
+        if let PhpType::Object(name) = declared {
+            if self.is_array_iterator_family(name) {
+                return None;
+            }
+        }
+        let class_name = class_name.trim_start_matches('\\');
+        let subtree = self.class_and_descendants(class_name);
+        let all_array_iterators = !subtree.is_empty()
+            && subtree.iter().all(|name| {
+                self.classes.get(name).is_some_and(|info| self.get_iterator_returns_array_iterator(info))
+            });
+        all_array_iterators.then(|| PhpType::Object("ArrayIterator".to_string()))
+    }
+
+    /// Returns true when the class's `getIterator()` is the built-in `ArrayObject` body or an
+    /// override whose declared return type is `ArrayIterator` or a subclass.
+    fn get_iterator_returns_array_iterator(&self, info: &crate::types::ClassInfo) -> bool {
+        let builtin = info
+            .method_impl_classes
+            .get("getiterator")
+            .is_some_and(|owner| owner.trim_start_matches('\\') == "ArrayObject");
+        builtin
+            || info.methods.get("getiterator").is_some_and(|sig| {
+                sig.declared_return
+                    && matches!(&sig.return_type, PhpType::Object(name) if self.is_array_iterator_family(name))
+            })
+    }
+
+    /// Returns true for `ArrayIterator` and its subclasses.
+    fn is_array_iterator_family(&self, class_name: &str) -> bool {
+        let mut current = Some(class_name.trim_start_matches('\\').to_string());
+        for _ in 0..=self.classes.len() {
+            let Some(name) = current else { return false };
+            if php_symbol_key(&name) == "arrayiterator" {
+                return true;
+            }
+            current = self.classes.get(&name).and_then(|info| info.parent.clone());
+        }
+        false
+    }
+
     /// Returns the resource-or-false shape of the inherited `ZipArchive` stream getters.
     ///
     /// The prelude implements `getStream*` in PHP over `fopen()`, but a method with no
@@ -138,6 +200,11 @@ impl Checker {
                     self.infer_method_call_on_class_type(class_name, method, args, expr, env);
                 self.allow_undefined_method_calls = previous;
                 let return_ty = result?;
+                if let Some(iterator_ty) =
+                    self.array_object_iterator_return(class_name, method, &return_ty)
+                {
+                    return Ok(iterator_ty);
+                }
                 return Ok(self
                     .tracked_reflection_class_method_return_type(object, method)
                     .unwrap_or(return_ty));
@@ -172,8 +239,21 @@ impl Checker {
                     self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?;
                     return Ok(stream_type);
                 }
-                let return_ty =
-                    self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?;
+                // `?ArrayIterator` (a nullable `getIterator()` result) may name a method only its
+                // configured iterator subclass declares, as on the non-nullable receiver path.
+                let previous = self.allow_undefined_method_calls;
+                if self.is_array_iterator_family(&class_name) {
+                    self.allow_undefined_method_calls = true;
+                }
+                let result =
+                    self.infer_method_call_on_class_type(&class_name, method, args, expr, env);
+                self.allow_undefined_method_calls = previous;
+                let return_ty = result?;
+                if let Some(iterator_ty) =
+                    self.array_object_iterator_return(&class_name, method, &return_ty)
+                {
+                    return Ok(iterator_ty);
+                }
                 return Ok(self
                     .tracked_reflection_class_method_return_type(object, method)
                     .unwrap_or(return_ty));
@@ -375,7 +455,18 @@ impl Checker {
             self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?;
             stream_type
         } else {
-            self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?
+            // As on the other receiver paths, an `ArrayIterator` (a `getIterator()` result) may
+            // name a method only its configured iterator subclass declares.
+            let previous = self.allow_undefined_method_calls;
+            if self.is_array_iterator_family(&class_name) {
+                self.allow_undefined_method_calls = true;
+            }
+            let result =
+                self.infer_method_call_on_class_type(&class_name, method, args, expr, env);
+            self.allow_undefined_method_calls = previous;
+            let declared = result?;
+            self.array_object_iterator_return(&class_name, method, &declared)
+                .unwrap_or(declared)
         };
         if nullable {
             Ok(self.normalize_union_type(vec![return_ty, PhpType::Void]))
@@ -787,8 +878,12 @@ impl Checker {
                 // It is resolved here, one round before its instantiation exists.
                 return Ok(return_ty);
             } else {
+                // Internal classes keep the diagnostic, except the `ArrayIterator` family:
+                // its synthesized bodies use ordinary dispatch, and `getIterator()` hands it out
+                // for subclasses that add methods (`$o->getIterator()->label()`).
                 if self.allow_undefined_method_calls
-                    && !self.classes.get(class_name).is_some_and(|info| info.is_internal)
+                    && (!self.classes.get(class_name).is_some_and(|info| info.is_internal)
+                        || self.is_array_iterator_family(class_name))
                 {
                     let descendants = self.class_and_descendants(class_name);
                     let method_override = descendants.iter().any(|descendant| {

@@ -161,6 +161,11 @@ impl Checker {
         if catalog::strict_php_hidden_builtin(&builtin_key) {
             return Ok(None);
         }
+        // A compiler-only builtin named in PHP source is no builtin at all: fall through to
+        // the undefined-function diagnostic (`Checker::can_name_function_at`).
+        if span.is_from_source() && catalog::compiler_only_builtin(&builtin_key) {
+            return Ok(None);
+        }
         let is_lazy_construct = matches!(builtin_key.as_str(), "isset" | "unset");
         // CUF accepts named variadic entries, then checks them against the callback.
         // Its own callback parameter must still obey duplicate and ordering rules.

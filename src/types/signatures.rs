@@ -374,7 +374,13 @@ fn with_return_type(mut signature: FunctionSig, return_type: PhpType) -> Functio
 ///
 /// Called from:
 /// - first-class callable lowering for builtin references
+///
+/// A compiler-only builtin is never a PHP callable: PHP code naming it means a user function
+/// of that name, if the program declares one, so it has no builtin callable signature.
 pub(crate) fn first_class_callable_builtin_sig(name: &str) -> Option<FunctionSig> {
+    if crate::types::checker::builtins::catalog::compiler_only_builtin(name) {
+        return None;
+    }
     crate::builtins::registry::first_class_callable_sig(name)
 }
 
