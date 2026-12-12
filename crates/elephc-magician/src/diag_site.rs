@@ -89,6 +89,81 @@ unsafe extern "C" {
     fn __elephc_eval_throwable_set_site(cell: *mut crate::value::RuntimeCell, site_id: u64, line: u64);
 }
 
+#[cfg(not(test))]
+unsafe extern "C" {
+    // The activation-record chain head and the published call-site line: runtime comm symbols.
+    #[cfg_attr(target_vendor = "apple", link_name = "exc_call_frame_top")]
+    #[cfg_attr(not(target_vendor = "apple"), link_name = "_exc_call_frame_top")]
+    static mut _exc_call_frame_top: usize;
+    #[cfg_attr(target_vendor = "apple", link_name = "php_backtrace_next_line")]
+    #[cfg_attr(not(target_vendor = "apple"), link_name = "_php_backtrace_next_line")]
+    static mut _php_backtrace_next_line: u64;
+    /// Frame reader of the eval() pseudo-frame (prints it, or builds its backtrace element).
+    fn __elephc_eval_frame_reader();
+}
+
+/// Flag and id encoding shared with the native location words (`THROWABLE_EVAL_SITE_FLAG`).
+const SITE_FLAG: u64 = 1 << 62;
+
+/// Encodes a source line as a call-site word: plain outside eval, flagged with the site id inside.
+fn call_site_word(line: u64, id: u32) -> u64 {
+    if id == 0 { line } else { SITE_FLAG | (u64::from(id) << 32) | (line & 0xffff_ffff) }
+}
+
+/// Publishes the running fragment's current line as the call site of the next compiled call.
+///
+/// A compiled callee's activation record copies `_php_backtrace_next_line`, so its trace frame
+/// prints `FILE(N) : eval()'d code(LINE)` instead of a stale compiled call site.
+pub(crate) fn publish_next_call_site() {
+    let id = ACTIVE_ID.with(|active| active.get());
+    if id == 0 {
+        return;
+    }
+    #[cfg(not(test))]
+    unsafe {
+        std::ptr::addr_of_mut!(_php_backtrace_next_line).write(call_site_word(current().line, id));
+    }
+}
+
+/// A stack activation record linked into the native chain while an eval fragment runs.
+///
+/// Layout follows the compiled activation prefix (`[0]` link, `[8]` cleanup, `[16]` frame,
+/// `[24]` reader, `[32]` caller line, `[40]` owner visitor) plus the `eval()` call-site word at
+/// `[48]`. Cleanup, frame, line and visitor stay zero, so only trace walkers act on it.
+pub(crate) struct EvalFrame {
+    words: Box<[u64; 8]>,
+}
+
+impl EvalFrame {
+    /// Links an `eval()` pseudo-frame whose call site is `caller_word`, hiding nothing else.
+    pub(crate) fn enter(caller_word: u64) -> Self {
+        let mut words = Box::new([0u64; 8]);
+        words[6] = caller_word;
+        #[cfg(not(test))]
+        unsafe {
+            words[0] = std::ptr::addr_of!(_exc_call_frame_top).read() as u64;
+            words[3] = __elephc_eval_frame_reader as *const () as usize as u64;
+            std::ptr::addr_of_mut!(_exc_call_frame_top).write(words.as_ptr() as usize);
+        }
+        Self { words }
+    }
+}
+
+impl Drop for EvalFrame {
+    /// Unlinks the record, restoring the chain head the fragment started from.
+    fn drop(&mut self) {
+        #[cfg(not(test))]
+        unsafe {
+            std::ptr::addr_of_mut!(_exc_call_frame_top).write(self.words[0] as usize);
+        }
+    }
+}
+
+/// Encodes the call-site word of an `eval()` made from the code that is running now.
+pub(crate) fn enclosing_call_site_word(call_line: u64) -> u64 {
+    call_site_word(call_line, ACTIVE_ID.with(|active| active.get()))
+}
+
 /// Returns the table id of an eval site, registering it on first use; 0 when the table is full.
 ///
 /// The native `getFile()` decoder reads `{file ptr, file len}` at `base + id * 16`, so entries
@@ -185,6 +260,7 @@ pub(crate) fn publish_line(line: u64) {
 /// The cost is three loads and three stores per call-out, not per statement.
 pub(crate) fn preserved<R>(run: impl FnOnce() -> R) -> R {
     let before = current();
+    publish_next_call_site();
     let result = run();
     publish(before);
     result

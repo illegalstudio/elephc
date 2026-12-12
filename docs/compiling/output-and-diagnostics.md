@@ -253,8 +253,12 @@ string. This applies to warnings (undefined variable, undefined array key, `trig
 `error_get_last()` and the arguments of a user error handler. The interpreter publishes the line
 once per source line, and the previous location is restored when the eval returns or throws.
 The default display of an eval diagnostic starts with the same blank line as php's. Known
-differences: an exception created inside eval still reports the enclosing file and line, and
-the stack trace of an uncaught exception does not list the `eval()'d code` frames.
+Exceptions created by eval code carry the same file and line (`getFile()`, `getLine()`, the
+uncaught report). `debug_print_backtrace()`, `debug_backtrace()` and the fatal reports that walk
+the live call chain list `FILE(N) : eval()'d code(LINE): f()` frames and the `FILE(N): eval()`
+frame like php. Known differences: `getTrace()`/`getTraceAsString()` are empty and an uncaught
+exception that escapes an eval no longer has its frames (the chain is unwound before the report),
+and a builtin that fails inside eval does not get its own synthetic `#0` frame.
 
 ### `--gc-stats`
 

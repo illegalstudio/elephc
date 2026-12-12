@@ -332,6 +332,103 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_set_site_done");
     emitter.instruction("ret");                                                 // return to the Rust interpreter
 
+    // `__elephc_eval_frame_reader(record, options, index)`: frame reader of the interpreter's
+    // `eval()` pseudo-frame, linked into the activation chain while a fragment runs. A negative
+    // index builds the `debug_backtrace()` element; otherwise it prints `#N FILE(LINE): eval()`.
+    // The record keeps the call-site word of the `eval()` at `[48]`.
+    label_c_global(emitter, "__elephc_eval_frame_reader");
+    emitter.instruction("push rbp");                                            // preserve the walker's frame pointer and align the stack
+    emitter.instruction("mov rbp, rsp");                                        // establish the reader frame
+    emitter.instruction("sub rsp, 64");                                         // reserve the reader locals
+    emitter.instruction("mov rax, QWORD PTR [rdi + 48]");                       // load the eval() call-site word published by the interpreter
+    emitter.instruction("mov QWORD PTR [rsp], rax");                            // keep it across the helper calls
+    emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                        // keep the output index or the materialize selector
+    emitter.instruction("test rdx, rdx");                                       // a negative index selects debug_backtrace() materialization
+    emitter.instruction("js __elephc_eval_frame_materialize");                  // build the frame hash instead of printing
+    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_hash");
+    emitter.instruction("mov esi, 1");                                          // "#"
+    emitter.instruction("call __rt_stdout_write");                              // write the frame prefix
+    emitter.instruction("mov rax, QWORD PTR [rsp + 8]");                        // the zero-based frame index
+    emitter.instruction("call __rt_itoa");                                      // returns pointer in rax and length in rdx
+    emitter.instruction("mov rdi, rax");                                        // the write funnel takes the digits pointer in rdi
+    emitter.instruction("mov rsi, rdx");                                        // and their length in rsi
+    emitter.instruction("call __rt_stdout_write");                              // write the frame index
+    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_space");
+    emitter.instruction("mov esi, 1");                                          // " "
+    emitter.instruction("call __rt_stdout_write");                              // write the separator
+    emitter.instruction("mov rdi, QWORD PTR [rsp]");                            // the eval() call-site word
+    abi::emit_symbol_address(emitter, "rsi", "_script_source_file");
+    abi::emit_load_symbol_to_reg(emitter, "rdx", "_script_source_file_len", 0);
+    emitter.instruction("call __rt_trace_write_site");                          // write `FILE(LINE` of the eval() call
+    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_close");
+    emitter.instruction("mov esi, 3");                                          // "): "
+    emitter.instruction("call __rt_stdout_write");                              // close the location
+    abi::emit_symbol_address(emitter, "rdi", "_eval_frame_text");
+    emitter.instruction("mov esi, 7");                                          // "eval()\n"
+    emitter.instruction("call __rt_stdout_write");                              // write the call and end the frame line
+    emitter.instruction("xor eax, eax");                                        // print mode returns no frame value
+    emitter.instruction("jmp __elephc_eval_frame_done");                        // share the epilogue
+    emitter.label("__elephc_eval_frame_materialize");
+    emitter.instruction("mov rdi, QWORD PTR [rsp]");                            // the eval() call-site word
+    abi::emit_symbol_address(emitter, "rsi", "_script_source_file");
+    abi::emit_load_symbol_to_reg(emitter, "rdx", "_script_source_file_len", 0);
+    emitter.instruction("call __rt_trace_decode_site");                         // resolve the effective file and plain line
+    emitter.instruction("mov QWORD PTR [rsp + 24], rax");                       // keep the plain line
+    emitter.instruction("mov QWORD PTR [rsp + 32], rsi");                       // keep the file pointer
+    emitter.instruction("mov QWORD PTR [rsp + 40], rdx");                       // keep the file length
+    emitter.instruction("mov edi, 4");                                          // capacity for file, line and function
+    emitter.instruction("mov esi, 7");                                          // boxed Mixed values
+    emitter.instruction("call __rt_hash_new");                                  // allocate the frame hash
+    emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // keep the hash across the inserts
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");                       // the file pointer
+    emitter.instruction("mov rsi, QWORD PTR [rsp + 40]");                       // the file length
+    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string
+    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the file name
+    emitter.instruction("mov rcx, rax");                                        // pass the boxed value
+    emitter.instruction("xor r8d, r8d");                                        // string keys have no high payload word
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");                       // the frame hash
+    abi::emit_symbol_address(emitter, "rsi", "_eval_frame_text");
+    emitter.instruction("add rsi, 7");                                          // the `file` key
+    emitter.instruction("mov edx, 4");                                          // its length
+    emitter.instruction("mov r9d, 7");                                          // boxed Mixed value tag
+    emitter.instruction("call __rt_hash_set");                                  // insert `file`
+    emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // the hash may have moved
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 24]");                       // the plain line
+    emitter.instruction("xor esi, esi");                                        // integers use only the low word
+    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
+    emitter.instruction("call __rt_mixed_from_value");                          // box the line
+    emitter.instruction("mov rcx, rax");                                        // pass the boxed value
+    emitter.instruction("xor r8d, r8d");                                        // string keys have no high payload word
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");                       // the frame hash
+    abi::emit_symbol_address(emitter, "rsi", "_eval_frame_text");
+    emitter.instruction("add rsi, 11");                                         // the `line` key
+    emitter.instruction("mov edx, 4");                                          // its length
+    emitter.instruction("mov r9d, 7");                                          // boxed Mixed value tag
+    emitter.instruction("call __rt_hash_set");                                  // insert `line`
+    emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // the hash may have moved
+    abi::emit_symbol_address(emitter, "rdi", "_eval_frame_text");
+    emitter.instruction("mov esi, 4");                                          // "eval"
+    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string
+    emitter.instruction("call __rt_mixed_from_value");                          // box the function name
+    emitter.instruction("mov rcx, rax");                                        // pass the boxed value
+    emitter.instruction("xor r8d, r8d");                                        // string keys have no high payload word
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");                       // the frame hash
+    abi::emit_symbol_address(emitter, "rsi", "_eval_frame_text");
+    emitter.instruction("add rsi, 15");                                         // the `function` key
+    emitter.instruction("mov edx, 8");                                          // its length
+    emitter.instruction("mov r9d, 7");                                          // boxed Mixed value tag
+    emitter.instruction("call __rt_hash_set");                                  // insert `function`
+    crate::codegen_support::emit_box_current_owned_value_as_mixed(
+        emitter,
+        &crate::types::PhpType::AssocArray {
+            key: Box::new(crate::types::PhpType::Str),
+            value: Box::new(crate::types::PhpType::Mixed),
+        },
+    );
+    emitter.label("__elephc_eval_frame_done");
+    emitter.instruction("leave");                                               // release the reader frame
+    emitter.instruction("ret");                                                 // return the frame value to the walker
+
     label_c_global(emitter, "__elephc_eval_fatal");
     emitter.instruction("mov rdx, rsi");                                        // move fatal length into the stderr write-length register
     emitter.instruction("mov rsi, rdi");                                        // move fatal pointer into the stderr write-buffer register

@@ -164,3 +164,34 @@ eval($c);
         "{out}"
     );
 }
+
+/// debug_print_backtrace() and debug_backtrace() list the eval() frames like php, nested ones too.
+#[test]
+fn test_eval_frames_appear_in_backtraces() {
+    let out = run_normalized(
+        r#"<?php
+echo __FILE__, "\n";
+function f($a) { debug_print_backtrace(); foreach (debug_backtrace() as $fr) { echo ($fr['file'] ?? '-'), ':', $fr['line'] ?? '-', ' ', $fr['function'], "\n"; } }
+$c = $argc > 0 ? '
+echo "a\n";
+f(1);
+eval($argc > 0 ? "\n\nf(2);" : "");
+' : '';
+eval($c);
+"#,
+    );
+    assert_eq!(
+        out,
+        "a\n\
+         #0 F(9) : eval()'d code(3): f(1)\n\
+         #1 F(9): eval()\n\
+         F(9) : eval()'d code:3 f\n\
+         F:9 eval\n\
+         #0 F(9) : eval()'d code(4) : eval()'d code(3): f(2)\n\
+         #1 F(9) : eval()'d code(4): eval()\n\
+         #2 F(9): eval()\n\
+         F(9) : eval()'d code(4) : eval()'d code:3 f\n\
+         F(9) : eval()'d code:4 eval\n\
+         F:9 eval\n"
+    );
+}
