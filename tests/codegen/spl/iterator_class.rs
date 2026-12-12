@@ -761,3 +761,25 @@ echo f(new Plain()), f(new Bag()), g(new Bag()), f(new ArrayObject([1, 2, 3, 4])
     assert_eq!(out.stdout, "2334 120\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies a `Countable::count()` that returns `-1` is not mistaken for a non-countable
+/// receiver on the runtime-class path, while a class without `count()` still raises.
+/// Expected output is copied from PHP 8.5.
+#[test]
+fn test_count_keeps_a_minus_one_returned_by_a_countable_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+class Neg implements Countable { public function count(): int { return -1; } }
+class Five implements Countable { public function count(): int { return 5; } }
+class Plain {}
+function f(Countable $c) { return count($c); }
+function g(object $o) { return count($o); }
+echo f(new Neg()), " ", f(new Five()), " ", g(new Neg()), "\n";
+try { echo g(new Plain()), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "-1 5 -1\ncount(): Argument #1 ($value) must be of type Countable|array, Plain given\n"
+    );
+}
