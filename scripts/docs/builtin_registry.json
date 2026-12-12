@@ -21807,10 +21807,7 @@
         "reason": "typed backend operation has no runtime-selected wrapper contract"
       },
       "effects": {
-        "kind": "static",
-        "names": [
-          "may_throw"
-        ]
+        "kind": "shared"
       },
       "lowering": {
         "kind": "runtime_call",
@@ -22901,8 +22898,7 @@
         "reason": "typed backend operation has no runtime-selected wrapper contract"
       },
       "effects": {
-        "kind": "static",
-        "names": []
+        "kind": "shared"
       },
       "lowering": {
         "kind": "runtime_call",
@@ -26867,8 +26863,7 @@
         "reason": "typed backend operation has no runtime-selected wrapper contract"
       },
       "effects": {
-        "kind": "static",
-        "names": []
+        "kind": "shared"
       },
       "lowering": {
         "kind": "runtime_call",
@@ -26876,7 +26871,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -28590,8 +28585,7 @@
         "reason": "typed backend operation has no runtime-selected wrapper contract"
       },
       "effects": {
-        "kind": "static",
-        "names": []
+        "kind": "shared"
       },
       "lowering": {
         "kind": "runtime_call",

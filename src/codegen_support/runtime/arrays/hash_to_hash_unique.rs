@@ -18,7 +18,7 @@
 //!   the walk stays linear instead of quadratic.
 //! - Only uniform `int` and `string` value types are handled. A boxed value's key would be its
 //!   POINTER, so it would dedupe by identity and answer wrongly; the lowering refuses those
-//!   before reaching here, exactly as it does for indexed arrays.
+//!   before reaching here (a packed `array<mixed>` goes to `__rt_array_unique_mixed`).
 //! - Payload handling mirrors `__rt_array_to_hash_unique`: strings are persisted into independent
 //!   copies and heap-backed values retained, so the result owns what it holds.
 

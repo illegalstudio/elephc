@@ -176,6 +176,7 @@ impl Checker {
         let previous_loop_storage_scope =
             std::mem::replace(&mut self.current_loop_storage_scope, function_key.clone());
         self.resolving_functions.insert(function_key.clone());
+        let provisional_reads_before = self.provisional_return_reads;
         // Track the innermost function body being walked (nested resolution of
         // a called function saves and restores the enclosing name), so friend
         // channels can identify compiler-owned procedural aliases.
@@ -219,6 +220,9 @@ impl Checker {
         self.end_promotable_walk(&function_key);
         self.current_function = previous_function;
         self.resolving_functions.remove(&function_key);
+        // Some value in this body came from an in-flight function's `Int` placeholder, so a
+        // return type in the fold below may not be real (`coercing_wider_type` absorbs it).
+        let saw_provisional_return = self.provisional_return_reads != provisional_reads_before;
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
         self.current_return_declares_callable = prev_return_declares_callable;
@@ -310,11 +314,11 @@ impl Checker {
             } else {
                 declared_ret
             };
-        } else if !all_return_infos.is_empty() {
-            return_type = all_return_infos[0].ty.clone();
-            for return_info in &all_return_infos[1..] {
-                return_type = Self::wider_type(&return_type, &return_info.ty);
-            }
+        } else if let Some(folded) = crate::types::checker::functions::returns::fold_inferred_return_infos(
+            &all_return_infos,
+            !saw_provisional_return,
+        ) {
+            return_type = folded;
         }
 
         let sig = FunctionSig {
@@ -425,11 +429,13 @@ impl Checker {
     /// Resolution order mirrors the authoritative pass that runs after the body walk:
     /// - a body containing `yield` always produces a `Generator`, whatever the annotation says;
     /// - otherwise an explicit return hint is trusted verbatim;
-    /// - an unhinted function keeps the historical `Int` placeholder. That placeholder is not
-    ///   observable for a function with a base case, because the final unhinted return type is
-    ///   the `wider_type` merge of every `return` and the base case's real type absorbs it. It
-    ///   only survives for a function whose *only* return is the recursive call, which is
-    ///   unconditional infinite recursion and cannot produce a value anyway.
+    /// - an unhinted function keeps the historical `Int` placeholder. A call typed from it
+    ///   bumps `provisional_return_reads` (unless the call is an expression statement whose
+    ///   result nothing reads), and the body walk that sees the bump folds its
+    ///   returns with `coercing_wider_type`, where a `string` or `float` base case absorbs the
+    ///   placeholder. It stays observable otherwise: an `int`/array base case keeps an `int`
+    ///   member, and a mutual-recursion partner resolved inside the walk (`st()` calling
+    ///   `sum2()` calling `st()`) completes with the placeholder as its own final type.
     ///
     /// A hint that fails to resolve (unknown class, misplaced `never`) falls back to the
     /// placeholder rather than raising here: the authoritative pass resolves the same hint

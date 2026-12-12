@@ -3067,7 +3067,70 @@ fn direct_closure_return_expr_type(
             }
         }
     }
+    if let Some(ty) = direct_closure_return_branch_type(expr, captures, params, ctx) {
+        return ty;
+    }
     crate::types::checker::infer_expr_type_syntactic(expr)
+}
+
+/// Types a ternary, `?:` or `match` returned directly whose arms are different scalars.
+///
+/// The syntactic fallback joins arms in PHP's coercion order, in which `string` absorbs
+/// `int` and `float` absorbs `int`. A branch join performs no coercion, though, so
+/// `fn($x) => $x ? 1 : "a"` returned `"1"` through a string slot and `$x ? 2 : 3.5` returned
+/// `2.0`; `fn($v) => $v > 1 ? "big" : $v` stringified a boxed parameter the same way. The
+/// checker joins the same arms to `Mixed` (`merge_match_arm_result_type`), which keeps each
+/// value boxed with its own tag; this answers the same, also for a scalar arm beside an array
+/// or object arm (`$x ? [1] : "s"` returned `"Array"`). `None` leaves every other shape (equal
+/// arms, a scalar with only nulls, containers and objects among themselves) to the existing
+/// fallback.
+fn direct_closure_return_branch_type(
+    expr: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> Option<PhpType> {
+    let arms: Vec<&crate::parser::ast::Expr> = match &expr.kind {
+        ExprKind::Ternary { then_expr, else_expr, .. } => vec![then_expr, else_expr],
+        ExprKind::ShortTernary { value, default } => vec![value, default],
+        ExprKind::Match { arms, default, .. } => arms
+            .iter()
+            .map(|(_, arm)| arm)
+            .chain(default.as_deref())
+            .collect(),
+        _ => return None,
+    };
+    let mut scalars: Vec<PhpType> = Vec::new();
+    // An arm that is not a plain scalar: an untyped parameter or a union (already a boxed
+    // value of unknown tag), an array or an object. Beside a scalar arm only `Mixed` holds both.
+    let mut non_scalar = false;
+    for arm in arms {
+        let ty = match direct_closure_return_expr_type(arm, captures, params, ctx) {
+            PhpType::False => PhpType::Bool,
+            ty @ (PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool) => ty,
+            PhpType::Void | PhpType::Never => continue,
+            ty if matches!(
+                ty.codegen_repr(),
+                PhpType::Mixed
+                    | PhpType::Array(_)
+                    | PhpType::AssocArray { .. }
+                    | PhpType::Object(_)
+            ) =>
+            {
+                non_scalar = true;
+                continue;
+            }
+            _ => return None,
+        };
+        if !scalars.contains(&ty) {
+            scalars.push(ty);
+        }
+    }
+    // `int` beside `float` is `mixed` too: the checker joins these arms that way, and a
+    // syntactic `float` here disagreed with it (`strlen()` of the call could not be lowered,
+    // `array_map()` read the boxed results as floats). Only separate `return` statements fold
+    // `int` + `float` to `float`.
+    (scalars.len() > 1 || non_scalar && !scalars.is_empty()).then_some(PhpType::Mixed)
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys

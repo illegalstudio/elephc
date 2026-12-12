@@ -130,6 +130,19 @@ pub(crate) struct Checker {
     /// Recursive calls may use their provisional signature, but must not re-specialize the same
     /// declaration while it is in flight.
     pub resolving_functions: HashSet<String>,
+    /// Counts calls typed from the provisional signature of an unhinted function still in
+    /// `resolving_functions`, whose return type is only the `Int` placeholder. A body walk that
+    /// sees this count change folds its returns with `Checker::coercing_wider_type`.
+    pub(crate) provisional_return_reads: usize,
+    /// Span of the function call an expression statement discards (`f($n - 1);`). Its result
+    /// reaches no `return`, so reading a provisional return type there does not count in
+    /// `provisional_return_reads`. Cleared by the `check_function_call` whose span matches; a
+    /// call nested in the statement's arguments, checked first, leaves it armed.
+    pub(crate) discarded_call_span: Option<crate::span::Span>,
+    /// `(implementing class, method key, is_static)` of every method body that shares a vtable
+    /// slot with an override, built lazily once per method pass by
+    /// `method_shares_override_slot`. `None` until the first lookup of a pass.
+    pub(crate) override_slot_members: Option<std::collections::HashSet<(String, String, bool)>>,
     /// Functions a real call site invoked with an argument list.
     ///
     /// Membership in `functions` cannot answer this: a first-class callable reference (`h(...)`)

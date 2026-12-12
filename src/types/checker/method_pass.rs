@@ -117,6 +117,7 @@ impl Checker {
         let mut method_passes_remaining = (flattened_classes.len().max(1) * 2) + 1;
         loop {
             self.method_property_refinements = Some(std::collections::HashSet::new());
+            self.override_slot_members = None;
             let classes_before_pass = self.classes.clone();
             // A pass that denies a method local the promotable `?int` read view needs another
             // pass, whose walk then keeps that local's reads `mixed`.
@@ -449,14 +450,23 @@ impl Checker {
                 &mut callable_array_return_sigs,
             );
         }
-        let raw_inferred = if return_infos.is_empty() {
-            None
+        // A method sharing an inherited vtable slot with an override keeps the coercing fold:
+        // a call through the ancestor reads whichever member the object carries, so the members
+        // must agree on one representation, and `wider_type` would let an override that returns
+        // `1` and `"c"` disagree with a parent returning only `"p"`. The slot is only looked up
+        // when the two folds disagree, which takes a `string` beside another arm.
+        let kept = crate::types::checker::functions::fold_inferred_return_infos(&return_infos, true);
+        let coerced =
+            crate::types::checker::functions::fold_inferred_return_infos(&return_infos, false);
+        let raw_inferred = if kept != coerced
+            && self.method_shares_override_slot(
+                &class.name,
+                &php_symbol_key(&method.name),
+                method.is_static,
+            ) {
+            coerced
         } else {
-            let mut widest = return_infos[0].ty.clone();
-            for return_info in &return_infos[1..] {
-                widest = Self::wider_type(&widest, &return_info.ty);
-            }
-            Some(widest)
+            kept
         };
         let inferred_return = raw_inferred.clone().unwrap_or(PhpType::Void);
         let inferred_php_array = return_infos
@@ -740,4 +750,82 @@ fn callable_return_codegen_sig(mut sig: FunctionSig) -> FunctionSig {
         }
     }
     sig
+}
+
+type MethodTables<'a> = (
+    &'a std::collections::HashMap<String, FunctionSig>,
+    &'a std::collections::HashMap<String, crate::parser::ast::Visibility>,
+    &'a std::collections::HashMap<String, String>,
+);
+
+/// The instance or static method signature, visibility and implementing-class tables.
+fn method_tables(info: &crate::types::ClassInfo, is_static: bool) -> MethodTables<'_> {
+    if is_static {
+        (&info.static_methods, &info.static_method_visibilities, &info.static_method_impl_classes)
+    } else {
+        (&info.methods, &info.method_visibilities, &info.method_impl_classes)
+    }
+}
+
+impl Checker {
+    /// Returns the ancestors of `class_name`, nearest first, stopping at an unknown class or a cycle.
+    fn class_ancestors(&self, class_name: &str) -> Vec<String> {
+        let mut ancestors = Vec::new();
+        let mut current = self.classes.get(class_name).and_then(|info| info.parent.clone());
+        while let Some(name) = current {
+            if name == class_name || ancestors.contains(&name) {
+                break;
+            }
+            current = self.classes.get(&name).and_then(|info| info.parent.clone());
+            ancestors.push(name);
+        }
+        ancestors
+    }
+
+    /// Returns true when `class_name::method_key` overrides a non-private ancestor method, or a
+    /// descendant overrides it with its own body, so both members dispatch through one slot.
+    ///
+    /// The members of every shared slot are collected once per method pass (the class tables
+    /// do not change inside a pass), so the lookup stays linear in the number of classes.
+    fn method_shares_override_slot(&mut self, class_name: &str, method_key: &str, is_static: bool) -> bool {
+        if self.override_slot_members.is_none() {
+            self.override_slot_members = Some(self.collect_override_slot_members());
+        }
+        self.override_slot_members.as_ref().is_some_and(|members| {
+            members.contains(&(class_name.to_string(), method_key.to_string(), is_static))
+        })
+    }
+
+    /// Lists every `(implementing class, method key, is_static)` whose body shares a vtable slot
+    /// with a different body: an override of a non-private ancestor method, and that ancestor.
+    fn collect_override_slot_members(&self) -> std::collections::HashSet<(String, String, bool)> {
+        let mut members = std::collections::HashSet::new();
+        for (class_name, info) in &self.classes {
+            let ancestors = self.class_ancestors(class_name);
+            for is_static in [false, true] {
+                let (methods, _, impl_classes) = method_tables(info, is_static);
+                for method_key in methods.keys() {
+                    let implementer = impl_classes.get(method_key).unwrap_or(class_name);
+                    if implementer != class_name {
+                        continue;
+                    }
+                    for ancestor in &ancestors {
+                        let Some(ancestor_info) = self.classes.get(ancestor) else { continue };
+                        let (ancestor_methods, visibilities, ancestor_impls) =
+                            method_tables(ancestor_info, is_static);
+                        if !ancestor_methods.contains_key(method_key)
+                            || visibilities.get(method_key)
+                                == Some(&crate::parser::ast::Visibility::Private)
+                        {
+                            continue;
+                        }
+                        let ancestor_impl = ancestor_impls.get(method_key).unwrap_or(ancestor);
+                        members.insert((class_name.clone(), method_key.clone(), is_static));
+                        members.insert((ancestor_impl.clone(), method_key.clone(), is_static));
+                    }
+                }
+            }
+        }
+        members
+    }
 }

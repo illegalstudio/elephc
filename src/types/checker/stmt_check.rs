@@ -208,7 +208,12 @@ impl Checker {
                 let saved_statement_position = self
                     .statement_position_expr
                     .replace(expr as *const crate::parser::ast::Expr as usize);
+                let discarded_call = matches!(expr.kind, crate::parser::ast::ExprKind::FunctionCall { .. })
+                    .then_some(expr.span);
+                let saved_discarded_call =
+                    std::mem::replace(&mut self.discarded_call_span, discarded_call);
                 let result = self.infer_type_with_assignment_effects(expr, env);
+                self.discarded_call_span = saved_discarded_call;
                 self.statement_position_expr = saved_statement_position;
                 result?;
                 super::core_attributes::check_discarded(self, expr, env);
