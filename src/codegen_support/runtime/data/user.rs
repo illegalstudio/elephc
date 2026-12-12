@@ -4170,7 +4170,8 @@ fn source_instance_vtable_entry(
 /// The adapter is the EIR function `crate::ir_lower::function::lower_narrowed_vtable_adapters`
 /// built for the implementing class; an abstract implementation leaves the slot null, exactly
 /// like the method's own slot. `source_abi` selects the source-visible vtable's entry, which
-/// differs only when the retired signature carries generated `func_args` slots.
+/// differs only when the retired signature carries generated `func_args` slots and is not a
+/// source variadic.
 fn narrowed_vtable_entry(
     class_info: &ClassInfo,
     slot_key: &str,
@@ -4182,7 +4183,11 @@ fn narrowed_vtable_entry(
     let Some(owner) = class_info.method_impl_classes.get(&slot.method) else {
         return Some("0".to_string());
     };
-    let source_abi = source_abi && source_method_adapters::uses_physical_func_args_abi(caller);
+    // A source variadic keeps its physical adapter, as `source_vtable_entry_symbol` keeps its
+    // physical entry: every vtable caller of it already passes the generated slots.
+    let source_abi = source_abi
+        && source_method_adapters::uses_physical_func_args_abi(caller)
+        && source_method_adapters::source_visible_signature(caller).is_ok();
     let adapter = crate::names::narrowed_vtable_adapter_name(owner, slot_key, source_abi);
     Some(crate::names::function_symbol(&adapter))
 }
