@@ -5,7 +5,7 @@ Releases are listed newest first.
 
 ## [Unreleased]
 
-## [0.27.12] - 2026-12-12
+## [0.27.12] - 2026-12-13
 
 - Added PHP's FFI extension through a bundled libffi bridge: `FFI::cdef()`, `FFI::new()`, `FFI\CData`, `FFI\CType`, C callbacks and php-src's error behavior. Programs link it only when they use `FFI` or pass `--with-ffi`; iOS targets reject it at compile time.
 - Added `ext/intl` on a managed ICU 78.3 package, covering PHP 8.5's Intl functions and classes for locales, normalization, graphemes, collation, number and message formatting, dates, time zones and calendars. Programs link it only when they use Intl or pass `--with-intl`.
