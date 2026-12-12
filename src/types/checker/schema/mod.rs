@@ -14,6 +14,7 @@ mod class_constants;
 mod defaults;
 mod property_default_selectors;
 mod interfaces;
+mod repeated_interfaces;
 mod classes;
 mod enums;
 mod const_expr_forms;

@@ -129,6 +129,65 @@ fn test_core_symbols_enum_interface_link_order_for_enums() {
     }
 }
 
+/// Issue #2725: a name repeated in a class, enum or interface list is rejected, before the
+/// `Throwable` and enum interface rules. Expectations are PHP 8.2-8.5 output.
+#[test]
+fn test_core_symbols_repeated_interface_is_rejected() {
+    let cases = [
+        ("interface I {} class C implements I, I {}", "Class C", "I"),
+        ("interface I {} class C implements I, i {}", "Class C", "I"),
+        ("interface I {} interface J {} class C implements J, I, J, I {}", "Class C", "J"),
+        ("interface I { function f(); } class C implements I, I {}", "Class C", "I"),
+        ("class C implements Throwable, Throwable {}", "Class C", "Throwable"),
+        ("interface I {} class C implements Throwable, I, I {}", "Class C", "I"),
+        ("class C implements UnitEnum, UnitEnum {}", "Class C", "UnitEnum"),
+        ("interface I {} enum E implements I, I { case A; }", "Enum E", "I"),
+        ("interface I {} enum E: int implements I, I { case A = 1; }", "Enum E", "I"),
+        ("interface I {} enum E implements UnitEnum, I, I { case A; }", "Enum E", "I"),
+        ("interface I {} interface J extends I, I {}", "Interface J", "I"),
+        ("interface I {} interface J extends I, i {}", "Interface J", "I"),
+        ("interface J extends Countable, Countable {}", "Interface J", "Countable"),
+    ];
+    for (source, declaration, interface) in cases {
+        let source = format!("<?php {source}");
+        let expected =
+            format!("{declaration} cannot implement previously implemented interface {interface}");
+        assert_eq!(check_source(&source).unwrap_err(), expected, "Source: {source}");
+    }
+}
+
+/// Issue #2725: only a repeated name is an error. An interface also reached through another one
+/// is accepted, as is repeating one the parent class already implements.
+#[test]
+fn test_core_symbols_indirectly_repeated_interface_is_accepted() {
+    for source in [
+        "interface I {} interface J extends I {} class C implements I, J {}",
+        "interface I {} interface J extends I {} class C implements J, I {}",
+        "interface I {} interface J extends I {} enum E implements I, J { case A; }",
+        "interface I {} interface J extends I {} interface K extends I, J {}",
+        "interface I {} class P implements I {} class C extends P implements I {}",
+        "interface I {} class P implements I {} class C extends P implements I, I {}",
+    ] {
+        let source = format!("<?php {source}");
+        assert!(check_source(&source).is_ok(), "Source: {source}");
+    }
+}
+
+/// An unknown interface is reported ahead of a repeated one, because PHP looks them all up first.
+#[test]
+fn test_core_symbols_unknown_interface_precedes_repeated_interface() {
+    for source in [
+        "interface I {} class C implements I, I, Nope {}",
+        "class C implements Nope, Nope {}",
+        "enum E implements Nope, Nope { case A; }",
+        "interface I {} interface J extends I, I, Nope {}",
+    ] {
+        let source = format!("<?php {source}");
+        let error = check_source(&source).unwrap_err();
+        assert!(error.contains("Nope") && !error.contains("previously"), "{source}: {error}");
+    }
+}
+
 /// Case declarations are reported first because PHP compiles them before linking interfaces.
 #[test]
 fn test_core_symbols_enum_case_errors_precede_interface_errors() {

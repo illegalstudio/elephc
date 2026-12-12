@@ -26,6 +26,7 @@ use super::classes::{
 };
 use super::const_expr_forms::validate_constant_expression;
 use super::enum_backing::{fold_backing_value, FoldedBacking};
+use super::repeated_interfaces::reject_repeated_interface;
 use super::validation::build_method_sig;
 
 /// Propagates concrete return types from overrides to their abstract parent declarations.
@@ -361,7 +362,7 @@ pub(crate) fn build_enum_info(
     Ok(())
 }
 
-/// Rejects `implements` names that conflict with the enum's implicit interfaces.
+/// Rejects repeated `implements` names and names that conflict with the enum's implicit interfaces.
 ///
 /// PHP appends `UnitEnum`, then `BackedEnum` for a backed enum, to the `implements` list and
 /// rejects duplicates across the whole list before any interface handler runs. `BackedEnum`'s
@@ -373,6 +374,15 @@ fn validate_enum_interface_names(
     span: crate::span::Span,
     checker: &Checker,
 ) -> Result<(), CompileError> {
+    // The implicit interfaces come last in PHP's list, so a repeated user name is found first.
+    reject_repeated_interface(
+        "Enum",
+        name,
+        &implements.iter().map(|interface| interface.as_str()).collect::<Vec<_>>(),
+        &[],
+        |interface| checker.interfaces.contains_key(interface),
+        span,
+    )?;
     let names_interface = |interface_key: &str| {
         implements
             .iter()
