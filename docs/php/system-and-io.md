@@ -27,7 +27,14 @@ sidebar:
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
 | `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
-| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, see below |
+| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit` and `include_path`, see below |
+| `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
+| `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
+| `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
+| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
+| `get_cfg_var()` | `get_cfg_var(string $option): string\|array\|false` | The configured value of a directive as `--ini` / `elephc.toml` gave it (the last one for a repeated name), or `false`. Array entries (`name[]=value`) are not modeled and read as `false` |
+| `php_ini_loaded_file()` | `php_ini_loaded_file(): string\|false` | `false`: a compiled program loads no php.ini |
+| `php_ini_scanned_files()` | `php_ini_scanned_files(): string\|false` | `false`: no additional .ini directory is scanned |
 | `error_get_last()` | `error_get_last(): ?array` | The last error that reached PHP's default error path, as `["type", "message", "file", "line"]`, or `null`. As in php-src, an error is recorded under `@` and when `error_reporting()` masks its level, and when a handler from `set_error_handler()` returns `false`, but not when the handler handles it. Diagnostics raised inside `eval()` are recorded too. The record is cleared at the end of every `--web` request |
 | `error_clear_last()` | `error_clear_last(): void` | Forget the last error, so `error_get_last()` returns `null` until the next one |
 | `register_shutdown_function()` | `register_shutdown_function(callable $callback, mixed ...$args): void` | Queue a callback, with the extra arguments, to run when the script ends: after the last statement, on `exit()`/`die()`, after an uncaught exception and after a fatal error, before destructors and the output-buffer flush, in registration order. A callback registered while the queue runs runs in the same pass; `exit()` inside one skips the rest. An exception escaping a callback is reported as uncaught and ends the queue, unless `set_exception_handler()` installed a handler: the handler receives it and the remaining callbacks still run. The callback is resolved where it is registered, so a private method named from inside its class works; a value that is not callable there raises PHP's `TypeError` with php-src's reason, except that a method that exists but that the registering scope cannot call reports `class C does not have a method "m"` instead of PHP's visibility or static-call reason. Extra arguments are positional; a named one from a string-keyed spread raises PHP's `ArgumentCountError`. Under `--web` the queue runs at the end of every request; with `--web-lifecycle=application` it runs once, when the worker shuts down. Not available inside `eval()`, through a run-time function name or as a first-class callable, and a `--emit phpext` extension never runs the queue |
@@ -266,6 +273,12 @@ keeps PHP's `Failed to set memory limit` warning and leaves the previous ceiling
 When the reserved arena is smaller than the compiled startup value, restore uses
 the arena's actual startup ceiling instead of leaving a lowered limit in place,
 and the reported string changes only after that restore succeeds.
+
+`include_path` is runtime-mutable too: `set_include_path()`, `ini_set()` and
+`ini_alter()` move it, `ini_restore('include_path')` reinstalls the startup value, and
+`ini_get_all()` reports it in the Core rows with access `7`. As in php-src, `ini_set()` stores
+a value that holds a NUL byte, which `set_include_path()` refuses with a `ValueError`. The
+directive returns to its startup value at the end of every `--web` request.
 
 ### Availability
 

@@ -204,11 +204,10 @@ pub(super) fn resolve_expr(
         ExprKind::FunctionCall { name, args } => {
             let mut function_name = resolve_function_reference(name, current_namespace, imports, symbols);
             // `ini_set("intl.*")` reaches the Intl prelude wrapper; declaring `ini_set` itself
-            // would collide with the opcache/CLI wrapper when both preludes are injected.
-            if function_name
-                .as_canonical()
-                .trim_start_matches('\\')
-                .eq_ignore_ascii_case("ini_set")
+            // would collide with the opcache/CLI wrapper when both preludes are injected. Its
+            // alias `ini_alter()` takes the same route.
+            let canonical = function_name.as_canonical().trim_start_matches('\\').to_string();
+            if (canonical.eq_ignore_ascii_case("ini_set") || canonical.eq_ignore_ascii_case("ini_alter"))
                 && args.first().is_some_and(|arg| matches!(
                     &arg.kind,
                     ExprKind::StringLiteral(option) if option.starts_with("intl.")

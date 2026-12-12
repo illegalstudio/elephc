@@ -82,6 +82,7 @@ pub(crate) mod round_mode;
 pub(crate) mod serialize;
 pub(crate) mod spl;
 pub(crate) mod system;
+pub(crate) mod ini_config;
 pub(crate) mod strings;
 pub(crate) mod tokenizer;
 pub(crate) mod types;

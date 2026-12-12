@@ -151,6 +151,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
             vec![
                 crate::opcache_prelude::build::cli_ini_get_decl(),
                 crate::opcache_prelude::build::cli_ini_set_decl(),
+                crate::shared_ini_prelude::alter_declaration(),
             ],
         ),
         (
