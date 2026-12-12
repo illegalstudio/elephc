@@ -946,6 +946,20 @@ fn separate_shared_mixed_array_receiver(
     Ok(())
 }
 
+/// Separates and publishes the selected receiver before its independent lease is acquired.
+pub(super) fn lower_prepare_reference_receiver(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let source = expect_operand(inst, 0)?;
+    let receiver = ReceiverPlace::resolve(ctx, source)?;
+    receiver.reload_local_value(ctx, source)?;
+    separate_shared_mixed_array_receiver(ctx, &receiver, source)?;
+    ctx.load_value_to_result(source)?;
+    elephc_memoir::incref::emit_retain_result(ctx.emitter);
+    store_if_result(ctx, inst)
+}
+
 /// Promotes the indexed payload of a Mixed cell to a Mixed-entry hash, publishing it first.
 ///
 /// The cell pointer sits at the top of the temporary stack and the unboxed indexed array is in

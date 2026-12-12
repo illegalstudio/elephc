@@ -505,6 +505,8 @@ pub(crate) fn lower_ref_assign_array_elem(
         PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_) => PhpType::Mixed,
         _ => array_access_result_type(ctx, array_value.value, Op::ArrayGet, source),
     };
+    let original_array_value = array_value;
+    let (array_value, receiver_owner) = prepare_array_reference_receiver(ctx, array_value, span);
     let cell_ptr = ctx.emit_value(
         Op::LoadArrayElemRefCell,
         vec![array_value.value, index_value.value],
@@ -514,6 +516,7 @@ pub(crate) fn lower_ref_assign_array_elem(
         Some(span),
     );
     ctx.bind_owned_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
+    retire_array_reference_receiver(ctx, receiver_owner, span);
     // A property read that is not addressable storage (a `mixed` property, so no synthetic
     // alias was reified above) arrives as an OWNING temporary -- `PropGet` acquires -- and
     // nothing else releases it: the binding above retains the entry's managed cell, not the
@@ -523,11 +526,11 @@ pub(crate) fn lower_ref_assign_array_elem(
     // owner is what the backend's consuming store-back transfers, and releasing it too freed
     // the table under the local.
     if matches!(
-        ctx.builder.value_defining_op(array_value.value),
+        ctx.builder.value_defining_op(original_array_value.value),
         Some(Op::PropGet | Op::DynamicPropGet | Op::NullsafePropGet)
-    ) && ctx.value_is_owning_temporary(array_value)
+    ) && ctx.value_is_owning_temporary(original_array_value)
     {
-        crate::ir_lower::ownership::release_if_owned(ctx, array_value, Some(span));
+        crate::ir_lower::ownership::release_if_owned(ctx, original_array_value, Some(span));
     }
 }
 
@@ -647,6 +650,7 @@ pub(crate) fn lower_owned_ref_assign_array_elem(
         PhpType::AssocArray { value, .. } => normalize_value_php_type(*value),
         _ => PhpType::Mixed,
     };
+    let (array_value, receiver_owner) = prepare_array_reference_receiver(ctx, array_value, span);
     let cell_ptr = ctx.emit_value(
         Op::LoadArrayElemRefCellExisting,
         vec![array_value.value, index_value.value],
@@ -656,6 +660,7 @@ pub(crate) fn lower_owned_ref_assign_array_elem(
         Some(span),
     );
     ctx.bind_owned_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
+    retire_array_reference_receiver(ctx, receiver_owner, span);
 }
 
 

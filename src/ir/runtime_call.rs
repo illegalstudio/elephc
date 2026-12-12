@@ -145,6 +145,8 @@ pub enum RuntimeCallTarget {
     /// the pending compiler lease. Non-array cells stay active; older compiler ancestor leases
     /// must already be retired.
     MixedArrayCellHasLiveOwner,
+    /// Separates a writable Mixed array receiver and returns a lease across element-reference selection.
+    PrepareArrayReferenceReceiver,
     /// Converts a PHP string-write offset, preserving catchable errors and conversion warnings.
     StringWriteOffset,
     /// Sends one complete PHP warning or deprecation line through the shared handler dispatcher.
@@ -312,7 +314,8 @@ impl RuntimeCallTarget {
                     result: IrType::Heap(IrHeapKind::Hash),
                 })
             }
-            RuntimeCallTarget::MixedCellClone
+            RuntimeCallTarget::PrepareArrayReferenceReceiver
+            | RuntimeCallTarget::MixedCellClone
             | RuntimeCallTarget::MixedCellResolveForWrite
             | RuntimeCallTarget::MixedCellCopyForWrite
             | RuntimeCallTarget::MixedBitNot => Some(RuntimeCallSignature::Fixed {
@@ -410,6 +413,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::MixedCellResolveForWrite => "array.mixed_cell_resolve_for_write",
             RuntimeCallTarget::MixedCellCopyForWrite => "array.mixed_cell_copy_for_write",
             RuntimeCallTarget::MixedArrayCellHasLiveOwner => "array.mixed_cell_has_live_owner",
+            RuntimeCallTarget::PrepareArrayReferenceReceiver => "array.prepare_reference_receiver",
             RuntimeCallTarget::WriteDiagnostic => "diagnostic.write",
             RuntimeCallTarget::MixedCellHasOtherOwner => "mixed.has_other_owner",
             RuntimeCallTarget::ObjectCellHasOtherOwner => "object.has_other_owner",
