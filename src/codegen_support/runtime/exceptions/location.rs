@@ -65,6 +65,18 @@ fn emit_borrowed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x3, #1");                                          // the parser supplied a known buffer location
     emitter.instruction("b __rt_location_return");                              // tokenizer ParseErrors have no ErrorException overrides
     emitter.label("__rt_location_native_source");
+    // -- decode a location raised inside eval(): site id above the line --
+    emitter.instruction("tbz x0, #62, __rt_location_plain_source");             // compiled code never sets the eval-site flag
+    emitter.instruction("lsr x10, x0, #32");                                    // isolate the flag and site id above the line
+    emitter.instruction("and x10, x10, #0x3fffffff");                           // drop the flag bit, keeping the 1-based site id
+    emitter.instruction("mov w0, w0");                                          // keep only the line inside the evaluated source
+    abi::emit_symbol_address(emitter, "x11", "_eval_site_table");
+    emitter.instruction("ldr x11, [x11]");                                      // load the interpreter's published site table
+    emitter.instruction("add x11, x11, x10, lsl #4");                           // index the 16-byte entry of this site
+    emitter.instruction("ldr x1, [x11]");                                       // borrow the interned `FILE(N) : eval()'d code` bytes
+    emitter.instruction("ldr x2, [x11, #8]");                                   // read its length
+    emitter.instruction("mov x3, #1");                                          // an eval site is always a known location
+    emitter.label("__rt_location_plain_source");
     abi::emit_symbol_address(emitter, "x11", "_error_exception_class_id");
     emitter.instruction("ldr x11, [x11]");                                      // obtain the ErrorException root id or its absent sentinel
     abi::emit_symbol_address(emitter, "x12", "_class_gc_desc_count");
@@ -123,6 +135,20 @@ fn emit_borrowed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r8, 1");                                           // the parser supplied a known buffer location
     emitter.instruction("jmp __rt_location_return");                            // tokenizer ParseErrors have no ErrorException overrides
     emitter.label("__rt_location_native_source");
+    // -- decode a location raised inside eval(): site id above the line --
+    emitter.instruction("bt rcx, 62");                                          // compiled code never sets the eval-site flag
+    emitter.instruction("jnc __rt_location_plain_source");                      // ordinary lines keep the default filename
+    emitter.instruction("mov r11, rcx");                                        // copy the flagged word to isolate the site id
+    emitter.instruction("shr r11, 32");                                         // move the flag and site id down to bit zero
+    emitter.instruction("and r11d, 0x3fffffff");                                // drop the flag bit, keeping the 1-based site id
+    emitter.instruction("mov ecx, ecx");                                        // keep only the line inside the evaluated source
+    abi::emit_symbol_address(emitter, "rdi", "_eval_site_table");
+    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // load the interpreter's published site table
+    emitter.instruction("shl r11, 4");                                          // scale the site id to its 16-byte entry
+    emitter.instruction("mov rax, QWORD PTR [rdi + r11]");                      // borrow the interned `FILE(N) : eval()'d code` bytes
+    emitter.instruction("mov rdx, QWORD PTR [rdi + r11 + 8]");                  // read its length
+    emitter.instruction("mov r8d, 1");                                          // an eval site is always a known location
+    emitter.label("__rt_location_plain_source");
     abi::emit_symbol_address(emitter, "r11", "_error_exception_class_id");
     emitter.instruction("mov r11, QWORD PTR [r11]");                            // obtain the ErrorException root id or its absent sentinel
     abi::emit_symbol_address(emitter, "rdi", "_class_gc_desc_count");
@@ -200,4 +226,27 @@ pub(crate) fn emit_creation_line_load(
         }
     }
     emitter.label(&done);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::{Platform, Target};
+
+    /// The location lookup decodes the eval-site flag and site id on both architectures.
+    #[test]
+    fn location_lookup_decodes_eval_sites_on_every_arch() {
+        let mut arm = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
+        emit_location(&mut arm);
+        let asm = arm.output();
+        assert!(asm.contains("tbz x0, #62, __rt_location_plain_source"));
+        assert!(asm.contains("and x10, x10, #0x3fffffff"));
+        assert!(asm.contains("add x11, x11, x10, lsl #4"));
+        let mut x86 = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
+        emit_location(&mut x86);
+        let asm = x86.output();
+        assert!(asm.contains("bt rcx, 62"));
+        assert!(asm.contains("and r11d, 0x3fffffff"));
+        assert!(asm.contains("shl r11, 4"));
+    }
 }

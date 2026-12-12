@@ -17,7 +17,11 @@ macro_rules! impl_construction_raw_ops {
             __elephc_eval_value_new_object(class_name.as_ptr(), class_name.len() as u64)
         })?;
         match self.is_null(object) {
-            Ok(false) => Ok(object),
+            Ok(false) => {
+                // A Throwable created by eval code reports the eval site, not the enclosing file.
+                crate::diag_site::stamp_throwable(object.as_ptr());
+                Ok(object)
+            }
             Ok(true) => {
                 self.release(object)?;
                 Err(EvalStatus::RuntimeFatal)

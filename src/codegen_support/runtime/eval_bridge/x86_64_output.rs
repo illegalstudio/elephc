@@ -304,6 +304,34 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 40");                                         // drop the saved slots
     emitter.instruction("ret");                                                 // return to the Rust interpreter
 
+    // `__elephc_eval_throwable_set_site(cell, site_id, line)`: stamps a Throwable the interpreter
+    // just allocated with its eval site, so `getFile()`/`getLine()` and the uncaught report name
+    // `FILE(N) : eval()'d code`. Non-object cells and non-Throwable objects are left untouched.
+    label_c_global(emitter, "__elephc_eval_throwable_set_site");
+    emitter.instruction("test rdi, rdi");                                       // a null cell has no object to stamp
+    emitter.instruction("jz __elephc_eval_set_site_done");                      // nothing to do for a missing cell
+    emitter.instruction("cmp QWORD PTR [rdi], 6");                              // only object cells carry a Throwable payload
+    emitter.instruction("jne __elephc_eval_set_site_done");                     // leave every other value untouched
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // unbox the object pointer
+    emitter.instruction("test rdi, rdi");                                       // a hollow object cell has nothing to stamp
+    emitter.instruction("jz __elephc_eval_set_site_done");                      // nothing to do for a missing object
+    emitter.instruction("shl rsi, 32");                                         // move the site id above the 32-bit line
+    emitter.instruction("or rsi, rdx");                                         // merge the line inside the evaluated source
+    emitter.instruction("bts rsi, 62");                                         // mark the word as an eval-site location
+    emitter.instruction("movzx r9, BYTE PTR [rdi - 8]");                        // inspect the physical heap kind
+    emitter.instruction("mov r10, 32");                                         // compact Throwables reserve the fixed creation-line word
+    emitter.instruction("cmp r9, 6");                                           // kind six is the compact Throwable payload
+    emitter.instruction("je __elephc_eval_set_site_store");                     // keep the compact storage layout
+    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // ordinary objects carry a runtime class id
+    abi::emit_symbol_address(emitter, "r10", "_class_throwable_line_offsets");
+    emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // resolve the private line word after PHP properties
+    emitter.instruction("test r10, r10");                                       // non-Throwable objects have no location storage
+    emitter.instruction("jz __elephc_eval_set_site_done");                      // leave unrelated objects untouched
+    emitter.label("__elephc_eval_set_site_store");
+    emitter.instruction("mov QWORD PTR [rdi + r10], rsi");                      // stamp the creation location without touching PHP values
+    emitter.label("__elephc_eval_set_site_done");
+    emitter.instruction("ret");                                                 // return to the Rust interpreter
+
     label_c_global(emitter, "__elephc_eval_fatal");
     emitter.instruction("mov rdx, rsi");                                        // move fatal length into the stderr write-length register
     emitter.instruction("mov rsi, rdi");                                        // move fatal pointer into the stderr write-buffer register
