@@ -454,6 +454,56 @@ source once, and the element merge that follows reuses those types: typing a
 source again would double the work at every level when such literals nest under
 `??` or a ternary.
 
+#### Associative literal keys
+
+**File:** `src/types/checker/literal_keys.rs`
+
+A literal key (`"a"`, `5`, `"5"`, `null`, `1.5`) keeps PHP's static
+normalization: `"5"` and `1.5` are `Int` keys, `"a"` and `null` are `Str` keys.
+Any other key expression contributes an `Int` key only when its inferred type is
+int-like (`int`, `bool`, `float`, or `int|float`) **and** that inference holds at
+run time; otherwise it contributes `Mixed`. An `Int` key slot whose keys are
+really strings makes `array_keys()` read each string key's pointer as an
+integer, so an unprovable key must be `Mixed`.
+
+An int-like inference is not trusted for:
+
+- a local in a body that calls `eval()` anywhere, a local that a reference can
+  rewrite (aliased, captured by reference, or named by a bare `&$local` such as
+  `[&$j]`), or a local not bound on every path (an unbound read is `null`, the
+  key `""`);
+- an `@`-suppressed variable or element read (`@$k`, `@$a[9]`);
+- a method whose return is only inferred from a body that a subclass can
+  override, unless the return is declared or the method or class is final or the
+  method is private.
+
+Branching forms (`?:`, `??`, `match`, assignments) are trusted when every
+branch is.
+
+The checker records the literal's final key type in
+`CheckResult::assoc_literal_key_types`, keyed by the body's loop-storage scope
+and the literal's span. The scope matters because a trait method body is
+checked once per using class: one span can be an `Int`-keyed literal for a class
+with an `int $id` and a `Mixed`-keyed one for a class with a `string $id`. EIR
+lowering stamps the recorded type on the literal's hash, and so does the
+closure-return predictor, using the closure's own scope. Builtins checked
+against the literal (`array_intersect_key()`, `uksort()`, ...) therefore get the
+storage they were typed for. The EIR-side rule in
+`src/ir_lower/expr/assoc_array_literals.rs` is only a fallback for literals the
+checker never visited.
+
+Known gap: an `eval()` that rebinds a local inside a loop isn't seen by reads
+earlier in the loop body. The key is `Mixed`, but the read itself yields a stale
+or zero integer, not the rebound string. This is also wrong on `main`.
+
+Known gap: an unsuppressed element read is trusted with its element type, so a
+missing element (`@[$a[9] => "w"]` over an `int` list, `[$m['c'] => 1]` with no
+`'c'` entry) reads `null`, whose key PHP makes `""`, while the `Int` key slot
+reports a pointer-like integer from `array_keys()`. Distrusting element reads
+makes these literals `Mixed`-keyed, which `array_walk()`, `array_reverse()` and
+`array_diff_key()` do not yet support on concrete hashes, so the fix waits on
+those builtins. This is also wrong on `main`.
+
 ### Binary operations
 
 | Operation | Types | Result |

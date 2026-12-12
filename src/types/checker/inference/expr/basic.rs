@@ -13,7 +13,7 @@ use super::buffer_merges::buffer_merge_result_type;
 use super::{merge_match_arm_result_type, Checker};
 use crate::errors::CompileError;
 use crate::parser::ast::{ArrayEntry, Expr, ExprKind};
-use crate::types::{merge_array_key_types, normalized_array_key_type, PhpType, TypeEnv};
+use crate::types::{merge_array_key_types, PhpType, TypeEnv};
 
 impl Checker {
     /// Infers types for literals, variables, arrays, branches, unary operators, and casts.
@@ -193,7 +193,7 @@ impl Checker {
                 let mut key_ty: Option<PhpType> = None;
                 let mut val_ty: Option<PhpType> = None;
                 for (k, v) in pairs {
-                    let kt = normalized_array_key_type(k, self.infer_type(k, env)?);
+                    let kt = self.assoc_literal_key_type(k, env)?;
                     let vt = self.infer_type(v, env)?;
                     self.record_element_value_view(v, &vt, env);
                     let vt = self.element_storage_type(v, vt);
@@ -216,8 +216,10 @@ impl Checker {
                 if pairs.iter().any(|(_, value)| literal_value_is_reference(value)) {
                     val_ty = Some(PhpType::Mixed);
                 }
+                let key_ty = key_ty.unwrap_or(PhpType::Mixed);
+                self.record_assoc_literal_key_type(expr.span, &key_ty);
                 Ok(PhpType::AssocArray {
-                    key: Box::new(key_ty.unwrap_or(PhpType::Mixed)),
+                    key: Box::new(key_ty),
                     value: Box::new(val_ty.unwrap_or(PhpType::Mixed)),
                 })
             }

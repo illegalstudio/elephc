@@ -1205,5 +1205,8 @@ fn lower_array_internal_pointer(
 }
 
 pub(crate) use indexed_array_literals::ir_array_storage_type;
-pub(crate) use assoc_array_literals::merge_ir_assoc_value_type;
+pub(crate) use assoc_array_literals::{
+    assoc_array_literal_key_type_for_ir, checked_assoc_literal_key_type, merge_ir_assoc_value_type,
+    proven_function_call_key_leaf_type,
+};
 pub(crate) use indexed_array_literals::merge_ir_indexed_element_type;
