@@ -360,13 +360,19 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "error_get_last",
     "escapeshellarg",
     "escapeshellcmd",
+    "get_cfg_var",
     "get_html_translation_table",
+    "get_include_path",
     "hebrev",
     "htmlspecialchars_decode",
     "http_build_query",
+    "ini_parse_quantity",
     "levenshtein",
     "metaphone",
+    "php_ini_loaded_file",
+    "php_ini_scanned_files",
     "quoted_printable_decode",
+    "set_include_path",
     "similar_text",
     "soundex",
     "str_decrement",
@@ -530,8 +536,9 @@ mod tests {
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
-        // prelude's five resource helpers too.
-        assert_eq!(eval_internal, 169);
+        // prelude's five resource helpers too, and `__elephc_ini_set_include_path`, which
+        // only the injected ini wrappers call.
+        assert_eq!(eval_internal, 170);
         // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
         // `register_shutdown_function` among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
@@ -540,12 +547,15 @@ mod tests {
         // provider functions are part of that latter group. So are the version prelude's
         // `uniqid` and `get_debug_type`. `array_find_key` moved to the runtime bridge with the
         // other native ext/standard routines, so it no longer waits here with `array_find`.
-        assert_eq!(eval_pending, 593);
+        // The `ini_alter` alias of the injected `ini_set()` waits here too.
+        assert_eq!(eval_pending, 594);
         // `array_change_key_case`, `array_find_key`, the eight keyed callback set operations,
         // the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd` run in eval on
-        // their compiled runtime routine, and so do `error_get_last`, `error_clear_last` and `dl`.
-        assert_eq!(eval_runtime_bridge, 42);
+        // their compiled runtime routine, and so do `error_get_last`, `error_clear_last` and `dl`,
+        // and the six native ini configuration functions from `get_cfg_var` to
+        // `set_include_path`.
+        assert_eq!(eval_runtime_bridge, 48);
         assert_eq!(eval_runtime_bridge, EVAL_RUNTIME_BRIDGE.len());
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
@@ -572,8 +582,10 @@ mod tests {
         // twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table` are registry builtins on native runtime helpers, and
         // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk`,
-        // `error_get_last`, `error_clear_last` and `dl`.
-        assert_eq!(aot_registry, 1096);
+        // `error_get_last`, `error_clear_last` and `dl`, the six native ini configuration
+        // functions from `get_cfg_var` to `set_include_path`, and the internal
+        // `__elephc_ini_set_include_path` setter.
+        assert_eq!(aot_registry, 1103);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -583,7 +595,8 @@ mod tests {
         // prelude's `uniqid`, `get_debug_type` and `socket_set_timeout`.
         // +13: the ext/hash functions the hash prelude provides beyond the incremental four.
         // -4: `strspn`, `strcspn`, `strrchr` and `substr_compare` are registry builtins now.
-        assert_eq!(aot_external, 834 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +1: `ini_alter`, the ini prelude's alias of the injected `ini_set()`.
+        assert_eq!(aot_external, 835 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -680,7 +693,10 @@ mod tests {
         // operations, the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor
         // `error_get_last`, `error_clear_last` and `dl`, nor `register_shutdown_function`.
-        assert_eq!(unsupported, 804);
+        // Nor do the six native ini configuration functions from `get_cfg_var` to
+        // `set_include_path`, the `ini_alter` prelude alias and the internal
+        // `__elephc_ini_set_include_path` setter.
+        assert_eq!(unsupported, 812);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

@@ -112,6 +112,7 @@ fn compile_time_table() -> String {
             if crate::codegen_support::html_errors_enabled() { "On" } else { "Off" }.to_string(),
         ),
         ("memory_limit".to_string(), "128M".to_string()),
+        ("include_path".to_string(), crate::codegen_support::startup_include_path()),
         ("max_execution_time".to_string(), "0".to_string()),
         ("precision".to_string(), "14".to_string()),
         ("serialize_precision".to_string(), "-1".to_string()),
@@ -125,6 +126,11 @@ fn compile_time_table() -> String {
         ),
     ];
     for (key, value) in crate::codegen_support::ini_overrides() {
+        // The row above already holds the effective value, which an empty override leaves at
+        // the default.
+        if key.eq_ignore_ascii_case("include_path") {
+            continue;
+        }
         let value = normalize_directive_value(&key, value);
         match directives.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(&key)) {
             Some((_, existing)) => *existing = value,

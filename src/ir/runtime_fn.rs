@@ -495,6 +495,7 @@ pub enum RuntimeFnId {
     ElephcEvalReflectionClassBuild,
     ElephcSetDisplayErrors,
     ElephcSetMemoryLimit,
+    ElephcIniSetIncludePath,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -986,6 +987,12 @@ pub enum RuntimeFnId {
     Dl,
     ErrorClearLast,
     ErrorGetLast,
+    GetCfgVar,
+    GetIncludePath,
+    IniParseQuantity,
+    PhpIniLoadedFile,
+    PhpIniScannedFiles,
+    SetIncludePath,
     Exec,
     ExtensionLoaded,
     Getdate,
@@ -1900,6 +1907,34 @@ impl RuntimeFnId {
             RuntimeFnId::ErrorClearLast => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
+            // The ini configuration readers box a fresh answer: `get_include_path()` reads the
+            // live directive, `get_cfg_var()` the build-time table, `php_ini_*()` nothing.
+            RuntimeFnId::GetIncludePath
+            | RuntimeFnId::GetCfgVar
+            | RuntimeFnId::PhpIniLoadedFile
+            | RuntimeFnId::PhpIniScannedFiles => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // `set_include_path()` replaces the runtime's copy of the directive, freeing the
+            // previous one, and throws for a NUL byte.
+            // The internal `ini_set()` entry moves the same copy and never throws.
+            RuntimeFnId::ElephcIniSetIncludePath => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
+            RuntimeFnId::SetIncludePath => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             RuntimeFnId::SplAutoloadExtensions => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits()
                     | crate::ir::Effects::WRITES_GLOBAL.bits(),
@@ -2193,8 +2228,9 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
-            // The fallback notice can run a user error handler that writes globals.
-            RuntimeFnId::Tempnam => crate::ir::Effects::from_bits_retain(
+            // The fallback notice can run a user error handler that writes globals, and so can
+            // the "Invalid quantity" warning of `ini_parse_quantity()`.
+            RuntimeFnId::Tempnam | RuntimeFnId::IniParseQuantity => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2852,6 +2888,12 @@ impl RuntimeFnId {
                 | RuntimeFnId::Dl
                 | RuntimeFnId::ErrorClearLast
                 | RuntimeFnId::ErrorGetLast
+                | RuntimeFnId::GetCfgVar
+                | RuntimeFnId::GetIncludePath
+                | RuntimeFnId::IniParseQuantity
+                | RuntimeFnId::PhpIniLoadedFile
+                | RuntimeFnId::PhpIniScannedFiles
+                | RuntimeFnId::SetIncludePath
                 | RuntimeFnId::Getmypid
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
@@ -2909,6 +2951,8 @@ impl RuntimeFnId {
             }),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Getmypid
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
+            | RuntimeFnId::GetIncludePath
+            | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
             | RuntimeFnId::Gettype | RuntimeFnId::InArray
             | RuntimeFnId::MemoryGetAllocations
             | RuntimeFnId::MemoryGetFrees
@@ -2920,7 +2964,10 @@ impl RuntimeFnId {
             | RuntimeFnId::Addcslashes
             | RuntimeFnId::EscapeShellArg
             | RuntimeFnId::EscapeShellCmd
-            | RuntimeFnId::Dl => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
+            | RuntimeFnId::Dl
+            | RuntimeFnId::GetCfgVar
+            | RuntimeFnId::IniParseQuantity
+            | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // ctype accepts PHP's whole `mixed` surface and implements the non-string
             // fallback itself, so a dynamically selected source value always fits.
             RuntimeFnId::CtypeAlnum
@@ -3201,6 +3248,8 @@ impl RuntimeFnId {
                 // `error_clear_last()` answers nothing and `dl()` a bare `false`.
                 | RuntimeFnId::ErrorClearLast
                 | RuntimeFnId::Dl
+                // `ini_parse_quantity()` answers a bare integer.
+                | RuntimeFnId::IniParseQuantity
                 // `buffer_ptr()` answers the raw payload address of a scalar buffer handle.
                 | RuntimeFnId::BufferPtr
                 // The clone override reference guard answers nothing at all: it returns or
@@ -3495,6 +3544,14 @@ impl RuntimeFnId {
                 | RuntimeFnId::Hrtime
                 // `error_get_last()` boxes null or a newly built hash of copied strings.
                 | RuntimeFnId::ErrorGetLast
+                // The ini configuration functions box a copy of a runtime or data string, or
+                // `false`, and never hand back an argument.
+                | RuntimeFnId::GetCfgVar
+                | RuntimeFnId::GetIncludePath
+                | RuntimeFnId::PhpIniLoadedFile
+                | RuntimeFnId::PhpIniScannedFiles
+                | RuntimeFnId::SetIncludePath
+                | RuntimeFnId::ElephcIniSetIncludePath
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -4078,6 +4135,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcEvalReflectionClassBuild => "__elephc_eval_reflection_class_build",
             RuntimeFnId::ElephcSetDisplayErrors => "__elephc_set_display_errors",
             RuntimeFnId::ElephcSetMemoryLimit => "__elephc_set_memory_limit",
+            RuntimeFnId::ElephcIniSetIncludePath => "__elephc_ini_set_include_path",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4429,6 +4487,12 @@ impl RuntimeFnId {
             RuntimeFnId::Dl => "dl",
             RuntimeFnId::ErrorClearLast => "error_clear_last",
             RuntimeFnId::ErrorGetLast => "error_get_last",
+            RuntimeFnId::GetCfgVar => "get_cfg_var",
+            RuntimeFnId::GetIncludePath => "get_include_path",
+            RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
+            RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
+            RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
+            RuntimeFnId::SetIncludePath => "set_include_path",
             RuntimeFnId::Exec => "exec",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",

@@ -258,7 +258,11 @@ mod tests {
         // +2: `error_get_last` and `error_clear_last`, on the error the diagnostics record.
         // +1: `dl`, which answers as php-src does with `enable_dl` off.
         // +1: `register_shutdown_function`, which queues callbacks for the end of the run.
-        assert_eq!(contracts().len(), 1930 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +7: the ini configuration functions `get_cfg_var`, `get_include_path`,
+        // `set_include_path`, `ini_parse_quantity`, `php_ini_loaded_file`,
+        // `php_ini_scanned_files` and the `ini_alter` prelude alias.
+        // +1: the internal `__elephc_ini_set_include_path` setter the ini wrappers call.
+        assert_eq!(contracts().len(), 1938 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

@@ -8,6 +8,8 @@
 //! - Directive names derive from neutral catalogs; public declaration guards remain with each prelude.
 //! - Extension filters use exact lowercase names, and combined enumeration sorts all keys.
 //! - `memory_limit` uses the allocator ceiling and `error_reporting` uses the process diagnostic mask.
+//! - `include_path` is the native directive behind `get_include_path()`; `ini_set()` and
+//!   `ini_restore()` move it through the internal `__elephc_ini_set_include_path`.
 //!   For the memory limit, `ini_get()` answers the raw configured
 //!   string from a hidden static store and `ini_set()` moves both that string and the live
 //!   allocator ceiling (`_heap_limit`) through `__elephc_set_memory_limit`.
@@ -114,9 +116,35 @@ pub(crate) fn directive(operation: u32) -> Stmt {
     s_if(
         e_binop(e_var("option"), BinOp::StrictEq, e_str("error_reporting")),
         error_reporting_directive(operation),
-        vec![(condition, body)],
+        vec![
+            (e_binop(e_var("option"), BinOp::StrictEq, e_str("include_path")), include_path_directive(operation)),
+            (condition, body),
+        ],
         None,
     )
+}
+
+/// Routes `include_path` to the native directive behind `get_include_path()`.
+///
+/// `ini_set()` goes through the internal setter, which stores a value holding a NUL byte as
+/// php-src does, where `set_include_path()` throws. `ini_restore()` reinstalls the startup
+/// value baked from `--ini` / `elephc.toml`.
+fn include_path_directive(operation: u32) -> Vec<Stmt> {
+    match operation {
+        INI_GET => vec![s_return(e_call("get_include_path", vec![]))],
+        INI_SET => vec![s_return(e_call(
+            "__elephc_ini_set_include_path",
+            vec![e_cast(CastType::String, e_var("value"))],
+        ))],
+        INI_RESTORE => vec![
+            s_expr(e_call(
+                "__elephc_ini_set_include_path",
+                vec![e_str(&crate::codegen_support::startup_include_path())],
+            )),
+            s_return_void(),
+        ],
+        _ => unreachable!("single-directive INI operation"),
+    }
 }
 
 /// Routes the Core directive to the same severity mask used by diagnostics and error_reporting().
@@ -595,6 +623,19 @@ pub(crate) fn memory_limit_set(web: bool) -> Stmt {
     )
 }
 
+/// Builds `ini_alter()`, php-src's alias of `ini_set()`, answered by the injected `ini_set()`.
+pub(crate) fn alter_declaration() -> Stmt {
+    function("ini_alter")
+        .param("option", TypeExpr::Str)
+        .param(
+            "value",
+            t_union(vec![TypeExpr::Str, TypeExpr::Int, TypeExpr::Float, TypeExpr::Bool, TypeExpr::Void]),
+        )
+        .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
+        .body(vec![s_return(e_call("ini_set", vec![e_var("option"), e_var("value")]))])
+        .build()
+}
+
 /// Handles mbstring's explicit extension filter before legacy unknown-module diagnostics.
 pub(crate) fn all_prefix() -> Vec<Stmt> {
     ["mbstring"].into_iter().map(|module| s_if(
@@ -657,13 +698,27 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
     } else {
         e_call("__elephc_memory_limit_raw", vec![])
     };
+    // `include_path` moves at runtime too, through the native directive.
+    let include_path = e_cast(CastType::String, e_call("get_include_path", vec![]));
+    let include_path_row = if details {
+        e_array_assoc(vec![
+            (e_str("global_value"), e_str(&crate::codegen_support::startup_include_path())),
+            (e_str("local_value"), include_path),
+            (e_str("access"), e_int(7)),
+        ])
+    } else {
+        include_path
+    };
     body.push(s_if(
         e_binop(
             e_binop(e_var("extension"), BinOp::StrictEq, e_null()),
             BinOp::Or,
             e_binop(e_var("extension"), BinOp::StrictEq, e_str("core")),
         ),
-        vec![s_array_assign(&result, e_str("memory_limit"), memory_limit_row)],
+        vec![
+            s_array_assign(&result, e_str("memory_limit"), memory_limit_row),
+            s_array_assign(&result, e_str("include_path"), include_path_row),
+        ],
         vec![],
         None,
     ));

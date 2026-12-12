@@ -207,6 +207,26 @@ Elephc\Web\Worker::register(new Application());
     for _ in 0..20 { assert_eq!(body(&addr, "/"), "original:updated"); }
 }
 
+/// A path set by bootstrap or by a request does not reach the next request: every request starts
+/// from the startup `include_path`, as the application lifecycle's mbstring settings do.
+#[test]
+fn web_application_review_include_path_resets_per_request() {
+    let fixture = Fixture(make_test_dir("web_application_review_include_path"));
+    let binary = application(&fixture, r#"<?php
+class Application implements Elephc\Web\WorkerApplication {
+    public function handle(Elephc\Web\Request $request): void {
+        echo get_include_path(), ':', set_include_path('/private'), ':', get_include_path();
+    }
+    public function shutdown(): void {}
+}
+set_include_path('/boot');
+Elephc\Web\Worker::register(new Application());
+"#);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&binary, &addr, "1");
+    for _ in 0..3 { assert_eq!(body(&addr, "/"), ".:.:/private"); }
+}
+
 /// Reserved phase methods reject request-time calls without detaching the active application.
 #[test]
 fn web_application_review_rejects_out_of_phase_worker_methods() {

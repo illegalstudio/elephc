@@ -61,6 +61,27 @@ pub(super) fn lower(
         RuntimeFnId::ErrorGetLast => Some({
             crate::codegen::lower_inst::builtins::system::lower_error_get_last(ctx, inst)
         }),
+        RuntimeFnId::GetCfgVar => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_cfg_var(ctx, inst)
+        }),
+        RuntimeFnId::GetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_include_path(ctx, inst)
+        }),
+        RuntimeFnId::IniParseQuantity => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_parse_quantity(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniLoadedFile => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_loaded_file(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniScannedFiles => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_scanned_files(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniSetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_set_include_path(ctx, inst)
+        }),
+        RuntimeFnId::SetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_set_include_path(ctx, inst)
+        }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),

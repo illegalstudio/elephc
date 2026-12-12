@@ -19,6 +19,7 @@ use super::*;
 pub(crate) const PROBED_FUNCTIONS: &[&str] = &[
     "ini_get",
     "ini_set",
+    "ini_alter",
     "ini_get_all",
     GET_CONFIGURATION_FN,
     RESET_FN,
@@ -129,11 +130,13 @@ pub fn inject_ini_wrappers(
 ) -> Program {
     let ini_get_used = detect::program_references(&program, "ini_get")
         && !detect::program_declares(&program, "ini_get");
-    let ini_set_used = detect::program_references(&program, "ini_set")
+    let ini_alter_used = detect::program_references(&program, "ini_alter")
+        && !detect::program_declares(&program, "ini_alter");
+    let ini_set_used = (detect::program_references(&program, "ini_set") || ini_alter_used)
         && !detect::program_declares(&program, "ini_set");
     let ini_get_all_used = detect::program_references(&program, "ini_get_all")
         && !detect::program_declares(&program, "ini_get_all");
-    if !(ini_get_used || ini_set_used || ini_get_all_used) {
+    if !(ini_get_used || ini_set_used || ini_get_all_used || ini_alter_used) {
         return program;
     }
     let mut combined = crate::synthetic_class::internal_declarations(|| {
@@ -143,6 +146,9 @@ pub fn inject_ini_wrappers(
         }
         if ini_set_used {
             declarations.push(build::cli_ini_set_decl());
+        }
+        if ini_alter_used {
+            declarations.push(crate::shared_ini_prelude::alter_declaration());
         }
         if ini_get_all_used {
             declarations.push(ini_module_known_declaration(false));
@@ -224,8 +230,11 @@ fn inject_if_used_on_compiler_stack(
         // UNCONDITIONALLY (pay-for-use there comes from
         // `prune_unreachable_prelude_functions`, not from a reference check), and its body
         // runs the same opcache arms — so the flag is simply true.
+        // `ini_alter()` is php-src's alias of `ini_set()`: its injected wrapper calls the
+        // `ini_set()` one, so a reference to either needs it.
+        let ini_alter_used = references("ini_alter") && !declares("ini_alter");
         let ini_set_injected = web
-            || (references("ini_set")
+            || ((references("ini_set") || ini_alter_used)
                 && !declares("ini_set"));
 
         // Interpreter-backed eval can select an OPcache callable at runtime, including
@@ -373,6 +382,12 @@ fn inject_if_used_on_compiler_stack(
                     declarations.push(build::cli_ini_get_all_decl());
                 }
             }
+        }
+
+        // The alias rides on whichever `ini_set()` this binary has, the CLI wrapper above or
+        // the `--web` one, which the web prelude always declares.
+        if ini_alter_used {
+            declarations.push(crate::shared_ini_prelude::alter_declaration());
         }
 
         // The runtime `ELEPHC_INI_*` helper block, emitted ONCE and only on the CLI path (under

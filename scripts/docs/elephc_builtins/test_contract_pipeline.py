@@ -61,9 +61,9 @@ class ContractPipelineTests(unittest.TestCase):
                     # functions, the thirty-six ftp_* functions, the thirteen readline*
                     # functions, the Intl prelude, the 19 System V IPC functions,
                     # the 123 PostgreSQL functions, the version prelude's `uniqid`,
-                    # `get_debug_type` and `socket_set_timeout`, and the remaining
-                    # injected preludes.
-                    "prelude": 546 + 123 + 137 + 19,
+                    # `get_debug_type` and `socket_set_timeout`, the ini prelude's
+                    # `ini_alter`, and the remaining injected preludes.
+                    "prelude": 547 + 123 + 137 + 19,
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.
