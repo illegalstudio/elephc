@@ -201,13 +201,26 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
     emitter.instruction("bl __rt_stdout_write");                                // terminate the report
     abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
-    emitter.instruction("cbz x10, __rt_uncaught_exit");                         // ordinary uncaught exception: the report is complete
+    emitter.instruction("cbnz x10, __rt_uncaught_debuginfo_tail");              // the __debugInfo() flavour appends its own fatal line first
+    emitter.instruction("b __rt_uncaught_exit_shared");                         // ordinary uncaught exception: the report is complete
+    emitter.label("__rt_uncaught_debuginfo_tail");
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
-    // `__rt_fatal_report_message` and `__rt_memory_fatal_report` enter through the global alias:
-    // a branch from another function to a local label inside this one is resolved against the
-    // wrong atom by the linker (it landed in the middle of the report body).
+    emitter.instruction("b __rt_uncaught_exit_shared");                         // the report is complete: run the shared exit tail
+
+    emitter.label("__rt_uncaught_fallback");
+    abi::emit_symbol_address(emitter, "x1", "_uncaught_exc_msg");
+    emitter.instruction(&format!("mov x2, #{}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
+    emitter.instruction("bl __rt_fatal_raw_write");                             // write the constant message to the stream display_errors selects (nothing when off)
+    emitter.instruction("b __rt_uncaught_exit_shared");                         // shutdown functions, extension shutdown and the same status
+
+    // -- shared exit tail: its own global entry (and linker atom) --
+    // The report, `__rt_fatal_report_message` and `__rt_memory_fatal_report` all reach it with an
+    // unconditional branch to this global label: a branch from another function to a local label
+    // inside this one is resolved against the wrong atom by the linker (it landed in the middle of
+    // the report body), and a fall-through into a global label crosses a section/atom boundary.
+    emitter.blank();
+    emitter.comment("--- runtime: uncaught_exit_shared ---");
     emitter.label_global("__rt_uncaught_exit_shared");
-    emitter.label("__rt_uncaught_exit");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
     // The report is complete: what a shutdown function prints is ordinary output again,
@@ -220,12 +233,6 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
     emitter.syscall(1);
-
-    emitter.label("__rt_uncaught_fallback");
-    abi::emit_symbol_address(emitter, "x1", "_uncaught_exc_msg");
-    emitter.instruction(&format!("mov x2, #{}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
-    emitter.instruction("bl __rt_fatal_raw_write");                             // write the constant message to the stream display_errors selects (nothing when off)
-    emitter.instruction("b __rt_uncaught_exit");                                // shutdown functions, extension shutdown and the same status
 
     // -- report body: the chain with its traces, then `  thrown in <file> on line <n>` --
     // A function of its own (not a shared label range) so the display report and the log-only
@@ -725,10 +732,23 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_stdout_write");                              // terminate the report
     abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
     emitter.instruction("test r10, r10");                                       // is this the exception-escaping-__debugInfo() flavour?
-    emitter.instruction("jz __rt_uncaught_exit");                               // ordinary uncaught exception: the report is complete
+    emitter.instruction("jnz __rt_uncaught_debuginfo_tail");                    // the __debugInfo() flavour appends its own fatal line first
+    emitter.instruction("jmp __rt_uncaught_exit_shared");                       // ordinary uncaught exception: the report is complete
+    emitter.label("__rt_uncaught_debuginfo_tail");
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
+    emitter.instruction("jmp __rt_uncaught_exit_shared");                       // the report is complete: run the shared exit tail
+
+    // The report realigned rsp with `and rsp, -16` on entry, so this call is on a 16-byte boundary.
+    emitter.label("__rt_uncaught_fallback");
+    abi::emit_symbol_address(emitter, "rsi", "_uncaught_exc_msg");
+    emitter.instruction(&format!("mov edx, {}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
+    emitter.instruction("call __rt_fatal_raw_write");                           // write the constant message to the stream display_errors selects (nothing when off)
+    emitter.instruction("jmp __rt_uncaught_exit_shared");                       // shutdown functions, extension shutdown and the same status
+
+    // -- shared exit tail: its own global entry (see the AArch64 path) --
+    emitter.blank();
+    emitter.comment("--- runtime: uncaught_exit_shared ---");
     emitter.label_global("__rt_uncaught_exit_shared");
-    emitter.label("__rt_uncaught_exit");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
     emitter.instruction("and rsp, -16");                                        // align the stack for the runtime calls (this path never returns)
@@ -744,12 +764,6 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
     emitter.instruction("syscall");                                             // exit the process after reporting the throwable
     emitter.instruction("ud2");                                                 // keep the terminal syscall from falling through into the next helper
-
-    emitter.label("__rt_uncaught_fallback");
-    abi::emit_symbol_address(emitter, "rsi", "_uncaught_exc_msg");
-    emitter.instruction(&format!("mov edx, {}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
-    emitter.instruction("call __rt_fatal_raw_write");                           // write the constant message to the stream display_errors selects (nothing when off)
-    emitter.instruction("jmp __rt_uncaught_exit");                              // shutdown functions, extension shutdown and the same status
 
     // -- report body: the chain with its traces, then `  thrown in <file> on line <n>` --
     // See the AArch64 path: a function of its own, reached through ordinary calls.
@@ -1253,7 +1267,8 @@ mod tests {
         // Each exit loads the status twice: for the exit hook (transaction
         // monitoring counts the run failed), then for the exit itself.
         assert_eq!(asm.matches("mov x0, #255").count(), 4);
-        assert!(asm.contains("b __rt_uncaught_exit\n"), "the fallback must exit through the shared path");
+        assert!(asm.contains("b __rt_uncaught_exit_shared\n"), "the fallback must exit through the shared path");
+        assert!(!asm.contains("__rt_uncaught_exit\n"), "no local exit label: other atoms could not branch to it");
         assert_eq!(asm.matches("bl __rt_shutdown_hook").count(), 2, "both exits run the shutdown functions");
         assert_hook_told_the_status(&asm, "bl __rt_run_exit_hook", "mov x0, #255");
         assert_eq!(asm.matches("mov x0, #2\n").count(), 0, "the report must not write to stderr");
@@ -1322,7 +1337,8 @@ mod tests {
         // Each exit loads the status twice: for the exit hook (transaction
         // monitoring counts the run failed), then for the exit itself.
         assert_eq!(asm.matches("mov edi, 255").count(), 4);
-        assert!(asm.contains("jmp __rt_uncaught_exit\n"), "the fallback must exit through the shared path");
+        assert!(asm.contains("jmp __rt_uncaught_exit_shared\n"), "the fallback must exit through the shared path");
+        assert!(!asm.contains("__rt_uncaught_exit\n"), "no local exit label: other sections could not jump to it");
         assert_eq!(asm.matches("call __rt_shutdown_hook").count(), 2, "both exits run the shutdown functions");
         assert_hook_told_the_status(&asm, "call __rt_run_exit_hook", "mov edi, 255");
         assert_eq!(asm.matches("mov edi, 2\n").count(), 0, "the report must not write to stderr");
