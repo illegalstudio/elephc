@@ -50,6 +50,10 @@ pub fn emit_stream_socket_pair(emitter: &mut Emitter) {
 
     // -- success: build a two-element descriptor array --
     emitter.label("__rt_ssp_ok");
+    emitter.instruction("ldrsw x0, [sp, #16]");                                 // sv[0]: a recycled descriptor number
+    emitter.instruction("bl __rt_ra_retire_fd");                                // must not serve stale filtered bytes or filters
+    emitter.instruction("ldrsw x0, [sp, #20]");                                 // sv[1]: a recycled descriptor number
+    emitter.instruction("bl __rt_ra_retire_fd");                                // must not serve stale filtered bytes or filters
     emitter.instruction("mov x0, #2");                                          // result array capacity
     emitter.instruction("mov x1, #8");                                          // element size = 8 bytes
     emitter.instruction("bl __rt_array_new");                                   // allocate the result array, x0 = pointer
@@ -78,6 +82,10 @@ fn emit_stream_socket_pair_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("syscall");                                             // create the connected socket pair
     emitter.instruction("cmp rax, 0");                                          // did socketpair fail?
     emitter.instruction("jl __rt_ssp_fail_x86");                                // a negative result means failure
+    emitter.instruction("movsxd rdi, DWORD PTR [rbp - 16]");                    // sv[0]: a recycled descriptor number
+    emitter.instruction("call __rt_ra_retire_fd");                              // must not serve stale filtered bytes or filters
+    emitter.instruction("movsxd rdi, DWORD PTR [rbp - 12]");                    // sv[1]: a recycled descriptor number
+    emitter.instruction("call __rt_ra_retire_fd");                              // must not serve stale filtered bytes or filters
 
     // -- success: build a two-element descriptor array --
     emitter.instruction("mov edi, 2");                                          // result array capacity

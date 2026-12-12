@@ -32,7 +32,7 @@ code should guard failed opens before using the handle.
 | `fprintf()` | `fprintf(resource $handle, string $format, ...$values): int` | Format like `sprintf()` and write to the stream. |
 | `vfprintf()` | `vfprintf(resource $handle, string $format, array $values): int` | Like `fprintf()`, with format values supplied as an array. |
 | `fscanf()` | `fscanf(resource $handle, string $format): array` | Read one line and parse it with the `sscanf()` engine. v1 supports the two-argument array-returning form and conversions `%d`, `%f`, `%s`, and `%%`. |
-| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. |
+| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. Attached read filters are honored. |
 | `fgetc()` | `fgetc(resource $handle): string\|false` | Read one byte, or `false` at EOF/failure. |
 | `feof()` | `feof(resource $handle): bool` | Report whether a read has hit the end of the stream (a zero-byte read, or a short plain-file `fread()`); `fseek()`/`rewind()` clear it. |
 | `fseek()` | `fseek(resource $handle, $offset [, $whence]): int` | Seek a stream. User wrappers route through `stream_seek()`. |
@@ -314,6 +314,52 @@ Classes may extend PHP's `php_user_filter` base class; the fourth
 `onClose(): void` hooks are honored. v1 seeds one input bucket per dispatch;
 `PSFS_FEED_ME` does not request more input, and
 `PSFS_ERR_FATAL` does not propagate as a stream error.
+
+Read filters work through a per-stream read-ahead buffer, as in PHP: the
+descriptor is read in chunks of `stream_set_chunk_size()` bytes (8 KiB by
+default), each chunk passes through the filter once, and every reader
+(`fread()`, `fgetc()`, `fgets()`, `fgetcsv()`, `fscanf()`, `stream_get_line()`,
+`stream_get_contents()`, `fpassthru()`, and `stream_copy_to_stream()`) consumes
+the same filtered bytes, so line and block reads can be mixed on one handle. A
+chunk the filter swallows whole is not end of file: reading continues until the
+filter produces bytes or the descriptor is exhausted. `ftell()` reports the
+logical position (filtered bytes returned so far, PHP's `stream->position`),
+`fseek()` with `SEEK_CUR` is relative to it, a forward seek that lands inside
+the buffered bytes just skips them, and any other successful seek or `rewind()`
+discards the buffer; a failed seek (pipe, socket) keeps it. Before a write
+(`fwrite()`, `fputs()`, `fprintf()`, `vfprintf()`, `fputcsv()`, or the
+destination of `stream_copy_to_stream()`) on a seekable stream with unread
+buffered bytes, the descriptor is moved back to the logical position and the
+buffer is dropped; written bytes then add to the logical position, so `ftell()`
+stays logical. When a read stream holds unread buffered bytes (also after
+`stream_filter_remove()`), `stream_select()` does not wait: as in PHP, it
+reports only those read streams and empties the write and except arrays. PHP
+refuses to select a stream that still has a filter attached; elephc selects it.
+Bytes filtered before `stream_filter_remove()` are still returned afterwards.
+Built-in filters transform each chunk independently, so an encoded group split
+across a chunk boundary is not reassembled. The buffer is dropped whenever the
+descriptor is released (`fclose()`, `pclose()`, or a handle or pipe freed
+without closing, which all run the user filters' `onClose()`, or the
+per-request reset of a web application), and every opener (`fopen()`, `tmpfile()`, `popen()`, `opendir()`,
+`data://`, socket clients, servers, accepts, and pairs) starts the descriptor
+with no buffered bytes and no filters even when it reuses a descriptor number.
+
+Known differences from PHP:
+
+- Filters never receive `$closing = true`: not for a read filter at end of file,
+  and not for a write filter on `fclose()` or `pclose()`. A filter that holds its
+  output until closing produces nothing.
+- `ftell()` on an unseekable stream (a pipe or socket) reports failure, where PHP
+  reports the number of bytes consumed. `fseek()` on such a stream always fails
+  (outside a forward `SEEK_CUR` that lands inside the buffered bytes): PHP
+  emulates a forward `SEEK_CUR` by reading and discarding the bytes and succeeds,
+  and elephc lacks that emulation. Other seeks fail in both, without PHP's
+  "Stream does not support seeking" warning in elephc.
+- After a write on an append-mode (`a`/`a+`) stream, `ftell()` reports the end of
+  the file, where PHP adds the bytes written to the position before the write.
+  This also happens without a filter.
+- PHP keeps a filtered stream at end of file after a write, so a following read
+  returns `false`; elephc reads whatever the write left after the position.
 
 ## User stream wrappers
 

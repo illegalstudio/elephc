@@ -153,6 +153,15 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_loop");
     emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
+    emitter.instruction("bl __rt_ra_active");                                   // filtered or buffered stream?
+    emitter.instruction("cbz x0, __rt_fpassthru_raw");                          // plain stream: read the descriptor directly
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
+    emitter.instruction(&format!("add x1, sp, #{}", buf_off));                  // buffer pointer
+    emitter.instruction(&format!("mov x2, #{}", buf_size));                     // chunk size
+    emitter.instruction("bl __rt_ra_read_into");                                // x0 = filtered bytes copied (0 at EOF)
+    emitter.instruction("b __rt_fpassthru_read_ok");                            // write them like a raw chunk
+    emitter.label("__rt_fpassthru_raw");
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
     emitter.instruction(&format!("add x1, sp, #{}", buf_off));                  // buffer pointer
     emitter.instruction(&format!("mov x2, #{}", buf_size));                     // chunk size
     emitter.syscall(3);                                                         // read(fd, buf, count)
@@ -280,6 +289,7 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the temporary descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // a temp file is never a php:// wrapper stream
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", tmpl_save));        // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", tmpl_frame));               // deallocate frame
     emitter.instruction("ret");                                                 // return fd
@@ -370,9 +380,17 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fpassthru_loop_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
+    emitter.instruction("call __rt_ra_active");                                 // filtered or buffered stream?
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
     emitter.instruction(&format!("lea rsi, [rbp - {}]", buf_size + 16));        // buffer
     emitter.instruction(&format!("mov rdx, {}", buf_size));                     // count
+    emitter.instruction("test rax, rax");                                       // plain stream?
+    emitter.instruction("jz __rt_fpassthru_raw_x86");                           // read the descriptor directly
+    emitter.instruction("call __rt_ra_read_into");                              // rax = filtered bytes copied (0 at EOF)
+    emitter.instruction("jmp __rt_fpassthru_got_x86");                          // write them like a raw chunk
+    emitter.label("__rt_fpassthru_raw_x86");
     emitter.instruction("call read");                                           // libc read
+    emitter.label("__rt_fpassthru_got_x86");
     emitter.instruction("cmp rax, 0");                                          // bytes?
     emitter.instruction("jl __rt_fpassthru_read_error_x86");                    // read failure → return PHP's -1 byte count
     emitter.instruction("je __rt_fpassthru_done_x86");                          // EOF → stop
@@ -460,6 +478,8 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
     emitter.instruction("mov BYTE PTR [r10], 0");                               // a temp file is never a php:// wrapper stream
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes
     emitter.instruction("add rsp, 48");                                         // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return fd

@@ -42,5 +42,7 @@ mod streams_ext;
 mod high_fds;
 #[path = "io/feof_short_read.rs"]
 mod feof_short_read;
+#[path = "io/filtered_line_readers.rs"]
+mod filtered_line_readers;
 #[path = "io/symlinks.rs"]
 mod symlinks;
