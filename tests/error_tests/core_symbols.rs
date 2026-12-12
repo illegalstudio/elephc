@@ -188,6 +188,77 @@ fn test_core_symbols_unknown_interface_precedes_repeated_interface() {
     }
 }
 
+/// Issue #2726: every magic method PHP forbids in an enum is rejected, declared or imported.
+/// Expectations are PHP 8.2-8.5 output.
+#[test]
+fn test_core_symbols_enum_forbidden_magic_methods() {
+    let methods = [
+        ("__construct", "private function __construct() {}"),
+        ("__destruct", "function __destruct() {}"),
+        ("__clone", "function __clone() {}"),
+        ("__get", "function __get($n) { return 1; }"),
+        ("__set", "function __set($n, $v) {}"),
+        ("__unset", "function __unset($n) {}"),
+        ("__isset", "function __isset($n) { return true; }"),
+        ("__toString", "function __toString(): string { return ''; }"),
+        ("__debugInfo", "function __debugInfo() { return []; }"),
+        ("__serialize", "function __serialize(): array { return []; }"),
+        ("__unserialize", "function __unserialize(array $d): void {}"),
+        ("__sleep", "function __sleep() { return []; }"),
+        ("__wakeup", "function __wakeup() {}"),
+        ("__set_state", "static function __set_state(array $a) { return self::A; }"),
+    ];
+    for (method, declaration) in methods {
+        let expected = format!("Enum E cannot include magic method {method}");
+        for source in [
+            format!("<?php enum E {{ case A; {declaration} }}"),
+            format!("<?php trait T {{ {declaration} }} enum E {{ use T; case A; }}"),
+        ] {
+            assert_eq!(check_source(&source).unwrap_err(), expected, "Source: {source}");
+        }
+    }
+}
+
+/// Issue #2726: the forbidden-method check runs after the interface checks and before the case
+/// value checks, and names the method PHP looks for first, in PHP's spelling.
+#[test]
+fn test_core_symbols_enum_forbidden_magic_method_order() {
+    let cases = [
+        (
+            "enum E: string implements Stringable { case A = 'a'; function __TOSTRING(): string { return ''; } }",
+            "Enum E cannot include magic method __toString",
+        ),
+        (
+            "enum E { case A; function __toString(): string { return ''; } function __get($n) { return 1; } }",
+            "Enum E cannot include magic method __get",
+        ),
+        (
+            "enum E { case A; function __sleep() { return []; } function __debugInfo() { return []; } }",
+            "Enum E cannot include magic method __debugInfo",
+        ),
+        (
+            "enum E: int { case A = 1; case B = 1; function __clone() {} }",
+            "Enum E cannot include magic method __clone",
+        ),
+        (
+            "enum E implements BackedEnum { case A; function __clone() {} }",
+            "Non-backed enum E cannot implement interface BackedEnum",
+        ),
+    ];
+    for (source, expected) in cases {
+        let source = format!("<?php {source}");
+        assert_eq!(check_source(&source).unwrap_err(), expected, "Source: {source}");
+    }
+}
+
+/// PHP allows `__call`, `__callStatic` and `__invoke` in an enum.
+#[test]
+fn test_core_symbols_enum_allowed_magic_methods() {
+    let source = "<?php enum E { case A; function __call($n, $a) { return 1; } \
+        static function __callStatic($n, $a) { return 1; } function __invoke() { return 1; } }";
+    assert!(check_source(source).is_ok());
+}
+
 /// Case declarations are reported first because PHP compiles them before linking interfaces.
 #[test]
 fn test_core_symbols_enum_case_errors_precede_interface_errors() {

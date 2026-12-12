@@ -122,7 +122,7 @@ impl From<CompileError> for EnumBuildError {
 ///
 /// Checks for duplicate class/enum/interface names, validates backing type (int or string only),
 /// ensures pure enums have no case values and backed enums require values, rejects duplicate
-/// case names, duplicate backing values, and invalid `UnitEnum`/`BackedEnum` implementations, and
+/// case names, duplicate backing values, forbidden magic methods, and invalid `UnitEnum`/`BackedEnum` implementations, and
 /// constructs the `EnumInfo` plus a parallel `ClassInfo` with synthesized `cases()`, `from()`, and
 /// `tryFrom()` static methods.
 ///
@@ -319,6 +319,7 @@ pub(crate) fn build_enum_info(
 
     // PHP compiles the enum body before linking its interfaces.
     validate_enum_interface_names(name, implements, resolved_backing.is_some(), span, checker)?;
+    reject_forbidden_magic_methods(name, user_methods)?;
     if let Some(error) = case_value_error {
         return Err(EnumBuildError::CaseValue(error));
     }
@@ -413,6 +414,41 @@ fn validate_enum_interface_names(
             span,
             &format!("Non-backed enum {} cannot implement interface BackedEnum", name),
         ));
+    }
+    Ok(())
+}
+
+/// Magic methods PHP forbids in an enum, in the order it looks for them. `__call`, `__callStatic`
+/// and `__invoke` are allowed. Magician keeps the same set for enums declared in `eval()`.
+const FORBIDDEN_ENUM_MAGIC_METHODS: [&str; 14] = [
+    "__construct",
+    "__destruct",
+    "__clone",
+    "__get",
+    "__set",
+    "__unset",
+    "__isset",
+    "__toString",
+    "__debugInfo",
+    "__serialize",
+    "__unserialize",
+    "__sleep",
+    "__wakeup",
+    "__set_state",
+];
+
+/// Rejects the magic methods PHP forbids in an enum, whether declared there or imported from a
+/// trait. With several, the one PHP looks for first is named, not the first one declared.
+fn reject_forbidden_magic_methods(name: &str, methods: &[ClassMethod]) -> Result<(), CompileError> {
+    for forbidden in FORBIDDEN_ENUM_MAGIC_METHODS {
+        if let Some(method) =
+            methods.iter().find(|method| method.name.eq_ignore_ascii_case(forbidden))
+        {
+            return Err(CompileError::new(
+                method.span,
+                &format!("Enum {} cannot include magic method {}", name, forbidden),
+            ));
+        }
     }
     Ok(())
 }
