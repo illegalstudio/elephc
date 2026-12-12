@@ -1030,7 +1030,7 @@ strings, float formatting, `unserialize()`, JSON) rather than a builtin.
 | `__rt_get_html_translation_table` | Build the entity table for a table, flag, and charset selection from runtime data generated from PHP 8.5.10 |
 | `__rt_http_build_query` / `__rt_http_build_query_walk` | Encode nested arrays and objects as a query string; the walk recurses into nested keys |
 | `__rt_unpack` | Decode a binary string by an `unpack()` format into an array |
-| `__rt_locale_strtod` / `__rt_normalize_decimal_point` | Parse numbers through `strtod_l` with a process-wide `"C"` locale, so numeric strings keep `.` as the decimal point after `setlocale()` |
+| `__rt_locale_strtod` / `__rt_normalize_decimal_point` | `__rt_locale_strtod` parses numbers through `strtod_l` with a process-wide `"C"` locale; `__rt_normalize_decimal_point` asks `localeconv()` for the decimal separator and rewrites it to `.` in a formatted float. Numeric strings and float output keep `.` after `setlocale()` |
 
 ## Callable routines
 
