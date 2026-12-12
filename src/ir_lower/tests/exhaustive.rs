@@ -273,6 +273,7 @@ fn class_info(_class_name: &str) -> ClassInfo {
         vtable_methods: Vec::new(),
         vtable_slots: HashMap::new(),
         narrowed_vtable_slots: HashMap::new(),
+        override_return_guards: HashMap::new(),
         static_method_visibilities: HashMap::new(),
         final_static_methods: Default::default(),
         static_method_declaring_classes: HashMap::new(),

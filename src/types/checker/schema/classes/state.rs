@@ -243,6 +243,7 @@ impl ClassBuildState {
             vtable_methods: self.vtable_methods,
             vtable_slots: self.vtable_slots,
             narrowed_vtable_slots: self.narrowed_vtable_slots,
+            override_return_guards: HashMap::new(),
             static_method_visibilities: self.static_method_visibilities,
             final_static_methods: self.final_static_methods,
             static_method_declaring_classes: self.static_method_declaring_classes,
