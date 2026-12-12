@@ -2625,7 +2625,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 |---|---|
 | `MagicConstant::Dir`, `File`, `Function`, `Class`, `Method`, `Namespace`, `Trait` | Must be lowered before EIR to ordinary constants. Raw `MagicConstant` values are rejected by the validator. |
 | `CastType::Int`, `Float`, `String`, `Bool`, `Array` | Selects `Cast(to_php_type)` or a specific scalar/string/array conversion opcode. |
-| `StaticReceiver::Named`, `Self_`, `Static`, `Parent` | Stored in receiver metadata. `Named`, `Self_`, and `Parent` usually resolve before backend lowering; `Static` may require late-static runtime behavior. |
+| `StaticReceiver::Named`, `Self_`, `Static`, `Parent`, `Dynamic` | Stored in receiver metadata. `Named`, `Self_`, and `Parent` usually resolve before backend lowering; `Static` may require late-static runtime behavior. `Dynamic` reaches lowering only when its class expression is not a literal, and AOT lowering refuses it with a diagnostic. |
 | `InstanceOfTarget::Name` | Fixed class/interface target metadata. |
 | `InstanceOfTarget::Expr` | Dynamic target expression; emits runtime class-string/object target checks. |
 | `CallableTarget::Function` | First-class callable or callable-array metadata for a function. |

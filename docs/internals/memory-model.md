@@ -1845,6 +1845,16 @@ The runtime data layer is split into fixed shared data, user-program data, and d
 - `_php_uname_mode_len_msg`, `_php_uname_mode_value_msg` — fatal `php_uname()` diagnostics for invalid mode arguments
 - `_filetype_*`, `_stat_key_*`, `_dirname_*`, `_pathinfo_key_*`, `_tmpfile_template` — file metadata, path, stat-array, and temporary-file lookup strings used by I/O helpers
 - `_locale_utf8_name`, `_locale_env_name` — locale selectors used by runtime helpers that need host locale fallback
+- `_elephc_c_locale`, `_elephc_c_locale_name` - the process-wide `"C"` locale handle `__rt_locale_strtod` passes to `strtod_l`, so numeric parsing ignores `LC_NUMERIC`
+- `_strtok_ptr`, `_strtok_len`, `_strtok_pos`, `_strtok_active` - the string and position `strtok()` continues from across calls
+- `_hebrev_class`, `_hebrev_mirror` - byte-class and bracket-mirror tables used by `hebrev()`
+- `_preg_mark_key` - the `MARK` key `__rt_preg_capture_mark` appends to a compiled `preg_match()` result
+- `_rt_last_error_type`, `_rt_last_error_message`, `_rt_last_error_message_len`, `_rt_last_error_file`, `_rt_last_error_file_len`, `_rt_last_error_line` - the record behind `error_get_last()`; `_rt_last_error_k_*` hold its array keys and `_rt_last_error_unknown` the `Unknown` file name
+- `_rt_shutdown_head`, `_rt_shutdown_tail`, `_rt_shutdown_running`, `_rt_shutdown_hook` - the `register_shutdown_function()` FIFO queue, its run-once flag, and the exit-path hook slot that stays empty until a callback is registered
+- `_rt_tempnam_*` - `tempnam()` notice and error texts, the `/tmp` fallback directory, and path fragments
+- `_std_streams_marked`, `_fd_slot_sink` - the once flag that marks descriptors 0-2 as `php://` streams, and the scratch entry per-descriptor tables return for synthetic fds
+- `_elephc_proc_release_fn` - `elephc_proc_release`'s address, published by `proc_open()` so the shared resource destructor can reap a dropped process without naming the bridge
+- `_ffi_cdata`, `_ffi_ctype` - the `FFI\CData`/`FFI\CType` class ids and hidden type-name slot offsets `var_dump()` uses to print `FFI\CData:<C type>`; `(-1, 0)` without FFI
 - `_json_true`, `_json_false`, `_json_null` — JSON keyword strings (4, 5, and 4 bytes) used by `json_encode` for boolean and null values
 - `_json_int_max_str`, `_json_int_min_str` — decimal threshold strings used by `JSON_BIGINT_AS_STRING`
 - `_json_err_msg_0` ... `_json_err_msg_10`, `_json_err_msg_table`, `_json_err_msg_count`, `_json_err_loc_prefix`, `_json_err_loc_colon` — `json_last_error_msg()` message lookup data and decode-location suffix fragments
