@@ -1007,8 +1007,11 @@ elements without retaining a Rust request-state borrow across PHP execution.
 
 ### ext/standard string routines
 
-These routines back the native `ext/standard` string builtins. Each is emitted for
-both architectures and is reachable from `eval()` through the runtime bridge.
+These routines back the native `ext/standard` string builtins and are emitted for
+both architectures. Most of their builtins also reach them from `eval()` through the
+runtime bridge. `str_rot13()` and `strpbrk()` run on their own Magician implementations
+inside `eval()`, and the locale helpers serve compiled numeric conversion (numeric
+strings, float formatting, `unserialize()`, JSON) rather than a builtin.
 
 | Routine | What it does |
 |---|---|
