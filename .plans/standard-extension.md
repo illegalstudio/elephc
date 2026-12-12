@@ -161,8 +161,8 @@ before recomputing.
 - `include_path` lives in the runtime words `_include_path_ptr/len` (0 means the startup
   value, `.` unless `--ini` sets another). The ini wrappers move it through the internal
   `__elephc_ini_set_include_path`, which accepts a NUL byte as `ini_set()` does, while
-  `set_include_path()` throws. It is reset at program exit and at the end of each `--web`
-  request. `include`/`require` and `$use_include_path` still ignore it.
+  `set_include_path()` throws. It is reset at program exit, at the end of each `--web`
+  request and at the start of each application-lifecycle request. `include`/`require` and `$use_include_path` still ignore it.
 - `ini_alter` is a wrapper injected with `ini_set` (CLI and `--web`), probed like it, and
   takes the `intl.*` literal rewrite too.
 
