@@ -464,7 +464,7 @@ macro_rules! impl_collection_call_ops {
         let (scope_ptr, scope_len) = self.current_class_scope_abi();
         let arg_array = self.arg_array(args)?;
         crate::runtime_hooks::owner_frames::with_owned_runtime_cell(arg_array, |owner| {
-            let result = unsafe {
+            let result = crate::diag_site::preserved(|| unsafe {
                 __elephc_eval_value_method_call(
                     object.as_ptr(),
                     method.as_ptr(),
@@ -474,7 +474,7 @@ macro_rules! impl_collection_call_ops {
                     scope_len,
                     self.context.cast(),
                 )
-            };
+            });
             self.finish_native_call_releasing(result, || owner.take())
         })
     }
@@ -489,7 +489,7 @@ macro_rules! impl_collection_call_ops {
         let (scope_ptr, scope_len) = self.current_class_scope_abi();
         let arg_array = self.arg_array(args)?;
         crate::runtime_hooks::owner_frames::with_owned_runtime_cell(arg_array, |owner| {
-            let result = unsafe {
+            let result = crate::diag_site::preserved(|| unsafe {
                 __elephc_eval_value_static_method_call(
                     class_name.as_ptr(),
                     class_name.len() as u64,
@@ -500,7 +500,7 @@ macro_rules! impl_collection_call_ops {
                     scope_len,
                     self.context.cast(),
                 )
-            };
+            });
             self.finish_native_call_releasing(result, || owner.take())
         })
     }
