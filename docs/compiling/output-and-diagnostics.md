@@ -202,11 +202,19 @@ written through the response output layer, just as PHP's web SAPI does, so set
 reports below always use stderr.
 
 The runtime fatals that reproduce a php message follow the same decision: the
-uncaught-exception report and the `Allowed memory size ... exhausted` report go to
+uncaught-exception report, the `Allowed memory size ... exhausted` report, the
+`ob_start()`-inside-an-output-handler fatal, the call-stack overflow fatal and the
+`sprintf()` family's argument-count and format fatals go to
 stdout (or the `--web` response body) for `display_errors=1`, to stderr for
 `display_errors=stderr`, and are not printed for `display_errors=0`; the exit status
 is 255 in every case, and a runtime `ini_set('display_errors', ...)` made before the
-fatal is honoured. `log_errors` and `error_log` are not implemented (for warnings
+fatal is honoured. Except for the call-stack overflow (the stack is already exhausted, so
+no user code can run), these fatals record the error for `error_get_last()` (`E_ERROR`,
+the message, and the last published file and line) and run the
+`register_shutdown_function()` callbacks; what a callback prints is ordinary output, and
+the memory-exhaustion report discards the open output buffers first, as php does. The
+`sprintf()` fatals are not yet catchable `ValueError` / `ArgumentCountError` throwables and
+print a fixed message rather than php's per-call text. `log_errors` and `error_log` are not implemented (for warnings
 either), so with `display_errors=0` php would still log the fatal to stderr with a
 `PHP ` prefix when `log_errors=1`, while elephc stays silent. elephc-specific
 internal fatals (heap debug, buffer bounds, null pointer, unhandled `match`, ...) are

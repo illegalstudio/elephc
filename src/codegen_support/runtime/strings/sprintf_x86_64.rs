@@ -923,16 +923,10 @@ fn emit_fatal_paths(emitter: &mut Emitter) {
     emit_fatal(emitter, "__rt_sprintf_sfatal_x64", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG.len());
 }
 
-/// Emits one x86_64 fatal exit block: write `len` bytes of `symbol` to stderr with the
-/// Linux `write` syscall, then exit with status 255 (PHP's fatal-error status).
+/// Emits one x86_64 fatal exit block: hand the diagnostic at `symbol` to the shared fatal
+/// report, which honours `display_errors`, records `error_get_last()`, runs the shutdown
+/// functions and exits with status 255 (PHP's fatal-error status).
 fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, len: usize) {
     emitter.label(label);
-    emitter.instruction("mov edi, 2");                                          // write the diagnostic to stderr
-    abi::emit_symbol_address(emitter, "rsi", symbol);
-    emitter.instruction(&format!("mov edx, {}", len));                          // exact diagnostic byte length
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // emit the diagnostic before terminating
-    emitter.instruction("mov edi, 255");                                        // PHP exits with 255 on a fatal error
-    emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
-    emitter.instruction("syscall");                                             // terminate the process
+    crate::codegen_support::runtime::exceptions::emit_enter_fatal_report(emitter, symbol, len); // php-shaped report, last error, shutdown functions, exit 255
 }

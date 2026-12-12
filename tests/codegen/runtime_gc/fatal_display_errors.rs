@@ -172,3 +172,136 @@ fn test_shutdown_function_output_is_not_routed_with_the_report() {
         assert!(!stderr.contains("shutdown\n"), "display_errors={mode}: {stderr:?}");
     }
 }
+
+/// `ob_start()` called from inside an output handler. php: a plain fatal, with the message
+/// `ob_start(): Cannot use output buffering in output buffering display handlers`.
+const OB_IN_HANDLER: Fatal = Fatal {
+    source: "<?php\n{INI}echo \"before\\n\";\nob_start(function ($b) { ob_start(); return $b; });\necho \"x\";\nob_end_flush();\n",
+    ini: &[],
+    needle: "Fatal error: ob_start(): Cannot use output buffering in output buffering display handlers in ",
+};
+
+/// A `sprintf()` format that consumes more arguments than were passed.
+const SPRINTF_ARGCOUNT: Fatal = Fatal {
+    source: "<?php\n{INI}echo \"before\\n\";\n$f = \"%s%s\";\necho sprintf($f, \"a\");\n",
+    ini: &[],
+    needle: "Fatal error: Uncaught ArgumentCountError: sprintf(): too few arguments",
+};
+
+/// A `sprintf()` format with a specifier php does not define.
+const SPRINTF_SPECIFIER: Fatal = Fatal {
+    source: "<?php\n{INI}echo \"before\\n\";\n$f = \"%n\";\necho sprintf($f, 5);\n",
+    ini: &[],
+    needle: "Fatal error: Uncaught ValueError: Unknown format specifier",
+};
+
+/// Unbounded recursion that hits the call-stack guard.
+const STACK_OVERFLOW: Fatal = Fatal {
+    source: "<?php\n{INI}echo \"before\\n\";\nfunction deep(int $n): int { return 1 + deep($n + 1); }\necho deep(0);\n",
+    ini: &[],
+    needle: "Fatal error: Maximum call stack size reached. Infinite recursion?",
+};
+
+/// `ob_start()` inside an output handler follows the compiled `display_errors` value.
+#[test]
+fn test_ob_start_in_handler_fatal_honours_compiled_display_errors() {
+    assert_routing("obhandler_ct", &OB_IN_HANDLER, false);
+}
+
+/// `ob_start()` inside an output handler follows a run-time `ini_set`.
+#[test]
+fn test_ob_start_in_handler_fatal_honours_runtime_display_errors() {
+    assert_routing("obhandler_rt", &OB_IN_HANDLER, true);
+}
+
+/// The `sprintf()` argument-count fatal follows the compiled `display_errors` value.
+#[test]
+fn test_sprintf_argument_count_fatal_honours_compiled_display_errors() {
+    assert_routing("sprintf_args_ct", &SPRINTF_ARGCOUNT, false);
+}
+
+/// The `sprintf()` argument-count fatal follows a run-time `ini_set`.
+#[test]
+fn test_sprintf_argument_count_fatal_honours_runtime_display_errors() {
+    assert_routing("sprintf_args_rt", &SPRINTF_ARGCOUNT, true);
+}
+
+/// The `sprintf()` unknown-specifier fatal follows the compiled `display_errors` value.
+#[test]
+fn test_sprintf_specifier_fatal_honours_compiled_display_errors() {
+    assert_routing("sprintf_spec_ct", &SPRINTF_SPECIFIER, false);
+}
+
+/// The `sprintf()` unknown-specifier fatal follows a run-time `ini_set`.
+#[test]
+fn test_sprintf_specifier_fatal_honours_runtime_display_errors() {
+    assert_routing("sprintf_spec_rt", &SPRINTF_SPECIFIER, true);
+}
+
+/// The call-stack guard fatal follows the compiled `display_errors` value.
+#[test]
+fn test_stack_overflow_fatal_honours_compiled_display_errors() {
+    assert_routing("stack_ct", &STACK_OVERFLOW, false);
+}
+
+/// The call-stack guard fatal follows a run-time `ini_set`.
+#[test]
+fn test_stack_overflow_fatal_honours_runtime_display_errors() {
+    assert_routing("stack_rt", &STACK_OVERFLOW, true);
+}
+
+/// The default (`display_errors=1`) puts these fatals on stdout with php's leading blank line,
+/// not on stderr as they used to be.
+#[test]
+fn test_runtime_fatals_default_to_stdout_with_a_leading_blank_line() {
+    for (name, fatal) in [("ob", &OB_IN_HANDLER), ("args", &SPRINTF_ARGCOUNT), ("stack", &STACK_OVERFLOW)] {
+        let (stdout, stderr, code) = run_fatal(&format!("elephc_fatal_default_{name}"), fatal, None, None);
+        assert_eq!(code, Some(255), "{name}: {stdout:?} {stderr:?}");
+        assert!(stdout.starts_with("before\n\nFatal error: "), "{name}: {stdout:?}");
+        assert_eq!(stderr, "", "{name}");
+    }
+}
+
+/// php treats the `ob_start()` and `sprintf()` failures as real fatals: the shutdown functions
+/// run after the report and `error_get_last()` returns `E_ERROR` with the message, the site's
+/// line and the script, in every display mode.
+#[test]
+fn test_runtime_fatals_run_shutdown_functions_and_record_the_error() {
+    let shutdown = "register_shutdown_function(function () { $e = error_get_last(); \
+        echo \"SHUT \", $e['type'], \" line=\", $e['line'], \" \", basename($e['file']), \" \", $e['message'], \"\\n\"; });\n";
+    for (name, tail, message) in [
+        (
+            "ob",
+            "ob_start(function ($b) { ob_start(); return $b; });\necho \"x\";\nob_end_flush();\n",
+            "ob_start(): Cannot use output buffering in output buffering display handlers",
+        ),
+        (
+            "args",
+            "$f = \"%s%s\";\necho sprintf($f, \"a\");\n",
+            "Uncaught ArgumentCountError: sprintf(): too few arguments",
+        ),
+        (
+            "spec",
+            "$f = \"%n\";\necho sprintf($f, 5);\n",
+            "Uncaught ValueError: Unknown format specifier",
+        ),
+    ] {
+        let fatal = Fatal {
+            source: Box::leak(format!("<?php\n{shutdown}echo \"before\\n\";\n{tail}").into_boxed_str()),
+            ini: &[],
+            needle: "Fatal error: ",
+        };
+        for mode in ["1", "0", "stderr"] {
+            let (stdout, stderr, code) =
+                run_fatal(&format!("elephc_fatal_shutdown_{name}_{mode}"), &fatal, Some(mode), None);
+            let label = format!("{name} display_errors={mode}: {stdout:?} {stderr:?}");
+            assert_eq!(code, Some(255), "{label}");
+            let expected = format!("SHUT 1 line=");
+            assert!(stdout.contains(&expected), "{label}");
+            assert!(stdout.contains(&format!(" main.php {message}\n")), "{label}");
+            assert!(stdout.ends_with("\n") && stdout.lines().last().unwrap().starts_with("SHUT 1 "), "{label}");
+            assert_eq!(stdout.contains("Fatal error: "), mode == "1", "{label}");
+            assert_eq!(stderr.contains("Fatal error: "), mode == "stderr", "{label}");
+        }
+    }
+}
