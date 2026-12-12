@@ -922,3 +922,41 @@ echo f(false), " ", f(true), "\n";
     );
     assert_eq!(out, "7 7\n");
 }
+
+/// A nullable property read after an `if` must stay after the branch. Tail-sinking a copy into
+/// the arm that did not assign the object lowers `prop_get` on a `Void` receiver and aborts the
+/// backend; left after the branch, the read observes the joined `C|null` (#2699).
+#[test]
+fn test_nullable_property_read_after_if_stays_after_the_branch() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeProp { public int $n = 1; }
+
+function read_prop(bool $flag): void {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    echo $c->n;
+}
+
+function read_dynamic(bool $flag, string $property): void {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    echo $c->$property;
+}
+
+read_prop(true);
+echo "|";
+read_prop(false);
+echo "|";
+read_dynamic(true, "n");
+echo "|";
+read_dynamic(false, "n");
+echo "|\n";
+"#,
+    );
+    assert_eq!(out, "1||1||\n");
+}

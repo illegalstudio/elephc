@@ -712,6 +712,12 @@ pub(crate) struct Checker {
     /// apart from the pre-scan's entries so a later walk that decides the site again withdraws
     /// exactly its own.
     pub regex_output_rebind_sites: HashSet<(Span, String)>,
+    /// Property reads whose receiver is a nullable object union (`C|null`) at the source point.
+    /// PHP warns and evaluates the read to null. The post-typecheck optimizer keeps a tail
+    /// containing one out of the arms of an `if`/`switch`/`try`: the tail was checked against
+    /// the joined nullable type, while the path that did not assign the object holds a `Void`
+    /// receiver, which property lowering does not support (#2699).
+    pub nullable_property_read_sites: HashSet<Span>,
     /// Locals of the current body that a reference can reach: `=&` target or source,
     /// by-reference closure captures (`use (&$x)`), any plain variable passed to a
     /// by-reference parameter, and BOTH names a `foreach ($arr as &$v)` touches — the iterable
@@ -1900,6 +1906,7 @@ fn check_types_on_compiler_stack(
         scalar_guard_arg_sites: checker.scalar_guard_arg_sites,
         branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
             .map(|(span, _)| span).collect(),
+        nullable_property_read_sites: checker.nullable_property_read_sites,
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,

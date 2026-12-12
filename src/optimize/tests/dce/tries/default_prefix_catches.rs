@@ -36,6 +36,7 @@ try {{ {call}; }} catch (Exception $error) {{ echo 'caught'; }}
     );
     let result = optimizer.eliminate_dead_code(
         program, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+        checked.nullable_property_read_sites.clone(),
     );
     let retained = result.iter().any(|stmt| matches!(&stmt.kind,
         StmtKind::Try { catches, .. } if catches.iter().any(|catch|

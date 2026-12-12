@@ -1354,6 +1354,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         ast,
         check_result.local_binding_decision_spans(),
         check_result.branch_boxed_store_sites.clone(),
+        check_result.nullable_property_read_sites.clone(),
     );
     timings.record_since("dce", phase_started);
 

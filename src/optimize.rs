@@ -507,19 +507,26 @@ impl PostTypecheckOptimizer {
     /// the tail was checked against the joined `mixed` type and the path that skips the store
     /// still holds a concrete value. Required for the same reason as the spans: a driver that
     /// left it out would lower `strlen($m)` against a capture array and panic the compiler.
+    ///
+    /// `nullable_property_read_sites` is `CheckResult::nullable_property_read_sites`: property
+    /// reads on a nullable object union. A tail containing one is not sunk into a branch, because
+    /// the path that did not assign the object holds `Void` and property lowering cannot read it.
     pub fn eliminate_dead_code(
         &self,
         program: Program,
         binding_decision_spans: HashSet<Span>,
         branch_boxed_store_sites: HashSet<Span>,
+        nullable_property_read_sites: HashSet<Span>,
     ) -> Program {
         crate::compiler_stack::with_compiler_stack(|| self.with_guard_sites(|| {
             with_local_binding_decision_spans(binding_decision_spans, || {
-                binding_decisions::with_branch_boxed_store_sites(branch_boxed_store_sites, || {
-                    with_callable_effect_analysis(&self.callable_effects, || {
-                        with_exception_flow_analysis(&self.exception_flow, || {
-                            with_by_ref_signatures(self.by_ref_signatures.clone(), || {
-                                dce_block(program)
+                binding_decisions::with_nullable_property_read_sites(nullable_property_read_sites, || {
+                    binding_decisions::with_branch_boxed_store_sites(branch_boxed_store_sites, || {
+                        with_callable_effect_analysis(&self.callable_effects, || {
+                            with_exception_flow_analysis(&self.exception_flow, || {
+                                with_by_ref_signatures(self.by_ref_signatures.clone(), || {
+                                    dce_block(program)
+                                })
                             })
                         })
                     })
@@ -540,10 +547,16 @@ pub fn eliminate_dead_code(
     program: Program,
     binding_decision_spans: HashSet<Span>,
     branch_boxed_store_sites: HashSet<Span>,
+    nullable_property_read_sites: HashSet<Span>,
 ) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
         PostTypecheckOptimizer::new(&program)
-            .eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)
+            .eliminate_dead_code(
+                program,
+                binding_decision_spans,
+                branch_boxed_store_sites,
+                nullable_property_read_sites,
+            )
     })
 }
 
