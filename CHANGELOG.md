@@ -5,6 +5,35 @@ Releases are listed newest first.
 
 ## [Unreleased]
 
+## [0.27.12] - 2026-12-12
+
+- Added PHP's FFI extension through a bundled libffi bridge: `FFI::cdef()`, `FFI::new()`, `FFI\CData`, `FFI\CType`, C callbacks and php-src's error behavior. Programs link it only when they use `FFI` or pass `--with-ffi`.
+- Added `ext/intl` on a managed ICU 78.3 package, covering PHP 8.5's Intl functions and classes for locales, normalization, graphemes, collation, number and message formatting, dates, time zones and calendars. Programs link it only when they use Intl or pass `--with-intl`.
+- Added PHP's readline extension: all 13 `readline*` functions and `READLINE_LIB`, with line editing, history, completion and the callback interface on a terminal, in compiled code and `eval()`.
+- Added System V message queues, semaphores, shared memory and `ftok()` on Linux and macOS, in compiled code and `eval()`. iOS targets reject them at compile time.
+- Added `proc_open()`, `proc_get_status()`, `proc_close()`, `proc_terminate()` and `proc_nice()` in compiled programs on Linux and macOS, with PHP 8.5's descriptor specs, working directory, environment and error messages.
+- Completed `ext/hash` with HMAC streaming contexts, MurmurHash3, xxHash and XXH3 options, `hash_pbkdf2()`, `hash_hkdf()`, file and stream digests, `hash_hmac_algos()` and the `mhash*` functions.
+- Added native `ext/standard` functions that also run inside `eval()`, including `strtok()`, `strspn()`, `strcspn()`, `stristr()`, `strpbrk()`, `str_rot13()`, `similar_text()`, `levenshtein()`, `soundex()`, `metaphone()`, `strnatcmp()`, `str_increment()`, `version_compare()`, `unpack()`, `http_build_query()`, `array_change_key_case()`, `array_find_key()`, the keyed callback `array_diff_*` and `array_intersect_*` variants, `acosh()`, `asinh()`, `atanh()`, `expm1()`, `log1p()` and `fpow()`, plus PHP's aliases and 121 missing constants.
+- Added `register_shutdown_function()`, `error_get_last()`, `error_clear_last()` and `dl()`, which reports dynamic loading as disabled. Shutdown functions run on normal exit, `exit()`, fatal errors and uncaught exceptions, and at the end of each `--web` request or worker.
+- Added `escapeshellarg()` and `escapeshellcmd()`. Compiled CLI and `--web` programs now start with PHP's `C.UTF-8` `LC_CTYPE` locale, falling back to `C`, and iconv no longer overrides a user's `setlocale()`.
+- Added `str_getcsv()` and PHP 8.5's full `fgetcsv()` and `fputcsv()` signatures, with php-src's CSV parsing and quoting rules, its `ValueError`s and `$escape` deprecation, and working `SplFileObject` CSV controls.
+- Added byte-by-byte `&`, `|`, `^` and `~` on strings.
+- Changed typed locals to bind like parameters: stores coerce or throw `TypeError`, a typed local never changes type, and integer arithmetic appended to an `array<int>` stays `int`. `-PHP_INT_MIN` now yields a float.
+- Changed `mixed` arguments at `array`, `?array` and `array|Class` parameters, and at the `$previous` parameter of built-in exception constructors, to be checked at run time with PHP's `TypeError` instead of being refused at compile time. Untyped constructor parameters can be forwarded to typed parent constructors.
+- Added command-scoped CLI help, the `run`, `doctor`, `init`, `capabilities`, `apm` and `trace stitch` commands, `-o`/`--output`, `--emit ir|asm`, a unified `--with CAP[,CAP...]` list, and colored output controlled by `--color`, `--ascii` and `NO_COLOR`. The `--with-*` spellings remain aliases. The CLI now rejects several source files and unknown short flags.
+- Reduced binary size for UTF-8 case mapping: `mb_strtolower()`, `mb_strtoupper()`, `mb_convert_case()`, `mb_stripos()` and `mb_strripos()` with default UTF-8 settings run on native helpers instead of linking the mbstring bridge, about 0.3 MB instead of 8.7 MB for a small stripped program.
+- Fixed compiled `preg_match()` to report `MARK` for `(*MARK:name)` verbs, so mark-based routers can dispatch.
+- Fixed `uksort()` crashing on arrays whose keys mix integers and strings.
+- Fixed `feof()` to report end of file right after a short `fread()` on regular files and memory streams.
+- Fixed `tempnam()` to return the resolved absolute path, fall back to the system temporary directory with a notice, and reject NUL bytes.
+- Fixed `new $class(...)` with surplus arguments: user constructors now run, and built-in constructors throw `ArgumentCountError`.
+- Fixed PHPDoc `@template` classes to report their written name in `get_class()`, `::class`, dumps and serialization, and accepted `new` of a template class in parameter defaults.
+- Fixed `new Exception($message, $code, $previous)` with a nullable or `mixed` `$previous`, which returned garbage from `getPrevious()`. Parameter `TypeError`s now name the line where the call starts and the class that declares the method.
+- Fixed `var_dump()` of a missing element of an object array, which crashed, and property reads on a null `?C` parameter, which printed a garbage integer. A local initialized to `null` and assigned inside an `if` now keeps its `null` possibility after the branch.
+- Fixed `file_get_contents()` on a directory, which crashed, and named-argument calls to builtins such as `str_replace(search: ..., replace: ..., subject: ...)`.
+- Fixed enum and class interface diagnostics for `UnitEnum` and `BackedEnum` to match PHP's messages and order.
+- Security: updated `serde_json` to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.27.11] - 2026-12-04
 
 - Added procedural PostgreSQL support in compiled code and `eval()` through managed libpq 18.7, including parameterized queries, COPY, and large objects. PHP 8.0 profiles expose resource handles and 8.1+ profiles expose `PgSql` objects.
@@ -1077,7 +1106,8 @@ Releases are listed newest first.
 ## [0.1.0] - 2026-03-22
 - Initial compiler: echo, variables, integers, arithmetic and string concatenation, comparison operators, control flow (`if`/`while`/`for`/`break`/`continue`), functions, logical/assignment/increment operators.
 
-[Unreleased]: https://github.com/illegalstudio/elephc/compare/v0.27.11...HEAD
+[Unreleased]: https://github.com/illegalstudio/elephc/compare/v0.27.12...HEAD
+[0.27.12]: https://github.com/illegalstudio/elephc/compare/v0.27.11...v0.27.12
 [0.27.11]: https://github.com/illegalstudio/elephc/compare/v0.27.10...v0.27.11
 [0.27.10]: https://github.com/illegalstudio/elephc/compare/v0.27.9...v0.27.10
 [0.27.9]: https://github.com/illegalstudio/elephc/compare/v0.27.8...v0.27.9
