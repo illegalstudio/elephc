@@ -150,7 +150,7 @@ fn emit_append(
     abi::emit_frame_prologue(emitter, FRAME);
     let mut a = Asm::new(emitter, name);
     let [pointer, count] = [a.arg(0), a.arg(1)];
-    let [used, capacity, need, base, byte, scratch] = a.t;
+    let [used, capacity, need, base, _, scratch] = a.t;
     let ret = a.ret;
     a.store(pointer, SLOT_A);
     a.store(count, SLOT_B);
@@ -180,7 +180,9 @@ fn emit_append(
     load_sym(&mut a, used, length_symbol);
     a.load(pointer, SLOT_A);
     a.load(count, SLOT_B);
-    a.append_bytes(base, used, pointer, count, [capacity, byte]);
+    // On x86_64 `byte` (`t[4]`) is `rsi`, the register `count` lives in: the copy loop must use
+    // scratch registers that are neither the source pointer nor the byte count.
+    a.append_bytes(base, used, pointer, count, [capacity, need]);
     store_sym(&mut a, used, scratch, length_symbol);
     a.label("done");
     abi::emit_frame_restore(a.e, FRAME);
@@ -548,6 +550,21 @@ mod tests {
                 assert!(asm.contains(call), "{target:?}: missing the libc {call} call");
             }
         }
+    }
+
+    /// The x86_64 append loop must not use `rsi` (the byte count's register, also the portable
+    /// assembler's fifth temporary) as its byte scratch: that clobbered the count and made the
+    /// sink copy adjacent rodata.
+    #[test]
+    fn x86_64_append_keeps_the_byte_count_out_of_the_copy_scratch() {
+        let mut emitter = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
+        emit_error_log(&mut emitter);
+        let asm = emitter.output();
+        let start = asm.find("__rt_log_append:").expect("append helper");
+        let body = &asm[start..];
+        let body = &body[..body.find("__rt_log_open:").expect("next helper")];
+        assert!(!body.contains("movzx esi,"), "byte scratch aliases the count register:\n{body}");
+        assert!(!body.contains("mov BYTE PTR [r11 + r8], sil"), "byte scratch aliases the count register:\n{body}");
     }
 
     /// Apple arm64 passes the syslog message on the stack; the other targets do not.
