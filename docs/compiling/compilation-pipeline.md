@@ -44,6 +44,8 @@ Physical source (.php or .lfc)
   -> readline-prelude   inject the readline* prelude when used
   -> pack-prelude       inject the pack() prelude when used
   -> locale-prelude     inject the libc-backed setlocale/nl_langinfo prelude when used
+  -> intl-prelude       inject the ICU-backed ext/intl surface when used (forced by --with-intl)
+  -> ffi-prelude        inject the FFI, FFI\CData and FFI\CType prelude when used (forced by --with-ffi)
   -> dom-html-prelude   inject the DOM HTML fragment-walker prelude when used
   -> web-prelude        inject the web runtime prelude with --web
   -> version-prelude    inject requested PHP version/SAPI surface functions
