@@ -79,3 +79,28 @@ eval($c);
          \nWarning: Undefined array key \"k\" in F(11) : eval()'d code on line 7\n"
     );
 }
+
+/// A warning raised in eval right after a compiled function ran (same line and next line) keeps
+/// the eval'd code location instead of the callee's own file and line.
+#[test]
+fn test_eval_warning_after_a_compiled_callee_keeps_the_eval_location() {
+    let out = run_normalized(
+        r#"<?php
+echo __FILE__, "\n";
+function cf() { $a = []; $q = @$a["m"]; echo $nope; return 1; }
+$c = $argc > 0 ? '
+$x = cf(); echo $undef1;
+$y = cf();
+echo $undef2;
+' : '';
+eval($c);
+"#,
+    );
+    assert_eq!(
+        out,
+        "\nWarning: Undefined variable $nope in F on line 3\n\
+         \nWarning: Undefined variable $undef1 in F(9) : eval()'d code on line 2\n\
+         \nWarning: Undefined variable $nope in F on line 3\n\
+         \nWarning: Undefined variable $undef2 in F(9) : eval()'d code on line 4\n"
+    );
+}

@@ -98,6 +98,18 @@ pub(crate) fn publish_line(line: u64) {
     publish(site);
 }
 
+/// Runs a call into compiled code and re-publishes the site that was current before it.
+///
+/// Compiled statements overwrite the native site words with their own file and line, so a
+/// warning raised in eval right after such a call would otherwise report the callee's location.
+/// The cost is three loads and three stores per call-out, not per statement.
+pub(crate) fn preserved<R>(run: impl FnOnce() -> R) -> R {
+    let before = current();
+    let result = run();
+    publish(before);
+    result
+}
+
 /// Builds the site for an interned eval file name at a line.
 pub(crate) fn site_for(file: &str, line: u64) -> Site {
     let file = intern(file);
