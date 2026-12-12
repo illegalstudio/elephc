@@ -79,6 +79,8 @@ mod ini_lookup_arguments;
 mod memory_limit_runtime;
 #[path = "runtime_gc/fatal_display_errors.rs"]
 mod fatal_display_errors;
+#[path = "runtime_gc/log_errors.rs"]
+mod log_errors;
 #[path = "runtime_gc/memory_fatal_report.rs"]
 mod memory_fatal_report;
 #[path = "runtime_gc/mixed_string_cast_return.rs"]

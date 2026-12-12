@@ -497,6 +497,7 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     register_main_instr(ctx);
     emit_instr_init(ctx);
     emit_display_errors_configuration(ctx);
+    emit_log_errors_configuration(ctx, false);
     emit_opcache_configuration(ctx);
     if ctx.heap_debug {
         ctx.emitter.comment("enable heap debug flag");
@@ -1103,6 +1104,7 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
         abi::emit_call_label(ctx.emitter, &symbol);
     }
     emit_display_errors_configuration(ctx);
+    emit_log_errors_configuration(ctx, true);
     emit_opcache_configuration(ctx);
     emit_opcache_restart_boundary(ctx);
     if ctx.module.required_runtime_features.eval_bridge {
@@ -1239,6 +1241,43 @@ fn emit_display_errors_configuration(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("install the compiled display_errors mode");
     abi::emit_load_int_immediate(ctx.emitter, scratch, mode as i64);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_display_errors", 0);
+}
+
+/// Installs php's compiled `log_errors` flag and `error_log` destination for the log sink.
+///
+/// Both default to off/empty, which the zero-initialised runtime words already encode, so a
+/// build that sets neither emits nothing. Otherwise the flag is stored and the destination is
+/// handed to `__rt_error_log_set` as a literal, which copies it into the runtime's buffer.
+/// A `--web` worker passes `per_request` so the defaults are reinstalled for every request:
+/// an `ini_set('log_errors', ...)` of one request must not leak into the next.
+fn emit_log_errors_configuration(ctx: &mut FunctionContext<'_>, per_request: bool) {
+    let enabled = crate::codegen_support::log_errors_enabled();
+    let destination = crate::codegen_support::error_log_destination();
+    if !per_request && !enabled && destination.is_empty() {
+        return;
+    }
+    let scratch = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r11",
+    };
+    ctx.emitter.comment("install the compiled log_errors flag and error_log destination");
+    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(enabled));
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_log_errors", 0);
+    if destination.is_empty() && !per_request {
+        return;
+    }
+    let (label, len) = ctx.data.add_string(destination.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x1", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "rax", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_error_log_set");
 }
 
 /// Installs the compiled OPcache configuration before any of the program's code runs.

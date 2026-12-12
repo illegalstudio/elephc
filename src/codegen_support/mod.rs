@@ -54,7 +54,7 @@ pub(crate) use compilation_context::{
     opcache_api_restricted, opcache_manifest_len, CORE_LOADED_EXTENSIONS,
 };
 pub use compilation_context::{
-    display_errors_mode,
+    display_errors_mode, error_log_destination, log_errors_enabled,
     autoload_rule_count, ini_bool, ini_overrides, parse_startup_memory_limit_bytes,
     set_autoload_rule_count, set_compile_profile, set_compile_target, set_ini_overrides,
     set_linked_extensions, set_opcache_api_restricted, set_opcache_manifest_len,

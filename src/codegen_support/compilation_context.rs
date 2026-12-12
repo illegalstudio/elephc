@@ -94,6 +94,33 @@ pub fn display_errors_mode() -> u8 {
         .unwrap_or(1)
 }
 
+/// Resolves php's compiled `log_errors` flag from the `--ini` overrides (last assignment wins).
+///
+/// The default is off, like `php -n`: no diagnostic is logged until the program or the build
+/// turns it on.
+pub fn log_errors_enabled() -> bool {
+    ini_overrides()
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "log_errors")
+        .is_some_and(|(_, value)| {
+            elephc_builtin_contract::mbstring_abi::ini::core::ini_boolean(value.as_bytes())
+        })
+}
+
+/// Resolves php's compiled `error_log` destination from the `--ini` overrides (last wins).
+///
+/// Empty (the default) sends the log to the process stderr, `syslog` to the system log, and
+/// any other text names the file the log is appended to.
+pub fn error_log_destination() -> String {
+    ini_overrides()
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "error_log")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
 /// Records the output target of the current compilation.
 pub fn set_compile_target(target: crate::codegen_support::platform::Target) {
     COMPILE_TARGET.with(|slot| slot.set(Some(target)));

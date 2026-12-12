@@ -155,6 +155,30 @@ pub(crate) fn lower_set_display_errors(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `__elephc_set_error_log(enabled, path)`: publishes the live `log_errors` flag and the
+/// `error_log` destination the diagnostic log sink reads.
+///
+/// The flag is stored straight into `_rt_log_errors`; the path string goes to
+/// `__rt_error_log_set`, which copies it into the runtime's own buffer (the PHP string may be a
+/// temporary) and classifies it as stderr, file or syslog.
+pub(crate) fn lower_set_error_log(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    shared::ensure_arg_count(inst, "__elephc_set_error_log", 2)?;
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    ctx.emitter.comment("__elephc_set_error_log()");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_rt_log_errors", 0);
+    let path = expect_operand(inst, 1)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.load_string_value_to_regs(path, "x1", "x2")?,
+        Arch::X86_64 => ctx.load_string_value_to_regs(path, "rax", "rdx")?,
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_error_log_set");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `__elephc_set_memory_limit(bytes)` by publishing a request that the fixed arena can
 /// honor as the allocator's live ceiling.
 ///

@@ -91,6 +91,40 @@ fn display_errors_set_arm(call: Expr) -> Stmt {
     )
 }
 
+/// Publishes the live `log_errors` flag and `error_log` destination after the shared store moved.
+///
+/// The diagnostic log sink reads runtime words, not the Core INI store, so `ini_set()` and
+/// `ini_restore()` of either directive read both settings back from the store and hand them to
+/// `__elephc_set_error_log`. The flag mirrors php's `zend_ini_boolean`: `on`/`yes`/`true`
+/// (any case) or a number whose leading decimal value is not zero.
+fn log_errors_publish_arm() -> Stmt {
+    let read = |name: &str| e_cast(CastType::String, e_call(
+        "__elephc_shared_ini",
+        vec![e_int(i64::from(INI_GET)), e_str(name), e_str(""), e_bool(false)],
+    ));
+    let text = e_var("__elephc_log_errors_text");
+    let words = ["on", "yes", "true"].into_iter().map(|word| {
+        e_binop(text.clone(), BinOp::StrictEq, e_str(word))
+    }).reduce(|left, right| e_binop(left, BinOp::Or, right)).expect("log_errors words");
+    let numeric = e_binop(e_cast(CastType::Int, text.clone()), BinOp::StrictNotEq, e_int(0));
+    s_if(
+        e_binop(
+            e_binop(e_var("option"), BinOp::StrictEq, e_str("log_errors")),
+            BinOp::Or,
+            e_binop(e_var("option"), BinOp::StrictEq, e_str("error_log")),
+        ),
+        vec![
+            s_assign("__elephc_log_errors_text", e_call("strtolower", vec![read("log_errors")])),
+            s_expr(e_call("__elephc_set_error_log", vec![
+                e_cast(CastType::Int, e_binop(words, BinOp::Or, numeric)),
+                read("error_log"),
+            ])),
+        ],
+        vec![],
+        None,
+    )
+}
+
 /// Routes a known shared directive before the existing session/opcache fallback.
 pub(crate) fn directive(operation: u32) -> Stmt {
     let condition = core::DIRECTIVES.iter().chain(catalog::DIRECTIVES.iter())
@@ -105,10 +139,11 @@ pub(crate) fn directive(operation: u32) -> Stmt {
             // Evaluate the set before syncing: the shared store must hold the new value
             // when `open_basedir_sync_arm` reads it back for the zip global.
             s_assign("__elephc_shared_ini_previous", call),
+            log_errors_publish_arm(),
             open_basedir_sync_arm(),
             s_return(e_var("__elephc_shared_ini_previous")),
         ],
-        INI_RESTORE => vec![s_expr(call), open_basedir_sync_arm(), s_return_void()],
+        INI_RESTORE => vec![s_expr(call), log_errors_publish_arm(), open_basedir_sync_arm(), s_return_void()],
         _ => unreachable!("single-directive INI operation"),
     };
     s_if(

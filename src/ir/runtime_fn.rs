@@ -494,6 +494,7 @@ pub enum RuntimeFnId {
     ElephcReflectionClassBuild,
     ElephcEvalReflectionClassBuild,
     ElephcSetDisplayErrors,
+    ElephcSetErrorLog,
     ElephcSetMemoryLimit,
     ElephcPtrGet,
     ElephcPtrIsNull,
@@ -1958,6 +1959,8 @@ impl RuntimeFnId {
             // The diagnostic writer reads `_rt_display_errors` at every warning, so this
             // store must neither fold nor hoist.
             RuntimeFnId::ElephcSetDisplayErrors => crate::ir::Effects::WRITES_GLOBAL,
+            // Same for the log sink: every later diagnostic reads the published flag and path.
+            RuntimeFnId::ElephcSetErrorLog => crate::ir::Effects::WRITES_GLOBAL,
             RuntimeFnId::ElephcSetMemoryLimit => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
@@ -4091,6 +4094,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcReflectionClassBuild => "__elephc_reflection_class_build",
             RuntimeFnId::ElephcEvalReflectionClassBuild => "__elephc_eval_reflection_class_build",
             RuntimeFnId::ElephcSetDisplayErrors => "__elephc_set_display_errors",
+            RuntimeFnId::ElephcSetErrorLog => "__elephc_set_error_log",
             RuntimeFnId::ElephcSetMemoryLimit => "__elephc_set_memory_limit",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",

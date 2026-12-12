@@ -11,7 +11,7 @@
 //!   stream held the text). The mode is set both at compile time (`--ini display_errors=...`) and at
 //!   run time (`ini_set('display_errors', ...)` before the fatal).
 //! - Reference: `php -n -d display_errors=<0|1|stderr> file.php` on php 8.5; `log_errors` is off
-//!   with `-n`, and elephc does not implement `log_errors`/`error_log` for warnings either.
+//!   with `-n` (its combinations are covered by `log_errors.rs`).
 
 use crate::support::*;
 
