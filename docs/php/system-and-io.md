@@ -289,6 +289,9 @@ value below zero or above 999999999 arms nothing. Setting it restarts the limit 
 limit counts CPU time on `ITIMER_PROF`, like PHP on Linux and macOS, and a program that reaches
 it ends with PHP's `Fatal error: Maximum execution time of N seconds exceeded` and status 255,
 written where `display_errors` sends errors and only when `error_reporting` includes `E_ERROR`.
+As in php-src, child processes (`exec()`, `proc_open()`, `pcntl_fork()`) start without the
+timer, but `pcntl_exec()` keeps it: the program that replaces the process still receives the
+signal when the remaining time runs out, and ends on it without PHP's error.
 The differences from php-src:
 
 - the error reports `in Unknown on line 0`, because the signal that ends the program does not
