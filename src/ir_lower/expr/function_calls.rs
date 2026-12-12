@@ -94,6 +94,9 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     if let Some(value) = lower_dynamic_call_user_func_array(ctx, canonical, args, expr) {
         return value;
     }
+    if let Some(value) = lower_register_shutdown_function(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {
         return value;
     }

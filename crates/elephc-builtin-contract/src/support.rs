@@ -423,6 +423,7 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "proc_nice",
     "proc_open",
     "proc_terminate",
+    "register_shutdown_function",
     "substr_count",
     "zval_free",
     "zval_pack",
@@ -531,14 +532,15 @@ mod tests {
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
         // prelude's five resource helpers too.
         assert_eq!(eval_internal, 169);
-        // 35 registry builtins awaiting eval homes (the five `proc_*` functions among them),
+        // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
+        // `register_shutdown_function` among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
         // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
         // the sodium procedures outside the eight by-reference mutators, and the five password
         // provider functions are part of that latter group. So are the version prelude's
         // `uniqid` and `get_debug_type`. `array_find_key` moved to the runtime bridge with the
         // other native ext/standard routines, so it no longer waits here with `array_find`.
-        assert_eq!(eval_pending, 592);
+        assert_eq!(eval_pending, 593);
         // `array_change_key_case`, `array_find_key`, the eight keyed callback set operations,
         // the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd` run in eval on
@@ -571,7 +573,7 @@ mod tests {
         // `get_html_translation_table` are registry builtins on native runtime helpers, and
         // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk`,
         // `error_get_last`, `error_clear_last` and `dl`.
-        assert_eq!(aot_registry, 1095);
+        assert_eq!(aot_registry, 1096);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -677,8 +679,8 @@ mod tests {
         // `array_find_key`, nor `array_change_key_case`, the eight keyed callback set
         // operations, the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor
-        // `error_get_last`, `error_clear_last` and `dl`.
-        assert_eq!(unsupported, 803);
+        // `error_get_last`, `error_clear_last` and `dl`, nor `register_shutdown_function`.
+        assert_eq!(unsupported, 804);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

@@ -197,6 +197,9 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
     emitter.instruction("bl __rt_decref_any");                                  // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    // php-src keeps calling the shutdown functions after the handler, even when the exception
+    // escaped one of them: force the run in progress to drain the rest.
+    abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("bl __rt_ob_flush_all");                                // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }
@@ -251,6 +254,9 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
     emitter.instruction("call __rt_decref_any");                                // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    // php-src keeps calling the shutdown functions after the handler, even when the exception
+    // escaped one of them: force the run in progress to drain the rest.
+    abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("call __rt_ob_flush_all");                              // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }

@@ -821,7 +821,9 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // Drain still-active output buffers before any teardown so user output
     // handlers (including eval-registered ones) run while locals, statics, and
     // the eval context are still alive. The exit-path flush in abi::emit_exit
-    // stays as the guard for exit()/die() and fatal terminations.
+    // stays as the guard for exit()/die() and fatal terminations. php-src calls the functions
+    // register_shutdown_function() queued first, so their output still reaches open buffers.
+    abi::emit_shutdown_functions_call(ctx.emitter, false);
     abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
     if ctx.uses_pcntl_signal_handlers() {
         abi::emit_call_label(ctx.emitter, "__rt_pcntl_release_handlers");
@@ -1235,6 +1237,12 @@ fn emit_opcache_restart_boundary(ctx: &mut FunctionContext<'_>) {
 pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.blank();
     ctx.emitter.comment("web handler epilogue + ret");
+    // Each request is a PHP request: php-src calls the functions it registered with
+    // register_shutdown_function() before its destructors, and `__rt_web_reset` rearms the queue.
+    // An application lifecycle ends its bootstrap here instead and runs them at worker shutdown.
+    if !ctx.module.web_application {
+        abi::emit_shutdown_functions_call(ctx.emitter, false);
+    }
     emit_main_local_epilogue_cleanup(ctx);
     emit_eval_context_epilogue_cleanup(ctx);
     // Per-request local teardown may run PHP destructors, so it belongs inside

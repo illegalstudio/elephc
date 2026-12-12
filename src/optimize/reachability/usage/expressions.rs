@@ -1448,6 +1448,7 @@ mod tests {
         "ob_start",
         "pcntl_signal",
         "preg_replace_callback",
+        "register_shutdown_function",
         "set_error_handler",
         "set_exception_handler",
         "spl_autoload_register",

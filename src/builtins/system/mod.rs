@@ -196,6 +196,7 @@ pub mod preg_match_all;
 pub mod preg_replace;
 pub mod preg_split;
 pub mod putenv;
+pub mod register_shutdown_function;
 pub mod restore_error_handler;
 pub mod restore_exception_handler;
 pub mod serialize;
