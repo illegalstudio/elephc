@@ -2831,6 +2831,7 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         }
         let hash_value = ctx.load_local(array_name, Some(array.span));
         let element_index = lower_expr(ctx, element_index);
+        let (hash_value, receiver_owner) = prepare_array_reference_receiver(ctx, hash_value, arg.span);
         let cell = ctx.emit_value(
             Op::LoadArrayElemRefCell,
             vec![hash_value.value, element_index.value],
@@ -2839,7 +2840,9 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
             Op::LoadArrayElemRefCell.default_effects(),
             Some(arg.span),
         );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        let leased = lease_managed_call_argument_ref_cell(ctx, cell, arg.span);
+        retire_array_reference_receiver(ctx, receiver_owner, arg.span);
+        return Some(leased.value);
     }
     if matches!(local_ty, PhpType::Mixed | PhpType::Union(_)) {
         // A declared PHP array reads back as one boxed value, so neither concrete branch above
@@ -2848,6 +2851,7 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         // evaluation throws left the cell unreleased.
         let array_value = ctx.load_local(array_name, Some(array.span));
         let element_index = lower_expr(ctx, element_index);
+        let (array_value, receiver_owner) = prepare_array_reference_receiver(ctx, array_value, arg.span);
         let cell = ctx.emit_value(
             Op::LoadArrayElemRefCell,
             vec![array_value.value, element_index.value],
@@ -2856,7 +2860,9 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
             Op::LoadArrayElemRefCell.default_effects(),
             Some(arg.span),
         );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        let leased = lease_managed_call_argument_ref_cell(ctx, cell, arg.span);
+        retire_array_reference_receiver(ctx, receiver_owner, arg.span);
+        return Some(leased.value);
     }
     let PhpType::Array(elem_ty) = local_ty else {
         return None;
@@ -2864,6 +2870,7 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
     if elem_ty.codegen_repr() == PhpType::Mixed {
         let array_value = ctx.load_local(array_name, Some(array.span));
         let element_index = lower_expr(ctx, element_index);
+        let (array_value, receiver_owner) = prepare_array_reference_receiver(ctx, array_value, arg.span);
         let cell = ctx.emit_value(
             Op::LoadArrayElemRefCell,
             vec![array_value.value, element_index.value],
@@ -2872,7 +2879,9 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
             Op::LoadArrayElemRefCell.default_effects(),
             Some(arg.span),
         );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        let leased = lease_managed_call_argument_ref_cell(ctx, cell, arg.span);
+        retire_array_reference_receiver(ctx, receiver_owner, arg.span);
+        return Some(leased.value);
     }
     if param_ty.codegen_repr() == PhpType::Mixed && elem_ty.codegen_repr() != PhpType::Mixed {
         // The callee replaces a Mixed pointer through this element's actual slot, not a
@@ -2898,6 +2907,7 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         // reference cell, so the callee read that cell pointer as the element's value.
         let array_value = ctx.load_local(array_name, Some(array.span));
         let element_index = lower_expr(ctx, element_index);
+        let (array_value, receiver_owner) = prepare_array_reference_receiver(ctx, array_value, arg.span);
         let cell = ctx.emit_value(
             Op::LoadArrayElemRefCell,
             vec![array_value.value, element_index.value],
@@ -2906,7 +2916,9 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
             Op::LoadArrayElemRefCell.default_effects(),
             Some(arg.span),
         );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        let leased = lease_managed_call_argument_ref_cell(ctx, cell, arg.span);
+        retire_array_reference_receiver(ctx, receiver_owner, arg.span);
+        return Some(leased.value);
     }
     let array_value = ctx.load_local(array_name, Some(array.span));
     let element_index = lower_expr(ctx, element_index);

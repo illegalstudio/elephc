@@ -409,6 +409,7 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
                 Some(item.span),
             );
             let array = load_published_container(ctx, owner, array_ty.clone(), item.span);
+            let (array, receiver_owner) = prepare_array_reference_receiver(ctx, array, item.span);
             let cell = ctx.emit_value(
                 Op::LoadArrayElemRefCell,
                 vec![array.value, key.value],
@@ -424,6 +425,7 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
                 PhpType::Mixed,
                 item.span,
             );
+            retire_array_reference_receiver(ctx, receiver_owner, item.span);
         }
         ctx.refresh_argument_array_guard(array, item.span);
         crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, Some(&elem_ty), value, item.span);

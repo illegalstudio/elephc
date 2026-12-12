@@ -356,6 +356,8 @@ fn lower_array_reference_assignment(
     let array_value = load_array_local_for_write(ctx, array, span);
     let element_ty = array_element_type_for_reference_bind(ctx, array_value);
     let index_value = lower_expr(ctx, index);
+    let (array_value, receiver_owner) =
+        crate::ir_lower::expr::prepare_array_reference_receiver(ctx, array_value, span);
     let cell = ctx.emit_value(
         Op::LoadArrayElemRefCell,
         vec![array_value.value, index_value.value],
@@ -365,6 +367,7 @@ fn lower_array_reference_assignment(
         Some(span),
     );
     ctx.bind_owned_local_ref_cell_ptr(source_name, cell, element_ty, Some(span));
+    crate::ir_lower::expr::retire_array_reference_receiver(ctx, receiver_owner, span);
 }
 
 /// Rebinds one concrete hash entry to the source local's managed reference cell.

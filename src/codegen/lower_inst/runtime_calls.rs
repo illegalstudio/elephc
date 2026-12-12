@@ -103,6 +103,7 @@ pub(super) fn lower(
         RuntimeCallTarget::StringWriteOffset => super::string_write_offsets::lower_offset(ctx, inst),
         RuntimeCallTarget::WriteDiagnostic => super::string_write_offsets::lower_diagnostic(ctx, inst),
         RuntimeCallTarget::MixedArrayCellHasLiveOwner => super::runtime_array_liveness::lower(ctx, inst),
+        RuntimeCallTarget::PrepareArrayReferenceReceiver => super::arrays::lower_prepare_reference_receiver(ctx, inst),
         RuntimeCallTarget::MixedCellHasOtherOwner
         | RuntimeCallTarget::ObjectCellHasOtherOwner => lower_heap_cell_has_other_owner(ctx, inst),
         RuntimeCallTarget::MixedCellPromoteToHash(sort) => {
