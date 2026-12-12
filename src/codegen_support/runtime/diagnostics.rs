@@ -76,6 +76,9 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     emitter.instruction("cbnz x10, 1f");                                        // suppress the warning while inside an active @ scope
     abi::emit_symbol_address(emitter, "x9", "_rt_display_errors");              // read the compiled display_errors mode
     emitter.instruction("ldr x10, [x9]");                                       // load the display copy mode: 0 off, 1 output layer, 2 stderr
+    abi::emit_symbol_address(emitter, "x9", "_rt_log_errors");                  // read the log_errors flag
+    emitter.instruction("ldr x11, [x9]");                                       // load log_errors: non-zero also writes php's log line
+    emitter.instruction("cbnz x11, 2f");                                        // logging needs the framed path that can call the log sink
     emitter.instruction("cbz x10, 1f");                                         // display_errors=0 renders no display copy
     emitter.instruction("cmp x10, #2");                                         // does php send the display copy to stderr?
     emitter.instruction("b.ne 2f");                                             // otherwise route it through the output layer
@@ -89,9 +92,30 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     emitter.instruction("str x1, [sp, #984]");                                  // park the producer's byte pointer across the volatile save
     emitter.instruction("str x2, [sp, #992]");                                  // park the producer's byte length across the volatile save
     super::warning_dispatch::volatile_registers(emitter, false);                // preserve the volatile general/SIMD registers the producers hold across this non-leaf call
+    abi::emit_symbol_address(emitter, "x9", "_rt_log_errors");                  // read the log_errors flag again inside the frame
+    emitter.instruction("ldr x9, [x9]");                                        // load log_errors for this diagnostic
+    emitter.instruction("cbz x9, 3f");                                          // logging is off: go straight to the display copy
+    emitter.instruction("ldr x0, [sp, #984]");                                  // byte pointer → __rt_log_raw_piece's first argument
+    emitter.instruction("ldr x1, [sp, #992]");                                  // byte length → __rt_log_raw_piece's second argument
+    emitter.instruction("mov x2, #1");                                          // the sink also writes the display copy once the message is complete
+    abi::emit_call_label(emitter, "__rt_log_raw_piece");                         // collect the piece: php's log line goes first, the display copy follows at the closing newline
+    emitter.instruction("b 4f");                                                // the sink owns both copies of this diagnostic
+    emitter.label("3");
+    abi::emit_symbol_address(emitter, "x9", "_rt_display_errors");              // read the display copy mode again inside the frame
+    emitter.instruction("ldr x9, [x9]");                                        // load the display copy mode: 0 off, 1 output layer, 2 stderr
+    emitter.instruction("cbz x9, 4f");                                          // display_errors=0 renders no display copy
     emitter.instruction("ldr x0, [sp, #984]");                                  // byte pointer → __rt_stdout_write's first argument
     emitter.instruction("ldr x1, [sp, #992]");                                  // byte length → __rt_stdout_write's second argument
+    emitter.instruction("cmp x9, #2");                                          // does php send the display copy to stderr?
+    emitter.instruction("b.ne 5f");                                             // otherwise route it through the output layer
+    emitter.instruction("mov x2, x1");                                          // syscall len = the producer's byte length
+    emitter.instruction("mov x1, x0");                                          // syscall buf = the producer's byte pointer
+    emitter.instruction("mov x0, #2");                                          // fd = stderr for display_errors=stderr
+    emitter.syscall(4);                                                         // write the display copy to stderr
+    emitter.instruction("b 4f");                                                // the stderr display copy is written
+    emitter.label("5");
     abi::emit_call_label(emitter, "__rt_stdout_write");                          // emit through the output layer (ob-aware, stdout-surface)
+    emitter.label("4");
     super::warning_dispatch::volatile_registers(emitter, true);                 // restore every preserved register so the producers see their values intact
     emitter.instruction("ldr x30, [sp, #1016]");                                // reload the preserved return address from the fixed frame footer
     emitter.instruction("ldr x29, [sp, #1008]");                                // reload the preserved caller frame pointer
@@ -144,6 +168,9 @@ fn emit_diagnostics_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r10, r10");                                       // is runtime warning output currently suppressed?
     emitter.instruction("jnz 1f");                                              // suppress the warning while inside an active @ scope
     abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0);      // read the compiled display_errors mode
+    abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_log_errors", 0);          // read the log_errors flag
+    emitter.instruction("test r11, r11");                                       // does php also write its log line?
+    emitter.instruction("jnz 2f");                                              // logging needs the framed path that can call the log sink
     emitter.instruction("test r10, r10");                                       // display_errors=0 renders no display copy
     emitter.instruction("jz 1f");                                               // skip the write when the display copy is off
     emitter.instruction("cmp r10, 2");                                          // does php send the display copy to stderr?
@@ -157,7 +184,31 @@ fn emit_diagnostics_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("2");
     abi::emit_frame_prologue(emitter, 1024);                                    // reserve the diagnostic write frame with SysV alignment
     super::warning_dispatch::volatile_registers(emitter, false);                // preserve the volatile general/SIMD registers the producers hold across this non-leaf call
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_log_errors", 0);          // read the log_errors flag again inside the frame
+    emitter.instruction("test r10, r10");                                       // is php's log line wanted for this diagnostic?
+    emitter.instruction("jz 3f");                                               // logging is off: go straight to the display copy
+    abi::emit_load_temporary_stack_slot(emitter, "rdi", 32);                    // the producer's byte pointer saved by the volatile spill
+    abi::emit_load_temporary_stack_slot(emitter, "rsi", 24);                    // the producer's byte length saved by the volatile spill
+    emitter.instruction("mov edx, 1");                                          // the sink also writes the display copy once the message is complete
+    abi::emit_call_label(emitter, "__rt_log_raw_piece");                         // collect the piece: php's log line goes first, the display copy follows at the closing newline
+    emitter.instruction("jmp 4f");                                              // the sink owns both copies of this diagnostic
+    emitter.label("3");
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0);      // read the display copy mode again inside the frame
+    emitter.instruction("test r10, r10");                                       // display_errors=0 renders no display copy
+    emitter.instruction("jz 4f");                                               // skip the display copy
+    abi::emit_load_temporary_stack_slot(emitter, "rdi", 32);                    // the producer's byte pointer for the output layer
+    abi::emit_load_temporary_stack_slot(emitter, "rsi", 24);                    // the producer's byte length for the output layer
+    emitter.instruction("cmp r10, 2");                                          // does php send the display copy to stderr?
+    emitter.instruction("jne 5f");                                              // otherwise route it through the output layer
+    emitter.instruction("mov rdx, rsi");                                        // move warning length into the Linux write length register
+    emitter.instruction("mov rsi, rdi");                                        // move warning pointer into the Linux write buffer register
+    emitter.instruction("mov edi, 2");                                          // fd = stderr for display_errors=stderr
+    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
+    emitter.instruction("syscall");                                             // emit the stderr display copy
+    emitter.instruction("jmp 4f");                                              // the stderr display copy is written
+    emitter.label("5");
     abi::emit_call_label(emitter, "__rt_stdout_write");                          // emit through the output layer (ob-aware, stdout-surface)
+    emitter.label("4");
     super::warning_dispatch::volatile_registers(emitter, true);                 // restore every preserved register so the producers see their values intact
     abi::emit_frame_restore(emitter, 1024);                                     // release the diagnostic write frame while preserving every volatile register
     emitter.instruction("ret");                                                 // return after either writing or suppressing the warning

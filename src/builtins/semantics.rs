@@ -9,6 +9,10 @@
 //! Key details:
 //! - Semantic hooks only see PHP types, AST arguments, EIR values/opcodes, and source spans.
 //! - Assembly contexts, physical registers, frame layout, ABI details, and raw symbols are absent.
+//! - `PathArgument` declarations (the neutral contract's `BuiltinContract::path_arguments`,
+//!   shared with the eval interpreter) make `lower_registry_call` guard string arguments against an embedded NUL byte with one
+//!   `StrNulGuard` each, for every route into a registry builtin, and make
+//!   `resolve_builtin_effects` report `MAY_THROW` for the `Throw` policy.
 
 use std::fmt;
 
@@ -148,6 +152,15 @@ pub enum BuiltinRuntimeFunctions {
     None,
     /// The lowering may emit one runtime function.
     One(RuntimeFnId),
+}
+
+/// The NUL-byte policy of a path-like argument is a neutral fact shared with the eval
+/// interpreter, so it lives in `elephc-builtin-contract` (`BuiltinContract::path_arguments`).
+pub use elephc_builtin_contract::{PathArgument, PathNulPolicy};
+
+/// Returns whether an argument expression is a string literal that cannot contain a NUL byte.
+fn is_nul_free_literal(expr: &Expr) -> bool {
+    matches!(&expr.kind, crate::parser::ast::ExprKind::StringLiteral(text) if !text.contains('\0'))
 }
 
 /// Selects source-order argument preparation needed before semantic EIR lowering.
@@ -327,6 +340,25 @@ pub trait BuiltinLoweringContext {
     fn error_reporting_mask(&self) -> i64 {
         crate::php_version::PhpVersion::default().error_reporting_mask()
     }
+
+    /// Returns the active PHP profile's `PHP_VERSION_ID` for profile-sensitive diagnostics.
+    fn php_version_id(&self) -> i64 {
+        i64::from(crate::php_version::PhpVersion::default().version_id())
+    }
+
+    /// Returns the text of an operand that is a plain string literal (`ConstStr`), if it is one.
+    ///
+    /// A literal path keeps its `ConstStr` definition: backend lowering of the file builtins
+    /// reads it to pick the local-only or wrapper-aware code, and to settle link requirements.
+    fn string_literal(&self, _value: ValueId) -> Option<String> {
+        None
+    }
+
+    /// Marks an already emitted string value as borrowed from the operand it forwards.
+    ///
+    /// Guards such as `StrNulGuard` return their operand unchanged, so the result must not
+    /// own a release of its own; the original operand keeps its owner and its cleanup.
+    fn mark_value_borrowed(&mut self, _value: ValueId) {}
 
     /// Loads the caller-visible parameters from their current bindings for frame introspection.
     ///
@@ -796,6 +828,10 @@ pub fn lower_registry_call(
     result_type: &PhpType,
     span: Span,
 ) -> Result<LoweredBuiltinValue, BuiltinLoweringError> {
+    // Every route to a registry builtin (direct call, first-class callable, `call_user_func`,
+    // string callable) lowers through here, so the NUL-byte guard is declared once per builtin.
+    let guarded_operands = guard_path_operands(ctx, def, operands, span);
+    let operands: &[ValueId] = &guarded_operands;
     let arg_types = operands
         .iter()
         .map(|operand| ctx.value_php_type(*operand))
@@ -838,6 +874,90 @@ pub fn lower_registry_call(
     }
 }
 
+/// Wraps each declared path argument of a registry call in a `StrNulGuard` (`Throw`) or a
+/// `StrNulToEmpty` (`ReturnFalse`).
+///
+/// Only operands that are already `Str` are guarded: an int, a null or a `Stringable` object
+/// keeps the conversion it has always had. The guard returns the operand itself (or the empty
+/// string under `ReturnFalse` when a NUL is found), so the call below consumes the guarded value
+/// while the original operand keeps its owner and its post-call release. The `ValueError` text
+/// is built from the contract's function and parameter names, never retyped per builtin.
+fn guard_path_operands(
+    ctx: &mut dyn BuiltinLoweringContext,
+    def: &crate::builtins::registry::BuiltinDef,
+    operands: &[ValueId],
+    span: Span,
+) -> Vec<ValueId> {
+    let mut guarded = operands.to_vec();
+    for argument in def.spec.path_arguments() {
+        let Some(&operand) = operands.get(argument.index) else {
+            continue;
+        };
+        if ctx.value_php_type(operand).codegen_repr() != PhpType::Str {
+            continue;
+        }
+        // A literal without a NUL byte cannot be refused: leave it untouched so the call keeps
+        // seeing the `ConstStr` it specializes on, and pays nothing at run time.
+        if ctx.string_literal(operand).is_some_and(|text| !text.contains('\0')) {
+            continue;
+        }
+        let (op, immediate) = match argument.policy {
+            PathNulPolicy::Throw => {
+                let message = path_nul_message(ctx, def, argument);
+                (Op::StrNulGuard, Some(Immediate::Data(ctx.intern_string(&message))))
+            }
+            PathNulPolicy::ReturnFalse => (Op::StrNulToEmpty, None),
+        };
+        let value = ctx.emit_value(
+            op,
+            vec![operand],
+            immediate,
+            PhpType::Str,
+            op.default_effects(),
+            Some(span),
+        );
+        ctx.mark_value_borrowed(value.value);
+        guarded[argument.index] = value.value;
+    }
+    guarded
+}
+
+/// Builds php's `<fn>(): Argument #N ($param) must not contain any null bytes` text with the
+/// neutral contract's builder, which the eval interpreter shares.
+fn path_nul_message(
+    ctx: &dyn BuiltinLoweringContext,
+    def: &crate::builtins::registry::BuiltinDef,
+    argument: &PathArgument,
+) -> String {
+    let contract: &elephc_builtin_contract::BuiltinContract = &def.spec;
+    elephc_builtin_contract::path_nul_message(contract, argument, ctx.php_version_id())
+}
+
+/// Reports whether a declared path argument can make the call throw at run time.
+///
+/// A string literal without a NUL byte never does; anything that may hold a NUL (a variable,
+/// an expression, an erased `mixed`) does. Without source arguments (the EIR re-resolution) the
+/// operand types decide, and a non-string operand keeps its old conversion without a guard.
+fn path_argument_may_throw(argument: &PathArgument, input: &BuiltinSemanticInput<'_>) -> bool {
+    if argument.policy != PathNulPolicy::Throw {
+        return false;
+    }
+    let positional = input.args.iter().all(|arg| {
+        !matches!(
+            arg.kind,
+            crate::parser::ast::ExprKind::NamedArg { .. } | crate::parser::ast::ExprKind::Spread(_)
+        )
+    });
+    if positional {
+        if let Some(arg) = input.args.get(argument.index) {
+            return !is_nul_free_literal(arg);
+        }
+    }
+    input.arg_types.get(argument.index).is_none_or(|ty| {
+        matches!(ty.codegen_repr(), PhpType::Str | PhpType::Mixed | PhpType::Union(_))
+    })
+}
+
 /// Resolves a builtin's declared effects and adds weak float-to-int diagnostics.
 pub fn resolve_builtin_effects(
     def: &crate::builtins::registry::BuiltinDef,
@@ -862,6 +982,16 @@ pub fn resolve_builtin_effects(
         });
     if weak_float_int {
         effects |= Effects::MAY_WARN | Effects::MAY_THROW;
+    }
+    // A path argument that may hold a NUL byte makes the call throw php's `ValueError`, so a
+    // surrounding try/catch must not be pruned and operand pins must cover the call.
+    if def
+        .spec
+        .path_arguments()
+        .iter()
+        .any(|argument| path_argument_may_throw(argument, input))
+    {
+        effects |= Effects::MAY_THROW | Effects::ALLOC_HEAP | Effects::WRITES_GLOBAL;
     }
     effects
 }

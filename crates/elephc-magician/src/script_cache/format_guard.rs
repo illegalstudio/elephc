@@ -115,7 +115,8 @@ mod tests {
     /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
     /// the by-reference return flag of eval functions and closures.
     /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
-    const RECORDED_FINGERPRINT: u64 = 1430359161855741173;
+    /// BUMPED TO 39: `EvalStmt::Line`, the source-line marker the eval entry inserts.
+    const RECORDED_FINGERPRINT: u64 = 8914369158086221414;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

@@ -266,6 +266,8 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     }
     abi::emit_call_label(e, "__rt_diag_write");
     e.label("__rt_warning_release");
+    // The single exit of every warning path: end the collected diagnostic for log_errors.
+    abi::emit_call_label(e, "__rt_log_flush");
     abi::emit_store_zero_to_symbol(e, "_rt_diag_warning_message_len", 0);
     abi::emit_load_temporary_stack_slot(e, scratch, ACTIVATION);
     abi::emit_store_reg_to_symbol(e, scratch, "_exc_call_frame_top", 0);

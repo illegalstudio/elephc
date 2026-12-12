@@ -327,6 +327,53 @@ and rewrites an accepted `int` into a `float` only when the declared type includ
 (`_class_gc_desc_*`) records the slot as `0`: it owns
 no heap reference, and tag 7 there had handed the payload to decref, clone and cycle marking.
 
+An untyped property that no write in the program gives a non-null value stays `Void` in the
+checker and holds the in-band null sentinel in its low word. Its descriptors disagreed the same
+way: `_class_json_desc_*` called it an int (`json_encode` printed `9223372036854775806`) and the
+`var_dump`/`print_r`/`serialize` tables called it a boxed Mixed cell (`var_dump` dereferenced the
+sentinel and crashed). They now carry `NULL_ONLY_PROPERTY_TAG` (8, PHP null), which every walker
+already renders as `NULL` without reading the word, for a non-reference slot of type `Void` or
+`Never` (`property_slot_is_null_only` in `runtime/data/user.rs`). The GC descriptor keeps `0`.
+`__rt_obj_store_prop` drops a hydrated value aimed at such a row because the slot has no storage
+for it; before, it stored a boxed cell there that the GC descriptor did not own. The row is still
+found by name, so the value is dropped and never lands in the object's dynamic-property hash, which
+only an undeclared name reaches. A program that can hydrate objects never has such a slot in a
+class of its own: the checker types its untyped properties `Mixed` (see the type checker notes),
+so the tag-8 row and this drop only apply to programs that cannot reach the unserializer.
+
+Internal invariant check, not PHP behaviour. `__rt_obj_store_prop` stores the parsed value into the
+slot the row describes, so the slot must be able to hold that value's representation. For a
+declared property the check is PHP's (the `TypeError` of the declared type). For an untyped
+property the checker's rule above keeps the slot `Mixed`, which holds everything. A slot that
+still has a concrete inferred type can only be hit by a hydration path the checker's walk did not
+see (a class the compiler declares itself, or a name built at run time; a dynamic call of a builtin
+by name is not compiled today, so no PHP program reaches this at the time of writing), and storing
+there would misread the value (a string's address as an int, a crafted integer followed as an
+array pointer). The `_class_serpdiag_*` row of such a slot therefore lists the parsed-value tags
+that are safe, and any other value raises the same `TypeError` as a declared type
+("Cannot assign string to property C::$d of type int"; `null` names a null-only slot).
+`untyped_slot_accepted_mask` (`runtime/data/user.rs`) derives the set from the slot's storage type:
+
+| slot storage            | safe parsed tags | reason |
+|-------------------------|------------------|--------|
+| `int`                   | int              | the payload word is the value; null has no representation (the null sentinel is a legal int) |
+| `float`                 | float            | an int would be read as double bits; there is no int-to-float coercion |
+| `bool`                  | bool             | |
+| `string`                | string           | pointer and length |
+| `array<mixed>`          | array            | the parsed hash is rebuilt as a boxed-element list |
+| `array<T>`, `T` raw     | none             | the rebuilt list holds boxed elements, readers expect raw `T` |
+| assoc array of `mixed`  | array            | the parsed hash is stored as is |
+| assoc array, raw values | none             | as the raw list |
+| object                  | object, null     | the null pointer is the null of an object slot; the class is not checked, as for a declared object slot |
+| null-only (`Void`)      | null             | the slot owns nothing; a parsed null is dropped, anything else raises |
+| callable                | none             | a parsed value is never a callable descriptor |
+| `mixed`, boxed union, inline `?int` pair, reference cell of `mixed` | all | the box is stored as is; the `?int` arm turns a non-int into null |
+
+A reference slot follows the type of the cell it points to. The checker's own refinement keeps
+the matching rule for runtime-named writes (`refined_untyped_store_tags` in
+`codegen/lower_inst/objects/runtime_property_writes.rs`: int, string, float, bool, object, and no
+array or callable).
+
 ### Pointer values
 
 Pointers are stored as raw 64-bit addresses. An opaque pointer and a typed `ptr<T>` value have the same runtime representation; the type tag only exists in the checker. Null pointers use address `0x0`, and dereference helpers explicitly trap on null via `__rt_ptr_check_nonnull`.
@@ -497,7 +544,10 @@ This is a bounds check, not an optimization. A producer that skips it writes str
 .comm _heap_consolidated_frees, 8 ; _gc_frees at the end of the last allocator consolidation
 .comm _heap_debug_enabled, 8 ; heap-debug toggle
 .comm _gc_collecting, 8     ; cycle collector re-entry guard
-.comm _gc_release_suppressed, 8 ; suppress nested collection during deep free
+.comm _gc_release_suppressed, 8 ; suppress nested collection during deep free (bit 0); bits 1-2 track parked releases
+.comm _free_pending, 8      ; head of the dead containers parked for the enclosing cleanup frame
+.comm _gc_mark_active, 8    ; an outermost marking call is visiting the worklist
+.comm _gc_mark_stack, 8     ; off-heap marking worklist (plus _count and _capacity), freed at the end of every collection
 .comm _gc_allocs, 8         ; allocation counter
 .comm _gc_frees, 8          ; free counter
 .comm _gc_live, 8           ; current live heap footprint in bytes
@@ -1525,15 +1575,53 @@ runtime ceiling, `_heap_limit`, defaults to that capacity and is lowered by
 `--ini memory_limit=8M`; allocations stop at the ceiling while the reserved region stays
 available for reuse. An explicit `--heap-size` smaller than the requested `memory_limit` is a
 compile-time error; without an explicit `--heap-size`, a larger `memory_limit` sizes the
-reservation. Heap exhaustion prints php-src's
-`Fatal error: Allowed memory size of N bytes exhausted (tried to allocate M bytes) …` and exits
-with status 255. The runtime cache key includes the limit so a cached object never serves two
-different ceilings.
+reservation. Heap exhaustion reports like php 8.5 and exits with status 255:
+
+```text
+(blank line)
+Fatal error: Allowed memory size of 2097152 bytes exhausted (tried to allocate 3145760 bytes) in /app/main.php on line 3
+Stack trace:
+#0 /app/main.php(8): run(3145728)
+#1 {main}
+```
+
+The report goes through the echo funnel (`__rt_stdout_write`): standard output, or the response
+body under `--web`, and follows `display_errors` like a warning: `__rt_fatal_route_enable`
+translates the live `_rt_display_errors` mode into `_rt_fatal_route`, which the funnel checks
+first (`1` discards the text for `display_errors=0`, `2` writes it to fd 2 for
+`display_errors=stderr`), so a compile-time `--ini` value and a runtime `ini_set()` both apply
+and the exit status stays 255. `log_errors`/`error_log` are not implemented. Open output buffers are discarded first (php drops them for this fatal,
+unlike an uncaught exception, which flushes them), no destructor runs, and a user error handler
+is not called. The location is the last diagnostic site compiled code published
+(`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads); the trace
+reuses the uncaught-exception frame walker, so frames only appear in modules that publish frame
+readers. Differences from php: a runtime builtin has no frame of its own (php's `#0` is the
+builtin call, elephc's `#0` is the innermost user frame), the location can be an earlier call
+site when the failing allocation is not itself a call that publishes one, and `log_errors` is
+not honoured.
+
+The allocator entry `__rt_heap_exhausted` (alias `__rt_heap_allocation_failed`) is jumped to,
+never called, with the tried size in `x0` (AArch64) or `rax` (x86_64). It sets the re-entry guard
+`_heap_fatal_active` and branches to `__rt_memory_fatal_report`, which first raises `_heap_limit`
+to `_heap_max` (php also lifts the limit while it reports; the exceeded limit is kept in
+`_heap_fail_limit`) so the report never fails the check it is describing. It drops the open
+output buffers, composes the message in its own frame and hands it to the shared
+`__rt_fatal_report_message` (`runtime/exceptions/fatal_report.rs`), which writes the report,
+records it for `error_get_last()` (`E_ERROR`, the message, the last published site) and leaves
+through `__rt_uncaught_exit`: the route is reset, `register_shutdown_function()` callbacks run
+(the configured limit is restored first, as in php; an allocation past it inside a callback
+prints a second full report and skips the remaining callbacks), buffers are flushed, the exit
+hook runs and the process exits 255. A second exhaustion
+while the report itself runs, or a hosted-PHP build, takes the minimal stderr message (it prints the configured limit from `_heap_fail_limit`)
+(`Fatal error: Allowed memory size of N bytes exhausted (tried to allocate M bytes) in Unknown on
+line 0`) and exits 255.
+
+The runtime cache key includes the limit so a cached object never serves two different ceilings.
 The fixed data section keeps the startup ceiling in `_heap_limit_startup` (the `--web`
 request boundary copies it back into `_heap_limit`, so one request's `ini_set()` cannot cap
 the next), and the exhaustion path stores the failed request size in `_heap_fail_request`
-while it writes the `_heap_fatal_prefix`, `_heap_fatal_middle` and `_heap_fatal_suffix`
-message pieces around the two decimal values.
+and the exceeded limit in `_heap_fail_limit` while it writes the `_heap_fatal_prefix`,
+`_heap_fatal_middle` and `_heap_fatal_close` message pieces around the two decimal values.
 
 `memory_limit` is also a runtime directive. `ini_get('memory_limit')` returns the configured
 string exactly as `--ini` (or PHP's `128M` default) spelled it, including suffixes and
@@ -1572,9 +1660,56 @@ Without an explicit `--ini memory_limit`, `ini_get()` reports PHP's `128M` defau
 is a separate reservation knob, so a smaller arena caps allocations without changing the
 reported directive.
 
-Allocations performed inside Rust bridge crates are not charged directly against
-`_heap_limit`. The URI prelude compensates for its own bridge by charging the retained path
-footprint in hidden PHP arrays (see `docs/php/uri.md`); other bridges do not yet do so.
+### Bridge allocations and `memory_limit`
+
+Rust bridge crates allocate outside the PHP heap, so the allocator cannot see them. A bridge
+allocation whose size is driven by PHP input or by a peer is therefore charged explicitly:
+the runtime exports two C-ABI routines, `elephc_memory_charge(bytes)` and
+`elephc_memory_release(bytes)` (`src/codegen_support/runtime/arrays/bridge_memory.rs`, emitted
+for every target with the managed runtime). They keep a separate counter, `_bridge_live`, so
+the allocator hot paths, heap-debug output and GC statistics never see foreign bytes.
+
+- `_heap_limit` is kept net of bridge charges: `_heap_limit = configured limit - _bridge_live`.
+  A charge lowers it and a release raises it back by the clamped amount, so the heap fast path
+  compares `_gc_live + n` with one load and `memory_limit` binds whichever side allocates
+  first. `ini_set('memory_limit')` installs `request - _bridge_live` (`-1` becomes
+  `_heap_max - _bridge_live`), the memory-fatal report prints `_heap_limit + _bridge_live` as
+  the configured limit, and the `--web` reset restores the startup ceiling.
+- `memory_get_usage()` and `memory_get_peak_usage()` add `_bridge_live`, as php counts FFI memory.
+  The peak is exact without touching the allocation path: `_gc_peak` is the heap peak of the
+  current bridge epoch, and every charge and release closes the epoch before it changes
+  `_bridge_live` (`_bridge_peak = max(_bridge_peak, _gc_peak + live_old)`, the heap-only peak is
+  folded into `_gc_peak_all`, and `_gc_peak` restarts at `_gc_live`). The peak is
+  `max(_bridge_peak, _gc_peak + _bridge_live)`, so a heap peak and a bridge block that were never
+  live together are not summed, and a combined peak survives the free of either. The real-usage
+  peak is `_heap_max + _bridge_live_max`, a watermark of the bridge bytes updated at charge time.
+  `memory_reset_peak_usage()` restarts both at the current usage; heap debug and apm read
+  `max(_gc_peak, _gc_peak_all)` as the heap-only peak. `ini_set('memory_limit')` below that usage is refused with php's
+  `Failed to set memory limit to N bytes (Current memory usage is M bytes)` warning, M including
+  the bridge bytes.
+- `charge` compares `_gc_live + bytes` with the net `_heap_limit`, overflow-safe. Over
+  the limit it takes the exit of a failed heap allocation (`__rt_heap_allocation_failed` with
+  `bytes` as the tried size): the same `Allowed memory size of N bytes exhausted (tried to
+  allocate M bytes)` fatal and exit status 255. It does not return. Inside an active cdylib
+  boundary it returns 0 instead, because unwinding would skip the Rust frames of the calling
+  bridge; the bridge then reports its own refusal.
+- `release` subtracts, saturating at zero. `--web` zeroes `_bridge_live` (and the peak symbols
+  `_gc_peak`, `_gc_peak_all`, `_bridge_peak`, `_bridge_live_max`) with the arena at every
+  request boundary, like `_gc_live`.
+- Bridges use the safe wrappers of `crates/elephc-memory-contract`: an RAII `Charge`
+  (`Charge::new`, `grow`, released on drop), `Charged<T>` and the fallible
+  `charged_zeroed` / `charged_with_capacity` allocators. The crate declares the two routines as
+  `extern "C"` symbols resolved when the program links, so no install step exists. A bridge's
+  own test binary resolves them through `elephc_memory_contract::test_host!()`, which defines
+  them over a per-thread fake host with a settable limit.
+- A transient buffer whose content is then copied into a PHP string releases its charge when
+  dropped; the heap charges the PHP string itself. A buffer that lives as long as a PHP object
+  (an FFI `CData`) stays charged until it is freed.
+
+Charged today: FFI `CData` storage and the buffers sized by C types, the FTP directory listing,
+`pg_lo_read`, and the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`). Other
+bridges are not charged; the URI prelude compensates for its own bridge by charging the retained
+path footprint in hidden PHP arrays (see `docs/php/uri.md`).
 
 ## Array layout
 
@@ -1738,6 +1873,19 @@ Lookup still probes physical buckets, but iteration walks the `head -> next -> .
 - `json_encode()` on associative arrays
 - Rehashing during growth and copy-on-write cloning
 
+### Eval reference keys
+
+Eval array-element aliases that escape their statement (`[&$a[$k]]`) store the
+normalized integer or byte-string key as Rust-owned metadata
+(`EvalReferenceTarget::PersistentArrayElement`). The temporary native cell used
+to evaluate an offset is released once the key is read; it does not escape into
+an array's alias map. Readers and write-back paths materialize a short-lived key
+cell for each operation and retire it afterwards. An established reference
+therefore keeps the evaluated key when its source variable is rebound, and alias
+maps can be cloned or retired without retaining native key allocations.
+Call-argument targets keep their index cells borrowed and hand the owned ones to
+the call's receiver-owner list, which is retired after the write-back.
+
 ### Comparison with indexed arrays
 
 | | Indexed array | Associative array |
@@ -1867,7 +2015,7 @@ The runtime data layer is split into fixed shared data, user-program data, and d
 - `_classes_by_name`, `_classes_by_name_count` — case-insensitive class-name lookup table used by `new $variable()` instantiation
 - `_zlib_fwrite_fn`, `_zlib_close_fn`, `_bz2_fwrite_fn`, `_bz2_close_fn`, `_iconv_fwrite_fn`, `_iconv_close_fn` — late-bound stream compression and iconv bridge entry points
 - `_phar_zlib_inflate_init2_fn`, `_phar_zlib_inflate_fn`, `_phar_zlib_inflate_end_fn`, `_phar_bz2_decompress_fn` — late-bound PHAR decompression entry points
-- `_elephc_tls_connect_fn`, `_elephc_tls_connect_insecure_fn`, `_elephc_tls_connect_cafile_fn`, `_elephc_tls_connect_capath_fn`, `_elephc_tls_connect_peer_name_fn`, `_elephc_tls_connect_client_cert_fn`, `_elephc_tls_attach_fd_fn`, `_elephc_tls_attach_fd_client_cert_fn`, `_elephc_tls_read_fn`, `_elephc_tls_write_fn`, `_elephc_tls_close_fn` — late-bound TLS session entry points
+- `_elephc_tls_connect_fn`, `_elephc_tls_connect_relaxed_fn`, `_elephc_tls_connect_cafile_fn`, `_elephc_tls_connect_capath_fn`, `_elephc_tls_connect_peer_name_fn`, `_elephc_tls_connect_client_cert_fn`, `_elephc_tls_attach_fd_fn`, `_elephc_tls_attach_fd_client_cert_fn`, `_elephc_tls_read_fn`, `_elephc_tls_write_fn`, `_elephc_tls_close_fn` — late-bound TLS session entry points
 - `_elephc_crypto_hash_fn`, `_elephc_crypto_hmac_fn`, `_elephc_crypto_init_fn`, `_elephc_crypto_update_fn`, `_elephc_crypto_final_fn`, `_elephc_crypto_clone_fn`, `_elephc_crypto_free_fn`, `_elephc_crypto_is_finalized_fn`, `_elephc_openssl_cipher_iv_length_fn`, `_elephc_openssl_cipher_methods_fn`, `_elephc_openssl_encrypt_fn`, `_elephc_openssl_decrypt_fn` — late-bound hashing, incremental-context, and OpenSSL-compatible symmetric-crypto entry points
 - `_elephc_bcmath_add_fn`, `_elephc_bcmath_sub_fn`, `_elephc_bcmath_mul_fn`, `_elephc_bcmath_div_fn`, `_elephc_bcmath_mod_fn`, `_elephc_bcmath_divmod_fn`, `_elephc_bcmath_pow_fn`, `_elephc_bcmath_powmod_fn`, `_elephc_bcmath_sqrt_fn`, `_elephc_bcmath_comp_fn`, `_elephc_bcmath_ceil_fn`, `_elephc_bcmath_floor_fn`, `_elephc_bcmath_round_fn`, `_elephc_bcmath_get_scale_fn`, `_elephc_bcmath_set_scale_fn`, `_elephc_bcmath_last_error_fn`, `_elephc_bcmath_free_fn` — late-bound decimal bridge entry points shared by arithmetic lowering and error/result marshalling
 - `_elephc_iconv_call_fn`, `_elephc_iconv_release_fn`, and `_elephc_curl_*_fn`: late-bound character-set conversion and curl easy, multi, share, callback, and multipart bridge entry points

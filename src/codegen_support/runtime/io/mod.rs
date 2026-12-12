@@ -103,6 +103,7 @@ mod stream_registry;
 mod http_build_request;
 mod stream_context_get_ssl_peer_name;
 mod apply_socket_opts;
+mod stream_context_get_bool_option;
 mod stream_context_get_int_option;
 mod stream_context_get_string_option;
 mod stream_context_set_option_4;
@@ -233,6 +234,7 @@ pub(crate) use stream_context_get_ssl_peer_name::emit_get_ssl_peer_name;
 pub(crate) use apply_socket_opts::{
     emit_apply_socket_bindto, emit_apply_socket_client_opts, emit_apply_socket_server_opts,
 };
+pub(crate) use stream_context_get_bool_option::emit_get_bool_context_option;
 pub(crate) use stream_context_get_int_option::emit_get_int_context_option;
 pub(crate) use stream_context_get_string_option::emit_get_string_context_option;
 pub(crate) use stream_context_set_option_4::emit_stream_context_set_option_4;

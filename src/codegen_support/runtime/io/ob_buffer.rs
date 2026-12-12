@@ -96,12 +96,8 @@ pub fn emit_ob_start(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_ob_in_handler");                  // materialize the in-handler flag address
     emitter.instruction("ldr x9, [x9]");                                        // load the in-handler flag
     emitter.instruction("cbz x9, __rt_ob_start_allowed");                       // not inside a handler — proceed
-    abi::emit_symbol_address(emitter, "x1", "_ob_fatal_in_handler");            // load the nested-handler fatal message
-    emitter.instruction(&format!("mov x2, #{}", OB_FATAL_IN_HANDLER.len()));    // fatal message byte length
-    emitter.instruction("mov x0, #1");                                          // fd = stdout (raw write; the funnel would discard it)
-    emitter.syscall(4);                                                         // write the fatal message
-    emitter.instruction("mov x0, #1");                                          // process exit code 1 like other runtime fatals
-    emitter.syscall(1);                                                         // terminate the process
+    abi::emit_store_zero_to_symbol(emitter, "_ob_level", 0);                    // php drops the open buffers before it reports this fatal
+    crate::codegen_support::runtime::exceptions::emit_enter_fatal_report(emitter, "_ob_fatal_in_handler", OB_FATAL_IN_HANDLER.len()); // php-shaped report honouring display_errors, last error, shutdown functions, exit 255
     emitter.label("__rt_ob_start_allowed");
     // -- persist the display name so the slot always owns heap bytes --
     emitter.instruction("mov x1, x4");                                          // str_persist source pointer = the display name
@@ -204,14 +200,8 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the in-handler flag
     emitter.instruction("test r10, r10");                                       // is a user output handler running?
     emitter.instruction("jz __rt_ob_start_allowed_x86");                        // not inside a handler — proceed
-    abi::emit_symbol_address(emitter, "rsi", "_ob_fatal_in_handler");           // load the nested-handler fatal message
-    emitter.instruction(&format!("mov edx, {}", OB_FATAL_IN_HANDLER.len()));    // fatal message byte length
-    emitter.instruction("mov edi, 1");                                          // fd = stdout (raw write; the funnel would discard it)
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // write the fatal message
-    emitter.instruction("mov edi, 1");                                          // process exit code 1 like other runtime fatals
-    emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
-    emitter.instruction("syscall");                                             // terminate the process
+    abi::emit_store_zero_to_symbol(emitter, "_ob_level", 0);                    // php drops the open buffers before it reports this fatal
+    crate::codegen_support::runtime::exceptions::emit_enter_fatal_report(emitter, "_ob_fatal_in_handler", OB_FATAL_IN_HANDLER.len()); // php-shaped report honouring display_errors, last error, shutdown functions, exit 255
     emitter.label("__rt_ob_start_allowed_x86");
     // -- persist the display name so the slot always owns heap bytes --
     emitter.instruction("mov rax, r8");                                         // str_persist source pointer = the display name

@@ -268,7 +268,20 @@ $db->quote($bytes, PDO::PARAM_LOB);     // _binary'…' (MySQL) / '\x…' (pgsql
 - **MySQL**: backslash-escapes quotes, backslashes, and control bytes — **unless** the
   session's `sql_mode` has `NO_BACKSLASH_ESCAPES`, which the bridge reads live; under
   that mode backslash-escaping is actively unsafe, so `quote()` falls back to
-  `''`-doubling only, mirroring mysqlnd. `PARAM_LOB` adds the `_binary` introducer.
+  `''`-doubling only, mirroring mysqlnd. The escape is charset-aware, like
+  `mysql_real_escape_string()`: it uses the connection's own charset (the DSN `charset=`
+  value), so under `gbk`, `big5` or `sjis` a lead byte can no longer swallow the
+  backslash of an escaped quote (`"\xBF'"` quotes as `'\<BF>\''`). `quote()` and the
+  emulated-prepare bind escaping share this one implementation with
+  `mysqli::real_escape_string()`. `PARAM_LOB` adds the `_binary` introducer. As in php, a
+  charset changed by a raw `SET NAMES` query is not what `charset=` selected; elephc
+  additionally follows a `SET NAMES`/`SET CHARACTER SET` it sees, which only makes the
+  escape stricter.
+
+  Emulated prepares (the MySQL default) escape each bound string the same way. The
+  statement text travels as UTF-8, so a bound value that is not valid UTF-8 (or whose
+  escape would split a UTF-8 character) is sent as a `0x…` hex literal rather than a
+  quoted string: injection-proof, but a binary string where php sends raw bytes.
 
 ## Fetching results
 

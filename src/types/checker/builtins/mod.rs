@@ -289,6 +289,14 @@ impl Checker {
                     continue;
                 }
                 if self.is_builtin_by_ref_argument_lvalue(arg) {
+                    if matches!(
+                        def.spec.semantics.lowering,
+                        crate::builtins::semantics::BuiltinLowering::Runtime(
+                            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::ArrayUnshift)
+                        )
+                    ) {
+                        self.promote_array_property_reference_slot(arg, env, true)?;
+                    }
                     // A mixed reference can replace a guarded value and require a wider cell.
                     // Publish the same storage transition as an ordinary mixed-reference call.
                     if def.params.get(index).is_some_and(|(_, ty)| *ty == PhpType::Mixed)

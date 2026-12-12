@@ -12,7 +12,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::runtime::data::UNSER_PROPERTY_ASSIGN_PREFIX;
 use crate::codegen_support::sentinels::{
-    SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT,
+    NULL_ONLY_PROPERTY_TAG, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT,
     TAGGED_SCALAR_TAG_NULL, UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
 };
 
@@ -61,6 +61,16 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add r8, 1");                                           // next byte
     emitter.instruction("jmp __rt_obj_store_prop_cmp");                         // continue comparing
     emitter.label("__rt_obj_store_prop_match");
+    // -- a null-only untyped slot has no storage for a value: drop it, but never as a dynamic property --
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the row pointer
+    emitter.instruction("mov rax, QWORD PTR [rax + 24]");                       // row value tag and storage flags
+    emitter.instruction("and rax, 255");                                        // storage flags never participate in value dispatch
+    emitter.instruction(&format!("cmp rax, {}", NULL_ONLY_PROPERTY_TAG));       // is this the null-only property row?
+    emitter.instruction("jne __rt_obj_store_prop_not_null_only");               // every other row goes through the declared-type check
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // boxed value
+    emitter.instruction("cmp QWORD PTR [rax], 8");                              // is the parsed value a null?
+    emitter.instruction("je __rt_obj_store_prop_ignore");                       // the slot keeps its null sentinel; the declared name must not reach the dynamic-property hash
+    emitter.label("__rt_obj_store_prop_not_null_only");                         // any other value meets the row's mask, which accepts only null: PHP-style TypeError
     // -- reject a hydrated value whose boxed tag the declared property type does not accept --
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // row index
     emitter.instruction("mov r9, QWORD PTR [rdi]");                             // class id from the object header
@@ -255,6 +265,69 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // persist the row index
     emitter.instruction("jmp __rt_obj_store_prop_loop");                        // continue scanning
     emitter.label("__rt_obj_store_prop_done");
+    // -- an undeclared name: a class with a dynamic-property tail keeps it, as PHP creates it --
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // object pointer
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // class id from the object header
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_class_object_dynamic_prop_flags");
+    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // does this class reserve a dynamic-property tail?
+    emitter.instruction("test r11, r11");                                       // classes without storage keep ignoring the name
+    emitter.instruction("jz __rt_obj_store_prop_ignore");                       // drop the value as before
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_class_object_payload_sizes");
+    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // class-declared payload size
+    emitter.instruction("lea r11, [rax + r11 - 8]");                            // the dynamic-property pointer is the final payload word
+    emitter.instruction("mov QWORD PTR [rbp - 72], r11");                       // keep the tail slot address across the hash helpers
+    emitter.instruction("mov rdi, QWORD PTR [r11]");                            // current dynamic-property hash
+    emitter.instruction("test rdi, rdi");                                       // an allocated hash needs no lazy creation
+    emitter.instruction("jnz __rt_obj_store_prop_have_dyn_hash");               // keep the existing hash
+    emitter.instruction("mov edi, 4");                                          // initial capacity of the dynamic-property hash
+    emitter.instruction("mov esi, 7");                                          // value_type = 7 (boxed Mixed)
+    emitter.instruction("call __rt_hash_new");                                  // allocate the missing hash
+    emitter.instruction("mov rdi, rax");                                        // pass the new hash to the entry store
+    emitter.label("__rt_obj_store_prop_have_dyn_hash");
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // parsed key pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // parsed key length (-1 for an integer key)
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value box
+    // -- an integer wire key names the property by its decimal text, as PHP does --
+    emitter.instruction("cmp rdx, -1");                                         // is the key length the -1 integer-key marker?
+    emitter.instruction("jne __rt_obj_store_prop_dyn_name_ready");              // string keys already carry their bytes
+    emitter.instruction("sub rsp, 32");                                         // scratch buffer for the decimal digits (keeps 16-byte alignment)
+    emitter.instruction("mov r8, rsi");                                         // magnitude accumulator starts as the key value
+    emitter.instruction("xor r9d, r9d");                                        // negative-sign flag
+    emitter.instruction("test r8, r8");                                         // is the integer key negative?
+    emitter.instruction("jns __rt_obj_store_prop_dyn_digits");                  // non-negative keys convert directly
+    emitter.instruction("mov r9d, 1");                                          // remember the sign
+    emitter.instruction("neg r8");                                              // magnitude (PHP_INT_MIN stays valid as an unsigned value)
+    emitter.label("__rt_obj_store_prop_dyn_digits");
+    emitter.instruction("lea r10, [rsp + 32]");                                 // one past the end of the digit buffer
+    emitter.instruction("mov r11, 10");                                         // decimal base
+    emitter.label("__rt_obj_store_prop_dyn_digit_loop");
+    emitter.instruction("mov rax, r8");                                         // dividend
+    emitter.instruction("xor edx, edx");                                        // clear the high dividend half
+    emitter.instruction("div r11");                                             // rax = quotient, rdx = remainder digit
+    emitter.instruction("mov r8, rax");                                         // continue with the quotient
+    emitter.instruction("add dl, 48");                                          // ASCII digit
+    emitter.instruction("sub r10, 1");                                          // step back one byte
+    emitter.instruction("mov BYTE PTR [r10], dl");                              // store the digit
+    emitter.instruction("test r8, r8");                                         // any digits left?
+    emitter.instruction("jnz __rt_obj_store_prop_dyn_digit_loop");              // until every digit is written
+    emitter.instruction("test r9d, r9d");                                       // was the key negative?
+    emitter.instruction("jz __rt_obj_store_prop_dyn_digits_done");              // positive keys need no sign
+    emitter.instruction("sub r10, 1");                                          // room for the sign
+    emitter.instruction("mov BYTE PTR [r10], 45");                              // ASCII minus
+    emitter.label("__rt_obj_store_prop_dyn_digits_done");
+    emitter.instruction("mov rsi, r10");                                        // name pointer (the hash persists it)
+    emitter.instruction("lea rdx, [rsp + 32]");                                 // end of the digit text
+    emitter.instruction("sub rdx, r10");                                        // byte length of the decimal name
+    emitter.instruction("call __rt_unser_store_entry");                         // insert the property, reusing a duplicate key's box
+    emitter.instruction("add rsp, 32");                                         // release the digit buffer
+    emitter.instruction("jmp __rt_obj_store_prop_dyn_stored");                  // publish the possibly grown hash
+    emitter.label("__rt_obj_store_prop_dyn_name_ready");
+    emitter.instruction("call __rt_unser_store_entry");                         // insert the property, reusing a duplicate key's box
+    emitter.label("__rt_obj_store_prop_dyn_stored");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the tail slot address
+    emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the possibly grown hash
+    emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored in the dynamic-property hash
+    emitter.label("__rt_obj_store_prop_ignore");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the ignored value box to the context owner
     emitter.instruction("call __rt_unserialize_defer_data");                    // keep the unclaimed value alive until the decode completes
     emitter.label("__rt_obj_store_prop_ret");
@@ -397,6 +470,12 @@ mod tests {
         assert!(asm.contains("__rt_obj_store_prop_type_error"), "{asm}");
         assert!(asm.contains("__rt_unser_throw_property_type_error"), "{asm}");
         assert!(asm.contains("_unser_property_assign_prefix"), "{asm}");
+        // Only a parsed null is dropped at a null-only row; any other value meets the row's
+        // mask and raises the TypeError.
+        let null_only = asm.split_once("__rt_obj_store_prop_match:").unwrap().1;
+        let before_mask = null_only.split_once("_class_serpdiag_ptrs").unwrap().0;
+        assert!(before_mask.contains("__rt_obj_store_prop_not_null_only:"), "{asm}");
+        assert!(before_mask.contains("je __rt_obj_store_prop_ignore"), "{asm}");
         // The helper reads r8 as the suffix pointer and r9 as its length, so the store path
         // must not swap them (a swap is invisible on aarch64 but corrupts the message here).
         let suffix_ptr = asm
@@ -415,5 +494,20 @@ mod tests {
         // preserve the property byte offset across that call.
         assert!(asm.contains("mov QWORD PTR [rsp], r8"), "{asm}");
         assert!(asm.contains("mov r8, QWORD PTR [rsp]"), "{asm}");
+    }
+
+    /// An undeclared name is kept in the dynamic-property tail of classes that have one,
+    /// with an integer wire key spelled as its decimal property name.
+    #[test]
+    fn store_prop_keeps_undeclared_names_in_the_dynamic_tail_on_x86_64() {
+        let mut emitter = Emitter::new(Target::parse("linux-x86_64").unwrap());
+        emit_object_storage(&mut emitter);
+        let asm = emitter.output();
+        let done = asm.split_once("__rt_obj_store_prop_done:").unwrap().1;
+        assert!(done.contains("_class_object_dynamic_prop_flags"), "{asm}");
+        assert!(done.contains("_class_object_payload_sizes"), "{asm}");
+        assert!(done.contains("call __rt_unser_store_entry"), "{asm}");
+        assert!(done.contains("__rt_obj_store_prop_dyn_digit_loop:"), "{asm}");
+        assert!(done.contains("__rt_obj_store_prop_ignore:"), "classes without a tail still drop the name");
     }
 }

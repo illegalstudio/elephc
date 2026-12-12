@@ -48,6 +48,25 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
     emitter.instruction("stp x29, x30, [sp, #-16]!");                           // save frame pointer and return address (the capture branch clobbers x30)
     emitter.instruction("mov x29, sp");                                         // establish a frame pointer for the call
 
+    // -- fatal display_errors route: a runtime fatal report sets _rt_fatal_route (1 discard,
+    //    2 raw stderr) so the text follows php's display_errors decision. Zero is every
+    //    ordinary write and costs one load and one branch. --
+    crate::codegen::abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_fatal_route", 0); // load the fatal-report route
+    emitter.instruction("cbz x9, __rt_stdout_write_route_normal");              // no fatal report is routing: take the ordinary output path
+    emitter.instruction("cmp x9, #3");                                          // is the report being rendered into the log_errors buffer?
+    emitter.instruction("b.ne __rt_stdout_write_route_display");                // no: decide between stderr and discard below
+    emitter.instruction("bl __rt_log_append");                                  // append the bytes (ptr=x0, len=x1) to the log message
+    emitter.instruction("b __rt_stdout_write_done");                            // the log buffer took the bytes
+    emitter.label("__rt_stdout_write_route_display");
+    emitter.instruction("cmp x9, #2");                                          // does display_errors=stderr send the report to fd 2?
+    emitter.instruction("b.ne __rt_stdout_write_done");                         // display_errors=0: the report prints nothing
+    emitter.instruction("mov x2, x1");                                          // syscall len = incoming length
+    emitter.instruction("mov x1, x0");                                          // syscall buf = incoming byte pointer
+    emitter.instruction("mov x0, #2");                                          // syscall fd = stderr
+    emitter.syscall(4);
+    emitter.instruction("b __rt_stdout_write_done");                            // the report bytes are written
+    emitter.label("__rt_stdout_write_route_normal");
+
     // -- print_r return-mode capture: when _print_r_mode is set, append the
     //    bytes to the capture buffer instead of writing to stdout. The flag is
     //    only ever non-zero during an active print_r($value, true) rendering,
@@ -152,6 +171,25 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
     // -- set up a minimal frame; after `push rbp` rsp is 16-byte aligned for the call --
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align rsp for the capture-branch call
     emitter.instruction("mov rbp, rsp");                                        // establish a frame base
+
+    // -- fatal display_errors route: see the AArch64 variant (1 discard, 2 raw stderr) --
+    crate::codegen::abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_fatal_route", 0); // load the fatal-report route
+    emitter.instruction("test r11, r11");                                       // is a fatal report routing its text?
+    emitter.instruction("jz __rt_stdout_write_route_normal");                   // no fatal report is routing: take the ordinary output path
+    emitter.instruction("cmp r11, 3");                                          // is the report being rendered into the log_errors buffer?
+    emitter.instruction("jne __rt_stdout_write_route_display");                 // no: decide between stderr and discard below
+    emitter.instruction("call __rt_log_append");                                // append the bytes (ptr=rdi, len=rsi) to the log message
+    emitter.instruction("jmp __rt_stdout_write_done");                          // the log buffer took the bytes
+    emitter.label("__rt_stdout_write_route_display");
+    emitter.instruction("cmp r11, 2");                                          // does display_errors=stderr send the report to fd 2?
+    emitter.instruction("jne __rt_stdout_write_done");                          // display_errors=0: the report prints nothing
+    emitter.instruction("mov rdx, rsi");                                        // syscall len = incoming length
+    emitter.instruction("mov rsi, rdi");                                        // syscall buf = incoming byte pointer
+    emitter.instruction("mov edi, 2");                                          // syscall fd = stderr
+    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
+    emitter.instruction("syscall");                                             // write the report bytes to stderr
+    emitter.instruction("jmp __rt_stdout_write_done");                          // the report bytes are written
+    emitter.label("__rt_stdout_write_route_normal");
 
     // -- print_r return-mode capture: when _print_r_mode is set, append the
     //    bytes to the capture buffer instead of writing to stdout. --

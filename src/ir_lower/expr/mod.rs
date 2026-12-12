@@ -136,7 +136,7 @@ mod missing_string;
 pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
 
-pub(crate) use self::closures::expr_writes_local;
+pub(crate) use self::closures::{expr_contains_eval_call, expr_writes_local};
 mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;
@@ -275,11 +275,12 @@ use merge_temps::*;
 pub(crate) use callable_resolution::{
     is_bound_closure_assignment_shape, lower_bound_closure_for_assignment,
 };
+pub(in crate::ir_lower) use callable_resolution::call_returns_by_reference;
 pub(crate) use pending_owners::lower_with_pending_owners;
 pub(crate) use branch_conditions::lower_condition;
 pub(crate) use call_operand_owners::{
     is_in_flight_owner, pin_in_flight_owners, pinned_transfer_owner, register_owned_call_operand, retire_owned_call_operand,
-    root_owned_call_operand, root_value_for_later_use, unpin_in_flight_owners, unregister_owned_call_operand,
+    root_call_operand, root_owned_call_operand, root_value_for_later_use, unpin_in_flight_owners, unregister_owned_call_operand,
     PinnedInFlightOwner,
 };
 pub(crate) use property_access::singular_object_class;

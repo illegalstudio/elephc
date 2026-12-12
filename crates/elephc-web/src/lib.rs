@@ -13,9 +13,11 @@
 //! - Every handler-owning process executes PHP serially, so request/response
 //!   data lives in process statics without cross-thread mutation.
 
+mod files_tree;
 mod forwarded;
 mod handler_broker;
 mod handler_ipc;
+mod input;
 mod isolated_worker;
 mod listener;
 mod multipart;
@@ -24,10 +26,17 @@ mod request_state;
 mod server;
 mod session;
 mod trans_sid;
+mod uploads;
 mod worker;
 mod process;
 
 pub use process::{elephc_web_application_popen, elephc_web_application_system};
+
+// Re-exported so the compiled `--web` prelude can bound and convert request input.
+pub use input::{
+    elephc_web_cookie_query, elephc_web_input_exceeded, elephc_web_input_limits,
+    elephc_web_input_nesting,
+};
 
 // Re-exported so the compiled `--web` runtime's `__rt_stdout_write` capture
 // branch links against the real per-request output sink (defined in
@@ -39,9 +48,8 @@ pub use request_state::elephc_web_write;
 pub use request_state::{
     elephc_web_body_len, elephc_web_body_ptr, elephc_web_env_count, elephc_web_env_name,
     elephc_web_env_value, elephc_web_header_count, elephc_web_header_name, elephc_web_header_value,
-    elephc_web_method, elephc_web_multipart_count, elephc_web_multipart_filename,
-    elephc_web_multipart_name, elephc_web_multipart_type, elephc_web_multipart_value_len,
-    elephc_web_multipart_value_ptr, elephc_web_path, elephc_web_protocol, elephc_web_query_string,
+    elephc_web_exit_hook, elephc_web_files_depth, elephc_web_files_json,
+    elephc_web_method, elephc_web_multipart_query, elephc_web_path, elephc_web_protocol, elephc_web_query_string,
     elephc_web_remote_addr, elephc_web_remote_port, elephc_web_request_scheme,
     elephc_web_request_time, elephc_web_server_addr, elephc_web_server_port, elephc_web_is_https,
     elephc_web_uri,
@@ -50,7 +58,8 @@ pub use request_state::{
 // Re-exported so the compiled `--web` runtime routines (`__rt_header`,
 // `__rt_http_response_code`) can link against the response-control setters.
 pub use request_state::{
-    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_set_status,
+    elephc_web_exit_begin, elephc_web_exit_pending, elephc_web_handle_uncaught_exception,
+    elephc_web_header, elephc_web_set_status,
 };
 
 // Re-exported so the compiled `--web` web prelude can link against all session

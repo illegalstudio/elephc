@@ -201,6 +201,65 @@ written through the response output layer, just as PHP's web SAPI does, so set
 `display_errors=0` for production responses. The `--gc-stats` and `--heap-debug`
 reports below always use stderr.
 
+The runtime fatals that reproduce a php message follow the same decision: the
+uncaught-exception report, the `Allowed memory size ... exhausted` report, the
+`ob_start()`-inside-an-output-handler fatal, the call-stack overflow fatal and the
+`sprintf()` family's argument-count and format fatals go to
+stdout (or the `--web` response body) for `display_errors=1`, to stderr for
+`display_errors=stderr`, and are not printed for `display_errors=0`; the exit status
+is 255 in every case, and a runtime `ini_set('display_errors', ...)` made before the
+fatal is honoured. Except for the call-stack overflow (the stack is already exhausted, so
+no user code can run), these fatals record the error for `error_get_last()` (`E_ERROR`,
+the message, and the last published file and line) and run the
+`register_shutdown_function()` callbacks; what a callback prints is ordinary output, and
+the memory-exhaustion report discards the open output buffers first, as php does. The
+`sprintf()` fatals are not yet catchable `ValueError` / `ArgumentCountError` throwables and
+print a fixed message rather than php's per-call text. elephc-specific
+internal fatals (heap debug, buffer bounds, null pointer, unhandled `match`, ...) are
+not php messages and always write to stderr.
+
+### `log_errors` and `error_log`
+
+`log_errors` (default `0`, as php's CLI without an ini file) writes one log line per
+warning, notice, deprecation and fatal, independently of `display_errors`, in php's format:
+`PHP Warning:  msg in FILE on line N` (two spaces after the colon, no leading blank line).
+A fatal's line carries the whole report, including the `Stack trace:` block and the
+`  thrown in ...` line, for the uncaught-exception, memory-exhaustion, synthesised and
+call-stack-overflow fatals alike. `error_reporting()` and `@` silence the log exactly like the
+display copy. When both copies go to stderr (`display_errors=stderr`), the log line comes first.
+
+`error_log` picks the destination: empty (the default) is stderr (never the stdout or `--web`
+response body); a path appends each message to that file behind php's
+`[12-Dec-2026 13:12:39 UTC] ` prefix (the zone is the default timezone id; stderr is used
+if the file cannot be opened); the literal `syslog` calls `syslog(3)` with ident `php`,
+`LOG_PID` and `LOG_USER`, and priorities `LOG_ERR` (fatals), `LOG_WARNING`, `LOG_NOTICE`
+and `LOG_INFO` (deprecations). Both settings can be given at compile time (`--ini
+log_errors=1 --ini error_log=/var/log/app.log`, or `[ini]` in `elephc.toml`) and changed at run
+time with `ini_set()` / `ini_restore()`; `ini_get()` reports them. Under `--web` each request
+starts from the compiled values again, and an uncaught exception that reaches the `--web`
+catch-all is logged (`PHP Fatal error:  Uncaught ...`) before the 500 is answered. Messages are
+never truncated (php 8 has no `log_errors_max_len`), and a newline inside a message does not end
+the record early. `ini_restore('display_errors')` republishes the runtime display mode like
+`ini_set()`. php's CLI shows no duplicate suppression when stderr is a terminal (measured with
+`php -n` on a pty), so none is emulated. Known difference: the web catch-all's log copy carries
+`#0 {main}` as its trace, not the frames of the throw site.
+
+### Locations inside `eval()`
+
+A diagnostic raised by code the eval interpreter runs reports php's eval location: the file is
+`FILE(N) : eval()'d code` (`N` is the line of the `eval()` call, nested evals chain as
+`FILE(2) : eval()'d code(3) : eval()'d code`) and the line is the one inside the evaluated
+string. This applies to warnings (undefined variable, undefined array key, `trigger_error`),
+`error_get_last()` and the arguments of a user error handler. The interpreter publishes the line
+once per source line, and the previous location is restored when the eval returns or throws.
+The default display of an eval diagnostic starts with the same blank line as php's. Known
+Exceptions created by eval code carry the same file and line (`getFile()`, `getLine()`, the
+uncaught report). `debug_print_backtrace()`, `debug_backtrace()` and the fatal reports that walk
+the live call chain list `FILE(N) : eval()'d code(LINE): f()` frames and the `FILE(N): eval()`
+frame like php. Known differences: `getTrace()`/`getTraceAsString()` are empty and an uncaught
+exception that escapes an eval no longer has its frames (the chain is unwound before the report),
+and a builtin that fails inside eval does not get its own synthetic `#0` frame.
+
 ### `--gc-stats`
 
 Compiles the program so it prints allocation and free counters to stderr when it

@@ -814,6 +814,59 @@ impl ElephcEvalContext {
         &self.call_dir
     }
 
+    /// Publishes a fragment statement's line (and the running fragment's file) to the native
+    /// diagnostic site, so a warning, fatal or throwable raised by the statement reports the
+    /// eval'd code's own location. The file is republished with every marker because a call into
+    /// compiled code overwrites it with that callee's file.
+    pub(crate) fn publish_site_line(&self, line: u32) {
+        let (file, file_len) = self.site_file;
+        if file == 0 {
+            crate::diag_site::publish_line(u64::from(line));
+        } else {
+            crate::diag_site::publish(crate::diag_site::Site { file, file_len, line: u64::from(line) });
+        }
+    }
+
+    /// Returns the file and line a diagnostic raised right now reports: the running fragment's
+    /// `FILE(N) : eval()'d code` and the line its last marker published, or the call site when no
+    /// fragment publishes its lines (an include, or a context driven without markers).
+    pub(crate) fn diagnostic_location(&self) -> (String, i64) {
+        if self.site_file.0 != 0 {
+            let line = i64::try_from(crate::diag_site::current().line).unwrap_or(0);
+            return (self.eval_file_magic(), line);
+        }
+        let (file, _, line, _) = self.call_site();
+        (file, line)
+    }
+
+    /// Runs `run` as one eval fragment: the native diagnostic site names the fragment's
+    /// `FILE(N) : eval()'d code` while it executes, and the caller's site is restored on every
+    /// way out (including `?` returns and thrown outcomes, which leave through `run`'s result).
+    pub(crate) fn with_eval_site<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let saved_site = crate::diag_site::current();
+        let saved_file = self.site_file;
+        let magic = self.eval_file_magic();
+        if magic.is_empty() {
+            return run(self);
+        }
+        let line = saved_site.line;
+        let site = crate::diag_site::site_for(&magic, line);
+        self.site_file = (site.file, site.file_len);
+        crate::diag_site::publish(site);
+        // The `eval()` frame of a trace sits below everything this fragment calls; its own call
+        // site is the enclosing code's current line (an eval site when evals nest).
+        let frame = crate::diag_site::EvalFrame::enter(
+            crate::diag_site::enclosing_call_site_word(line),
+        );
+        let saved_id = crate::diag_site::set_active_id(crate::diag_site::site_id(site));
+        let result = run(self);
+        crate::diag_site::set_active_id(saved_id);
+        drop(frame);
+        self.site_file = saved_file;
+        crate::diag_site::publish(saved_site);
+        result
+    }
+
     /// Returns PHP's `__FILE__` string for code currently running inside eval.
     pub fn eval_file_magic(&self) -> String {
         if let Some(file) = &self.file_magic_override {

@@ -100,11 +100,60 @@ pub(in crate::interpreter) fn persistent_reference_target(mut target: EvalRefere
     }
 }
 
+/// Replaces native index cells of an escaping element target with Rust-owned normalized keys.
+///
+/// The key is read while its cell is live (a borrowed index may be a variable that is rebound
+/// later), then an owned index cell is retired so the alias map never holds a native lease.
+pub(in crate::interpreter) fn snapshot_persistent_array_keys(
+    target: EvalReferenceTarget, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<EvalReferenceTarget, EvalStatus> {
+    match target {
+        EvalReferenceTarget::NestedArrayElement { array_target, index } => {
+            let key = eval_array_reference_key(index, values)?.ok_or(EvalStatus::RuntimeFatal)?;
+            if !index.is_borrowed() { eval_release_value(context, values, index)?; }
+            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
+            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
+        },
+        EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
+            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
+            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
+        },
+        target => Ok(target),
+    }
+}
+
+/// Detaches an element-alias target a stored parameter inherited from its call site.
+///
+/// The caller's index cells are retired once the call returns, but a promoted or static
+/// by-reference alias outlives it, so the key is copied into Rust-owned data while the cell is live.
+pub(in crate::interpreter) fn detach_inherited_element_target(
+    target: &EvalReferenceTarget, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<EvalReferenceTarget>, EvalStatus> {
+    let resolved = persistent_reference_target(target.clone())?;
+    match resolved {
+        EvalReferenceTarget::NestedArrayElement { .. } | EvalReferenceTarget::PersistentArrayElement { .. } => {
+            snapshot_persistent_array_keys(resolved, context, values).map(Some)
+        },
+        _ => Ok(None),
+    }
+}
+
+/// Materializes one short-lived key cell for an operation on persistent reference metadata.
+pub(in crate::interpreter) fn materialize_array_reference_key(
+    key: &EvalArrayReferenceKey, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    match key {
+        EvalArrayReferenceKey::Int(value) => values.int(*value),
+        EvalArrayReferenceKey::String(bytes) => values.string_bytes_value(bytes),
+    }
+}
+
 /// Identifies property-backed parameters whose call-local reference cell can safely escape.
 pub(in crate::interpreter) fn reference_target_has_object_root(target: &EvalReferenceTarget) -> bool {
     match target {
         EvalReferenceTarget::ObjectProperty { .. } => true,
-        EvalReferenceTarget::NestedArrayElement { array_target, .. } => reference_target_has_object_root(array_target),
+        EvalReferenceTarget::NestedArrayElement { array_target, .. }
+        | EvalReferenceTarget::PersistentArrayElement { array_target, .. } => reference_target_has_object_root(array_target),
         _ => false,
     }
 }

@@ -10,6 +10,8 @@
 
 /// Type checking module.
 pub mod checker;
+/// The shared syntactic test for a spelling of the `unserialize` builtin.
+pub(crate) mod hydration;
 /// Trait flattening and resolution.
 pub mod traits;
 /// Array key type inference, normalization, and PHP integer/string coercion rules.

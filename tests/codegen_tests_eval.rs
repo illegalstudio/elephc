@@ -44,4 +44,6 @@ mod codegen {
     mod eval_reference_returns;
     mod eval_runtime_bridge;
     mod eval_static_targets;
+    mod eval_nul_byte_paths;
+    mod eval_locations;
 }

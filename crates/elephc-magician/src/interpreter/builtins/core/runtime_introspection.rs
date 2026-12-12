@@ -356,7 +356,7 @@ fn record_last_error(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let (call_file, _, call_line, _) = context.call_site();
+    let (call_file, call_line) = context.diagnostic_location();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
     values.record_last_error(level, message, file, line)
@@ -404,10 +404,10 @@ fn format_user_error(
         E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
         _ => "Notice",
     };
-    let (call_file, _, call_line, _) = context.call_site();
+    let (call_file, call_line) = context.diagnostic_location();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
-    format!("{category}: {message} in {file} on line {line}\n")
+    format!("\n{category}: {message} in {file} on line {line}\n")
 }
 
 /// Invokes the active handler and returns whether it suppressed the default diagnostic.
@@ -419,7 +419,7 @@ fn dispatch_user_error_handler(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let (call_file, _, call_line, _) = context.call_site();
+    let (call_file, call_line) = context.diagnostic_location();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
     let callback_args = vec![

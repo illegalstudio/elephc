@@ -545,8 +545,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `range()` | `range($start, $end, $step = 1): array` | Sequential integers. `$step`'s sign never picks the direction (`$start` vs `$end` does); a zero step, a negative step on an increasing range, or a step wider than the spanned interval raises `ValueError`, and so does a range of more than `1073741823` elements (`The supplied range exceeds the maximum array size: start=… end=… step=…`, naming the ordered endpoints and `abs($step)`) |
 | `array_diff()` | `array_diff($arr1, $arr2): array` | Values in $arr1 not in $arr2, compared as strings. Preserves the first array's keys, including sparse and string keys. |
 | `array_intersect()` | `array_intersect($arr1, $arr2): array` | Values in both, compared as strings. Preserves the first array's keys, including sparse and string keys, for associative or dynamic operands. |
-| `array_diff_key()` | `array_diff_key($arr1, $arr2): array` | Keys in $arr1 not in $arr2 |
-| `array_intersect_key()` | `array_intersect_key($arr1, $arr2): array` | Keys in both |
+| `array_diff_key()` | `array_diff_key($arr1, $arr2): array` | Entries of $arr1 whose key is absent from $arr2, keeping their keys; indexed inputs are accepted |
+| `array_intersect_key()` | `array_intersect_key($arr1, $arr2): array` | Entries of $arr1 whose key is present in $arr2, keeping their keys; indexed inputs are accepted |
 | `array_diff_assoc()` | `array_diff_assoc($arr1, $arr2): array` | Entries of $arr1 whose `(key, value)` pair is absent from $arr2 (values compared as `(string)$a === (string)$b`). Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |
 | `array_intersect_assoc()` | `array_intersect_assoc($arr1, $arr2): array` | Entries of $arr1 whose `(key, value)` pair is present in $arr2 (values compared as strings). Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |
 | `array_udiff()` | `array_udiff($arr1, $arr2, $cmp): array` | Two-array form: keeps values absent from $arr2, preserving $arr1 keys and value types. The comparator result is cast to int before testing equality with zero. Supports closures, function names and first-class callables. |
@@ -581,6 +581,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `end()` | `end(&$arr): mixed` | Move the internal pointer to the last element and return it, or `false` for an empty array |
 | `sort()` | `sort($arr): bool` | Sort ascending (in-place). Elements may be `int`, `string`, `float`, or heterogeneous (`mixed`); a hash-backed array whose values are `float` is still refused. Reference cells survive the reorder and the keys are renumbered from zero |
 | `rsort()` | `rsort($arr): bool` | Sort descending. Same element types and reference-cell behavior as `sort()` |
+
+`sort()` and `rsort()` of integer and string arrays, and `usort()` of integer, string and object arrays, are stable merge sorts that make at most `n * ceil(log2 n)` comparisons whatever the input order, so a 300,000-element array sorts in milliseconds instead of the tens of seconds the former insertion sort needed. Strings compare like PHP's default `SORT_REGULAR` (numeric strings numerically: `"9" < "10"`). A comparator that throws leaves the array in its original order, and one that answers inconsistently (always `1`, or `<=>` against `NAN`) still terminates and keeps every element, though the resulting order may differ from PHP's, whose quicksort schedule is not reproduced for such comparators. The float and mixed sorts follow Zend's hybrid insertion/quick sort exactly, including its quadratic worst case.
 | `asort()` | `asort($arr): bool` | Sort by value, maintain keys |
 | `arsort()` | `arsort($arr): bool` | Sort by value desc, maintain keys |
 | `ksort()` | `ksort($arr, $flags = SORT_REGULAR): bool` | Sort by key ascending, comparing keys under `$flags`. On an indexed array this is a no-op, because its keys are already the ascending slot positions `0..n-1` |

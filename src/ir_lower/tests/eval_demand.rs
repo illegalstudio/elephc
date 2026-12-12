@@ -105,8 +105,10 @@ fn opaque_evals_demand_everything() {
         assert!(lowered.contains("ArrayIterator::getArrayCopy"), "{source}");
         let serializer = module.class_methods.iter().find(|method|
             method.name == "SplObjectStorage::__serialize").expect("opaque eval needs the serializer");
+        // PHP's wire shape is positional (`[[object, info, ...], members]`), so the serializer
+        // returns a list, not named entries.
         assert!(matches!(serializer.return_php_type,
-            crate::types::PhpType::AssocArray { .. }), "{source}: serializer must retain named entries");
+            crate::types::PhpType::Array(_)), "{source}: serializer must return PHP's positional shape");
     }
 }
 

@@ -343,6 +343,11 @@ pub extern "C" fn elephc_pg_value(key: i64, row: i64, field: i64) -> *const c_ch
     })
 }
 
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols
+// `pg_lo_read` charges through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
+
 #[cfg(test)]
 mod tests {
     use super::*;

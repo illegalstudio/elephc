@@ -264,3 +264,61 @@ var_dump(array_diff([1.5, "x", 3], ["x"]));
 array(2) {\n  [0]=>\n  float(1.5)\n  [2]=>\n  int(3)\n}\n"
     );
 }
+
+/// `array_diff_key()` and `array_intersect_key()` accept an indexed first operand of any element
+/// type and keep each survivor's original key, as PHP does. They were refused at compile time
+/// ("array_diff_key first argument PHP type Array(Int)").
+#[test]
+fn test_key_set_operations_accept_indexed_operands() {
+    let out = compile_and_run(
+        r#"<?php
+echo json_encode(array_diff_key([10, 20, 30], [1 => 0])), "\n";
+echo json_encode(array_intersect_key([10, 20, 30], [0 => 0, 2 => 0])), "\n";
+echo json_encode(array_diff_key(["a", "b"], ["x" => 1])), json_encode(array_intersect_key(["a", "b"], ["x" => 1])), "\n";
+echo json_encode(array_diff_key([1, 2, 3], [1 => 9])), "\n";
+"#,
+    );
+    assert_eq!(out, "{\"0\":10,\"2\":30}\n{\"0\":10,\"2\":30}\n[\"a\",\"b\"][]\n{\"0\":1,\"2\":3}\n");
+}
+
+/// Verifies the key, pair and value set operations and `array_merge_recursive` release what they
+/// are handed and what they render, run in a loop under `--heap-debug`.
+///
+/// Three leaks: the pair operations and `array_merge_recursive` sat in the default
+/// `MayAliasArguments` ownership bucket, so the call-argument pin on a named first operand was
+/// never released and `$a` leaked its whole table on every call; and `array_diff`,
+/// `array_intersect`, `array_diff_assoc` and `array_intersect_assoc` never released the persisted
+/// string each compared value renders to.
+#[test]
+fn test_set_operations_release_their_operands_and_renderings() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function run(): string {
+    $out = [];
+    for ($i = 0; $i < 30; $i++) {
+        $a = ["x" => "k" . $i, "y" => "v", "z" => 3, "n" => 12.5];
+        $b = ["y" => "v", "z" => "3", "w" => "k" . $i, "n" => 12];
+        $out = [
+            json_encode(array_diff_key($a, $b)),
+            json_encode(array_intersect_key($a, $b)),
+            json_encode(array_diff_assoc($a, $b)),
+            json_encode(array_intersect_assoc($a, $b)),
+            json_encode(array_merge_recursive($a, $b)),
+            json_encode(array_diff(["a", "b" . $i, 1, 2.5], ["b" . $i, "1", "2.5"])),
+            json_encode(array_intersect([1, "q", 3.5], ["q", 3.5])),
+        ];
+    }
+    return implode("|", $out);
+}
+echo run();
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"{"x":"k29"}|{"y":"v","z":3,"n":12.5}|{"x":"k29","n":12.5}|{"y":"v","z":3}|{"x":"k29","y":["v","v"],"z":[3,"3"],"n":[12.5,12],"w":"k29"}|["a"]|{"1":"q","2":3.5}"#,
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

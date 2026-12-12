@@ -206,7 +206,9 @@ unsafe fn execute_parsed_eval(
     }
     let outcome = program.and_then(|program| {
         context.push_eval_backtrace_boundary();
-        let outcome = interpreter::execute_program_outcome_with_context(context, program, scope, &mut values);
+        let outcome = context.with_eval_site(|context| {
+            interpreter::execute_program_outcome_with_context(context, program, scope, &mut values)
+        });
         context.pop_eval_backtrace_boundary();
         outcome
     });

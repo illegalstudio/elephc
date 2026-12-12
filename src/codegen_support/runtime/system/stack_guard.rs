@@ -182,8 +182,11 @@ fn emit_stack_limit_init_x86_64(emitter: &mut Emitter) {
 ///
 /// Reached by a plain branch (never a call) from a function prologue that found the stack
 /// pointer below `_stack_limit`, so it must not assume a usable frame and never returns.
-/// Writes PHP's stack-overflow wording to stderr, then escapes an active cdylib boundary or
-/// exits a standalone process with status 255, the status PHP uses for an uncaught fatal.
+/// Writes PHP's stack-overflow wording (after php's blank line) through `__rt_fatal_raw_write`,
+/// which follows `display_errors` (stdout, stderr or nothing), then escapes an active cdylib
+/// boundary or exits a standalone process with status 255, the status PHP uses for a fatal.
+/// Shutdown functions do not run: the stack is already exhausted, so calling back into user
+/// code from here is unsafe.
 pub fn emit_stack_overflow(emitter: &mut Emitter) {
     let msg_len = STACK_OVERFLOW_MSG.len();
     emitter.blank();
@@ -195,20 +198,23 @@ pub fn emit_stack_overflow(emitter: &mut Emitter) {
     }
     match emitter.target.arch {
         Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x1", "_uncaught_exc_nl");
+            emitter.instruction("mov x2, #1");                                  // php starts the report with a blank line
+            emitter.instruction("bl __rt_fatal_raw_write");                     // frameless write to the stream display_errors selects (nothing when off)
             abi::emit_symbol_address(emitter, "x1", "_stack_err_msg");
             emitter.instruction(&format!("mov x2, #{}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov x0, #2");                                  // write the diagnostic to stderr
-            emitter.syscall(4);
+            emitter.instruction("bl __rt_fatal_raw_write");                     // frameless write to the stream display_errors selects (nothing when off)
             abi::emit_cdylib_exit_escape(emitter);
             emitter.instruction("mov x0, #255");                                // exit status 255, matching PHP's uncaught fatal error
             emitter.syscall(1);
         }
         Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "rsi", "_uncaught_exc_nl");
+            emitter.instruction("mov edx, 1");                                  // php starts the report with a blank line
+            emitter.instruction("call __rt_fatal_raw_write");                   // frameless write to the stream display_errors selects (nothing when off)
             abi::emit_symbol_address(emitter, "rsi", "_stack_err_msg");
             emitter.instruction(&format!("mov edx, {}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov edi, 2");                                  // write the diagnostic to stderr
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall number 1 = write
-            emitter.instruction("syscall");                                     // emit the call-stack overflow diagnostic
+            emitter.instruction("call __rt_fatal_raw_write");                   // frameless write to the stream display_errors selects (nothing when off)
             abi::emit_cdylib_exit_escape(emitter);
             emitter.instruction("mov edi, 255");                                // exit status 255, matching PHP's uncaught fatal error
             emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall number 60 = exit

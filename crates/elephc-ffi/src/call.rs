@@ -326,7 +326,7 @@ impl CallBuilder {
         self.store_result(func.ret, result, return_code);
         if let Some(pointer) = heap {
             unsafe {
-                libc::free(pointer as *mut c_void);
+                crate::charge::free_storage(pointer as *mut c_void);
             }
         }
         self.result_kind
@@ -407,7 +407,7 @@ impl CallBuilder {
                     source: 0,
                     parent: 0,
                 };
-                self.result_cdata = Box::into_raw(Box::new(data)) as usize;
+                self.result_cdata = crate::context::register_cdata(data);
                 self.result_kind = RESULT_CDATA;
             }
             TypeKind::Struct(_) => {
@@ -435,7 +435,7 @@ impl CallBuilder {
                     source: 0,
                     parent: 0,
                 };
-                self.result_cdata = Box::into_raw(Box::new(data)) as usize;
+                self.result_cdata = crate::context::register_cdata(data);
                 self.result_kind = RESULT_CDATA;
             }
             _ => {
@@ -466,7 +466,12 @@ impl CallBuilder {
                             return Err("Invalid FFI\\CData".to_string());
                         };
                         let copy = ty.size.max(1);
-                        let mut bytes = vec![0u8; copy];
+                        // The by-value copy is sized by a C type: charge it against
+                        // `memory_limit` instead of aborting on an impossible size.
+                        let Some(buffer) = elephc_memory_contract::charged_zeroed(copy) else {
+                            return Err("Out of memory".to_string());
+                        };
+                        let mut bytes = buffer.into_parts().0;
                         unsafe {
                             std::ptr::copy_nonoverlapping(
                                 data.addr as *const u8,
@@ -1175,7 +1180,12 @@ fn read_c_string(pointer: usize) -> Vec<u8> {
         while std::ptr::read(pointer.wrapping_add(length) as *const u8) != 0 && length <= 1 << 30 {
             length += 1;
         }
-        let mut bytes = vec![0u8; length];
+        // The length is whatever the C string holds, so the copy is charged against
+        // `memory_limit`; a refusal that returns yields an empty string.
+        let Some(buffer) = elephc_memory_contract::charged_zeroed(length) else {
+            return Vec::new();
+        };
+        let mut bytes = buffer.into_parts().0;
         std::ptr::copy_nonoverlapping(pointer as *const u8, bytes.as_mut_ptr(), length);
         bytes
     }

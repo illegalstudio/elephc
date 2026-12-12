@@ -126,11 +126,11 @@ macro_rules! impl_reflection_ops {
         invocation_scope: i64,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         let mut output = std::ptr::null_mut();
-        let status = unsafe {
+        let status = crate::diag_site::preserved(|| unsafe {
             __elephc_eval_invoke_native_callable_v2(
                 callback.as_ptr(), arguments.as_ptr(), invocation_scope, &mut output,
             )
-        };
+        });
         if status == 1 { return Err(EvalStatus::UnsupportedConstruct); }
         self.handle_native_cleanup_status(status)?;
         self.handle_native_call_result(output)

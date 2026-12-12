@@ -36,6 +36,7 @@ mod boxed_filter;
 mod boxed_predicates;
 mod foreach_key_write;
 mod foreach_by_ref_growth;
+mod foreach_by_ref_call_source;
 mod foreach_value_append;
 mod foreach_hash_scalars;
 mod element_value_views;

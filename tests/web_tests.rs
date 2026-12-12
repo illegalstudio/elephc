@@ -29,8 +29,14 @@ mod apm;
 #[path = "web/application.rs"]
 mod application;
 
+#[path = "web/exit.rs"]
+mod exit;
+
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
+
+#[path = "web/log_errors.rs"]
+mod log_errors;
 
 #[path = "web/trusted_proxy.rs"]
 mod trusted_proxy;
@@ -1885,13 +1891,16 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     assert!(response.starts_with("HTTP/1.1 200"), "late status changed response: {response:?}");
     assert!(!response.to_ascii_lowercase().contains("x-late:"));
     assert!(raw_response_body(&response).contains("body"));
+    // Every web binary builds its superglobals through the query engine of the mbstring
+    // bridge, so `header()` takes that bridge's response path: its late warning is php's
+    // displayed diagnostic in the response body, not the legacy line on stderr.
+    let body = raw_response_body(&response);
     assert!(
-        diagnostics.contains("header()") && diagnostics.contains("headers already sent"),
-        "missing late header warning: {diagnostics:?}"
+        body.contains("Warning: header(): Cannot modify header information - headers already sent"),
+        "missing late header warning: body {body:?}, stderr {diagnostics:?}"
     );
     assert!(
-        diagnostics.contains("http_response_code()")
-            && diagnostics.matches("headers already sent").count() >= 2,
+        diagnostics.contains("http_response_code()") && diagnostics.contains("headers already sent"),
         "missing late response-code warning: {diagnostics:?}"
     );
 }
@@ -2393,7 +2402,8 @@ fn web_sigterm_shuts_down_cleanly() {
 #[test]
 fn web_worker_respawns_after_crash() {
     let dir = make_test_dir("web_respawn");
-    let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { exit(1); } echo \"alive\";";
+    // A real crash: `abort()` raises SIGABRT. (`exit()` no longer kills the worker.)
+    let src = "<?php extern function abort(): void;\nif (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { abort(); } echo \"alive\";";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -2421,7 +2431,7 @@ fn web_worker_respawns_after_crash() {
 fn web_handler_crash_returns_500_and_next_request_survives() {
     for mode in ["pool", "request"] {
         let dir = make_test_dir(&format!("web_handler_crash_500_{mode}"));
-        let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { exit(1); } echo \"alive\";";
+        let src = "<?php extern function abort(): void;\nif (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { abort(); } echo \"alive\";";
         let bin = compile_isolated_web(&dir, src, "app", mode);
         let port = free_port();
         let addr = format!("127.0.0.1:{port}");
@@ -3185,6 +3195,394 @@ fn web_multipart_file_contents_readable() {
     assert!(resp.ends_with("UPLOAD-CONTENT-OK"), "upload content not read back: {:?}", resp);
 }
 
+/// Builds one `multipart/form-data` part (boundary `B`) for the upload tests.
+fn upload_part(name: &str, filename: Option<&str>, content_type: Option<&str>, data: &str) -> String {
+    let mut head = format!("Content-Disposition: form-data; name=\"{name}\"");
+    if let Some(filename) = filename {
+        head.push_str(&format!("; filename=\"{filename}\""));
+    }
+    if let Some(content_type) = content_type {
+        head.push_str(&format!("\r\nContent-Type: {content_type}"));
+    }
+    format!("--B\r\n{head}\r\n\r\n{data}\r\n")
+}
+
+/// POSTs `parts` as one multipart body to `path` and returns the response body.
+fn post_multipart(addr: &str, path: &str, parts: &[String]) -> String {
+    let body = format!("{}--B--\r\n", parts.concat());
+    let response = http_request(
+        addr,
+        "POST",
+        path,
+        &[("Content-Type", "multipart/form-data; boundary=B")],
+        &body,
+    );
+    response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or(response)
+}
+
+/// Replaces every JSON string that holds a spooled upload path with `<TMP>`, so the
+/// remaining text can be compared with what `php -S` printed for the same request.
+fn mask_upload_paths(json: &str) -> String {
+    json.split('"')
+        .enumerate()
+        .map(|(index, piece)| {
+            if index % 2 == 1 && piece.contains("elephc_up") {
+                "<TMP>"
+            } else {
+                piece
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\"")
+}
+
+/// Spawns a web server whose temp directory is `tmp`, so a test can see its spool.
+fn spawn_server_in_tmp(bin: &Path, addr: &str, tmp: &Path, extra_args: &[&str]) -> ServerGuard {
+    let child = Command::new(bin)
+        .env("TMPDIR", tmp)
+        .arg("--listen").arg(addr)
+        .arg("--workers").arg("1")
+        .args(extra_args)
+        .spawn_group()
+        .expect("failed to spawn web server");
+    wait_until_ready(addr);
+    child
+}
+
+/// Counts the spooled upload files currently in `tmp`.
+fn spooled_uploads(tmp: &Path) -> usize {
+    fs::read_dir(tmp)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("elephc_up")
+        })
+        .count()
+}
+
+/// The `$_FILES` shapes match what `php -S` 8.5.10 printed for the same bodies: the client
+/// name is split into `name` and `full_path` on `/` and `\`, array form names nest, empty
+/// inputs are error 4, `MAX_FILE_SIZE` refuses before writing, and unregistrable names drop.
+#[test]
+fn web_files_shapes_match_php() {
+    let dir = make_test_dir("web_files_shapes");
+    let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let big = "this is longer than ten bytes";
+    let cases: Vec<(&str, Vec<String>, &str)> = vec![
+        (
+            "traversal",
+            vec![upload_part("f", Some("../../../../tmp/evil.php"), Some("text/x-foo"), "AAA")],
+            r#"{"FILES":{"f":{"name":"evil.php","full_path":"../../../../tmp/evil.php","type":"text/x-foo","tmp_name":"<TMP>","error":0,"size":3}}}"#,
+        ),
+        (
+            "windows",
+            vec![upload_part("f", Some("C:\\dir\\x.txt"), Some("text/plain"), "AAA")],
+            r#"{"FILES":{"f":{"name":"x.txt","full_path":"C:\\dir\\x.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3}}}"#,
+        ),
+        (
+            "empty",
+            vec![upload_part("f", Some(""), None, "")],
+            r#"{"FILES":{"f":{"name":"","full_path":"","type":"","tmp_name":"","error":4,"size":0}}}"#,
+        ),
+        (
+            "empty with data",
+            vec![upload_part("f", Some(""), None, "zzz")],
+            r#"{"FILES":{"f":{"name":"","full_path":"","type":"","tmp_name":"","error":4,"size":0}}}"#,
+        ),
+        (
+            "array",
+            vec![
+                upload_part("f[]", Some("a/one.txt"), None, "1"),
+                upload_part("f[]", Some("b/two.txt"), None, "22"),
+            ],
+            r#"{"FILES":{"f":{"name":["one.txt","two.txt"],"full_path":["a/one.txt","b/two.txt"],"type":["",""],"tmp_name":["<TMP>","<TMP>"],"error":[0,0],"size":[1,2]}}}"#,
+        ),
+        (
+            "nested",
+            vec![
+                upload_part("f[a][b]", Some("../x.txt"), None, "1"),
+                upload_part("f[a][c]", Some("y.txt"), None, "22"),
+            ],
+            r#"{"FILES":{"f":{"name":{"a":{"b":"x.txt","c":"y.txt"}},"full_path":{"a":{"b":"../x.txt","c":"y.txt"}},"type":{"a":{"b":"","c":""}},"tmp_name":{"a":{"b":"<TMP>","c":"<TMP>"}},"error":{"a":{"b":0,"c":0}},"size":{"a":{"b":1,"c":2}}}}}"#,
+        ),
+        (
+            "dots and trailing separators",
+            vec![
+                upload_part("f", Some(".."), None, "A"),
+                upload_part("g", Some("."), None, "A"),
+                upload_part("h", Some("dir/"), None, "A"),
+                upload_part("i", Some("/"), None, "A"),
+            ],
+            r#"{"FILES":{"f":{"name":"..","full_path":"..","type":"","tmp_name":"<TMP>","error":0,"size":1},"g":{"name":".","full_path":".","type":"","tmp_name":"<TMP>","error":0,"size":1},"h":{"name":"","full_path":"dir/","type":"","tmp_name":"<TMP>","error":0,"size":1},"i":{"name":"","full_path":"/","type":"","tmp_name":"<TMP>","error":0,"size":1}}}"#,
+        ),
+        (
+            "MAX_FILE_SIZE before the file",
+            vec![upload_part("MAX_FILE_SIZE", None, None, "10"), upload_part("f", Some("a.txt"), Some("text/plain; charset=x"), big)],
+            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"","tmp_name":"","error":2,"size":0}}}"#,
+        ),
+        (
+            "MAX_FILE_SIZE changes between files",
+            vec![
+                upload_part("MAX_FILE_SIZE", None, None, "10"),
+                upload_part("f", Some("a.txt"), None, "short"),
+                upload_part("g", Some("b.txt"), None, big),
+                upload_part("MAX_FILE_SIZE", None, None, "100"),
+                upload_part("h", Some("c.txt"), None, big),
+            ],
+            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"","tmp_name":"<TMP>","error":0,"size":5},"g":{"name":"b.txt","full_path":"b.txt","type":"","tmp_name":"","error":2,"size":0},"h":{"name":"c.txt","full_path":"c.txt","type":"","tmp_name":"<TMP>","error":0,"size":29}}}"#,
+        ),
+        (
+            "type loses its parameters",
+            vec![upload_part("f", Some("x.txt"), Some("text/html; charset=utf-8"), "AA")],
+            r#"{"FILES":{"f":{"name":"x.txt","full_path":"x.txt","type":"text/html","tmp_name":"<TMP>","error":0,"size":2}}}"#,
+        ),
+        (
+            "type keeps its case",
+            vec![upload_part("f", Some("a.txt"), Some("TEXT/Plain"), "A")],
+            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"TEXT/Plain","tmp_name":"<TMP>","error":0,"size":1}}}"#,
+        ),
+        (
+            "duplicate name keeps the last",
+            vec![upload_part("f", Some("a.txt"), None, "AA"), upload_part("f", Some("b.txt"), None, "BBB")],
+            r#"{"FILES":{"f":{"name":"b.txt","full_path":"b.txt","type":"","tmp_name":"<TMP>","error":0,"size":3}}}"#,
+        ),
+        (
+            "dot and space in the name",
+            vec![upload_part("a.b", Some("x.txt"), None, "1"), upload_part("c d", Some("y.txt"), None, "2")],
+            r#"{"FILES":{"a_b":{"name":"x.txt","full_path":"x.txt","type":"","tmp_name":"<TMP>","error":0,"size":1},"c_d":{"name":"y.txt","full_path":"y.txt","type":"","tmp_name":"<TMP>","error":0,"size":1}}}"#,
+        ),
+        (
+            "unregistrable name",
+            vec![upload_part("e[f", Some("x.txt"), None, "1")],
+            r#"{"FILES":[]}"#,
+        ),
+    ];
+    for (label, parts, expected) in cases {
+        let body = post_multipart(&addr, "/", &parts);
+        assert_eq!(mask_upload_paths(&body), expected, "case `{label}`");
+    }
+}
+
+/// `--max-file-uploads` bounds the files written, as `php -d max_file_uploads=3` does: the
+/// parts after the limit get no entry (an empty input among them too) and are never spooled.
+#[test]
+fn web_files_limit_flag_matches_php() {
+    let dir = make_test_dir("web_files_limit");
+    let tmp = dir.join("spool");
+    fs::create_dir_all(&tmp).unwrap();
+    let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &["--max-file-uploads", "3"]);
+    let mut parts: Vec<String> = (0..5)
+        .map(|i| upload_part(&format!("f{i}"), Some(&format!("n{i}.txt")), Some("text/plain"), &format!("d{i}")))
+        .collect();
+    parts.push(upload_part("late", None, None, "L"));
+    parts.push(upload_part("lateempty", Some(""), None, ""));
+    parts.push(upload_part("latefile", Some("z.txt"), None, "Z"));
+    let body = post_multipart(&addr, "/", &parts);
+    let expected = r#"{"FILES":{"f0":{"name":"n0.txt","full_path":"n0.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2},"f1":{"name":"n1.txt","full_path":"n1.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2},"f2":{"name":"n2.txt","full_path":"n2.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2}}}"#;
+    assert_eq!(mask_upload_paths(&body), expected);
+    assert_eq!(spooled_uploads(&tmp), 0, "the request's files are removed once it ends");
+}
+
+/// The attributes elephc generates for an upload are not form variables: with
+/// `max_input_vars=4`, a plain field, a three-file group, a single file and a nested pair all
+/// keep every attribute, exactly as `php -n -d max_input_vars=4 -S` answers, and no
+/// "Input variables exceeded" warning is raised for them.
+#[test]
+fn web_files_are_not_cut_by_max_input_vars() {
+    let dir = make_test_dir("web_files_input_vars");
+    let tmp = dir.join("spool");
+    fs::create_dir_all(&tmp).unwrap();
+    let src = "<?php echo json_encode(['FILES' => $_FILES, 'POST' => $_POST], JSON_UNESCAPED_SLASHES);";
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "max_input_vars=4"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let stderr_path = dir.join("server.stderr");
+    let stderr = fs::File::create(&stderr_path).expect("create stderr capture");
+    let mut server = Command::new(&bin)
+        .env("TMPDIR", &tmp)
+        .args(["--listen", &addr, "--workers", "1"])
+        .stderr(Stdio::from(stderr))
+        .spawn_group()
+        .expect("spawn server");
+    wait_until_ready(&addr);
+    let file = |name: &str, filename: &str| upload_part(name, Some(filename), Some("text/plain"), "abc");
+    let parts = vec![
+        upload_part("x", None, None, "1"),
+        file("f[]", "a.txt"),
+        file("f[]", "b.txt"),
+        file("f[]", "a.txt"),
+        file("g", "b.txt"),
+        file("h[a][b]", "a.txt"),
+        file("h[a][c]", "b.txt"),
+    ];
+    let body = post_multipart(&addr, "/", &parts);
+    // Measured: `php -n -d max_input_vars=4 -S` 8.5.10 answers the same body with this JSON.
+    let expected = r#"{"FILES":{"f":{"name":["a.txt","b.txt","a.txt"],"full_path":["a.txt","b.txt","a.txt"],"type":["text/plain","text/plain","text/plain"],"tmp_name":["<TMP>","<TMP>","<TMP>"],"error":[0,0,0],"size":[3,3,3]},"g":{"name":"b.txt","full_path":"b.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3},"h":{"name":{"a":{"b":"a.txt","c":"b.txt"}},"full_path":{"a":{"b":"a.txt","c":"b.txt"}},"type":{"a":{"b":"text/plain","c":"text/plain"}},"tmp_name":{"a":{"b":"<TMP>","c":"<TMP>"}},"error":{"a":{"b":0,"c":0}},"size":{"a":{"b":3,"c":3}}}},"POST":{"x":"1"}}"#;
+    assert_eq!(mask_upload_paths(&body), expected);
+    let pid = server.id();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = server.wait();
+    let log = fs::read_to_string(&stderr_path).expect("read stderr");
+    assert!(!log.contains("Input variables exceeded"), "uploads are not form variables: {log:?}");
+}
+
+/// Uploads never count against `max_input_vars`, whatever its value: with `0` and `1`, three
+/// plain-named files and a three-file `f[]` group arrive complete, as `php -n -d
+/// max_input_vars=0|1 -S` 8.5.10 answers (measured), and a file count above the limit is not
+/// cut.
+#[test]
+fn web_files_ignore_zero_and_one_max_input_vars() {
+    let plain = r#"{"FILES":{"a":{"name":"a.txt","full_path":"a.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3},"b":{"name":"b.txt","full_path":"b.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3},"c":{"name":"a.txt","full_path":"a.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3}}}"#;
+    let list = r#"{"FILES":{"f":{"name":["a.txt","b.txt","a.txt"],"full_path":["a.txt","b.txt","a.txt"],"type":["text/plain","text/plain","text/plain"],"tmp_name":["<TMP>","<TMP>","<TMP>"],"error":[0,0,0],"size":[3,3,3]}}}"#;
+    for limit in ["0", "1"] {
+        let dir = make_test_dir(&format!("web_files_vars_{limit}"));
+        let tmp = dir.join("spool");
+        fs::create_dir_all(&tmp).unwrap();
+        let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
+        let ini = format!("max_input_vars={limit}");
+        let bin = compile_web_with_flags(&dir, src, "app", &["--ini", &ini]);
+        let addr = format!("127.0.0.1:{}", free_port());
+        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
+        let file = |name: &str, filename: &str| upload_part(name, Some(filename), Some("text/plain"), "abc");
+        let body = post_multipart(&addr, "/", &[file("a", "a.txt"), file("b", "b.txt"), file("c", "a.txt")]);
+        assert_eq!(mask_upload_paths(&body), plain, "max_input_vars={limit}, plain names");
+        let body = post_multipart(&addr, "/", &[file("f[]", "a.txt"), file("f[]", "b.txt"), file("f[]", "a.txt")]);
+        assert_eq!(mask_upload_paths(&body), list, "max_input_vars={limit}, f[] group");
+    }
+}
+
+/// An upload nested deeper than `json_decode`'s default depth of 512 is registered whenever
+/// `max_input_nesting_level` allows it, and it never hides the request's other uploads: with
+/// 600 `[a]` groups, `php -n -S` 8.5.10 answers `2|o.txt|600|0|1` at levels 601 and 1024 (the
+/// generated attribute counts as one more level) and `1|o.txt|-1|0|1` at 600 and the default
+/// 64, where the whole name is dropped (measured).
+#[test]
+fn web_files_deep_names_keep_the_other_uploads() {
+    let src = "<?php $d = -1; if (isset($_FILES['f'])) { $e = $_FILES['f']['error']; $d = 0; \
+               while (is_array($e)) { $e = $e['a']; $d++; } } \
+               echo count($_FILES), '|', $_FILES['ok']['name'], '|', $d, '|', $_FILES['ok']['error'], '|', $_FILES['ok']['size'];";
+    let deep = format!("f{}", "[a]".repeat(600));
+    let cases: [(&[&str], &str); 4] = [
+        (&["--ini", "max_input_nesting_level=1024"], "2|o.txt|600|0|1"),
+        (&["--ini", "max_input_nesting_level=601"], "2|o.txt|600|0|1"),
+        (&["--ini", "max_input_nesting_level=600"], "1|o.txt|-1|0|1"),
+        (&[], "1|o.txt|-1|0|1"),
+    ];
+    for (n, (flags, expected)) in cases.iter().enumerate() {
+        let dir = make_test_dir(&format!("web_files_deep_{n}"));
+        let tmp = dir.join("spool");
+        fs::create_dir_all(&tmp).unwrap();
+        let bin = compile_web_with_flags(&dir, src, "app", flags);
+        let addr = format!("127.0.0.1:{}", free_port());
+        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
+        let body = post_multipart(
+            &addr,
+            "/",
+            &[
+                upload_part(&deep, Some("x.txt"), None, "D"),
+                upload_part("ok", Some("o.txt"), None, "D"),
+            ],
+        );
+        assert_eq!(body, *expected, "flags {flags:?}");
+    }
+}
+
+/// A hostile body is bounded: 20,000 file parts write only the default 20 files, and 50,000
+/// empty file inputs register php's 1,020 (1000 + `max_file_uploads`) entries, none written.
+#[test]
+fn web_files_oversized_requests_are_bounded() {
+    let dir = make_test_dir("web_files_bounded");
+    let tmp = dir.join("spool");
+    fs::create_dir_all(&tmp).unwrap();
+    let probe = format!("{}", tmp.display());
+    let src = format!(
+        "<?php $n = 0; foreach (scandir('{probe}') as $e) {{ if (strncmp($e, 'elephc_up', 9) === 0) {{ $n++; }} }} \
+         echo count($_FILES), '|', $n;"
+    );
+    let bin = compile_web(&dir, &src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
+    let many: Vec<String> = (0..20_000)
+        .map(|i| upload_part(&format!("f{i}"), Some("n.txt"), None, "d"))
+        .collect();
+    assert_eq!(post_multipart(&addr, "/", &many), "20|20", "20 entries, 20 files on disk");
+    assert_eq!(spooled_uploads(&tmp), 0);
+    let empty: Vec<String> = (0..50_000)
+        .map(|i| upload_part(&format!("f{i}"), Some(""), None, ""))
+        .collect();
+    assert_eq!(post_multipart(&addr, "/", &empty), "1020|0", "php's part bound, nothing written");
+}
+
+/// Every way out of a request removes its upload: normal end, `exit`, an uncaught exception.
+/// A file the script renamed away keeps its new place, and the worker stays usable.
+#[test]
+fn web_uploads_are_removed_when_the_request_ends() {
+    for mode in ["worker", "pool", "request"] {
+        let dir = make_test_dir(&format!("web_upload_cleanup_{mode}"));
+        let tmp = dir.join("spool");
+        fs::create_dir_all(&tmp).unwrap();
+        let probe = dir.join("probe");
+        fs::create_dir_all(&probe).unwrap();
+        let src = format!(
+            "<?php $t = $_FILES['f']['tmp_name'] ?? ''; \
+             file_put_contents('{p}/last.txt', $t); \
+             $during = $t === '' ? 'none' : file_get_contents($t); \
+             $m = $_GET['m'] ?? ''; \
+             if ($m === 'keep') {{ rename($t, '{p}/kept.bin'); }} \
+             if ($m === 'exit') {{ echo $during; exit(0); }} \
+             if ($m === 'throw') {{ throw new Exception('boom'); }} \
+             echo $during;",
+            p = probe.display()
+        );
+        let bin = if mode == "worker" {
+            compile_web(&dir, &src, "app")
+        } else {
+            compile_isolated_web(&dir, &src, "app", mode)
+        };
+        let addr = format!("127.0.0.1:{}", free_port());
+        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
+        for query in ["/", "/?m=exit", "/?m=throw", "/?m=keep", "/"] {
+            let parts = [upload_part("f", Some("a.txt"), None, "PAYLOAD")];
+            let body = post_multipart(&addr, query, &parts);
+            let seen = fs::read_to_string(probe.join("last.txt")).unwrap();
+            assert!(seen.contains("elephc_up"), "{mode} {query}: no spooled path: {seen:?}");
+            // `exit()` ends the worker process (or the handler child) before any response is
+            // sent, and an uncaught exception answers with its own error page.
+            if query == "/" || query == "/?m=keep" {
+                assert!(body.starts_with("PAYLOAD"), "{mode} {query}: {body:?}");
+            }
+            assert!(
+                !Path::new(&seen).exists(),
+                "{mode} {query}: {seen} outlived its request"
+            );
+            assert_eq!(spooled_uploads(&tmp), 0, "{mode} {query}: spool not empty");
+            // A worker ended by `exit()` is respawned by the master: wait for it.
+            let mut served = false;
+            for _ in 0..100 {
+                if try_http_get(&addr, "/?m=probe").contains("none") {
+                    served = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(served, "{mode} {query}: the server did not recover");
+        }
+        assert_eq!(fs::read_to_string(probe.join("kept.bin")).unwrap(), "PAYLOAD");
+    }
+}
+
 /// Verifies a namespaced --web program (classes under a namespace) compiles and
 /// serves. The B1 uncaught-exception wrap must not reorder top-level namespace
 /// declarations away from the classes they scope (it skips the wrap entirely when
@@ -3750,4 +4148,322 @@ fn web_heap_debug_reports_after_each_request() {
         "expected one heap-debug report per request: {diagnostics:?}"
     );
     assert!(diagnostics.contains("HEAP DEBUG: leak summary"), "no leak summary: {diagnostics:?}");
+}
+
+/// The PHP source that dumps the four request-input superglobals as one JSON document.
+const INPUT_DUMP_SRC: &str = "<?php echo json_encode(['GET' => $_GET, 'POST' => $_POST, 'COOKIE' => $_COOKIE, 'REQUEST' => $_REQUEST], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_FORCE_OBJECT);";
+
+/// Sends one request and returns the response body without its headers.
+fn body_of(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> String {
+    let response = http_request(addr, method, path, headers, body);
+    response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or(response)
+}
+
+/// `$_GET`, `$_POST` (urlencoded and multipart), `$_COOKIE` and `$_REQUEST` match, byte for
+/// byte, what `php -S` 8.5.10 printed for the same requests: nesting, `[]` append, name
+/// mangling, malformed brackets, scalar/array conflicts, numeric keys, cookie syntax with its
+/// first-wins rule, and the recursive `$_REQUEST` overlay that leaves cookies out.
+#[test]
+fn web_request_input_shapes_match_php() {
+    let dir = make_test_dir("web_input_shapes");
+    let bin = compile_web(&dir, INPUT_DUMP_SRC, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let multipart: &[(&str, &[(&str, &str)], &str)] = &[
+        ("MP a[b] twice", &[("a[b]", "1"), ("a[b]", "2")], r##"{"GET":{},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        ("MP c[] twice", &[("c[]", "1"), ("c[]", "2")], r##"{"GET":{},"POST":{"c":{"0":"1","1":"2"}},"COOKIE":{},"REQUEST":{"c":{"0":"1","1":"2"}}}"##),
+        ("MP a.b twice", &[("a.b", "1"), ("a.b", "2")], r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
+        ("MP a b twice", &[("a b", "1"), ("a b", "2")], r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
+        ("MP a[ twice", &[("a[", "1"), ("a[", "2")], r##"{"GET":{},"POST":{"a_":"2"},"COOKIE":{},"REQUEST":{"a_":"2"}}"##),
+        ("MP [a] twice", &[("[a]", "1"), ("[a]", "2")], r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        ("MP  lead twice", &[(" lead", "1"), (" lead", "2")], r##"{"GET":{},"POST":{"lead":"2"},"COOKIE":{},"REQUEST":{"lead":"2"}}"##),
+        ("MP mixed", &[("a", "1"), ("a[b]", "2"), ("c[]", "3"), ("c[]", "4"), ("d[x][y]", "5")], r##"{"GET":{},"POST":{"a":{"b":"2"},"c":{"0":"3","1":"4"},"d":{"x":{"y":"5"}}},"COOKIE":{},"REQUEST":{"a":{"b":"2"},"c":{"0":"3","1":"4"},"d":{"x":{"y":"5"}}}}"##),
+    ];
+    let cases: &[(&str, &str, &str, &[(&str, &str)], &str, &str)] = &[
+        (r##"GET a[b]=1"##, "GET", r##"/?a[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET c[]=2&c[]=3"##, "GET", r##"/?c[]=2&c[]=3"##, &[], r##""##, r##"{"GET":{"c":{"0":"2","1":"3"}},"POST":{},"COOKIE":{},"REQUEST":{"c":{"0":"2","1":"3"}}}"##),
+        (r##"GET a[b][c][]=x"##, "GET", r##"/?a[b][c][]=x"##, &[], r##""##, r##"{"GET":{"a":{"b":{"c":{"0":"x"}}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":{"c":{"0":"x"}}}}}"##),
+        (r##"GET a=1&a[b]=2"##, "GET", r##"/?a=1&a[b]=2"##, &[], r##""##, r##"{"GET":{"a":{"b":"2"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        (r##"GET a[b]=2&a=1"##, "GET", r##"/?a[b]=2&a=1"##, &[], r##""##, r##"{"GET":{"a":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1"}}"##),
+        (r##"GET a.b=1"##, "GET", r##"/?a.b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
+        (r##"GET a%20b=1"##, "GET", r##"/?a%20b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
+        (r##"GET a[=1"##, "GET", r##"/?a[=1"##, &[], r##""##, r##"{"GET":{"a_":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_":"1"}}"##),
+        (r##"GET a]b=1"##, "GET", r##"/?a]b=1"##, &[], r##""##, r##"{"GET":{"a]b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a]b":"1"}}"##),
+        (r##"GET [a]=1"##, "GET", r##"/?[a]=1"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"GET a[b=1"##, "GET", r##"/?a[b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
+        (r##"GET %20%20lead=1"##, "GET", r##"/?%20%20lead=1"##, &[], r##""##, r##"{"GET":{"lead":"1"},"POST":{},"COOKIE":{},"REQUEST":{"lead":"1"}}"##),
+        (r##"GET =empty"##, "GET", r##"/?=empty"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"GET k="##, "GET", r##"/?k="##, &[], r##""##, r##"{"GET":{"k":""},"POST":{},"COOKIE":{},"REQUEST":{"k":""}}"##),
+        (r##"GET novalue"##, "GET", r##"/?novalue"##, &[], r##""##, r##"{"GET":{"novalue":""},"POST":{},"COOKIE":{},"REQUEST":{"novalue":""}}"##),
+        (r##"GET x=1&&y=2&"##, "GET", r##"/?x=1&&y=2&"##, &[], r##""##, r##"{"GET":{"x":"1","y":"2"},"POST":{},"COOKIE":{},"REQUEST":{"x":"1","y":"2"}}"##),
+        (r##"GET +a+=%41+b"##, "GET", r##"/?+a+=%41+b"##, &[], r##""##, r##"{"GET":{"a_":"A b"},"POST":{},"COOKIE":{},"REQUEST":{"a_":"A b"}}"##),
+        (r##"GET p%zz=%zz%4"##, "GET", r##"/?p%zz=%zz%4"##, &[], r##""##, r##"{"GET":{"p%zz":"%zz%4"},"POST":{},"COOKIE":{},"REQUEST":{"p%zz":"%zz%4"}}"##),
+        (r##"GET dup=1&dup=2"##, "GET", r##"/?dup=1&dup=2"##, &[], r##""##, r##"{"GET":{"dup":"2"},"POST":{},"COOKIE":{},"REQUEST":{"dup":"2"}}"##),
+        (r##"GET nul%00x=1"##, "GET", r##"/?nul%00x=1"##, &[], r##""##, r##"{"GET":{"nul":"1"},"POST":{},"COOKIE":{},"REQUEST":{"nul":"1"}}"##),
+        (r##"GET nul=a%00b"##, "GET", r##"/?nul=a%00b"##, &[], r##""##, r##"{"GET":{"nul":"a\u0000b"},"POST":{},"COOKIE":{},"REQUEST":{"nul":"a\u0000b"}}"##),
+        (r##"GET a[5]=x&a[]=y"##, "GET", r##"/?a[5]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"5":"x","6":"y"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"5":"x","6":"y"}}}"##),
+        (r##"GET a[-5]=x&a[]=y"##, "GET", r##"/?a[-5]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"-5":"x","-4":"y"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"-5":"x","-4":"y"}}}"##),
+        (r##"GET a[9223372036854775807]=x&a[]=y"##, "GET", r##"/?a[9223372036854775807]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"9223372036854775807":"x"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"9223372036854775807":"x"}}}"##),
+        (r##"GET a=1;b=2"##, "GET", r##"/?a=1;b=2"##, &[], r##""##, r##"{"GET":{"a":"1;b=2"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1;b=2"}}"##),
+        (r##"GET a[b]c=1"##, "GET", r##"/?a[b]c=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[b][=1"##, "GET", r##"/?a[b][=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[%20b]=1"##, "GET", r##"/?a[%20b]=1"##, &[], r##""##, r##"{"GET":{"a":{" b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{" b":"1"}}}"##),
+        (r##"GET a[b.c]=1"##, "GET", r##"/?a[b.c]=1"##, &[], r##""##, r##"{"GET":{"a":{"b.c":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b.c":"1"}}}"##),
+        (r##"GET a.b[c.d]=1"##, "GET", r##"/?a.b[c.d]=1"##, &[], r##""##, r##"{"GET":{"a_b":{"c.d":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a_b":{"c.d":"1"}}}"##),
+        (r##"GET a%20b[c%20d]=1"##, "GET", r##"/?a%20b[c%20d]=1"##, &[], r##""##, r##"{"GET":{"a_b":{"c d":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a_b":{"c d":"1"}}}"##),
+        (r##"GET a[][b]=1&a[][b]=2"##, "GET", r##"/?a[][b]=1&a[][b]=2"##, &[], r##""##, r##"{"GET":{"a":{"0":{"b":"1"},"1":{"b":"2"}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"0":{"b":"1"},"1":{"b":"2"}}}}"##),
+        (r##"GET a[b]=1&a[b][c]=2"##, "GET", r##"/?a[b]=1&a[b][c]=2"##, &[], r##""##, r##"{"GET":{"a":{"b":{"c":"2"}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":{"c":"2"}}}}"##),
+        (r##"GET a[b][c]=2&a[b]=1"##, "GET", r##"/?a[b][c]=2&a[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[]=1&a=2"##, "GET", r##"/?a[]=1&a=2"##, &[], r##""##, r##"{"GET":{"a":"2"},"POST":{},"COOKIE":{},"REQUEST":{"a":"2"}}"##),
+        (r##"GET 0=x&1=y"##, "GET", r##"/?0=x&1=y"##, &[], r##""##, r##"{"GET":{"0":"x","1":"y"},"POST":{},"COOKIE":{},"REQUEST":{"0":"x","1":"y"}}"##),
+        (r##"GET 01=x&-1=y&1.5=z"##, "GET", r##"/?01=x&-1=y&1.5=z"##, &[], r##""##, r##"{"GET":{"01":"x","-1":"y","1_5":"z"},"POST":{},"COOKIE":{},"REQUEST":{"01":"x","-1":"y","1_5":"z"}}"##),
+        (r##"GET a[__Host-y]=1"##, "GET", r##"/?a[__Host-y]=1"##, &[], r##""##, r##"{"GET":{"a":{}},"POST":{},"COOKIE":{},"REQUEST":{"a":{}}}"##),
+        (r##"GET a[b]]=1"##, "GET", r##"/?a[b]]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[[b]=1"##, "GET", r##"/?a[[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"[b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"[b":"1"}}}"##),
+        (r##"GET []=1"##, "GET", r##"/?[]=1"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"GET a%5Bb%5D=1"##, "GET", r##"/?a%5Bb%5D=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a%00b[c]=1"##, "GET", r##"/?a%00b[c]=1"##, &[], r##""##, r##"{"GET":{"a":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1"}}"##),
+        (r##"GET a[]=1&a[5]=2&a[]=3"##, "GET", r##"/?a[]=1&a[5]=2&a[]=3"##, &[], r##""##, r##"{"GET":{"a":{"0":"1","5":"2","6":"3"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"0":"1","5":"2","6":"3"}}}"##),
+        (r##"POST a[b]=1"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=1"##, r##"{"GET":{},"POST":{"a":{"b":"1"}},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"POST c[]=2&c[]=3"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"c[]=2&c[]=3"##, r##"{"GET":{},"POST":{"c":{"0":"2","1":"3"}},"COOKIE":{},"REQUEST":{"c":{"0":"2","1":"3"}}}"##),
+        (r##"POST a=1&a[b]=2"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a=1&a[b]=2"##, r##"{"GET":{},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        (r##"POST a.b=1&a%20b=2"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a.b=1&a%20b=2"##, r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
+        (r##"POST x=1&&y=2&"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"x=1&&y=2&"##, r##"{"GET":{},"POST":{"x":"1","y":"2"},"COOKIE":{},"REQUEST":{"x":"1","y":"2"}}"##),
+        (r##"POST nul%00x=1&k=a%00b"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"nul%00x=1&k=a%00b"##, r##"{"GET":{},"POST":{"nul":"1","k":"a\u0000b"},"COOKIE":{},"REQUEST":{"nul":"1","k":"a\u0000b"}}"##),
+        (r##"POST a[b][c][]=x&a[b][c][]=y"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b][c][]=x&a[b][c][]=y"##, r##"{"GET":{},"POST":{"a":{"b":{"c":{"0":"x","1":"y"}}}},"COOKIE":{},"REQUEST":{"a":{"b":{"c":{"0":"x","1":"y"}}}}}"##),
+        (r##"POST k=%zz&j=%"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"k=%zz&j=%"##, r##"{"GET":{},"POST":{"k":"%zz","j":"%"},"COOKIE":{},"REQUEST":{"k":"%zz","j":"%"}}"##),
+        (r##"COOKIE a=1; b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1; b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a=2; a=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a=2; a=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=1"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"1"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[]=1; a[]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[]=1; a[]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"1","1":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a.b=1"##, "GET", r##"/"##, &[("Cookie", r##"a.b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a b=1"##, "GET", r##"/"##, &[("Cookie", r##"a b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE  a=1"##, "GET", r##"/"##, &[("Cookie", r##" a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a=%41+b"##, "GET", r##"/"##, &[("Cookie", r##"a=%41+b"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"A+b"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1&b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1&b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1&b=2"},"REQUEST":{}}"##),
+        (r##"COOKIE novalue"##, "GET", r##"/"##, &[("Cookie", r##"novalue"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"novalue":""},"REQUEST":{}}"##),
+        (r##"COOKIE =x"##, "GET", r##"/"##, &[("Cookie", r##"=x"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"COOKIE a=; b=3"##, "GET", r##"/"##, &[("Cookie", r##"a=; b=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"","b":"3"},"REQUEST":{}}"##),
+        (r##"COOKIE a b=1; a_b=2"##, "GET", r##"/"##, &[("Cookie", r##"a b=1; a_b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a_b=2; a b=1"##, "GET", r##"/"##, &[("Cookie", r##"a_b=2; a b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=1; a[b]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1; a[b]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=1; a[c]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1; a[c]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"1","c":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a=b=c"##, "GET", r##"/"##, &[("Cookie", r##"a=b=c"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"b=c"},"REQUEST":{}}"##),
+        (r##"COOKIE a%20b=1"##, "GET", r##"/"##, &[("Cookie", r##"a%20b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a%20b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a+b=1"##, "GET", r##"/"##, &[("Cookie", r##"a+b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a+b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a=%zz"##, "GET", r##"/"##, &[("Cookie", r##"a=%zz"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"%zz"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a[b]=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a[b]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=2; a=1"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=2; a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a[]=2; a[]=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a[]=2; a[]=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"2","1":"3"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[]=1; a=2; a[]=3"##, "GET", r##"/"##, &[("Cookie", r##"a[]=1; a=2; a[]=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"1","1":"3"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[=1; a[=2"##, "GET", r##"/"##, &[("Cookie", r##"a[=1; a[=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a = 1; b =2"##, "GET", r##"/"##, &[("Cookie", r##"a = 1; b =2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_":" 1","b_":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a=%00b"##, "GET", r##"/"##, &[("Cookie", r##"a=%00b"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"\u0000b"},"REQUEST":{}}"##),
+        (r##"COOKIE %00a=1"##, "GET", r##"/"##, &[("Cookie", r##"%00a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"%00a":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a.b=2; a_b=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a.b=2; a_b=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","a_b":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a; a=2"##, "GET", r##"/"##, &[("Cookie", r##"a; a=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":""},"REQUEST":{}}"##),
+        (r##"COOKIE a=1,b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1,b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1,b=2"},"REQUEST":{}}"##),
+        (r##"COOKIE  a=1;  b=2 ;c=3"##, "GET", r##"/"##, &[("Cookie", r##" a=1;  b=2 ;c=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2 ","c":"3"},"REQUEST":{}}"##),
+        (r##"COOKIE __Host-a=1; __Secure-x=2"##, "GET", r##"/"##, &[("Cookie", r##"__Host-a=1; __Secure-x=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"__Host-a":"1","__Secure-x":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1;;b=2;"##, "GET", r##"/"##, &[("Cookie", r##"a=1;;b=2;"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2"},"REQUEST":{}}"##),
+        (r##"merge nested"##, "POST", r##"/?a[b]=1&a[c]=2&s=x"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=3&a[d]=4&s[y]=1"##, r##"{"GET":{"a":{"b":"1","c":"2"},"s":"x"},"POST":{"a":{"b":"3","d":"4"},"s":{"y":"1"}},"COOKIE":{},"REQUEST":{"a":{"b":"3","c":"2","d":"4"},"s":{"y":"1"}}}"##),
+        (r##"merge scalar then array"##, "POST", r##"/?a=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=2"##, r##"{"GET":{"a":"1"},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        (r##"merge array then scalar"##, "POST", r##"/?a[b]=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a=2"##, r##"{"GET":{"a":{"b":"1"}},"POST":{"a":"2"},"COOKIE":{},"REQUEST":{"a":"2"}}"##),
+        (r##"merge lists"##, "POST", r##"/?a[]=1&a[]=2"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[]=3"##, r##"{"GET":{"a":{"0":"1","1":"2"}},"POST":{"a":{"0":"3"}},"COOKIE":{},"REQUEST":{"a":{"0":"3","1":"2"}}}"##),
+        (r##"merge deep"##, "POST", r##"/?a[x][y]=1&a[x][z]=2"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[x][y]=9&a[w]=8"##, r##"{"GET":{"a":{"x":{"y":"1","z":"2"}}},"POST":{"a":{"x":{"y":"9"},"w":"8"}},"COOKIE":{},"REQUEST":{"a":{"x":{"y":"9","z":"2"},"w":"8"}}}"##),
+        (r##"merge ints"##, "POST", r##"/?3=a&b=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"3=b&4=c"##, r##"{"GET":{"3":"a","b":"1"},"POST":{"3":"b","4":"c"},"COOKIE":{},"REQUEST":{"3":"b","b":"1","4":"c"}}"##),
+        (r##"request ignores cookies"##, "POST", r##"/?a=g&b=g&c[x]=g"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##), ("Cookie", r##"a=c; d=c; c[y]=c"##)], r##"a=p&e=p&c[z]=p"##, r##"{"GET":{"a":"g","b":"g","c":{"x":"g"}},"POST":{"a":"p","e":"p","c":{"z":"p"}},"COOKIE":{"a":"c","d":"c","c":{"y":"c"}},"REQUEST":{"a":"p","b":"g","c":{"x":"g","z":"p"},"e":"p"}}"##),
+    ];
+    let mut failures = Vec::new();
+    for (label, method, path, headers, body, expected) in cases {
+        let got = body_of(&addr, method, path, headers, body);
+        if got != *expected {
+            failures.push(format!("{label}\n  php:    {expected}\n  elephc: {got}"));
+        }
+    }
+    for (label, fields, expected) in multipart {
+        let parts: Vec<String> = fields.iter().map(|(n, v)| upload_part(n, None, None, v)).collect();
+        let got = post_multipart(&addr, "/", &parts);
+        if got != *expected {
+            failures.push(format!("{label}\n  php:    {expected}\n  elephc: {got}"));
+        }
+    }
+    assert!(failures.is_empty(), "{} case(s) differ from php:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Compiles a dump app that prints how many variables each superglobal kept, plus its pid.
+fn input_count_app(dir: &Path, flags: &[&str]) -> PathBuf {
+    let src = "<?php echo count($_GET), ',', count($_POST), ',', count($_COOKIE), ',', count($_REQUEST), ',', getmypid(), ',', json_encode(array_key_last($_GET)), ',', json_encode(array_key_last($_POST)), ',', json_encode(array_key_last($_COOKIE));";
+    compile_web_with_flags(dir, src, "app", flags)
+}
+
+/// Builds `n` fields `k0=0&k1=1…` with an optional name wrapper (`a[k%]`).
+fn numbered_fields(n: usize, name: &str) -> String {
+    (0..n)
+        .map(|i| format!("{}=1", name.replace('%', &i.to_string())))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Splits the count app's answer into (get, post, cookie, request, pid, last get, last post, last cookie).
+fn counts(body: &str) -> Vec<String> {
+    body.split(',').map(str::to_string).collect()
+}
+
+/// `max_input_vars` bounds each superglobal separately, the way `php -S` 8.5.10 does: 1000
+/// fields are read, the 1001st ends the scan, repeated and empty names count, and a request
+/// over the limit is still answered by the same worker.
+#[test]
+fn web_max_input_vars_bounds_every_superglobal_like_php() {
+    let dir = make_test_dir("web_input_limit");
+    let bin = input_count_app(&dir, &[]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
+    let first_pid = counts(&body_of(&addr, "GET", "/", &[], ""))[4].clone();
+    let get = |q: &str| counts(&body_of(&addr, "GET", &format!("/?{q}"), &[], ""));
+    // php: 1000 kept, last k999, for 1000, 1001 and 1005 fields alike.
+    assert_eq!(get(&numbered_fields(1000, "k%"))[0], "1000");
+    let over = get(&numbered_fields(1005, "k%"));
+    assert_eq!((over[0].as_str(), over[5].as_str()), ("1000", "\"k999\""));
+    // php: 2000 copies of one name read 1000 fields and keep one variable.
+    assert_eq!(get(&vec!["a=1"; 2000].join("&"))[0], "1");
+    // php: empty names count; 999 of them leave room for z, 1000 do not.
+    assert_eq!(get(&format!("{}&z=1", vec!["=x"; 999].join("&")))[0], "1");
+    assert_eq!(get(&format!("{}&z=1", vec!["=x"; 1000].join("&")))[0], "0");
+    // php: nested names count one field each, and all their leaves land in one array.
+    let nested = get(&numbered_fields(1001, "a[k%]"));
+    assert_eq!((nested[0].as_str(), nested[3].as_str()), ("1", "1"));
+    // Cookies: 1000 kept for 1000, 1001 and 1002 cookies.
+    let cookie = |n: usize| {
+        let header = (0..n).map(|i| format!("c{i}=1")).collect::<Vec<_>>().join("; ");
+        counts(&body_of(&addr, "GET", "/", &[("Cookie", &header)], ""))
+    };
+    assert_eq!(cookie(1000)[2], "1000");
+    assert_eq!(cookie(1002)[2], "1000");
+    assert_eq!(cookie(1002)[7], "\"c999\"");
+    // Multipart text fields: 1000 kept for 1001 and 1020 fields.
+    let multipart = |n: usize| {
+        let parts: Vec<String> = (0..n).map(|i| upload_part(&format!("f{i}"), None, None, "v")).collect();
+        counts(&post_multipart(&addr, "/", &parts))
+    };
+    assert_eq!(multipart(1000)[1], "1000");
+    assert_eq!(multipart(1001)[1], "1000");
+    assert_eq!(multipart(1100)[1], "1000");
+    // A urlencoded body keeps at least the first 1000 (php keeps 1001, one more: documented).
+    let post = counts(&body_of(&addr, "POST", "/", &urlenc, &numbered_fields(5000, "k%")));
+    assert!(post[1] == "1000" || post[1] == "1001", "post kept {}", post[1]);
+    assert_eq!(post[4], first_pid, "the worker must survive an oversized request");
+}
+
+/// `max_input_nesting_level` is 64 bracket pairs: 64 are kept, 65 drop the variable (and an
+/// earlier value of the same name from the same source) in `$_GET`, `$_POST`, `$_COOKIE` and
+/// multipart fields, like `php -S` 8.5.10.
+#[test]
+fn web_max_input_nesting_level_drops_deep_names_like_php() {
+    let dir = make_test_dir("web_input_nesting");
+    let src = "<?php function depth($v) { return is_array($v) ? 1 + depth(reset($v)) : 0; } foreach (['GET' => $_GET, 'POST' => $_POST, 'COOKIE' => $_COOKIE] as $k => $a) { echo $k, ':', json_encode(array_keys($a)), ':', isset($a['a']) ? depth($a['a']) : '-', ' '; }";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
+    let name = |pairs: usize| format!("a{}", "[x]".repeat(pairs));
+    let get = |q: String| body_of(&addr, "GET", &format!("/?{q}"), &[], "");
+    // 64 pairs: kept, 65 levels deep in all (the root array plus 64).
+    assert_eq!(get(format!("{}=1", name(64))), "GET:[\"a\"]:64 POST:[]:- COOKIE:[]:- ");
+    assert_eq!(get(format!("{}=1", name(65))), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    // 65 pairs also removes the value the same source stored under that root before.
+    assert_eq!(get(format!("a=0&b=2&{}=1", name(65))), "GET:[\"b\"]:- POST:[]:- COOKIE:[]:- ");
+    assert_eq!(get(format!("a{}=1", "[]".repeat(65))), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    assert_eq!(get(format!("a{}=1", "[]".repeat(64))), "GET:[\"a\"]:64 POST:[]:- COOKIE:[]:- ");
+    let post = |n: usize| body_of(&addr, "POST", "/", &urlenc, &format!("{}=1", name(n)));
+    assert_eq!(post(64), "GET:[]:- POST:[\"a\"]:64 COOKIE:[]:- ");
+    assert_eq!(post(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    let cookie = |n: usize| body_of(&addr, "GET", "/", &[("Cookie", &format!("{}=1", name(n)))], "");
+    assert_eq!(cookie(64), "GET:[]:- POST:[]:- COOKIE:[\"a\"]:64 ");
+    assert_eq!(cookie(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    let multipart = |n: usize| post_multipart(&addr, "/", &[upload_part(&name(n), None, None, "1")]);
+    assert_eq!(multipart(64), "GET:[]:- POST:[\"a\"]:64 COOKIE:[]:- ");
+    assert_eq!(multipart(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+}
+
+/// The parsing cost is linear and the answers stay right on the shapes that make a naive
+/// parser quadratic: 1000 keys nested 64 deep, 1000 keys collapsing into one array, one 8 MiB
+/// value, and a 700,000-key body that used to exhaust the heap and kill the worker. The same
+/// worker (same pid) answers every request.
+#[test]
+fn web_hostile_input_shapes_are_cheap_and_leave_the_worker_alive() {
+    let dir = make_test_dir("web_input_hostile");
+    let src = "<?php function leaves($v) { $n = 0; foreach ($v as $x) { $n += is_array($x) ? leaves($x) : 1; } return $n; } echo count($_POST), ',', leaves($_POST), ',', getmypid(), ',', isset($_POST['v']) ? strlen($_POST['v']) : 0;";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
+    let post = |body: &str| counts(&body_of(&addr, "POST", "/", &urlenc, body));
+    let deep: String = (0..1000).map(|i| format!("k{i}{}={i}", "[x]".repeat(64))).collect::<Vec<_>>().join("&");
+    let deep = post(&deep);
+    assert_eq!((deep[0].as_str(), deep[1].as_str()), ("1000", "1000"));
+    let pid = deep[2].clone();
+    let collide = post(&numbered_fields(1000, "a[k%]"));
+    assert_eq!((collide[0].as_str(), collide[1].as_str(), collide[2].as_str()), ("1", "1000", pid.as_str()));
+    let append = post(&vec!["a[]=1"; 1000].join("&"));
+    assert_eq!((append[0].as_str(), append[1].as_str()), ("1", "1000"));
+    let big = post(&format!("v={}", "a".repeat(8 * 1024 * 1024 - 64)));
+    assert_eq!((big[0].as_str(), big[3].as_str()), ("1", "8388544"));
+    let huge = post(&numbered_fields(700_000, "k%"));
+    assert_eq!((huge[0].as_str(), huge[1].as_str(), huge[2].as_str()), ("1000", "1000", pid.as_str()));
+}
+
+/// Nothing a request put in `$_GET`, `$_POST`, `$_COOKIE` or `$_REQUEST` is visible to the
+/// next request served by the same worker, nested arrays and list counters included.
+#[test]
+fn web_request_input_does_not_leak_into_the_next_request() {
+    let dir = make_test_dir("web_input_isolation");
+    let bin = compile_web(&dir, INPUT_DUMP_SRC, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", "k[n]=c; plain=1")];
+    let first = body_of(&addr, "POST", "/?g[a][b]=1&l[]=1&l[]=2", &urlenc, "p[x][y]=2&l[]=3");
+    assert!(first.contains(r#""g":{"a":{"b":"1"}}"#) && first.contains(r#""k":{"n":"c"}"#), "{first}");
+    let empty = r#"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"#;
+    assert_eq!(body_of(&addr, "GET", "/", &[], ""), empty);
+    // A list counter does not continue from the earlier request, and a name seen before is new.
+    let second = body_of(&addr, "GET", "/?l[]=9&g[c]=2", &[], "");
+    assert_eq!(
+        second,
+        r#"{"GET":{"l":{"0":"9"},"g":{"c":"2"}},"POST":{},"COOKIE":{},"REQUEST":{"l":{"0":"9"},"g":{"c":"2"}}}"#
+    );
+    assert_eq!(body_of(&addr, "POST", "/", &urlenc[..1], ""), empty);
+}
+
+/// The limits follow the build's ini: `--ini max_input_vars=5` bounds every source at 5 and
+/// logs php's startup warning once per source, `--ini max_input_nesting_level=2` keeps two
+/// bracket pairs, and `5K`-style quantities read like php.
+#[test]
+fn web_input_limits_follow_the_build_ini() {
+    let dir = make_test_dir("web_input_ini");
+    let bin = input_count_app(&dir, &["--ini", "max_input_vars=5", "--ini", "max_input_nesting_level=2"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let stderr_path = dir.join("server.stderr");
+    let stderr = fs::File::create(&stderr_path).expect("create stderr capture");
+    let mut server = Command::new(&bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .stderr(Stdio::from(stderr))
+        .spawn_group()
+        .expect("spawn server");
+    wait_until_ready(&addr);
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", "c0=1; c1=1; c2=1; c3=1; c4=1; c5=1; c6=1")];
+    let answer = counts(&body_of(&addr, "POST", "/?k0=1&k1=1&k2=1&k3=1&k4=1&k5=1&k6=1", &urlenc, "p0=1&p1=1&p2=1&p3=1&p4=1&p5=1&p6=1"));
+    assert_eq!(&answer[..3], ["5", "5", "5"], "{answer:?}");
+    let nested = body_of(&addr, "GET", "/?a[x][y]=1&b[x][y][z]=1", &[], "");
+    assert_eq!(counts(&nested)[0], "1", "the 3-deep name is dropped, the 2-deep one kept");
+    let pid = server.id();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = server.wait();
+    let log = fs::read_to_string(&stderr_path).expect("read stderr");
+    let warning = "PHP Warning:  PHP Request Startup: Input variables exceeded 5. To increase the limit change max_input_vars in php.ini. in Unknown on line 0";
+    assert_eq!(log.matches(warning).count(), 3, "one warning per source: {log:?}");
 }

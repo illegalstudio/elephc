@@ -531,7 +531,8 @@ mod tests {
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
         // prelude's five resource helpers too.
-        assert_eq!(eval_internal, 169);
+        // `__elephc_log_uncaught` (the `--web` catch-all's log_errors hook) joins them.
+        assert_eq!(eval_internal, 171);
         // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
         // `register_shutdown_function` among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
@@ -573,7 +574,8 @@ mod tests {
         // `get_html_translation_table` are registry builtins on native runtime helpers, and
         // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk`,
         // `error_get_last`, `error_clear_last` and `dl`.
-        assert_eq!(aot_registry, 1096);
+        // `__elephc_log_uncaught` adds one more AOT registry builtin.
+        assert_eq!(aot_registry, 1098);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -674,13 +676,13 @@ mod tests {
         // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
         // procedures outside the eight mutators, the five password provider functions, and
         // the five `proc_*` functions with their five internal resource helpers.
-        // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`
+        // The curl prelude's two internal handle helpers and `__elephc_set_display_errors`, `__elephc_set_error_log`
         // have no eval execution route either. Nor do `uniqid`, `get_debug_type` and
         // `array_find_key`, nor `array_change_key_case`, the eight keyed callback set
         // operations, the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor
         // `error_get_last`, `error_clear_last` and `dl`, nor `register_shutdown_function`.
-        assert_eq!(unsupported, 804);
+        assert_eq!(unsupported, 806);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

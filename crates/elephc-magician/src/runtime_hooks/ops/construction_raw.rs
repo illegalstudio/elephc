@@ -17,7 +17,11 @@ macro_rules! impl_construction_raw_ops {
             __elephc_eval_value_new_object(class_name.as_ptr(), class_name.len() as u64)
         })?;
         match self.is_null(object) {
-            Ok(false) => Ok(object),
+            Ok(false) => {
+                // A Throwable created by eval code reports the eval site, not the enclosing file.
+                crate::diag_site::stamp_throwable(object.as_ptr());
+                Ok(object)
+            }
             Ok(true) => {
                 self.release(object)?;
                 Err(EvalStatus::RuntimeFatal)
@@ -38,7 +42,7 @@ macro_rules! impl_construction_raw_ops {
         let (scope_ptr, scope_len) = self.current_class_scope_abi();
         let arg_array = self.arg_array(args)?;
         crate::runtime_hooks::owner_frames::with_owned_runtime_cell(arg_array, |owner| {
-            let ok = unsafe {
+            let ok = crate::diag_site::preserved(|| unsafe {
                 __elephc_eval_value_construct_object(
                     object.as_ptr(),
                     owner.borrowed().as_ptr(),
@@ -46,7 +50,7 @@ macro_rules! impl_construction_raw_ops {
                     scope_len,
                     self.context.cast(),
                 )
-            };
+            });
             let outcome = if ok == 0 {
                 self.take_pending_native_throwable()
                     .map_or(Err(EvalStatus::RuntimeFatal), |thrown| {

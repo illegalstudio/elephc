@@ -1034,6 +1034,22 @@ pub fn s_throw(value: Expr) -> Stmt {
     Stmt::new(StmtKind::Throw(value), node_span())
 }
 
+/// `if (strpos($var, "\0") !== false) { throw new \<exception>("<message>"); }`.
+///
+/// php refuses an embedded NUL byte in a path-like argument before it can truncate the name
+/// (null-byte injection). Preludes that hand such a parameter to an extern (a C string) or to an
+/// inner builtin call this first, so the exception names the PUBLIC function and parameter php
+/// names instead of an inner one. `exception` and `message` are php's own for that function:
+/// most throw `ValueError` ("... must not contain any null bytes"), a few `TypeError`.
+pub fn s_reject_nul_byte(var: &str, exception: &str, message: &str) -> Stmt {
+    s_if(
+        e_binop(e_call("strpos", vec![e_var(var), e_str("\0")]), BinOp::StrictNotEq, e_bool(false)),
+        vec![s_throw(e_new_fq(exception, vec![e_str(message)]))],
+        vec![],
+        None,
+    )
+}
+
 /// An expression evaluated for its effect.
 pub fn s_expr(value: Expr) -> Stmt {
     Stmt::new(StmtKind::ExprStmt(value), node_span())

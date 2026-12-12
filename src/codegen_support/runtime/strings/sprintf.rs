@@ -907,16 +907,12 @@ fn emit_fatal_paths(emitter: &mut Emitter) {
     emit_fatal(emitter, "__rt_sprintf_sfatal", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG.len());
 }
 
-/// Emits one AArch64 fatal exit block: write `len` bytes of `symbol` to stderr, then exit
-/// with status 255 (the status PHP uses for an uncaught fatal error).
+/// Emits one AArch64 fatal exit block: hand the diagnostic at `symbol` to the shared fatal
+/// report, which honours `display_errors`, records `error_get_last()`, runs the shutdown
+/// functions and exits with status 255 (the status PHP uses for an uncaught fatal error).
 fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, len: usize) {
     emitter.label(label);
-    emitter.instruction("mov x0, #2");                                          // write the diagnostic to stderr
-    abi::emit_symbol_address(emitter, "x1", symbol);
-    emitter.instruction(&format!("mov x2, #{}", len));                          // exact diagnostic byte length
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #255");                                        // PHP exits with 255 on a fatal error
-    emitter.syscall(1);
+    crate::codegen_support::runtime::exceptions::emit_enter_fatal_report(emitter, symbol, len); // php-shaped report, last error, shutdown functions, exit 255
 }
 
 #[cfg(test)]

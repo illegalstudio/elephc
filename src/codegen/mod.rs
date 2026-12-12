@@ -520,10 +520,15 @@ fn finalize_user_asm(
     }
     let runtime_interfaces = runtime_referenced_interfaces(module, &allowed_class_names);
     let runtime_classes = runtime_class_infos(module);
+    // Source adapters are emitted for EVERY class whose method body is emitted (the
+    // `runtime_classes` trim keeps exactly those), not only for the runtime-referenced
+    // classes: a direct call site (`emit_direct_resolved_method_call`, the callback
+    // targets, the shared Mixed ladders) names the adapter of any class with an emitted
+    // body, and the vtable tables merely add more references to the same symbols.
     crate::codegen_support::source_method_adapters::emit_source_method_adapters(
         &mut emitter,
         &runtime_classes,
-        Some(&allowed_class_names),
+        None,
     )
     .map_err(CodegenIrError::invalid_module)?;
     crate::codegen::interface_wrappers::emit_interface_return_wrappers(

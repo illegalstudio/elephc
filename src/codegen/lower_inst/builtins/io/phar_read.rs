@@ -132,6 +132,8 @@ fn path_is_user_wrapper(path: &str) -> bool {
 /// `StrConcat` graph starts at a literal. An unknown value stops the proof, so a
 /// dynamic `$url` still reaches the reader without a context.
 fn static_string_prefix(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
+    // The registry wraps a path operand in a `StrNulGuard`; the prefix lives in what it guards.
+    let value = crate::codegen::lower_inst::str_nul_guard::str_nul_guard_source(ctx, value);
     if let Some(literal) = optional_const_string_operand(ctx, value)? {
         return Ok(Some(literal));
     }

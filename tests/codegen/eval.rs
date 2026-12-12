@@ -13,6 +13,7 @@
 
 use crate::support::*;
 
+mod array_reference_keys;
 mod buffers;
 mod declaring_class_reflectors;
 mod early_binding;
@@ -25959,10 +25960,16 @@ echo $typed->getValue($object);
         "program unexpectedly succeeded: stdout={:?}",
         out.stdout
     );
-    assert_eq!(
-        out.stdout,
-        "Ada:\nFatal error: Uncaught Error: Typed property \
-EvalAotReflectUninitializedGetTarget::$typed must not be accessed before initialization\nStack trace:\n#0 {main}\n"
+    // php names the eval'd code location (`FILE(7) : eval()'d code:4`) after the message; the
+    // path is the per-test temp directory, so only the stable parts are asserted.
+    assert!(
+        out.stdout.starts_with(
+            "Ada:\nFatal error: Uncaught Error: Typed property \
+EvalAotReflectUninitializedGetTarget::$typed must not be accessed before initialization in "
+        ) && out.stdout.contains("test.php(7) : eval()'d code:4\nStack trace:\n#0 {main}\n  thrown in ")
+            && out.stdout.ends_with("test.php(7) : eval()'d code on line 4\n"),
+        "{}",
+        out.stdout
     );
     assert_eq!(out.stderr, "");
 }
