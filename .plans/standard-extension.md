@@ -155,7 +155,9 @@ before recomputing.
   ports `zend_ini_parse_quantity_internal()` with the signed result, warnings included, and
   sends them to the dispatcher as fragments so no heap block is live under an error handler.
   `get_cfg_var` reads a `[name, value]` table the lowering emits from `--ini` /
-  `elephc.toml`; array entries (`name[]=value`) are not modeled.
+  `elephc.toml`, seeded outside `--web` with the six entries the PHP CLI configures itself
+  (`INI_DEFAULT("display_errors")` and `HARDCODED_INI`); array entries (`name[]=value`) are
+  not modeled.
 - `include_path` lives in the runtime words `_include_path_ptr/len` (0 means the startup
   value, `.` unless `--ini` sets another). The ini wrappers move it through the internal
   `__elephc_ini_set_include_path`, which accepts a NUL byte as `ini_set()` does, while

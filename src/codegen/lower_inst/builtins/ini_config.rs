@@ -83,14 +83,30 @@ fn emit_set_include_path_call(
     Ok(())
 }
 
+/// The entries the PHP CLI puts in its configuration hash before any `-d`: php_cli.c's
+/// `INI_DEFAULT("display_errors", "1")` and the `HARDCODED_INI` lines it parses (8.5.10
+/// answers `get_cfg_var('register_argc_argv')` with `false` despite the line).
+const CLI_CONFIGURATION: [(&str, &str); 6] = [
+    ("display_errors", "1"),
+    ("html_errors", "0"),
+    ("implicit_flush", "1"),
+    ("output_buffering", "0"),
+    ("max_execution_time", "0"),
+    ("max_input_time", "-1"),
+];
+
 /// Lowers `get_cfg_var($option)` onto a lookup in the program's configuration table.
 ///
 /// The table holds one `[name, name_len, value, value_len]` row per directive name the
-/// compilation configured, with the last value winning as in php-src's configuration hash.
-/// An array entry (`name[]=value`) has no row, so it reads as `false`.
+/// compilation configured, with the last value winning as in php-src's configuration hash. A
+/// program that is not a `--web` server starts from the CLI's own entries, which `--ini`
+/// overrides. An array entry (`name[]=value`) has no row, so it reads as `false`.
 pub(crate) fn lower_get_cfg_var(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "get_cfg_var", 1)?;
     let mut rows: Vec<(String, String)> = Vec::new();
+    if !ctx.module.web {
+        rows.extend(CLI_CONFIGURATION.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+    }
     for (name, value) in crate::codegen_support::ini_overrides() {
         if name.contains('[') {
             continue;

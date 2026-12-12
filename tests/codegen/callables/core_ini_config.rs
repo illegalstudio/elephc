@@ -53,6 +53,7 @@ $g = "get_include_path";
 var_dump($g(), call_user_func("get_include_path"));
 var_dump(php_ini_loaded_file(), php_ini_scanned_files());
 var_dump(get_cfg_var("cfg_file_path"), get_cfg_var("no_such_directive"));
+var_dump(get_cfg_var("display_errors"), get_cfg_var("max_input_time"), get_cfg_var("register_argc_argv"));
 ini_restore("include_path");
 var_dump(get_include_path() === $start);
 "##,
@@ -93,17 +94,21 @@ bool(false)
 bool(false)
 bool(false)
 bool(false)
+string(1) "1"
+string(2) "-1"
+bool(false)
 bool(true)
 "##
     );
 }
 
 /// Verifies the startup `include_path` and the `get_cfg_var()` table come from the `--ini`
-/// overrides, with the last value of a name winning and names compared exactly, against
-/// `php -n -d include_path=/opt/lib -d foo=bar -d foo=baz -d empty=`.
+/// overrides, with the last value of a name winning, names compared exactly and the CLI's own
+/// configuration entries overridden, against
+/// `php -n -d include_path=/opt/lib -d foo=bar -d foo=baz -d empty= -d output_buffering=4096`.
 #[test]
 fn test_core_ini_config_reads_the_ini_overrides() {
-    let ini = [("include_path", "/opt/lib"), ("foo", "bar"), ("foo", "baz"), ("empty", "")]
+    let ini = [("include_path", "/opt/lib"), ("foo", "bar"), ("foo", "baz"), ("empty", ""), ("output_buffering", "4096")]
         .map(|(name, value)| (name.to_string(), value.to_string()));
     let output = compile_and_run_capture_with_ini(
         r##"<?php
@@ -115,6 +120,7 @@ var_dump(ini_get_all("core")["include_path"]["global_value"]);
 var_dump(get_cfg_var("foo"), get_cfg_var("FOO"), get_cfg_var("include_path"), get_cfg_var("empty"), get_cfg_var("fo"), get_cfg_var("fooo"));
 $f = "get_cfg_var";
 var_dump($f("foo"));
+var_dump(get_cfg_var("output_buffering"), get_cfg_var("html_errors"), get_cfg_var("implicit_flush"), get_cfg_var("max_execution_time"));
 "##,
         &ini,
     );
@@ -133,6 +139,10 @@ string(0) ""
 bool(false)
 bool(false)
 string(3) "baz"
+string(4) "4096"
+string(1) "0"
+string(1) "1"
+string(1) "0"
 "##
     );
 }
