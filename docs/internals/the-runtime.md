@@ -1663,7 +1663,7 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_stream_set_blocking` / `__rt_stream_set_timeout` | Per-descriptor blocking mode and read timeout |
 | `__rt_stream_get_contents` / `__rt_stream_get_contents_bounded` / `__rt_stream_get_line` | Bulk and line-delimited stream reads |
 | `__rt_stream_copy_to_stream` | Copy bytes between two descriptors |
-| `__rt_stream_get_meta_data` | Build the `stream_get_meta_data()` associative array |
+| `__rt_stream_get_meta_data` | Build the `stream_get_meta_data()` associative array in php-src key order; `_glob_handles` / `_dir_handles` entries take the directory shape and a `_stream_origin` stamp the `php://memory` / `php://temp` shape |
 | `__rt_stream_context_set_option_4` | Store context options consumed by the open/transfer helpers |
 | `__rt_stream_isatty` | TTY detection for descriptors |
 | `__rt_data_stream` | `data://` stream payload decoding |
@@ -1692,7 +1692,8 @@ A `convert.iconv.*` write filter keeps its libc `iconv_t` open across writes. Ap
 
 | Routine | What it does |
 |---|---|
-| `__rt_fopen_maybe_phar` / `__rt_file_get_contents_maybe_phar` | Route dynamic `phar://` read paths to archive entry reads and write-mode `fopen()` paths to PHAR write streams, falling through to plain file I/O otherwise |
+| `__rt_fopen_maybe_phar` / `__rt_file_get_contents_maybe_phar` | Route dynamic `fopen()` `php://` URLs to `__rt_fopen_php_url`, dynamic `phar://` read paths to archive entry reads and write-mode `fopen()` paths to PHAR write streams, falling through to plain file I/O otherwise |
+| `__rt_fopen_php_url` | Open a `php://` URL with php-src's ASCII case-insensitive names (literal `php://memory` / `php://temp` lowering calls it too): `memory` / `temp[/...]` through `__rt_tmpfile`, then stamp `_stream_origin[fd]` with the kind and PHP's normalized mode class (cleared again by `__rt_fopen`, `__rt_tmpfile`, `fclose()` and implicit scope-exit close), `stdin` / `input` / `stdout` / `output` / `stderr` / `fd/N` as an owned `dup()`; an unknown name warns `Invalid php:// URL specified` and returns `-1`, and `filter/...` falls through to `__rt_fopen` |
 | `__rt_phar_read_entry` | Locate and read one entry from a PHAR URL through the `elephc-phar` bridge, which handles native PHAR, tar, and ZIP containers and authenticates OpenSSL signatures with `<archive>.pubkey`; missing/invalid keys and a missing bridge fail closed rather than entering the legacy unauthenticated assembly parser |
 | `__rt_phar_write_open` / `__rt_phar_write_open_url` / `__rt_phar_write_append` / `__rt_phar_write_finalize` / `__rt_file_put_contents_maybe_phar` | Buffer `phar://` write entries in bridge-owned descriptor slots, then finalize each through the `elephc-phar` bridge so native PHAR, tar, and ZIP archives preserve existing entries; runtime-built `file_put_contents()` and `fopen()` write URLs call a bridge variant that splits the full `phar://` URL; the assembly fallback still emits a single-entry SHA1-signed native archive |
 
@@ -1980,7 +1981,7 @@ they are internal assembly interfaces.
 | `__rt_eval_owner_frame_noop` | `eval_bridge/owner_frames.rs` | No-op cleanup entry for a Rust-owned temporary visitor record. |
 | `__rt_debuginfo_fatal` | `exceptions/uncaught_report.rs` | Report a fatal error when `__debugInfo()` fails to return the required array. |
 | `__rt_cleanup_print_r_capture` | `io/print_r_buffer.rs` | Release abandoned growable print_r capture storage during unwinding. |
-| `__rt_print_r_hash`, `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render associative and indexed arrays, indentation, keys, and individual values for `print_r()`. |
+| `__rt_print_r_hash`, `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render associative and indexed arrays, indentation, keys, and individual values for `print_r()`; `__rt_print_r_value` renders a tag-9 resource as `Resource id #N` through the capture-aware `__rt_pr_write`. |
 | `__rt_simplexml_wrapper_failure` | `io/simplexml_wrapper_failure.rs` | Raise the chained TypeError produced by a SimpleXML stream-wrapper context assignment. |
 | `__rt_abs_int` | `numeric.rs` | Compute the raw integer absolute-value fast path. |
 | `__rt_obj_debuginfo_fetch`, `__rt_pr_debuginfo_object`, `__rt_vd_debuginfo_object` | `objects/debug_info.rs` | Fetch user `__debugInfo()` projections and render them through `var_dump()` and `print_r()`. |

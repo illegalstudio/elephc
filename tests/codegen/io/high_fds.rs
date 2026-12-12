@@ -402,3 +402,50 @@ echo "done\n";
     assert_eq!(first, Some(0x16), "the write must start a TLS handshake record");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// php://memory and php://temp streams opened above fd 300 keep their origin stamp: the
+/// `_stream_origin` table grows like the other per-fd tables, so `stream_get_meta_data()`
+/// reports PHP's `PHP`/`MEMORY`/`TEMP` shape instead of a plain `STDIO` stream, and a closed
+/// stream's stamp is not inherited by the plain tmpfile() or file that reuses its number.
+#[test]
+fn test_high_fd_php_memory_temp_metadata_match_php() {
+    if !ensure_fd_headroom("test_high_fd_php_memory_temp_metadata_match_php", NEEDED_FDS) {
+        return;
+    }
+    let source = format!(
+        "{PAD_FDS}{}",
+        r#"
+$m = fopen('php://memory', 'w+');
+$mm = stream_get_meta_data($m);
+echo $mm['wrapper_type'], '|', $mm['stream_type'], '|', $mm['mode'], '|', $mm['uri'], '|', implode(',', array_keys($mm)), "\n";
+$t = fopen('php://temp', 'r');
+$tm = stream_get_meta_data($t);
+echo $tm['wrapper_type'], '|', $tm['stream_type'], '|', $tm['mode'], '|', $tm['uri'], '|', implode(',', array_keys($tm)), "\n";
+$a = fopen('php://temp/maxmemory:64', 'a');
+$am = stream_get_meta_data($a);
+echo $am['wrapper_type'], '|', $am['stream_type'], '|', $am['mode'], "\n";
+fclose($m);
+fclose($t);
+fclose($a);
+$f = tmpfile();
+$fm = stream_get_meta_data($f);
+echo $fm['wrapper_type'], '|', $fm['stream_type'], "\n";
+fclose($f);
+$g = fopen('probe.txt', 'w');
+$gm = stream_get_meta_data($g);
+echo $gm['wrapper_type'], '|', $gm['stream_type'], '|', $gm['mode'], "\n";
+fclose($g);
+foreach ($pad as $q) { fclose($q); }
+"#
+    );
+    let (out, dir) = compile_and_run_in_dir(&source);
+    assert_eq!(
+        out,
+        "PHP|MEMORY|w+b|php://memory|timed_out,blocked,eof,wrapper_type,stream_type,mode,unread_bytes,seekable,uri\n\
+         PHP|TEMP|rb|php://temp|wrapper_type,stream_type,mode,unread_bytes,seekable,uri\n\
+         PHP|TEMP|a+b\n\
+         plainfile|STDIO\n\
+         plainfile|STDIO|w\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

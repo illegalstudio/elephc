@@ -63,6 +63,7 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     emit_iconv_flush_on_close_for_current_fd(ctx);
     emit_tls_session_teardown_for_current_fd(ctx);
     if ctx.module.web_application { retire_fd_metadata(ctx); }
+    emit_forget_stream_origin(ctx);
     if matches!(ctx.emitter.target.arch, Arch::X86_64) {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
     }
@@ -140,6 +141,25 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&after_dispatch_label);
 }
 
+/// Clears `_stream_origin[fd]` for the descriptor in the result register on every build.
+///
+/// `retire_fd_metadata()` runs only for web applications, but a CLI program reuses
+/// descriptor numbers too: without this, the next socket, pipe or `php://` duplicate that
+/// receives a closed `php://memory`/`php://temp` descriptor number would report
+/// `MEMORY`/`TEMP` from `stream_get_meta_data()`.
+fn emit_forget_stream_origin(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // forget the php:// origin before the fd number is reused
+        }
+        Arch::X86_64 => {
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // forget the php:// origin before the fd number is reused
+        }
+    }
+}
+
 /// Detaches descriptor metadata before a user filter close hook can throw.
 fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
     // -- retire the independently persisted connection host while preserving the descriptor --
@@ -160,12 +180,13 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
         FdTable::EofFlags,
         FdTable::ChunkSize,
         FdTable::PhpWrapperFds,
+        FdTable::StreamOrigin,
     ] {
         fd_tables::emit_fd_slot_address(ctx.emitter, table, fd, base, scratch);
         if table == FdTable::ChunkSize {
             ctx.emitter.instruction(if arm { "str xzr, [x9]" } else { "mov QWORD PTR [r9], 0" }); // retire the stream's configured chunk size
         } else {
-            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor
+            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF, php:// wrapper and origin state with this descriptor
         }
     }
 }
