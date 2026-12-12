@@ -29,7 +29,7 @@ Releases are listed newest first.
 - Fixed `feof()` to report end of file right after a short `fread()` on regular files and memory streams.
 - Fixed programs that open 256 or more streams, which crashed, and `fread()` reporting end of file when a signal interrupted its first read.
 - Fixed `feof()` reporting true on a new `popen()` stream that reuses the descriptor of a fully read, closed file: `fclose()` and `pclose()` now reset the descriptor's end-of-file state, so the command's output can be read. `stream_filter_append()` and `stream_filter_prepend()` on user-wrapper and `phar://` streams now return `false` instead of reporting success while dropping the filter.
-- Fixed `strtotime()` with a base timestamp: a relative time with a time zone, such as `strtotime("+1 day UTC", 0)`, returned `false`, and a computed base such as `$argc - 1` failed to compile.
+- Fixed `strtotime()` on a literal datetime that ends with a fixed time zone and has a base timestamp: `strtotime("+1 day UTC", 0)` returned `false`, and `strtotime("+1 day UTC", $argc - 1)` failed to compile.
 - Fixed `tempnam()` to return the resolved absolute path, fall back to the system temporary directory with a notice, and reject NUL bytes.
 - Fixed `new $class(...)` with surplus arguments: user constructors now run, and built-in constructors throw `ArgumentCountError`.
 - Fixed PHPDoc `@template` classes to report their written name in `get_class()`, `::class`, dumps and serialization, to resolve that name in callable arrays, `Class::method` strings, `is_callable()` and `Closure::bind()`, and accepted `new` of a template class in parameter defaults.
@@ -42,6 +42,7 @@ Releases are listed newest first.
 - Fixed `var_dump()`, `print_r()` and `var_export()` of `DateTime`, `DateTimeImmutable` and their subclasses to show PHP's `date`, `timezone_type` and `timezone` fields instead of internal storage.
 - Fixed negating a float zero at run time to give `-0` like PHP, so `fdiv(1, -$zero)` is `-INF`.
 - Fixed dynamic calls of user functions with surplus arguments, which failed to compile, and with missing arguments, which now throw PHP's `ArgumentCountError` message.
+- Fixed calls through a variable holding a builtin name, such as `$f = "strlen"`: the wrong number of arguments now throws `ArgumentCountError` after the arguments run, instead of ignoring the extras, and an incompatible argument throws `TypeError` instead of failing to compile.
 - Fixed `new DateTimeZone()` to validate identifiers like PHP, throwing `DateInvalidTimeZoneException` for unknown names, and to support fixed offsets such as `+04:05` and `GMT-03:30` in `getName()` and `getOffset()`.
 - Fixed `++` and `--` to follow PHP on booleans, which stay unchanged with PHP's warning, on string properties, which step like strings (`"a"` becomes `"b"`), and inside `eval()` on non-numeric strings.
 - Fixed `$GLOBALS`: nested element writes, appends, compound assignments and `unset()` through `$GLOBALS["name"]` now change the real global, reads of an undefined entry warn and yield `null` like PHP, and `foreach` or `array_key_exists()` over `$GLOBALS` inside a function see every program global. A non-literal `$GLOBALS` key, which compiled but missed the global, is now a compile error.
