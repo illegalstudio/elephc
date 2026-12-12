@@ -35,7 +35,7 @@ mod artifact_io;
 pub(crate) use artifact_io::write_artifact;
 mod backend;
 mod eir_output;
-mod frontend;
+pub(crate) mod frontend;
 mod output;
 
 use output::{dynamic_eval_capability_warning, output_paths, OutputPaths};
@@ -187,6 +187,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         apm_exclude,
         quiet,
         ini_overrides,
+        scan,
+        scan_json: _,
+        scan_html: _,
+        scan_fail_on: _,
     } = config;
     let filename = filename.as_str();
     crate::progress::init(quiet);
@@ -318,7 +322,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             process::exit(1);
         }
     };
-    let ast =match autoload::collect_aliases(ast) {
+    let mut ast = match autoload::collect_aliases(ast) {
         Ok(ast) => ast,
         Err(error) => {
             crate::progress::clear();
@@ -327,6 +331,14 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         }
     };
     timings.record_since("resolve", phase_started);
+    // In scan mode the files withheld behind a broken include are dropped from the
+    // program (the resolver's include hook records them), so every later pass — the
+    // profile report, the floor, the prelude probe, the sweep, the checker — sees only
+    // the healthy subgraph, while the report lists the withheld files in its
+    // unscannable tier.
+    if scan {
+        crate::scanner::drop_withheld(&mut ast);
+    }
     // Compile-time deprecations raised while each physical file was prepared, reported where
     // php-src reports them: before the program runs, ahead of the checker's own diagnostics.
     for warning in errors::take_deferred_warnings() {
@@ -344,11 +356,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // Reject a profile the program's own syntax could never have run under. elephc's parser
     // accepts the whole language whatever `--php-version` says, so without this a file using
     // 8.4 property hooks compiles under `--php-version 8.2` and bakes `PHP_VERSION = "8.2.0"`
-    // into a binary its source contradicts.
-    if let Some(error) = crate::php_profile::floor_violation(&ast, php_version) {
-        crate::progress::clear();
-        errors::report(&error);
-        process::exit(1);
+    // into a binary its source contradicts. A scan reports the floor as a blocker finding
+    // instead of aborting, so the report stays one document.
+    if let Some((error, required)) = crate::php_profile::floor_violation_with_profile(&ast, php_version) {
+        if scan {
+            crate::scanner::push_profile_blocker(&error, required.spelling());
+        } else {
+            crate::progress::clear();
+            errors::report(&error);
+            process::exit(1);
+        }
     }
 
     // The preludes below are decided on the entry program, but the autoload pass that loads the
@@ -369,6 +386,14 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     };
     timings.record_since("autoload-prelude-probe", phase_started);
     let autoloaded = |group: &str| autoloaded_preludes.groups.contains(group);
+    // In scan mode the capability sweep reads the program HERE — the last stage where the
+    // AST is the user's own code, before any compiler prelude is injected, and the same
+    // stage every prelude decision in the build consults. Need detection therefore uses
+    // the exact detectors and tables the build itself consults.
+    if scan {
+        crate::scanner::collect_sweep(&ast, &autoloaded_preludes);
+        crate::scanner::collect_forced_packages(&with_crates);
+    }
 
     // Decide XML usage while the AST still contains only user and resolved-include code.
     // Opaque eval pulls in the large core prelude below; running XML's namespace-aware DOM
@@ -1191,9 +1216,25 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let (mut ast, mut check_result) = match crate::generics::monomorphize(ast, |program, bounds| {
         types::check_with_target_and_options(program, target, check_options, bounds)
     }) {
-        Ok(pair) => pair,
+        Ok(pair) => {
+            if scan {
+                let packages =
+                    crate::linker::native_packages_for_libraries(&pair.1.required_libraries);
+                crate::scanner::push_required_packages(&packages, "required libraries");
+            }
+            pair
+        }
         Err(e) => {
             crate::progress::clear();
+            // A scan turns the checker's bundled refusals into blocker findings and
+            // still prints the full report (capability needs included), then exits
+            // with the `--fail-on` code: the CI gate answers nonzero with evidence.
+            if scan {
+                for refusal in e.flatten() {
+                    crate::scanner::push_blocker(&refusal, "type check");
+                }
+                crate::scanner::finish(1 + opcache_included_files.len() + opcache_autoloaded_files.len(), opcache_autoloaded_files.len(), &opcache_included_files, &opcache_autoloaded_files);
+            }
             // A file autoloaded while checking compiled before the error, as in php.
             for warning in errors::take_deferred_warnings() {
                 errors::report_warning(&warning);
@@ -1303,7 +1344,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         );
     }
 
-    if check_only && exported_functions.is_empty() && exported_classes.is_empty() {
+    // In scan mode the analysis terminal lives BELOW the EIR lowering (see the ir-lower
+    // phase): lowering refusals are findings, not aborts. The legacy `--check` keeps its
+    // compiler success line here.
+    if check_only && !scan && exported_functions.is_empty() && exported_classes.is_empty() {
         crate::progress::clear();
         timings.report();
         crate::progress::finish_ok(&format!("Checked '{}'", filename), timings.elapsed());
@@ -1455,11 +1499,31 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             // A refused shape is an ordinary source-level diagnostic, so it is reported with the
             // same file/line formatting as a checker error instead of a bare backend message.
             crate::progress::clear();
+            // In scan mode the refusal is one finding; every other refusal the lowering
+            // collected across its phases is drained from the sink and the report
+            // terminal runs with the full finding set.
+            if scan {
+                crate::scanner::push_blocker(&error, "EIR lowering");
+                for refusal in crate::scanner::drain_lowering_refusals() {
+                    crate::scanner::push_blocker(&refusal, "EIR lowering");
+                }
+                crate::scanner::finish(1 + opcache_included_files.len() + opcache_autoloaded_files.len(), opcache_autoloaded_files.len(), &opcache_included_files, &opcache_autoloaded_files);
+            }
             errors::report(&error.with_file(filename.to_string()));
             process::exit(1);
         }
         Err(err) => {
             crate::progress::clear();
+            // Validation failures carry no span, so a scan reports them as findings
+            // naming the function when the lowering retained one.
+            if scan {
+                if let ir_lower::LoweringError::ValidationInFunction { function, error, detail } = &err {
+                    crate::scanner::push_validation(format!("EIR validation in {function}"), format!("{error:?}{detail}"));
+                } else {
+                    crate::scanner::push_validation("EIR validation".to_string(), format!("{err:?}"));
+                }
+                crate::scanner::finish(1 + opcache_included_files.len() + opcache_autoloaded_files.len(), opcache_autoloaded_files.len(), &opcache_included_files, &opcache_autoloaded_files);
+            }
             eprintln!("EIR lowering error: {}", err);
             process::exit(1);
         }
@@ -1471,6 +1535,29 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         .map(|entry| entry.path.clone())
         .collect();
     timings.record_since("ir-lower", phase_started);
+    // A scan's terminal sits after the EIR lowering so its refusals are findings; the
+    // module itself is discarded (scan writes no artifact).
+    if scan {
+        let mut packages = Vec::new();
+        let mut libraries: Vec<String> = Vec::new();
+        for requirement in crate::codegen_support::link_requirements_for_runtime_features(
+            ir_module.required_runtime_features,
+        ) {
+            match requirement {
+                crate::codegen_support::LinkRequirement::NativePackage(package) => {
+                    packages.push(package)
+                }
+                crate::codegen_support::LinkRequirement::Bridge(library) => {
+                    libraries.push(library.to_string())
+                }
+                crate::codegen_support::LinkRequirement::SystemLibrary(_) => {}
+            }
+        }
+        packages.extend(crate::linker::native_packages_for_libraries(&libraries));
+        crate::scanner::push_required_packages(&packages, "runtime features");
+        crate::progress::clear();
+        crate::scanner::finish(1 + opcache_included_files.len() + opcache_autoloaded_files.len(), opcache_autoloaded_files.len(), &opcache_included_files, &opcache_autoloaded_files);
+    }
 
     if emit.is_library() || (check_only && !exported_functions.is_empty()) {
         let validate = if emit == Emit::Phpext { exports::validate_phpext_call_graph } else { exports::validate_cdylib_call_graph };

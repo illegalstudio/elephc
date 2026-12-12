@@ -44,6 +44,9 @@ pub fn run() {
             apply_project_ini(&mut config);
             apply_project_monitoring(&mut config);
             emit_ini_override_warnings(&config);
+            if config.scan {
+                std::process::exit(crate::scanner::run(config));
+            }
             pipeline::compile(config);
         }
         cli::Command::Run(mut command) => {

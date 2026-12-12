@@ -60,6 +60,11 @@ pub(crate) struct Usage {
     pub(crate) classes: HashSet<String>,
     /// Method names seen on a receiver whose class this walk cannot know.
     pub(crate) methods: HashSet<String>,
+    /// Best-effort `$var = new Class` bindings used to correlate a method call with its
+    /// receiver class instead of pairing two independent name sets.
+    receiver_classes: HashMap<String, String>,
+    /// Correlated `(class, method)` pairs from instance and static receivers.
+    pub(crate) method_receivers: HashSet<(String, String)>,
     /// Global constant names, case-sensitive, normalized without a leading separator.
     pub(crate) constants: HashSet<String>,
     /// Every string literal in the subtree, normalized. The fallback root set.
@@ -261,9 +266,31 @@ fn record_method(usage: &mut Usage, name: &str) {
     if usage.environment_mode { usage.callable_wildcard_methods.insert(php_symbol_key(name)); }
 }
 
+/// Records one method call whose receiver class is known (`new C()->m()` or `$x->m()` after
+/// `$x = new C`), so a stub cannot pair a class and a method that occur independently.
+fn record_receiver_method(usage: &mut Usage, object: &crate::parser::ast::Expr, method: &str) {
+    let class = match &object.kind {
+        crate::parser::ast::ExprKind::NewObject { class_name, .. } => {
+            Some(php_symbol_key(&class_name.as_canonical()))
+        }
+        crate::parser::ast::ExprKind::Variable(name) => usage.receiver_classes.get(name).cloned(),
+        _ => None,
+    };
+    if let Some(class) = class {
+        usage
+            .method_receivers
+            .insert((class, php_symbol_key(method)));
+    }
+}
+
 /// Records a named static receiver without rooting unrelated classes' same-named methods.
 fn record_static_method(usage: &mut Usage, receiver: &crate::parser::ast::StaticReceiver, method: &str) {
     usage.methods.insert(php_symbol_key(method));
+    if let crate::parser::ast::StaticReceiver::Named(name) = receiver {
+        usage
+            .method_receivers
+            .insert((php_symbol_key(&name.as_canonical()), php_symbol_key(method)));
+    }
     if !usage.environment_mode { return; }
     let class = match receiver.written_class_receiver() {
         StaticReceiver::Named(name) => Some(name.as_canonical()),
@@ -715,7 +742,16 @@ fn scan_program(program: &[Stmt], usage: &mut Usage) {
 fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
     match &stmt.kind {
         StmtKind::Assign { name, value } | StmtKind::TypedAssign { name, value, .. }
-        | StmtKind::StaticVar { name, init: value } => usage.callable_names.assignment(name, value),
+        | StmtKind::StaticVar { name, init: value } => {
+            usage.callable_names.assignment(name, value);
+            if let ExprKind::NewObject { class_name, .. } = &value.kind {
+                usage
+                    .receiver_classes
+                    .insert(name.clone(), php_symbol_key(&class_name.as_canonical()));
+            } else {
+                usage.receiver_classes.remove(name);
+            }
+        }
         StmtKind::RefAssign { target, source } => {
             usage.callable_names.write(target);
             usage.callable_names.write_target(source);
@@ -1206,6 +1242,10 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                     }) = probe.member.and_then(|index| args.get(index))
                     {
                         record_method(usage, member);
+                        usage.method_receivers.insert((
+                            php_symbol_key(class),
+                            php_symbol_key(member),
+                        ));
                     }
                 } else {
                     // The class it asks about cannot be read, and a wrong answer is silent.
@@ -1271,6 +1311,7 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         // class rather than as anything pointing back here.
         ExprKind::FirstClassCallable(CallableTarget::Method { object, method }) => {
             if method.eq_ignore_ascii_case("fromCallable") || method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY { usage.callable_names.unknown_call(); }
+            record_receiver_method(usage, object, method);
             record_method(usage, method);
             scan_expr(object, usage);
         }
@@ -1355,6 +1396,13 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         } => {
             if let ExprKind::Variable(name) = &target.kind {
                 usage.callable_names.assignment(name, value);
+                if let ExprKind::NewObject { class_name, .. } = &value.kind {
+                    usage
+                        .receiver_classes
+                        .insert(name.clone(), php_symbol_key(&class_name.as_canonical()));
+                } else {
+                    usage.receiver_classes.remove(name);
+                }
             } else {
                 usage.callable_names.write_target(target);
             }
@@ -1526,8 +1574,9 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
             args,
         } => {
             if method.eq_ignore_ascii_case("__construct") { usage.callable_names.unknown_call(); }
-            // The receiver's class is unknown before name resolution, so the METHOD NAME is the
-            // only handle. The pruner roots every class that declares it.
+            // The pruner still roots every class that declares the method; the scan also
+            // records the correlated receiver pair for stub attribution.
+            record_receiver_method(usage, object, method);
             record_method(usage, method);
             scan_expr(object, usage);
             for arg in args {

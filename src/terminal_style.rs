@@ -178,6 +178,8 @@ pub(crate) fn previous_flag_takes_value(args: &[String], index: usize) -> bool {
             | "--pprof"
             | "--dot"
             | "--html"
+            | "--json"
+            | "--fail-on"
             | "--trace"
             | "--serve"
             | "--key"
@@ -511,6 +513,7 @@ fn is_command_token(token: &str) -> bool {
         token,
         "build"
             | "run"
+            | "scan"
             | "check"
             | "test"
             | "repl"
@@ -571,6 +574,21 @@ mod tests {
         assert_eq!(ColorChoice::parse("always"), Ok(ColorChoice::Always));
         assert_eq!(ColorChoice::parse("never"), Ok(ColorChoice::Never));
         assert!(ColorChoice::parse("sometimes").is_err());
+    }
+
+    /// The scan's split value flags are registered so global style stripping cannot eat
+    /// the token in value position.
+    #[test]
+    fn scan_value_flags_are_value_taking() {
+        let args: Vec<String> = [
+            "elephc", "scan", "--json", "out.json", "--fail-on", "stub", "--html", "page.html",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_string())
+        .collect();
+        assert!(super::previous_flag_takes_value(&args, 3));
+        assert!(super::previous_flag_takes_value(&args, 5));
+        assert!(super::previous_flag_takes_value(&args, 7));
     }
 
     /// Disabled color leaves text byte-identical, with no escape codes.

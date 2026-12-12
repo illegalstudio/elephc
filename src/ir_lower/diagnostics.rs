@@ -42,6 +42,16 @@ pub(crate) fn refuse(span: Span, message: &str) {
     });
 }
 
+/// Hand-scoped drain used by the scanner: removes and returns every refusal collected
+/// during the current run, in emission order.
+pub fn drain_scan_refusals() -> Vec<CompileError> {
+    let mut drained = Vec::new();
+    while let Some(error) = take_first() {
+        drained.push(error);
+    }
+    drained
+}
+
 /// Returns the number of refusals recorded so far, which is a rollback mark.
 pub(crate) fn mark() -> usize {
     REFUSALS.with(|refusals| refusals.borrow().len())

@@ -19,7 +19,7 @@ elephc
 elephc help [COMMAND]
 elephc build [OPTIONS] <source-file>
 elephc run [OPTIONS] <source-file> [-- <program-args>...]
-elephc check [OPTIONS] <source-file>
+elephc scan [OPTIONS] <source-file>
 elephc --version
 elephc native <COMMAND> [OPTIONS]
 elephc extension <COMMAND> [OPTIONS]
@@ -33,12 +33,13 @@ elephc repl [OPTIONS]
 elephc test [PATH] [OPTIONS] [COMPILE OPTIONS]
 ```
 
-For `build` and `check`, exactly one positional argument is required: the path to
+For `build` and `scan`, exactly one positional argument is required: the path to
 tagged `.php` or tagless `.lfc` source. The binary is written next to it, named after
-the source without its extension. `check` runs the analysis of `build --check` and
-writes nothing.
+the source without its extension. `scan` runs the analysis path (full type checker, no
+artifact) and prints its capability report; `elephc check` was folded into it and its
+token answers a migration hint.
 A command word is required to compile: only an exact first argument of `build`,
-`run`, `check`, `native`, `extension`, `monitor`, `apm`, `trace`, `capabilities`,
+`run`, `scan`, `native`, `extension`, `monitor`, `apm`, `trace`, `capabilities`,
 `doctor`, `init`, `repl`, or `test` selects one.
 `apm` is shorthand for `elephc monitor --apm`, and `trace stitch` is shorthand for
 `elephc monitor --stitch`; both accept the corresponding monitor options.
@@ -56,13 +57,13 @@ named like a command must use an explicit path such as `./build`.
 
 `elephc` with no command prints the command summary. `elephc help build` (or
 `elephc build --help` / `elephc build -h`) prints every build flag; the same works for
-`check`, `native`, `extension`, `repl`, `test`, and `monitor`. `elephc help` with no
+`scan`, `native`, `extension`, `repl`, `test`, and `monitor`. `elephc help` with no
 topic prints the summary, and `elephc --help` / `elephc -h` do the same.
-`elephc help <command> --all` adds a command-specific advanced appendix: build/check
-list environment overrides, target matrix and emit aliases; run, test, repl,
-monitor, apm, trace, native, extension, capabilities, doctor and init add their own
-mode and export details. `elephc <command> --help --all` is accepted by the
-commands whose reference is printed directly (`build`, `check`, `run`, `apm`,
+`elephc help <command> --all` adds a command-specific advanced appendix: build
+lists environment overrides, target matrix and emit aliases, scan lists its honesty
+contract and remediation rules; run, test, repl, monitor, apm, trace, native,
+extension, capabilities, doctor and init add their own mode and export details. `elephc <command> --help --all` is accepted by the
+commands whose reference is printed directly (`build`, `scan`, `run`, `apm`,
 `trace`, `capabilities`, `doctor`, `init`); for `native`, `extension`, `repl`,
 `test` and `monitor`, use `elephc help <command> --all`.
 
@@ -86,7 +87,7 @@ different arrow.
 |---|---|---|---|
 | `--color WHEN` / `--color=WHEN` | `auto`, `always`, `never` | `auto` | `auto` colors interactive terminals and honors `NO_COLOR` and `TERM=dumb`; `always` forces ANSI even through a pipe; `never` disables it. Accepted on every command. |
 | `--ascii` | — | off | Use ASCII glyphs (`ok`, `x`, `!`, `-`) and `+`/`-`/`|` timing tables instead of Unicode `✓`, `✗`, `⚠`, `•` and box drawing in compiler help, diagnostics, progress and timing output. Accepted on every command. |
-| `--quiet`, `-q` | — | off | Suppress live/completed progress lines. Accepted by `build`, `check`, `run`, `test` and `repl`; other commands reject it. Diagnostics keep their color unless `--color=never` or `NO_COLOR` is set. |
+| `--quiet`, `-q` | — | off | Suppress live/completed progress lines. Accepted by `build`, `scan`, `run`, `test` and `repl`; other commands reject it. Diagnostics keep their color unless `--color=never` or `NO_COLOR` is set. |
 
 `NO_COLOR` (any non-empty value) and `TERM=dumb` disable auto color. A non-empty
 `CLICOLOR_FORCE` other than `0` forces it for `auto`, but `NO_COLOR` and
@@ -107,6 +108,26 @@ The screenshots below show the same text with ANSI color enabled:
 On a decorated terminal, `--timings` adds a share bar filled in the brand orange;
 [open the full timings capture](../images/cli/timings.png). Piped and plain reports
 keep the three-column table.
+
+## Scan command
+
+`elephc scan [OPTIONS] <source-file>` runs the compiler's analysis path read-only —
+frontend, preludes and the full type checker — and reports what a full build needs as
+`kind[site]: message` findings grouped by severity: compile blockers (the PHP profile
+floor, the checker's aggregated bundle, EIR-lowering refusals reported per function),
+files withheld behind a broken include, runtime stubs that compile and throw, and the
+managed native packages to declare. It produces no artifact, so it refuses the artifact
+flags (`--web`, `--emit*`, `-o/--output`, `--check`, `--timings`, `--report-generics`,
+`--heap-debug`, `--source-map`, `--debug-info`, `--keep-symbols`, `--counters`,
+`--gc-stats`, the monitoring and APM flags) and shares every other compile flag with
+`build`. See [the scanner page](scanner.md) for the report
+shape, the report page screenshots and the honesty contract.
+
+| Flag | Values | Default | Description |
+|---|---|---|---|
+| `--json PATH` / `--json=PATH` | path | none | Write the machine-readable report (stable `schema_version 1`). |
+| `--html PATH` / `--html=PATH` | path | none | Write the self-contained report page (same payload, no external asset; brand header, tier view switcher, overflow menu with theme and shortcuts, findings sidebar, expandable rows, hash filters, light and dark themes). |
+| `--fail-on KIND` / `--fail-on=KIND` | `blocking`, `stub`, `advisory` | `blocking` | Exit `2` when findings reach this severity. |
 
 ## Run command
 
@@ -416,7 +437,7 @@ services. See [Profiling](../beyond-php/profiling.md) for both in full.
 | `--export-constant NAME` / `--export-constant=NAME` | Fully qualified constant name; repeatable | None | Select a top-level source constant for `--emit phpext`. Exported classes include their public class constants automatically. |
 | `--emit-asm` | — | off | Alias for `--emit asm`: write generated assembly and stop before runtime-object preparation, native assembly, or linking; no target assembler is required. |
 | `--emit-ir` | — | off | Alias for `--emit ir`: print the EIR textual form and stop. |
-| `--check` | — | off | Run checks and write nothing (`elephc check` is the same); exported code also receives EIR cdylib call-graph safety validation. |
+| `--check` | — | off | LEGACY analysis-only mode (`elephc scan` is the replacement). Runs the same analysis path, including the exported call-graph validation, and prints the compiler's `Checked '…'` line; marked LEGACY in build help and kept for process-level suites. |
 | `--strict-php` | — | off | Reject elephc extensions in every physical PHP-mode file; `.lfc` remains extension-enabled. See [Strict PHP mode](#strict-php-mode). |
 | `--strict-locals` | — | off | Make an incompatible local retype (e.g. int then string) a compile error instead of a warning. See [Strict locals mode](#strict-locals-mode). |
 | `--source-map` | — | off | Emit a `.map` JSON sidecar next to the assembly ([schema](source-maps.md)). |
@@ -1095,7 +1116,7 @@ diagnostic.
 | `--apm-collector <host:port>` / `--apm-collector=<host:port>` | `<host:port>` | — | Send the transaction counters to `elephc monitor --apm --listen <host:port>` every five seconds and at exit, after a mutual build-key proof; counting starts with the program. Implies `--apm` unless `--instrument` is given. |
 | `--apm-transaction <target>` / `--apm-transaction=<target>` | `<Class::method>` or `<function>` | — | Count each call of the method or function as a transaction of its own, `TXN <name>`, failed when an exception leaves it. An inherited method is named by its declaring class or trait; a generator is refused. Repeatable; implies `--apm`. |
 | `--heap-debug` | — | off | Enable runtime heap verification (double-free, bad refcount, free-list corruption). |
-| `--help` / `-h` | — | off | Print this build/check reference and exit successfully. |
+| `--help` / `-h` | — | off | Print this build/scan reference and exit successfully. |
 | `--version` / `-V` | — | off | Print the elephc compiler version and exit successfully. |
 | `--print-capabilities` | — | off | List the optional capabilities **this** binary accepts and the bridge archives each one needs, then exit successfully. One tab-separated line per capability: `<kind>\t<name>[\t<archive>...][\tnative:<package>...]`, where `kind` is `bridge` for a capability backed by one archive of its own and `capability` for one that is not — because it needs no archive (`regex`, whose provider is a managed native package) or because it is built out of several (`monitoring`). Each `native:` field names a managed native package the project must declare (`elephc native add <package>`) before `--with-<name>` links, for example `bridge\tgmp\tlibelephc_gmp.a\tnative:gmp`. Every field is derived from the compiler's own bridge and native-package tables, so this is the authoritative answer for the binary you are holding, not for the version the documentation was written against. A bridge archive is resolved from the directory the binary lives in, its sibling `lib/`, `$CARGO_TARGET_DIR/{debug,release}` when that variable is set, and `target/{debug,release}` relative to the current directory, with a per-bridge override that REPLACES all four when it is set — normally `ELEPHC_<NAME>_LIB_DIR`; the GMP and OpenSSL bridges use `ELEPHC_GMP_BRIDGE_DIR` and `ELEPHC_OPENSSL_BRIDGE_LIB_DIR` — see [Where bridge archives are found](linking-and-conditional-compilation.md#where-bridge-archives-are-found) for the full order and what a relocated binary reports when one is missing. `scripts/verify-release-artifact.sh` uses this flag to check a packaged tarball actually carries everything the compiler inside it advertises, adding the reported native packages before each link probe. |
 | `--mascotte` | — | off | Print the embedded ASCII mascot and a randomly selected quote before normal output. |

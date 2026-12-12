@@ -76,6 +76,8 @@ use crate::types::CheckResult;
 /// `crate::ir::Module::web`) so lowering can gate request-superglobal
 /// (`$_SERVER`/`$_SESSION`/…) type seeding on it, mirroring the `web` gate
 /// `codegen_ir::block_emit::emit_module` already applies to `.comm` storage.
+pub use diagnostics::drain_scan_refusals;
+
 pub fn lower_program(
     program: &Program,
     check_result: &CheckResult,

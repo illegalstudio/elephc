@@ -208,6 +208,8 @@ pub(crate) mod repl;
 pub(crate) mod runtime_cache;
 /// The v2 JSON source map for generated assembly.
 pub(crate) mod source_map;
+/// `elephc scan`: the pre-compile capability report.
+pub(crate) mod scanner;
 /// The `elephc test` subcommand.
 pub(crate) mod test_command;
 /// Compile-phase durations for CLI timing output.

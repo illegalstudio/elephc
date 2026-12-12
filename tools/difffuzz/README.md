@@ -184,7 +184,7 @@ Each program is run twice (`$argc` is 1, then 3) so opaque branches take both di
 | CRASH | the binary died on a signal, exited with a status different from php's, stopped printing without a timeout, or was killed for printing more than the output cap |
 | TIMEOUT | the binary exceeded `--timeout` (also when every case line was already printed) |
 | STDERR | the binary wrote to stderr while its stdout and exit status equal php's (php's stderr must be empty). A group that writes to stderr is narrowed down until the case that wrote it is alone; a stdout difference stays MISMATCH |
-| COMPILER-CRASH | `elephc build` or `elephc check` panicked or died on a signal (a finding, saved with the compiler's output) |
+| COMPILER-CRASH | `elephc build` or `elephc build --check` panicked or died on a signal (a finding, saved with the compiler's output) |
 | COMPILER-TIMEOUT | the compiler exceeded `--compile-timeout` (a finding, saved with the compiler's output, not minimised) |
 | REFUSED | elephc rejected it with an ordinary diagnostic; the first diagnostic is counted in the histogram, not a miscompile |
 | PHP-INVALID | php warned or failed: fix the generator (the case is saved as `<out>/php-invalid-<seed>-<case>.php`, suffixed when it exists) |

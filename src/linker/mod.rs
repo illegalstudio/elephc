@@ -144,6 +144,19 @@ pub(crate) fn bridge_lib_for_flag(flag: &str) -> Option<&'static str> {
     bridges::bridge_lib_for_flag(flag)
 }
 
+/// Maps a bridge linker library name to the `--with-<flag>` suffix.
+pub(crate) fn bridge_flag_for_lib(lib_name: &str) -> Option<&'static str> {
+    bridges::BRIDGES
+        .iter()
+        .find(|bridge| bridge.lib_name == lib_name)
+        .map(|bridge| bridge.flag_name)
+}
+
+/// Returns the managed native packages one bridge library needs, in link order.
+pub(crate) fn bridge_native_packages(lib_name: &str) -> Vec<&'static str> {
+    native_packages::native_packages_for_libraries(&[lib_name.to_string()])
+}
+
 /// Returns every accepted `--with-<flag>` suffix in bridge table order.
 pub(crate) fn crate_flag_names() -> Vec<&'static str> {
     bridges::crate_flag_names()
