@@ -82,6 +82,20 @@ string(1) "0"
     );
 }
 
+/// Verifies `set_time_limit()` resolves case-insensitively and from a namespace through the
+/// global fallback, as PHP 8.5.10 does.
+#[test]
+fn test_core_time_limit_name_resolves_from_a_namespace() {
+    let out = compile_and_run(
+        r#"<?php
+namespace App;
+var_dump(SET_TIME_LIMIT(3), \ini_get("max_execution_time"));
+var_dump(Set_Time_Limit(seconds: 0), ini_get("max_execution_time"));
+"#,
+    );
+    assert_eq!(out, "bool(true)\nstring(1) \"3\"\nbool(true)\nstring(1) \"0\"\n");
+}
+
 /// Verifies an expired `set_time_limit(1)` ends a CPU-bound loop with PHP's fatal error on
 /// stdout and status 255, after the output written before it and without the shutdown
 /// function, which only php-src's unwinding would run.
