@@ -29,6 +29,7 @@ Releases are listed newest first.
 - Fixed `feof()` to report end of file right after a short `fread()` on regular files and memory streams.
 - Fixed programs that open 256 or more streams, which crashed, and `fread()` reporting end of file when a signal interrupted its first read.
 - Fixed `feof()` reporting true on a new `popen()` stream that reuses the descriptor of a fully read, closed file: `fclose()` and `pclose()` now reset the descriptor's end-of-file state, so the command's output can be read. `stream_filter_append()` and `stream_filter_prepend()` on user-wrapper and `phar://` streams now return `false` instead of reporting success while dropping the filter.
+- Fixed `strtotime()` with a base timestamp: a relative time with a time zone, such as `strtotime("+1 day UTC", 0)`, returned `false`, and a computed base such as `$argc - 1` failed to compile.
 - Fixed `tempnam()` to return the resolved absolute path, fall back to the system temporary directory with a notice, and reject NUL bytes.
 - Fixed `new $class(...)` with surplus arguments: user constructors now run, and built-in constructors throw `ArgumentCountError`.
 - Fixed PHPDoc `@template` classes to report their written name in `get_class()`, `::class`, dumps and serialization, to resolve that name in callable arrays, `Class::method` strings, `is_callable()` and `Closure::bind()`, and accepted `new` of a template class in parameter defaults.
