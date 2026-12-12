@@ -25,6 +25,12 @@ fn test_error_mbstring_regex_search_contracts() {
 }
 
 expect_builtin_arity_error!(
+    test_error_strpbrk_wrong_args,
+    "<?php strpbrk('abc');",
+    "strpbrk() takes exactly 2 arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_substr_replace_wrong_args,
     "<?php substr_replace(\"abc\", \"x\");",
     "substr_replace() takes 3 or 4 arguments"

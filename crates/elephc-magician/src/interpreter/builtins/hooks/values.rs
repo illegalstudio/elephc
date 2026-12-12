@@ -360,6 +360,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Strstr,
     /// Dispatches `stristr(...)`.
     Stristr,
+    /// Dispatches `strpbrk(...)`.
+    Strpbrk,
     /// Dispatches `substr(...)`.
     Substr,
     /// Dispatches `substr_replace(...)`.
@@ -822,6 +824,10 @@ impl EvalValuesHook {
             Self::Strtr => match evaluated_args {
                 [subject, from] => eval_strtr_result(*subject, *from, None, values),
                 [subject, from, to] => eval_strtr_result(*subject, *from, Some(*to), values),
+                _ => Err(EvalStatus::RuntimeFatal),
+            },
+            Self::Strpbrk => match evaluated_args {
+                [subject, characters] => eval_strpbrk_result(*subject, *characters, context, values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::Strstr => eval_string_search_values(evaluated_args, values, eval_strstr_result),

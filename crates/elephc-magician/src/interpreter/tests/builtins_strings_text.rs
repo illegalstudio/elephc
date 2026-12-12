@@ -177,10 +177,11 @@ fn substring_search_direct_hooks_retire_their_inputs() {
 #[test]
 fn eager_string_builtin_direct_hooks_retire_their_inputs() {
     let string = |value: &str| EvalConst::String(value.into());
-    let cases: [(&str, Vec<EvalConst>, &[u8]); 6] = [
+    let cases: [(&str, Vec<EvalConst>, &[u8]); 7] = [
         ("base64_encode", vec![string("abc")], b"YWJj"),
         ("base64_decode", vec![string("YWJj"), EvalConst::Bool(true)], b"abc"),
         ("substr", vec![string("hello"), EvalConst::Int(1), EvalConst::Int(3)], b"ell"),
+        ("strpbrk", vec![string("hello"), string("ol")], b"llo"),
         ("htmlspecialchars", vec![string("&"), EvalConst::Int(0), string("UTF-8")], b"&amp;"),
         (
             "str_pad",
@@ -210,28 +211,61 @@ fn eager_string_builtin_direct_hooks_retire_their_inputs() {
 /// A later failure retires the already evaluated string argument before returning.
 #[test]
 fn eager_string_builtin_direct_hook_retires_prefix_on_argument_error() {
-    let hook = eval_declared_builtin_spec("substr").unwrap().direct.unwrap();
-    let input = "temporary substring input";
-    let args = [
-        EvalExpr::Const(EvalConst::String(input.into())),
-        EvalExpr::DeferredDefaultError("expected argument failure".into()),
-    ];
-    let mut context = ElephcEvalContext::new();
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    assert!(hook.call("substr", &args, &mut context, &mut scope, &mut values).is_err());
-    assert!(!values.cell_owners.iter().any(|(identity, owners)| {
-        if *owners == 0 {
-            return false;
-        }
-        match values.values.get(identity) {
-            Some(FakeValue::String(value)) => value == input,
-            Some(FakeValue::Bytes(value)) => value == input.as_bytes(),
-            _ => false,
-        }
-    }));
+    for name in ["substr", "strpbrk"] {
+        let hook = eval_declared_builtin_spec(name).unwrap().direct.unwrap();
+        let input = "temporary substring input";
+        let args = [
+            EvalExpr::Const(EvalConst::String(input.into())),
+            EvalExpr::DeferredDefaultError("expected argument failure".into()),
+        ];
+        let mut context = ElephcEvalContext::new();
+        let mut scope = ElephcEvalScope::new();
+        let mut values = FakeOps::default();
+        assert!(hook.call(name, &args, &mut context, &mut scope, &mut values).is_err());
+        assert!(!values.cell_owners.iter().any(|(identity, owners)| {
+            if *owners == 0 {
+                return false;
+            }
+            match values.values.get(identity) {
+                Some(FakeValue::String(value)) => value == input,
+                Some(FakeValue::Bytes(value)) => value == input.as_bytes(),
+                _ => false,
+            }
+        }));
+    }
 }
 
+/// Verifies eval `strpbrk()` returns the suffix at the first set member or false, stays
+/// byte-wise for high bytes, dispatches through callables, and raises PHP's catchable
+/// `ValueError` for an empty character set.
+#[test]
+fn execute_program_dispatches_strpbrk_builtin() {
+    let program = parse_fragment(
+        br#"echo strpbrk("hello world", "ow"); echo ":";
+echo strpbrk("ABC", "c") === false ? "F" : "bad"; echo ":";
+echo strpbrk("", "a") === false ? "F" : "bad"; echo ":";
+echo bin2hex(strpbrk("x\xFFz", "\xFF")); echo ":";
+echo call_user_func("strpbrk", "abcabc", "cb"); echo ":";
+echo call_user_func_array("strpbrk", ["string" => "key=value", "characters" => "=:"]); echo ":";
+try {
+    strpbrk("abc", "");
+} catch (ValueError $error) {
+    echo get_class($error), ":", $error->getMessage(), ":";
+}
+return function_exists("strpbrk");"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "o world:F:F:ff7a:bcabc:=value:ValueError:strpbrk(): Argument #2 ($characters) must be a non-empty string:"
+    );
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
 /// Verifies eval prefix/suffix string search builtins use byte-string semantics.
 #[test]
 fn execute_program_dispatches_string_boundary_builtins() {

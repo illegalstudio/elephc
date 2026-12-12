@@ -63,6 +63,7 @@ mod escape_decode;
 mod utf8_latin1;
 mod substr_compare;
 mod strstr_len;
+mod strpbrk;
 mod stripos;
 mod strripos;
 mod str_repeat;
@@ -203,6 +204,7 @@ pub use ltrim::emit_ltrim;
 pub use rtrim::emit_rtrim;
 /// Emit right trim helper.
 pub use strpos::emit_strpos;
+pub use strpbrk::emit_strpbrk;
 /// Emit string position lookup (first occurrence).
 /// Emit the last-byte position lookup behind `strrchr()`.
 pub use strrchr::emit_strrchr_pos;
