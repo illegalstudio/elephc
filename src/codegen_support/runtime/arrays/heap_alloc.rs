@@ -428,8 +428,8 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
         &format!("mov x2, #{}", crate::codegen_support::runtime::data::HEAP_FATAL_PREFIX.len())
     );
     emitter.syscall(4);
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_heap_limit");
-    emitter.instruction("ldr x0, [x9]");                                        // heap limit in bytes
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_heap_fail_limit");
+    emitter.instruction("ldr x0, [x9]");                                        // the configured limit that was exceeded (the live one is lifted while reporting)
     crate::codegen_support::abi::emit_call_label(emitter, "__rt_itoa");
     emitter.instruction("mov x0, #2");                                          // fd = stderr
     emitter.syscall(4);                                                         // write the limit digits
@@ -831,8 +831,8 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
     );
     emitter.instruction("mov eax, 1");                                          // Linux write syscall
     emitter.instruction("syscall");                                             // write the prefix bytes
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r10", "_heap_limit");
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // heap limit in bytes
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r10", "_heap_fail_limit");
+    emitter.instruction("mov rax, QWORD PTR [r10]");                            // the configured limit that was exceeded (the live one is lifted while reporting)
     crate::codegen_support::abi::emit_call_label(emitter, "__rt_itoa");
     emitter.instruction("mov rsi, rax");                                        // decimal digits pointer
     emitter.instruction("mov edi, 2");                                          // fd = stderr

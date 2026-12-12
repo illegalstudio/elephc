@@ -23,6 +23,11 @@
 //! - The error is recorded as `E_ERROR` (1) through `__rt_last_error_record`, then control
 //!   passes to `__rt_uncaught_exit`: route reset, shutdown functions (their output is ordinary
 //!   output), buffer flush, exit hook, status 255.
+//! - After a memory exhaustion (`_heap_fatal_active` set) the configured limit kept in
+//!   `_heap_fail_limit` is restored and the guard cleared once the error is recorded, so the
+//!   shutdown functions run under the real limit as in php. A second exhaustion inside one
+//!   prints a full report again and its `__rt_uncaught_exit` skips the remaining callbacks
+//!   (the run in progress makes the hook return at once).
 //! - Output captured by `print_r(..., true)` and the "inside an output handler" discard flag are
 //!   cleared first, so the report text is never swallowed. Callers that php answers by dropping
 //!   the open buffers (memory exhaustion, `ob_start()` in a handler) zero `_ob_level` themselves.
@@ -124,6 +129,19 @@ pub fn emit_fatal_report_message(emitter: &mut Emitter) {
     a.load(arg1, MESSAGE);
     a.li(arg0, E_ERROR);
     a.call("__rt_last_error_record");
+
+    a.note("-- memory exhaustion only: php restores the configured limit before the shutdown functions --");
+    abi::emit_load_symbol_to_reg(a.e, t2, "_heap_fatal_active", 0);
+    a.bri(Cond::Eq, t2, 0, "limit_kept");
+    abi::emit_load_symbol_to_reg(a.e, t2, "_heap_fail_limit", 0);
+    // `_heap_limit` is the ceiling net of bridge charges: the configured limit minus the bytes
+    // bridges still hold (`_heap_fail_limit` was captured as their sum, so this cannot wrap).
+    abi::emit_load_symbol_to_reg(a.e, t3, "_bridge_live", 0);
+    a.sub(t2, t3);
+    abi::emit_store_reg_to_symbol(a.e, t2, "_heap_limit", 0);
+    a.li(t2, 0);
+    abi::emit_store_reg_to_symbol(a.e, t2, "_heap_fatal_active", 0);
+    a.label("limit_kept");
     abi::emit_jump(a.e, "__rt_uncaught_exit");
 }
 

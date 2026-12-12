@@ -269,21 +269,48 @@ fn test_memory_exhausted_fatal_shutdown_output_survives_display_errors_routing()
     }
 }
 
-/// A shutdown function that exhausts memory again must terminate the process with 255 rather
-/// than loop through the report forever; the first report was already written.
+/// php restores the configured limit for the shutdown functions: an allocation past it inside one
+/// prints a second full report (configured limit, not a lifted one), the remaining shutdown
+/// functions do not run, open buffers are dropped, and the exit status is 255. Reference: php 8.5.
 #[test]
-fn test_memory_exhausted_fatal_inside_a_shutdown_function_terminates() {
+fn test_memory_exhausted_fatal_inside_a_shutdown_function_reports_again_and_stops() {
     let source = r#"<?php
 register_shutdown_function(function () {
     echo "SHUT\n";
-    $a = [];
-    for ($i = 0; $i < 100000; $i++) { $a[] = str_repeat("y", 1048576); }
+    ob_start();
+    echo "buffered\n";
+    $s = str_repeat("y", 3 * 1024 * 1024);
     echo "not reached\n";
+});
+register_shutdown_function(function () { echo "SECOND\n"; });
+$s = str_repeat("x", 3 * 1024 * 1024);
+"#;
+    let (stdout, stderr, code) = run_exhausting_with_display(source, "1");
+    assert_eq!(code, Some(255), "{stdout}");
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let report = "Fatal error: Allowed memory size of 2097152 bytes exhausted (tried to allocate 3145728 bytes)";
+    assert_eq!(stdout.matches(report).count(), 2, "{stdout}");
+    let (first, rest) = stdout.split_once("SHUT\n").unwrap_or_else(|| panic!("no SHUT: {stdout}"));
+    assert!(first.contains(report), "{stdout}");
+    assert!(rest.starts_with("\nFatal error: Allowed memory size of 2097152 bytes"), "{stdout}");
+    assert!(rest.contains("main.php on line 6\nStack trace:\n"), "{stdout}");
+    for absent in ["SECOND", "buffered", "not reached"] {
+        assert!(!stdout.contains(absent), "{absent} in {stdout}");
+    }
+}
+
+/// The limit is back to the configured value while the shutdown functions run: an allocation
+/// that fits under it succeeds, and `ini_get('memory_limit')` still reads the configured string.
+#[test]
+fn test_memory_exhausted_fatal_restores_the_limit_for_shutdown_functions() {
+    let source = r#"<?php
+register_shutdown_function(function () {
+    $s = str_repeat("y", 1024 * 1024);
+    echo "SHUT ", strlen($s), " ", ini_get('memory_limit'), "\n";
 });
 $s = str_repeat("x", 3 * 1024 * 1024);
 "#;
-    let (stdout, _stderr, code) = run_exhausting_with_display(source, "1");
+    let (stdout, _stderr, code) = run_exhausting_with_display(source, "0");
     assert_eq!(code, Some(255), "{stdout}");
-    assert!(stdout.contains("SHUT\n"), "{stdout}");
-    assert!(!stdout.contains("not reached"), "{stdout}");
+    assert_eq!(stdout, "SHUT 1048576 2M\n");
 }

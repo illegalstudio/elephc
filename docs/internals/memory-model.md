@@ -1609,9 +1609,10 @@ output buffers, composes the message in its own frame and hands it to the shared
 `__rt_fatal_report_message` (`runtime/exceptions/fatal_report.rs`), which writes the report,
 records it for `error_get_last()` (`E_ERROR`, the message, the last published site) and leaves
 through `__rt_uncaught_exit`: the route is reset, `register_shutdown_function()` callbacks run
-(php restores the limit for them; here it stays lifted), buffers are flushed, the exit hook
-runs and the process exits 255. A second exhaustion
-while the report runs (including inside a shutdown function), or a hosted-PHP build, takes the minimal stderr message
+(the configured limit is restored first, as in php; an allocation past it inside a callback
+prints a second full report and skips the remaining callbacks), buffers are flushed, the exit
+hook runs and the process exits 255. A second exhaustion
+while the report itself runs, or a hosted-PHP build, takes the minimal stderr message (it prints the configured limit from `_heap_fail_limit`)
 (`Fatal error: Allowed memory size of N bytes exhausted (tried to allocate M bytes) in Unknown on
 line 0`) and exits 255.
 
