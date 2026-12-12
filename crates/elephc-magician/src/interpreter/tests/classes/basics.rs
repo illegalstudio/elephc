@@ -360,6 +360,43 @@ fn execute_program_rejects_invalid_builtin_interface_implementations() {
     }
 }
 
+/// Issue #2725: an interface named twice in one eval class, enum or interface list is fatal.
+#[test]
+fn execute_program_rejects_repeated_interfaces() {
+    for source in [
+        "interface RepI {} class RepC implements RepI, RepI {}",
+        "interface RepI {} class RepC implements RepI, \\repi {}",
+        "interface RepI {} class RepP {} class RepC extends RepP implements RepI, RepI {}",
+        "interface RepI {} enum RepE implements RepI, RepI { case A; }",
+        "interface RepI {} interface RepJ extends RepI, RepI {}",
+        "class RepC implements KnownInterface, KnownInterface {}",
+    ] {
+        let program = parse_fragment(source.as_bytes()).expect("parse eval fragment");
+        let mut scope = ElephcEvalScope::new();
+        let mut values = FakeOps::default();
+        let err = execute_program(&program, &mut scope, &mut values).expect_err(source);
+        assert_eq!(err, EvalStatus::RuntimeFatal, "{source}");
+    }
+}
+
+/// An interface also reached through another one, or repeated after an eval or compiled parent
+/// class already implements it, is accepted as in PHP.
+#[test]
+fn execute_program_accepts_indirectly_repeated_interfaces() {
+    for source in [
+        "interface OkI {} interface OkJ extends OkI {} class OkC implements OkI, OkJ {} return true;",
+        "interface OkI {} interface OkJ extends OkI {} enum OkE implements OkJ, OkI { case A; } return true;",
+        "interface OkI {} class OkP implements OkI {} class OkC extends OkP implements OkI, OkI {} return true;",
+        "class OkC extends KnownClass implements KnownInterface, KnownInterface {} return true;",
+    ] {
+        let program = parse_fragment(source.as_bytes()).expect("parse eval fragment");
+        let mut scope = ElephcEvalScope::new();
+        let mut values = FakeOps::default();
+        let result = execute_program(&program, &mut scope, &mut values);
+        assert!(result.is_ok(), "{source}: {:?}", result.err());
+    }
+}
+
 /// Verifies abstract eval classes can defer PHP builtin interface methods.
 #[test]
 fn execute_program_allows_abstract_builtin_interface_implementations() {
