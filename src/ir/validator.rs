@@ -718,6 +718,7 @@ fn validate_instruction_immediate(
         | PackedFieldMixedToBool
         | ReturnBoundaryMixedToInt
         | ScalarParamGuard
+        | ScalarParamBind
         | PropertyBoundaryCheckedToInt
         | PropInitialized
         | StaticPropInitialized

@@ -155,6 +155,7 @@ pub(super) fn op_is_value_only_consumer(op: Op) -> bool {
             | IToF | FToI | IToStr | FToStr | BoolToStr | StrToI | StrToF | StrToNumber
             | ResourceToStr | Cast | MixedBox | MixedUnbox | MixedCastBool | MixedCastInt
             | MixedCastFloat | MixedCastString | ReturnBoundaryMixedToInt | ScalarParamGuard
+            | ScalarParamBind
             | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt
             // A Mixed clone loads its operand and copies the dereferenced value into a new cell
             // (or retains a shared resource cell); it never takes the source slot's address.

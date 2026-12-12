@@ -28,7 +28,10 @@
 //!   them) and checked without a "called in" suffix under `strict_types=1`.
 //! - A method whose overrides (subclasses, implementors) declare a different parameter is not
 //!   checked: the guard only knows the receiver's static class, PHP binds the selected method.
-//! - `?T`, unions, `mixed` and a `T $p = null` default stay accepting `null`.
+//! - A nullable scalar or scalar union (`?T`, `int|float`, and a `T $p = null` parameter the
+//!   signature widens to `?T`) is bound by `Op::ScalarParamBind` (`scalar_param_binding`), which
+//!   converts as PHP does; a `mixed` parameter is never checked. In coercive mode a union bound
+//!   to a compiler-injected internal class is left to that class's own coercion.
 //! - The checker records each such argument (`CheckResult::scalar_guard_arg_sites`) so the AST
 //!   optimizer keeps the call `may_throw`; both sides share `types::param_binding`'s predicates.
 
@@ -228,9 +231,9 @@ pub(super) enum GuardSource {
 
 /// Returns the declared scalar a runtime-typed argument must be checked against.
 ///
-/// `None` means no guard is needed: the call is not a user call, the parameter accepts `null`
-/// or is not a plain scalar (`param_binding::runtime_scalar_guard_param`), the value is not
-/// boxed, or `source` says the value cannot hold a refused type.
+/// `None` means no guard is needed: the call is not a user call, the parameter is not a scalar
+/// or scalar union (`param_binding::runtime_scalar_guard_param`), the value is not boxed, or
+/// `source` says the value cannot hold a refused type. A scalar union is returned whole.
 pub(super) fn guarded_scalar_param(
     ctx: &LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -246,9 +249,20 @@ pub(super) fn guarded_scalar_param(
         return None;
     }
     let declared = crate::types::param_binding::runtime_scalar_guard_param(sig, index)?;
-    if matches!(declared, PhpType::Union(_)) {
-        // Scalar unions use the multi-member guard in call argument coercion, not the
-        // single-scalar conversion instruction.
+    // A scalar union (`?string`, `int|float`) is bound by `Op::ScalarParamBind`; any other
+    // union keeps the multi-member acceptance guard in call argument coercion.
+    if matches!(declared, PhpType::Union(_))
+        && !super::scalar_param_binding::scalar_union_param_declaration(declared)
+    {
+        return None;
+    }
+    // A compiler-injected internal class or extern implements PHP's internal argument
+    // coercion in its own body (the weak-mode `null` deprecation included), so coercive mode
+    // leaves a scalar union to it, as the acceptance guard did; strict mode still binds.
+    if matches!(declared, PhpType::Union(_))
+        && !crate::source::current_strict_types()
+        && super::call_arg_coercion::internal_callee_handles_coercion(ctx)
+    {
         return None;
     }
     // The check uses the signature lowering resolved from the receiver's static class, but PHP
@@ -318,7 +332,9 @@ fn is_internal_uri_callee(description: &str) -> bool {
 /// implementing the interface, overrides the method, PHP checks the selected override instead:
 /// a wider parameter (`mixed`, `?string`, a union) accepts values the declaring method refuses,
 /// and even an identical one names its own class in the `TypeError`. Such a call is left
-/// unchecked. A plain function (no `::`) has no overrides.
+/// unchecked. A plain function (no `::`) has no overrides, and neither does the constructor of an
+/// object construction (`ctx.construction_description`): `new C(...)` runs the constructor `C`
+/// resolves to, whatever its subclasses declare.
 fn overrides_keep_scalar_param(
     ctx: &LoweringContext<'_, '_>,
     description: &str,
@@ -328,8 +344,11 @@ fn overrides_keep_scalar_param(
     let Some((declaring, method)) = description.rsplit_once("::") else {
         return true;
     };
-    let declaring_key = crate::names::php_symbol_key(declaring);
+    if ctx.construction_description.as_deref() == Some(description) {
+        return true;
+    }
     let method_key = crate::names::php_symbol_key(method);
+    let declaring_key = crate::names::php_symbol_key(declaring);
     let is_declaring = |class: &str| crate::names::php_symbol_key(class) == declaring_key;
     ctx.classes.iter().all(|(class_name, info)| {
         let related = super::property_access::class_extends_class(ctx, class_name, declaring)
@@ -379,6 +398,9 @@ pub(super) fn deferred_guard_source(ctx: &LoweringContext<'_, '_>, arg: &Expr) -
 /// `release_on_refusal`, an owned operand that is not itself published is released before the
 /// throw, together with `also_release`: the call's other unpublished owned operands, which no
 /// cleanup root covers either (they become extra operands the refusal path releases).
+///
+/// A scalar-union parameter instead gets one `Op::ScalarParamBind`, which yields the owned box
+/// (or `?int` pair) PHP binds; `release_on_refusal` and `also_release` do not apply to it.
 pub(super) fn guard_scalar_param(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -411,10 +433,20 @@ pub(super) fn guard_scalar_param(
     };
     // The instruction's span is the site its diagnostics report: an `int` binding's precision
     // deprecation names the parameter's declaration file and line, as in PHP.
-    let diagnostic_span = match declared {
+    let diagnostic_span = match &declared {
         PhpType::Int => param_decl_site(&callable, index).unwrap_or(span),
+        PhpType::Union(members) if members.contains(&PhpType::Int) => {
+            param_decl_site(&callable, index).unwrap_or(span)
+        }
         _ => span,
     };
+    if matches!(declared, PhpType::Union(_)) {
+        // The binding yields the box (or `?int` pair) the callee receives; a refusal leaves
+        // the operand to its cleanup root, so the union path never takes `release_on_refusal`.
+        return Some(super::scalar_param_binding::emit_scalar_union_bind(
+            ctx, value, &declared, &prefix, &suffix, span, diagnostic_span,
+        ));
+    }
     emit_scalar_guard(
         ctx, value, &declared, &prefix, &suffix, span,
         ScalarGuardEmit {

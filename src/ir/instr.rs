@@ -1554,6 +1554,17 @@ pub enum Op {
     /// `string`) and the upper-case letter for `strict_types=1` (the exact scalar, plus `int`
     /// for `float`). The message is `<prefix>` + PHP's value-type name + `<suffix>`.
     ScalarParamGuard,
+    /// Binds a boxed Mixed argument to a declared nullable scalar or scalar-union parameter
+    /// (`?string`, `?int`, `int|string|null`, `int|float`), as PHP binds a by-value argument:
+    /// an exact member passes (retained), coercive mode converts the value to the member PHP's
+    /// union rules select (numeric strings, a `Stringable` object's `__toString()`, the int
+    /// precision deprecation), `strict_types=1` widens only `int` to a `float` member, and every
+    /// other value throws PHP's catchable `TypeError`. Operand: the Mixed value, borrowed.
+    /// Immediate: data id of `"<mode>\u{1f}<members>\u{1f}<prefix>\u{1f}<suffix>"`, where
+    /// `<mode>` is `w` (coercive) or `s` (strict), `<members>` spells the declared members
+    /// (`i` int, `f` float, `s` string, `b` bool, `F` false, `n` null), and the message is
+    /// `<prefix>` + PHP's value-type name + `<suffix>`. Result: an owned Mixed box.
+    ScalarParamBind,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a
     /// raw I64/F64 after constant folding): an int forwards, a float inside `[-2^63, 2^63)`
@@ -1992,6 +2003,13 @@ impl Op {
             | ScalarParamGuard | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
+            // A `Stringable` argument runs user `__toString()` code, and a lossy int binding
+            // raises a deprecation a user error handler can observe; the result is a new box
+            // or a retained one.
+            ScalarParamBind => {
+                E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::ALLOC_CONCAT | E::REFCOUNT_OP
+                    | E::MAY_WARN | E::MAY_THROW
+            }
             EvalFunctionExists | EvalClassExists | EvalConstantExists => E::READS_GLOBAL,
             EvalScopeGet => E::READS_HEAP | E::MAY_FATAL,
             EvalScopeSet => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_FATAL,
@@ -2342,6 +2360,7 @@ impl Op {
             PackedFieldMixedToBool => "packed_field_mixed_to_bool",
             ReturnBoundaryMixedToInt => "return_boundary_mixed_to_int",
             ScalarParamGuard => "scalar_param_guard",
+            ScalarParamBind => "scalar_param_bind",
             PropertyBoundaryCheckedToInt => "property_boundary_checked_to_int",
             TypedLocalCheckedToInt => "typed_local_checked_to_int",
             ClassConstant => "class_constant",
