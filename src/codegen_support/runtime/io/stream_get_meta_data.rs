@@ -8,7 +8,8 @@
 //! Key details:
 //! - Returns a `{string => mixed}` hash with the nine documented keys. `eof`
 //!   comes from the `_eof_flags` table; `seekable`/`stream_type` are derived
-//!   from `lseek`; `blocked`/`mode` from `fcntl(F_GETFL)`.
+//!   from `lseek`; `blocked` from `fcntl(F_GETFL)`. `mode` is the string `fopen()`
+//!   recorded in the `StreamMode` fd table, else derived from the `fcntl` access bits.
 //! - `wrapper_type` is reported as `"plainfile"` and `uri` as the empty string:
 //!   elephc does not track per-resource open paths.
 
@@ -156,6 +157,31 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.label("__rt_sgmd_mode_done");
     emitter.instruction("str x10, [sp, #40]");                                  // save the mode pointer
     emitter.instruction("str x11, [sp, #48]");                                  // save the mode length
+
+    // -- prefer the mode string fopen() recorded for this descriptor, as PHP reports it --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamMode, "x0", "x9", "x10");
+    emitter.instruction("ldrb w10, [x9]");                                      // first recorded mode byte (0 when fopen() did not open this fd)
+    emitter.instruction("cbnz w10, __rt_sgmd_mode_recorded_text");              // a non-empty mode was recorded
+    emitter.instruction("ldrb w10, [x9, #15]");                                 // marker byte set when an empty mode was recorded
+    emitter.instruction("cbz w10, __rt_sgmd_mode_recorded_done");               // nothing recorded: keep the access-mode fallback
+    emitter.instruction("str xzr, [sp, #48]");                                  // PHP reports the empty mode as ""
+    emitter.instruction("b __rt_sgmd_mode_recorded_done");                      // keep the literal pointer with a zero length
+    emitter.label("__rt_sgmd_mode_recorded_text");
+    emitter.instruction("mov x11, #0");                                         // recorded mode length so far
+    emitter.label("__rt_sgmd_mode_len");
+    emitter.instruction("add x11, x11, #1");                                    // count the non-NUL byte just seen
+    emitter.instruction("cmp x11, #15");                                        // an entry keeps at most 15 mode bytes
+    emitter.instruction("b.ge __rt_sgmd_mode_len_done");                        // stop at the stored prefix limit
+    emitter.instruction("ldrb w10, [x9, x11]");                                 // load the next recorded mode byte
+    emitter.instruction("cbnz w10, __rt_sgmd_mode_len");                        // keep counting until the NUL padding
+    emitter.label("__rt_sgmd_mode_len_done");
+    emitter.instruction("mov x1, x9");                                          // borrowed pointer into the fd table entry
+    emitter.instruction("mov x2, x11");                                         // recorded mode length
+    emitter.instruction("bl __rt_str_persist");                                 // copy into owned storage: the table block can move or be reused
+    emitter.instruction("str x1, [sp, #40]");                                   // save the owned mode pointer
+    emitter.instruction("str x2, [sp, #48]");                                   // save the mode length
+    emitter.label("__rt_sgmd_mode_recorded_done");
 
     // -- end-of-file flag from the _eof_flags table --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
@@ -386,6 +412,30 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the mode pointer
     emitter.instruction("mov QWORD PTR [rbp - 56], 2");                         // save the mode length
     emitter.label("__rt_sgmd_mode_done_x86");
+
+    // -- prefer the mode string fopen() recorded for this descriptor, as PHP reports it --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamMode, "rdi", "r10", "r11");
+    emitter.instruction("cmp BYTE PTR [r10], 0");                               // was a mode recorded by fopen() for this fd?
+    emitter.instruction("jne __rt_sgmd_mode_recorded_text_x86");                // a non-empty mode was recorded
+    emitter.instruction("cmp BYTE PTR [r10 + 15], 0");                          // marker byte set when an empty mode was recorded?
+    emitter.instruction("je __rt_sgmd_mode_recorded_done_x86");                 // nothing recorded: keep the access-mode fallback
+    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // PHP reports the empty mode as ""
+    emitter.instruction("jmp __rt_sgmd_mode_recorded_done_x86");                // keep the literal pointer with a zero length
+    emitter.label("__rt_sgmd_mode_recorded_text_x86");
+    emitter.instruction("xor edx, edx");                                        // recorded mode length so far
+    emitter.label("__rt_sgmd_mode_len_x86");
+    emitter.instruction("inc rdx");                                             // count the non-NUL byte just seen
+    emitter.instruction("cmp rdx, 15");                                         // an entry keeps at most 15 mode bytes
+    emitter.instruction("jae __rt_sgmd_mode_len_done_x86");                     // stop at the stored prefix limit
+    emitter.instruction("cmp BYTE PTR [r10 + rdx], 0");                         // reached the NUL padding?
+    emitter.instruction("jne __rt_sgmd_mode_len_x86");                          // no: keep counting
+    emitter.label("__rt_sgmd_mode_len_done_x86");
+    emitter.instruction("mov rax, r10");                                        // borrowed pointer into the fd table entry
+    emitter.instruction("call __rt_str_persist");                               // copy into owned storage: the table block can move or be reused
+    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the owned mode pointer
+    emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // save the mode length
+    emitter.label("__rt_sgmd_mode_recorded_done_x86");
 
     // -- end-of-file flag from the _eof_flags table --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor

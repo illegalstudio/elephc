@@ -1194,16 +1194,18 @@ function __elephc_curl_check_stream_option(mixed $value, bool $mustBeWritable): 
         throw new \TypeError("curl_setopt(): supplied argument is not a valid File-Handle resource");
     }
     if ($mustBeWritable) {
-        // elephc NORMALIZES the reported mode to one of "r", "r+", "w" (measured: "w+b"
-        // reports "r+", "ab" reports "w"), where php echoes the mode string verbatim.
-        // Testing for a "+" or a non-"r" first character is therefore correct on both:
-        // php's full set (w/a/x/c and every "+" form) and elephc's normalized three.
+        // Mirrors php-src's `stream->mode[0] == 'r' && stream->mode[1] != '+'` check:
+        // only a "+" in the SECOND byte makes an "r" stream writable here, so "rb+" and
+        // "rt+" are rejected exactly as php rejects them. elephc reports the fopen() mode
+        // verbatim for plain-file and php://stdin/stdout/stderr/fd streams, php's fixed
+        // modes for tmpfile() ("r+b") and php://memory/php://temp ("rb", "w+b" or "a+b"),
+        // and falls back to "r", "r+" or "w" only for sockets, data:// and http:// streams.
         $mode = "";
         $meta = stream_get_meta_data($value);
         if (array_key_exists("mode", $meta)) {
             $mode = (string) $meta["mode"];
         }
-        if ($mode !== "" && !str_contains($mode, "+") && substr($mode, 0, 1) === "r") {
+        if ($mode !== "" && substr($mode, 0, 1) === "r" && substr($mode, 1, 1) !== "+") {
             throw new \ValueError("curl_setopt(): The provided file handle must be writable");
         }
     }

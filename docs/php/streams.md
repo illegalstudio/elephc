@@ -24,7 +24,7 @@ code should guard failed opens before using the handle.
 
 | Function | Signature | Description |
 |---|---|---|
-| `fopen()` | `fopen($filename, $mode, $use_include_path = false, $context = null): resource\|false` | Open a file, wrapper URL, socket-like wrapper, or temporary/memory stream. Modes `r`, `w`, `a`, `r+`, `w+`, and `a+` are supported. The optional args are evaluated in source order; v1 consumers still read options from the single global stream-context slot. |
+| `fopen()` | `fopen($filename, $mode, $use_include_path = false, $context = null): resource\|false` | Open a file, wrapper URL, socket-like wrapper, or temporary/memory stream. Modes `r`, `w`, `a`, `x` (exclusive create: returns `false` when the file exists, with elephc's generic `Warning: fopen(): Failed to open stream` rather than PHP's message naming the path and `File exists`), and `c` (create without truncating) are supported, each with an optional `+` (read-write) anywhere in the mode string; `b` and `t` are accepted (binary and text behave the same). `e` and `n` are accepted and kept in the reported mode but ignored: elephc does not set `O_CLOEXEC` or `O_NONBLOCK` for them as PHP does. `compress.zlib://` and `compress.bzip2://` streams report mode `r` whatever mode was passed. The optional args are evaluated in source order; v1 consumers still read options from the single global stream-context slot. |
 | `fclose()` | `fclose(resource $handle): bool` | Close a stream. Closing a `phar://` write stream finalizes the archive, and closing a filtered stream runs pending filter cleanup such as user-filter `onClose()`. |
 | `fread()` | `fread(resource $handle, $length): string` | Read up to `$length` bytes. Like PHP, a plain file (including `tmpfile()`, `php://memory` and `php://temp`) is read until `$length` bytes arrive or the file ends, so a short read leaves `feof()` true; pipes, sockets, `STDIN` and other `php://` descriptor streams return after one read without setting EOF. Attached read filters and user-wrapper `stream_read()` methods are honored. |
 | `fwrite()` | `fwrite(resource $handle, $data): int` | Write bytes and return the byte count. Attached write filters and user-wrapper `stream_write()` methods are honored. |
@@ -80,6 +80,16 @@ streams are unbuffered, so the accepted buffer size does not change behavior.
 | `compress.zlib://` | Read-only wrapper that opens the underlying file and applies `zlib.inflate`. |
 | `compress.bzip2://` | Read-only wrapper that opens the underlying file and decompresses it through libbz2. |
 | `glob://` | Directory-style wrapper for iterating paths matching a glob pattern through `opendir()` / `readdir()`. |
+
+Known `php://` gaps, compared with PHP:
+
+- The `php://` scheme and resource names are matched case-sensitively, so
+  `fopen("PHP://memory", "w+")` or `fopen("php://STDERR", "w")` returns `false`
+  where PHP opens the stream.
+- `fopen()` recognizes `php://` URLs only as string literals: a URL built at
+  runtime (`"php://" . $name`) returns `false`.
+- A `php://memory` or `php://temp` stream opened read-only (`"r"`, `"rb"`) still
+  accepts writes: `fwrite()` returns the byte count where PHP returns `false`.
 
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that
@@ -482,8 +492,16 @@ renders `Resource id #N`, because php-src leaves `zend_resource.handle` alone on
 close. Open stream handles share the type name `"stream"`; PHP's further
 names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 
-`stream_get_meta_data()` derives `eof`, `seekable`, `blocked`, and `mode` from
-the live descriptor. `stream_type` is `"STDIO"` for seekable streams and
+`stream_get_meta_data()` derives `eof`, `seekable`, and `blocked` from the live
+descriptor. `mode` is the mode string passed to `fopen()` (its first 15 bytes,
+as in PHP), as is the mode passed for `php://stdin`, `php://stdout`,
+`php://stderr`, and `php://fd/N`, an empty mode included. When that descriptor is
+a socket, PHP opens it as a socket stream and reports `r+` whatever mode was
+passed, and so does elephc. As in PHP, `tmpfile()` reports `r+b`,
+`php://input` `rb`, `php://output` `wb`, and `php://memory`/`php://temp` report
+`a+b` when the mode contains `a`, `w+b` when it contains `w` or `+`, and `rb`
+otherwise. Other descriptors (sockets, `popen()` pipes, `data://`, `http://`,
+...) fall back to `r`, `w`, or `r+` from the descriptor's access mode. `stream_type` is `"STDIO"` for seekable streams and
 `"tcp_socket"` for non-seekable streams. `wrapper_type` is reported as
 `"plainfile"` and `uri` as the empty string for ordinary file descriptors, which
 do not track their open paths. Registered userspace wrappers report their actual

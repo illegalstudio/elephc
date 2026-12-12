@@ -663,3 +663,55 @@ echo "done\n";
     // one diagnostic, so the separator is the only prefix to drop.
     assert_eq!(stdout.strip_prefix('\n').unwrap_or(&stdout), "done\n");
 }
+
+/// The curl prelude's writable-stream check mirrors php-src's
+/// `mode[0] == 'r' && mode[1] != '+'`: `rb+`/`rt+` are refused, `r+b`/`w`/`a+`/`cb+` pass.
+///
+/// Runs the prelude's own `__elephc_curl_check_stream_option()` source as plain PHP, so it
+/// needs no native curl. Expected output is PHP 8.5's `curl_setopt($ch, CURLOPT_FILE, $h)`,
+/// including a read-only php://memory handle (`rb`) being refused.
+#[test]
+fn curl_prelude_writable_check_matches_php_src_mode_test() {
+    let prelude = include_str!("../../../src/curl_prelude.rs");
+    let start = prelude
+        .find("function __elephc_curl_check_stream_option(")
+        .expect("prelude defines the stream option check");
+    let end = start + prelude[start..].find("\n}\n").expect("function end") + 3;
+    let function = prelude[start..end].replace(
+        "__elephc_curl_check_stream_option",
+        "check_stream_option_probe",
+    );
+    let source = format!(
+        r#"<?php
+{function}
+$f = "curl_mode_probe.txt";
+file_put_contents($f, "x");
+foreach (["rb+", "rt+", "r+b", "r+", "rb", "r", "w", "a+", "cb+", "xb+"] as $m) {{
+    if ($m[0] === "x") {{ unlink($f); }}
+    $h = fopen($f, $m);
+    try {{
+        check_stream_option_probe($h, true);
+        $r = "true";
+    }} catch (\ValueError $e) {{
+        $r = $e->getMessage();
+    }}
+    echo $m, ": ", $r, "\n";
+    fclose($h);
+}}
+unlink($f);
+foreach (["r", "rb", "r+", "w", "a", "c"] as $m) {{
+    $h = fopen("php://memory", $m);
+    try {{
+        check_stream_option_probe($h, true);
+        $r = "true";
+    }} catch (\ValueError $e) {{
+        $r = $e->getMessage();
+    }}
+    echo "memory ", $m, ": ", $r, "\n";
+    fclose($h);
+}}
+"#
+    );
+    let out = compile_and_run(&source);
+    assert_eq!(out, "rb+: curl_setopt(): The provided file handle must be writable\nrt+: curl_setopt(): The provided file handle must be writable\nr+b: true\nr+: true\nrb: curl_setopt(): The provided file handle must be writable\nr: curl_setopt(): The provided file handle must be writable\nw: true\na+: true\ncb+: true\nxb+: true\nmemory r: curl_setopt(): The provided file handle must be writable\nmemory rb: curl_setopt(): The provided file handle must be writable\nmemory r+: true\nmemory w: true\nmemory a: true\nmemory c: curl_setopt(): The provided file handle must be writable\n");
+}

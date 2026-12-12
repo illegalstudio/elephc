@@ -898,6 +898,16 @@ pub(crate) fn compile_files_fails_with_defines(
 // Used for tests that verify runtime behavior with specific input (e.g., read(), fgets).
 /// Provides the Compile and run with stdin helper used by the projects module.
 pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> String {
+    compile_and_run_with_stdin_stdio(source, std::process::Stdio::piped(), stdin_data)
+}
+
+/// Like `compile_and_run_with_stdin`, but wires the binary's stdin to `stdin` (for example
+/// one end of a socket pair). `stdin_data` is written only when `stdin` is `Stdio::piped()`.
+pub(crate) fn compile_and_run_with_stdin_stdio(
+    source: &str,
+    stdin: std::process::Stdio,
+    stdin_data: &str,
+) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
@@ -1021,7 +1031,7 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
         Command::new(&bin_path)
     };
     let mut child = cmd
-        .stdin(std::process::Stdio::piped())
+        .stdin(stdin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
