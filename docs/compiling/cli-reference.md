@@ -20,6 +20,12 @@ elephc help [COMMAND]
 elephc build [OPTIONS] <source-file>
 elephc run [OPTIONS] <source-file> [-- <program-args>...]
 elephc check [OPTIONS] <source-file>
+elephc attest [SUBCOMMAND] [OPTIONS]
+elephc attest keygen [NAME] [OPTIONS]
+elephc attest sign <binary> [OPTIONS]
+elephc attest verify <binary> [--trust <PATH>...] [OPTIONS]
+elephc attest verify-statement <statement.json> --signature <sig> [--trust <PATH>...] [--require-key <id|public.pem>] [--at <when>] [OPTIONS]
+elephc attest key-id <public.pem>
 elephc --version
 elephc native <COMMAND> [OPTIONS]
 elephc extension <COMMAND> [OPTIONS]
@@ -38,14 +44,18 @@ tagged `.php` or tagless `.lfc` source. The binary is written next to it, named 
 the source without its extension. `check` runs the analysis of `build --check` and
 writes nothing.
 A command word is required to compile: only an exact first argument of `build`,
-`run`, `check`, `native`, `extension`, `monitor`, `apm`, `trace`, `capabilities`,
-`doctor`, `init`, `repl`, or `test` selects one.
+`run`, `check`, `attest`, `native`, `extension`, `monitor`, `apm`, `trace`,
+`capabilities`, `doctor`, `init`, `repl`, or `test` selects one. `attest` groups
+the attestation commands (`keygen`, `sign`, `verify`, `verify-statement`,
+`key-id`) under one command family.
 `apm` is shorthand for `elephc monitor --apm`, and `trace stitch` is shorthand for
 `elephc monitor --stitch`; both accept the corresponding monitor options.
 `capabilities` is the command spelling of `--print-capabilities`, `doctor` checks
 the host toolchain and project, and `init` writes the manifest template. A bare
 `elephc` prints the command summary. `elephc help <command>` prints that command's
 full reference, and `elephc <command> --help` / `elephc <command> -h` are equivalent.
+`elephc help attest` lists the attestation subcommands; use
+`elephc attest <SUBCOMMAND> --help` for a subcommand's full reference.
 The pre-`build` form (`elephc app.php`, `elephc --web app.php`) fails and prints the
 rewritten `elephc build ...` command. `--help`/`-h`, `--version`/`-V`, and
 `--print-capabilities` work in any position. When information flags are combined,
@@ -56,12 +66,12 @@ named like a command must use an explicit path such as `./build`.
 
 `elephc` with no command prints the command summary. `elephc help build` (or
 `elephc build --help` / `elephc build -h`) prints every build flag; the same works for
-`check`, `native`, `extension`, `repl`, `test`, and `monitor`. `elephc help` with no
+`check`, `attest`, `native`, `extension`, `repl`, `test`, and `monitor`. `elephc help` with no
 topic prints the summary, and `elephc --help` / `elephc -h` do the same.
 `elephc help <command> --all` adds a command-specific advanced appendix: build/check
 list environment overrides, target matrix and emit aliases; run, test, repl,
-monitor, apm, trace, native, extension, capabilities, doctor and init add their own
-mode and export details. `elephc <command> --help --all` is accepted by the
+monitor, apm, trace, native, extension, capabilities, doctor, init and attest add
+their own mode and export details. `elephc <command> --help --all` is accepted by the
 commands whose reference is printed directly (`build`, `check`, `run`, `apm`,
 `trace`, `capabilities`, `doctor`, `init`); for `native`, `extension`, `repl`,
 `test` and `monitor`, use `elephc help <command> --all`.
@@ -419,6 +429,11 @@ services. See [Profiling](../beyond-php/profiling.md) for both in full.
 | `--check` | — | off | Run checks and write nothing (`elephc check` is the same); exported code also receives EIR cdylib call-graph safety validation. |
 | `--strict-php` | — | off | Reject elephc extensions in every physical PHP-mode file; `.lfc` remains extension-enabled. See [Strict PHP mode](#strict-php-mode). |
 | `--strict-locals` | — | off | Make an incompatible local retype (e.g. int then string) a compile error instead of a warning. See [Strict locals mode](#strict-locals-mode). |
+| `--emit-record` | — | off | Emit a deterministic `<binary>.build.json` input record next to the linked artifact. Opt-in; normal builds emit no record and hash no source. Dependency digests (runtime object, native and bridge archives) are captured before the link and verified against the inputs the linker actually used; a changed or unsnapshotted input fails the record build. Requires a linked artifact, so it is rejected with `--check`, `--emit-ir`, `--emit-asm`, and `--emit phpext`. See [Signed build attestations](attestation.md). |
+| `--source-root DIR` | directory | nearest `elephc.toml`/`composer.json` root, widened to cover config files the build read, else entry directory | Override the root used for record-relative paths. It must contain every source and config input the build reads (including a parent `elephc.toml`, `composer.json` or `.php-version`); a file outside it is rejected with a hint to pass a root that contains them. An explicit override is never widened automatically. Requires `--emit-record`. |
+| `--sign[=KEY]` | private key path | configured key | Sign the linked artifact during the build. Implies `--emit-record`; rejected with `--check`, `--emit-ir`, `--emit-asm`, and `--emit phpext`. A bare `--sign` never consumes the next argument and resolves the key from `ELEPHC_SIGNING_KEY`, else `[attestation] key` in the project's `elephc.toml`; `--sign=KEY` wins over both. With no key configured it is a usage error (exit 5) with keygen/config hints. Post-processing after the build (codesign, notarization, installer rewrites) invalidates the attestation; re-run `elephc attest sign` on the final bytes. |
+| `--attestation PATH` | path | `<binary>.attest.json` | Build-time attestation output path. Requires `--sign`. Refused when it names the source, a generated output or the record, is a symbolic link, or replaces an existing file that is not an elephc DSSE attestation (exit `5`). |
+| `--allow-insecure-key-permissions` | — | off | Accept a `--sign` private key more permissive than 0600. Requires `--sign`; prints a warning. |
 | `--source-map` | — | off | Emit a `.map` JSON sidecar next to the assembly ([schema](source-maps.md)). |
 | `--debug-info` | — | off | Embed DWARF `.file`/`.loc` line directives in the assembly for lldb/gdb/profilers. |
 | `--keep-symbols` | — | off | Keep the symbol table in the linked executable. It is stripped by default; `--debug-info` also implies keeping it. See [Symbol stripping](#symbol-stripping). |
@@ -432,6 +447,28 @@ exclusive. `--web` cannot be combined with `--check`, a library emit kind
 (`cdylib`, `staticlib`, or `phpext`), `--emit ir`, `--emit asm`, `--emit-ir`, or
 `--emit-asm`. See
 [Output formats and diagnostics](output-and-diagnostics.md).
+
+## Build attestation commands
+
+`elephc attest` with no subcommand (or `--help`) lists the subcommands below.
+Every subcommand has its own scoped reference:
+`elephc attest <SUBCOMMAND> --help`.
+
+| Command | Options | Description |
+|---|---|---|
+| `attest keygen` | `[NAME] [--out <private.pem>] [--public-out <public.pem>] [--force] [--allow-in-project]` | Generate an ML-DSA-87 (FIPS 204) key pair. Without `--out`, NAME (default `release`) names `<key-dir>/<NAME>.key` and `<key-dir>/<NAME>.pub`; the key directory is `$ELEPHC_KEY_DIR`, else `$XDG_CONFIG_HOME/elephc/keys` when absolute, else `$HOME/.config/elephc/keys`, created 0700 and refused when group/world-writable or a symlink. A private key inside a project (`elephc.toml`, `composer.json` or `.git` above it) is refused unless `--allow-in-project` is given, and a refusal leaves no directory behind. On success it prints the key id and a ready-to-paste `[attestation]` snippet. The private key is written with 0600 permissions; existing files are refused unless `--force` is given. |
+| `attest sign` | `<binary> [--record <path>] [--key <private.pem>] [--attestation <path>] [--allow-insecure-key-permissions]` | Sign the final artifact with a DSSE/ML-DSA-87 attestation. The key comes from `--key`, else `ELEPHC_SIGNING_KEY` (a path or an inline `-----BEGIN` PEM), else `[attestation] key` in the `elephc.toml` found by walking up from the current directory only (never from the binary's directory). `--record` defaults to `<binary>.build.json` and must be the canonical record from `build --emit-record`. `--attestation` defaults to `<binary>.attest.json`; an existing elephc DSSE attestation there is replaced, while any other existing file, the artifact, the record or the signing key is refused with exit `5`. Run it after `strip` and after any `codesign`/notarization. A key file inside the project directory prints a warning. |
+| `attest verify` | `<binary> [--attestation <path>] [--trust <PATH>...] [--require-key <id\|public.pem>] [--require-algorithm <name>] [--record <path>] [--sources <dir>] [--at <when>] [--in-toto <path>] [--json]` | Verify offline. `--trust` is repeatable; without it the list comes from `ELEPHC_TRUST` (platform path-list separator), then `[attestation] trust` of the project above the invoking directory (never the artifact's directory); the first non-empty source wins entirely. Each value is detected by content as an SPKI public key PEM or a TOML keyring. Candidates are deduplicated by key id and the strictest revocation/window policy wins. `--at` accepts Unix seconds, `YYYY-MM-DD` (UTC midnight), or `YYYY-MM-DDTHH:MM:SSZ`, and evaluates those windows at that instant. `--require-key` is any-of: at least one verified signer must carry one of the pinned `ML-DSA-87:SHA384:` ids, or the id computed from the named public key PEM; retired `ML-DSA-87:SHA256:` ids are refused as a usage error. `--require-algorithm` is all-of: every named algorithm must be declared by the statement and covered by a verified signature. Independently, every algorithm the statement declares must have a valid signature. DSSE signatures bind the FIPS 204 context string `elephc-attestation-dsse-v3`, while `attest verify-statement` uses the empty context for external-tool interoperability. `--sources` re-hashes all source and config inputs under a strict relative join. `--in-toto` preflights its destination before any verification work — refusing a symlink, a non-regular file, the artifact, attestation, record, trust/keyring file, resolved signing key or (with `--sources`) a recorded input, and replacing only a previous elephc export — then writes an in-toto Statement v1 after success. The artifact is never executed. |
+| `attest verify-statement` | `<statement.json> --signature <sig> [--trust <PATH>...] [--require-key <id\|public.pem>] [--at <when>] [--json]` | Verify a raw detached ML-DSA-87 signature over an exported in-toto statement. `--trust` accepts public key PEMs and TOML keyrings; without it, `ELEPHC_TRUST` and then `[attestation] trust` of the project above the invoking directory (never the statement's directory) supply the list. The same key policy as `attest verify` applies: only a key whose keyring window and revocation flag allow it at `--at` (Unix seconds, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`; default now) can validate the statement, and `--require-key` (any-of, default `[attestation] require_key`) pins the verified key ids or public key PEMs. Policy and pin failures exit `1` with the `attest verify` messages and hints. The signature is the encoded FIPS 204 signature over the exact statement bytes. This is separate from DSSE; cosign/minisign/ssh-keygen containers are not accepted as this raw format. |
+| `attest key-id` | `<public.pem>` | Print the `ML-DSA-87:SHA384:<96 hex>` identifier of an SPKI public key PEM on stdout. |
+
+Exit codes are stable: `0` valid, `1` signature/key, `2` artifact, `3` record,
+`4` source, `5` usage/I/O. Humans get a short multi-line summary; `--json`
+prints one machine-readable object with a fixed field set, and every failure
+prints one `hint:` line naming the next action. Status glyphs (`✓`/`✗`/`!`) are
+used only when the destination stream is a terminal and `NO_COLOR` is unset or
+empty; captured or `NO_COLOR` output uses `OK`/`FAIL`/`WARN` instead. See
+[Signed build attestations](attestation.md).
 
 ### Where the profile comes from
 
@@ -1002,6 +1039,30 @@ with route and command `include`/`exclude` patterns and per-entry
 and `[budgets]` holds the rules `elephc monitor` checks a run against (see
 [Profiling](../beyond-php/profiling.md#a-budget-per-project)). There too the
 command line wins.
+
+It also holds a project's signing configuration:
+
+```toml
+[attestation]
+key = "keys/release.key"
+trust = ["keys/release.pub"]
+require_key = ["ML-DSA-87:SHA384:…"]
+require_algorithm = ["ML-DSA-87"]
+```
+
+`key` is the private key for `attest sign` and `build --sign`; `trust` is the
+trusted-key list for `attest verify` and `attest verify-statement`;
+`require_key` and `require_algorithm` mirror their flags. `trust` and
+`require_key` accept one string or an array. Unknown keys are refused, relative
+paths resolve against the manifest directory, and a leading `~/` expands to
+`$HOME`. The environment provides `ELEPHC_SIGNING_KEY` (a path or an inline
+`-----BEGIN` PEM) and `ELEPHC_TRUST` (a platform-separated path list). Precedence
+is **flag, then environment, then `elephc.toml`**; for lists the first non-empty
+source wins entirely. `build` and `run` find the manifest from the entry file;
+`attest sign`, `attest verify` and `attest verify-statement` read the manifest
+only from the project above the **invoking** directory. An artifact's (or
+statement's) own directory never supplies its configuration. See
+[Signed build attestations](attestation.md#signing-configuration).
 
 ### Runtime overrides: `ELEPHC_INI_*`
 

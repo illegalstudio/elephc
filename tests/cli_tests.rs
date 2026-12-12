@@ -11,8 +11,11 @@
 //! - These tests own process-level behavior (exit status and stream routing); parser field
 //!   values are covered by the unit tests in `src/cli.rs` and the command modules.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Locates the `elephc` binary under test.
 ///
@@ -34,11 +37,93 @@ fn elephc_bin() -> PathBuf {
     path.join("elephc")
 }
 
+/// Returns the throwaway environment root shared by the base command in this test process.
+///
+/// `ELEPHC_KEY_DIR` must name a directory outside the developer's real `~/.config/elephc`
+/// even for a command that never generates a key: a base helper that only unsets it falls
+/// back to `$HOME`. `HOME` is redirected for the same reason, because the key-location
+/// resolver reads it whenever `ELEPHC_KEY_DIR` is absent. The directory is created once
+/// per process and every invocation reuses it, so the helper stays cheap.
+fn isolated_environment_root() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("elephc-cli-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("keys")).expect("create isolated key directory");
+        std::fs::create_dir_all(root.join("home")).expect("create isolated home directory");
+        root
+    })
+    .as_path()
+}
+
+/// Applies the hermetic environment shared by every command this suite spawns.
+///
+/// The environment is hermetic by construction: the developer's real attestation key
+/// store, signing key, trusted keys and config home can never be reached, whether or not
+/// the case is about attestation. Every spawn path (direct execution and the `script`
+/// pseudo-terminal wrapper) goes through this function so the two cannot drift.
+fn apply_hermetic_environment(command: &mut Command) {
+    let root = isolated_environment_root();
+    command.env("NO_COLOR", "1");
+    command.env("TERM", "dumb");
+    command.env_remove("ELEPHC_SIGNING_KEY");
+    command.env_remove("ELEPHC_TRUST");
+    command.env("ELEPHC_KEY_DIR", root.join("keys"));
+    command.env("HOME", root.join("home"));
+    command.env_remove("XDG_CONFIG_HOME");
+}
+
 /// Returns a command for the `elephc` binary under test with stable decoration.
 fn elephc() -> Command {
     let mut command = Command::new(elephc_bin());
-    command.env("NO_COLOR", "1");
-    command.env("TERM", "dumb");
+    apply_hermetic_environment(&mut command);
+    command
+}
+
+/// A throwaway working directory plus an isolated key directory for attestation tests.
+///
+/// Attestation commands read `[attestation]` from the invoking project's `elephc.toml` and fall
+/// back to `~/.config/elephc` for keys. Running them from the repository root would make the
+/// contract depend on the checkout's own manifest and on the developer's real key store.
+struct Scratch {
+    /// The working directory the child process runs in; it starts empty on purpose.
+    dir: PathBuf,
+    /// The `ELEPHC_KEY_DIR` value, always outside the real `~/.config/elephc`.
+    key_dir: PathBuf,
+}
+
+impl Scratch {
+    /// Creates a fresh scratch directory with an empty private key directory inside it.
+    fn new(label: &str) -> Self {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "elephc-cli-{label}-{}-{id}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch directory");
+        let key_dir = dir.join("keys");
+        std::fs::create_dir_all(&key_dir).expect("create scratch key directory");
+        Self { dir, key_dir }
+    }
+}
+
+impl Drop for Scratch {
+    /// Best-effort cleanup; a failed removal must not mask an assertion.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Returns a command for the binary under test rooted in `scratch`.
+fn elephc_in(scratch: &Scratch) -> Command {
+    let mut command = elephc();
+    command.current_dir(&scratch.dir);
+    command.env("ELEPHC_KEY_DIR", &scratch.key_dir);
     command
 }
 
@@ -47,10 +132,32 @@ fn run(args: &[&str]) -> Output {
     elephc().args(args).output().expect("spawn elephc")
 }
 
+/// Runs the binary with `args` inside `scratch` and captures stdout, stderr and the exit status.
+fn run_in(scratch: &Scratch, args: &[&str]) -> Output {
+    elephc_in(scratch).args(args).output().expect("spawn elephc")
+}
+
+/// True when a CLI case exercises the `attest` group or a signing/attestation build flag.
+fn is_attestation_case(args: &[&str]) -> bool {
+    args.iter()
+        .any(|arg| matches!(*arg, "attest" | "--sign" | "--attestation"))
+}
+
+/// Runs one table case in `scratch` when it touches attestation, otherwise at the repository.
+fn success_case(scratch: &Scratch, args: &[&str]) -> String {
+    if is_attestation_case(args) {
+        success_in(scratch, args)
+    } else {
+        success(args)
+    }
+}
+
 /// Runs the binary under a pseudo-terminal so terminal-only output can be asserted.
 ///
 /// `script` is the portable way to allocate a PTY: macOS takes the command and its
-/// arguments directly, util-linux takes one shell command string.
+/// arguments directly, util-linux takes one shell command string. The spawned `script`
+/// process carries the same hermetic environment as [`elephc`], which it forwards to the
+/// command it runs, so a developer key store or config home can never leak into a PTY case.
 #[cfg(unix)]
 fn run_in_pty(args: &[&str]) -> Output {
     let mut command;
@@ -63,8 +170,7 @@ fn run_in_pty(args: &[&str]) -> Output {
         command = Command::new("script");
         command.args(["-q", "-e", "-c", &line.join(" "), "/dev/null"]);
     }
-    command.env("NO_COLOR", "1");
-    command.env("TERM", "dumb");
+    apply_hermetic_environment(&mut command);
     command.output().expect("spawn script")
 }
 
@@ -86,7 +192,17 @@ fn stderr(output: &Output) -> String {
 
 /// Asserts a successful run with empty stderr and returns stdout.
 fn success(args: &[&str]) -> String {
-    let output = run(args);
+    success_with(elephc(), args)
+}
+
+/// Asserts a successful run inside `scratch` with empty stderr and returns stdout.
+fn success_in(scratch: &Scratch, args: &[&str]) -> String {
+    success_with(elephc_in(scratch), args)
+}
+
+/// Runs `command` with `args` and asserts success, empty stderr and captures stdout.
+fn success_with(mut command: Command, args: &[&str]) -> String {
+    let output = command.args(args).output().expect("spawn elephc");
     assert!(
         output.status.success(),
         "`elephc {}` failed with {:?}: {}",
@@ -105,7 +221,17 @@ fn success(args: &[&str]) -> String {
 
 /// Asserts a usage failure: exit 1, empty stdout and a stderr substring.
 fn usage_error(args: &[&str], needle: &str) {
-    let output = run(args);
+    usage_error_with(elephc(), args, needle);
+}
+
+/// Asserts a usage failure inside `scratch`: exit 1, empty stdout and a stderr substring.
+fn usage_error_in(scratch: &Scratch, args: &[&str], needle: &str) {
+    usage_error_with(elephc_in(scratch), args, needle);
+}
+
+/// Runs `command` with `args` and asserts the usage-failure contract.
+fn usage_error_with(mut command: Command, args: &[&str], needle: &str) {
+    let output = command.args(args).output().expect("spawn elephc");
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -132,7 +258,7 @@ fn usage_error(args: &[&str], needle: &str) {
 #[test]
 fn help_entry_points_are_equivalent() {
     let bare = success(&[]);
-    for needle in ["Usage: elephc", "BUILD:", "OBSERVE:", "MANAGE:", "help [COMMAND]", "build <source-file>"] {
+    for needle in ["Usage: elephc", "BUILD:", "OBSERVE:", "MANAGE:", "help [COMMAND]", "build <source-file>", "attest <SUBCOMMAND>"] {
         assert!(bare.contains(needle), "global help is missing {needle:?}");
     }
     assert_eq!(success(&["--help"]), bare);
@@ -221,6 +347,7 @@ fn capabilities_are_global_and_machine_readable() {
 /// Every command help topic prints a reference and matches its `--help` flag.
 #[test]
 fn help_topics_render_references() {
+    let scratch = Scratch::new("help-topics");
     let cases: &[(&[&str], &str, &str)] = &[
         (&["help", "build"], "Usage: elephc build", "--emit"),
         (&["help", "run"], "Usage: elephc run", "-- <program-args>"),
@@ -235,9 +362,17 @@ fn help_topics_render_references() {
         (&["help", "capabilities"], "Usage: elephc capabilities", "--print-capabilities"),
         (&["help", "doctor"], "Usage: elephc doctor", "toolchain"),
         (&["help", "init"], "Usage: elephc init", "--force"),
+        (&["help", "attest"], "Usage: elephc attest", "keygen"),
+        (&["attest", "keygen", "--help"], "Usage: elephc attest keygen", "--public-out"),
+        (&["attest", "sign", "--help"], "Usage: elephc attest sign", "--attestation"),
+        (&["attest", "verify", "--help"], "Usage: elephc attest verify", "--require-algorithm"),
+        (&["attest", "verify-statement", "--help"], "Usage: elephc attest verify-statement", "--signature"),
+        (&["attest", "verify-statement", "--help"], "Usage: elephc attest verify-statement", "--require-key VALUE"),
+        (&["attest", "verify-statement", "--help"], "Usage: elephc attest verify-statement", "--at WHEN"),
+        (&["attest", "key-id", "--help"], "Usage: elephc attest key-id", "ML-DSA-87:SHA384:"),
     ];
     for &(args, first, needle) in cases {
-        let text = success(args);
+        let text = success_case(&scratch, args);
         assert!(text.starts_with(first), "{} starts with {first:?}? {text:?}", args.join(" "));
         assert!(text.contains(needle), "{} is missing {needle:?}", args.join(" "));
     }
@@ -257,11 +392,58 @@ fn help_topics_render_references() {
     );
     assert_eq!(success(&["help", "doctor"]), success(&["doctor", "--help"]));
     assert_eq!(success(&["help", "init"]), success(&["init", "--help"]));
+    assert_eq!(
+        success_in(&scratch, &["help", "attest"]),
+        success_in(&scratch, &["attest", "--help"])
+    );
+    for subcommand in ["keygen", "sign", "verify", "verify-statement", "key-id"] {
+        assert_eq!(
+            success_in(&scratch, &["attest", subcommand, "--help"]),
+            success_in(&scratch, &["attest", subcommand, "-h"]),
+            "attest {subcommand} help flags disagree"
+        );
+    }
+}
+
+/// Attestation commands share one usage-error contract: exit 5 and their scoped help.
+#[test]
+fn attestation_commands_report_usage_errors_with_their_scoped_help() {
+    let scratch = Scratch::new("attest-usage");
+    let cases: &[(&[&str], &str)] = &[
+        (&["attest", "keygen", "extra", "second"], "Usage: elephc attest keygen"),
+        (&["attest", "sign"], "Usage: elephc attest sign"),
+        (&["attest", "verify"], "Usage: elephc attest verify"),
+        (&["attest", "verify-statement"], "Usage: elephc attest verify-statement"),
+        (&["attest", "key-id"], "Usage: elephc attest key-id"),
+        (&["attest", "unknown-subcommand"], "Usage: elephc attest <SUBCOMMAND>"),
+    ];
+    for &(args, help) in cases {
+        let output = run_in(&scratch, args);
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "`elephc {}` should exit 5: {}",
+            args.join(" "),
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).is_empty(),
+            "`elephc {}` wrote to stdout on a usage error",
+            args.join(" ")
+        );
+        assert!(
+            stderr(&output).contains(help),
+            "`elephc {}` stderr is missing {help:?}: {}",
+            args.join(" "),
+            stderr(&output)
+        );
+    }
 }
 
 /// Every command accepts both `--help` and `-h`, and both render the same reference.
 #[test]
 fn short_and_long_help_flags_match_on_every_command() {
+    let scratch = Scratch::new("help-flags");
     let cases: &[(&[&str], &[&str])] = &[
         (&["build", "-h"], &["build", "--help"]),
         (&["run", "-h"], &["run", "--help"]),
@@ -286,11 +468,20 @@ fn short_and_long_help_flags_match_on_every_command() {
         (&["capabilities", "-h"], &["capabilities", "--help"]),
         (&["doctor", "-h"], &["doctor", "--help"]),
         (&["init", "-h"], &["init", "--help"]),
+        (&["attest", "-h"], &["attest", "--help"]),
+        (&["attest", "keygen", "-h"], &["attest", "keygen", "--help"]),
+        (&["attest", "sign", "-h"], &["attest", "sign", "--help"]),
+        (&["attest", "verify", "-h"], &["attest", "verify", "--help"]),
+        (
+            &["attest", "verify-statement", "-h"],
+            &["attest", "verify-statement", "--help"],
+        ),
+        (&["attest", "key-id", "-h"], &["attest", "key-id", "--help"]),
     ];
     for &(short, long) in cases {
         assert_eq!(
-            success(short),
-            success(long),
+            success_case(&scratch, short),
+            success_case(&scratch, long),
             "{short:?} and {long:?} must render the same help"
         );
     }
@@ -332,6 +523,7 @@ fn unknown_help_topic_is_rejected() {
 /// Every help surface ends with exactly one newline.
 #[test]
 fn help_outputs_end_with_exactly_one_newline() {
+    let scratch = Scratch::new("help-newline");
     let cases: &[&[&str]] = &[
         &[],
         &["--help"],
@@ -369,9 +561,17 @@ fn help_outputs_end_with_exactly_one_newline() {
         &["help", "run", "--all"],
         &["help", "build", "--all"],
         &["run", "--help", "--all"],
+        &["help", "attest"],
+        &["attest"],
+        &["attest", "--help"],
+        &["attest", "keygen", "--help"],
+        &["attest", "sign", "--help"],
+        &["attest", "verify", "--help"],
+        &["attest", "verify-statement", "--help"],
+        &["attest", "key-id", "--help"],
     ];
     for &args in cases {
-        let text = success(args);
+        let text = success_case(&scratch, args);
         assert!(text.ends_with('\n'), "{args:?} does not end with a newline: {text:?}");
         assert!(
             !text.ends_with("\n\n"),
@@ -388,6 +588,192 @@ fn unknown_commands_and_legacy_forms_are_guided() {
     usage_error(
         &["--check", "my app.php"],
         "did you mean `elephc build --check 'my app.php'`",
+    );
+}
+
+/// The old top-level attestation commands point at their `attest` subcommand.
+#[test]
+fn old_attestation_commands_hint_at_the_grouped_commands() {
+    let scratch = Scratch::new("attest-legacy");
+    for command in ["keygen", "verify", "verify-statement"] {
+        usage_error_in(
+            &scratch,
+            &[command],
+            &format!("use `elephc attest {command}`"),
+        );
+    }
+}
+
+/// An unknown `attest` subcommand suggests the closest command, or `sign` for a file.
+#[test]
+fn unknown_attest_subcommands_are_guided() {
+    let scratch = Scratch::new("attest-guess");
+    let typo = run_in(&scratch, &["attest", "verfy"]);
+    assert_eq!(typo.status.code(), Some(5));
+    assert!(stdout(&typo).is_empty());
+    assert!(
+        stderr(&typo).contains("did you mean `elephc attest verify`?"),
+        "{}",
+        stderr(&typo)
+    );
+    assert!(stderr(&typo).contains("Usage: elephc attest <SUBCOMMAND>"));
+
+    let path = scratch.dir.join("artifact");
+    std::fs::write(&path, b"binary").expect("write fixture");
+    let file = path.to_str().expect("utf-8 scratch path");
+    let output = run_in(&scratch, &["attest", file]);
+    assert_eq!(output.status.code(), Some(5));
+    assert!(
+        stderr(&output).contains(&format!("did you mean `elephc attest sign {file}`?")),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// A bare `--sign` with nothing configured names the keygen and config hints.
+#[test]
+fn bare_sign_shows_the_keygen_and_config_hints() {
+    let scratch = Scratch::new("bare-sign");
+    let output = run_in(&scratch, &["build", "--sign", "main.php"]);
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    let err = stderr(&output);
+    assert!(err.contains("no signing key is configured"), "{err}");
+    assert!(err.contains("attest keygen"), "{err}");
+    assert!(err.contains("ELEPHC_SIGNING_KEY"), "{err}");
+    assert!(err.contains("[attestation]"), "{err}");
+    assert!(!err.contains("no source file given"), "{err}");
+}
+
+/// A malformed `[attestation]` table refuses `build --sign` with exit 5, not 1.
+#[test]
+fn build_sign_maps_attestation_config_errors_to_usage() {
+    let scratch = Scratch::new("attest-config");
+    std::fs::write(scratch.dir.join("main.php"), "<?php echo 1;\n").expect("write source");
+    std::fs::write(
+        scratch.dir.join("elephc.toml"),
+        "[attestation]\ntrsut = [\"x\"]\n",
+    )
+    .expect("write invalid manifest");
+
+    let output = elephc_in(&scratch)
+        .args(["build", "--sign", "main.php"])
+        .output()
+        .expect("spawn build --sign");
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert!(stderr(&output).contains("[attestation]"), "{}", stderr(&output));
+}
+
+/// `attest keygen --help` documents the default key directory and `--allow-in-project`.
+#[test]
+fn keygen_help_documents_the_default_location_and_in_project_flag() {
+    let scratch = Scratch::new("keygen-help");
+    let text = success_in(&scratch, &["attest", "keygen", "--help"]);
+    assert!(text.contains("--allow-in-project"), "{text}");
+    assert!(text.contains("ELEPHC_KEY_DIR"), "{text}");
+    assert!(text.contains("$HOME/.config/elephc/keys"), "{text}");
+}
+
+/// A missing attestation is exit 5 and ends with exactly one actionable hint line.
+#[test]
+fn attest_verify_missing_attestation_prints_a_hint() {
+    let scratch = Scratch::new("attest-hint");
+    let key = scratch.dir.join("build.key");
+    let keygen = elephc_in(&scratch)
+        .args(["attest", "keygen", "--out"])
+        .arg(&key)
+        .output()
+        .expect("run keygen fixture");
+    assert!(keygen.status.success(), "{}", stderr(&keygen));
+
+    let output = elephc_in(&scratch)
+        .args(["attest", "verify"])
+        .arg(scratch.dir.join("main"))
+        .arg("--trust")
+        .arg(scratch.dir.join("build.pub"))
+        .output()
+        .expect("verify without an attestation");
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("hint: run `elephc attest sign <bin>`"),
+        "{err}"
+    );
+    assert_eq!(err.matches("hint:").count(), 1, "{err}");
+}
+
+/// The `--json` failure object keeps its exact `error` value and field set.
+#[test]
+fn attest_verify_json_error_is_byte_stable() {
+    let scratch = Scratch::new("attest-json");
+    let output = run_in(
+        &scratch,
+        &["attest", "verify", "/nonexistent/elephc-attestation", "--json"],
+    );
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse verify JSON");
+    let mut fields = report
+        .as_object()
+        .expect("JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    fields.sort_unstable();
+    assert_eq!(fields, ["code", "error", "mismatches", "valid"]);
+    assert_eq!(report["valid"], false);
+    assert_eq!(report["code"], 5);
+    assert_eq!(report["mismatches"], serde_json::json!([]));
+    assert_eq!(
+        report["error"],
+        "at least one --trust is required; pass --trust <public.pem>, set ELEPHC_TRUST, or add `trust = [\"…\"]` under [attestation] in elephc.toml"
+    );
+}
+
+/// `attest keygen` prints a concise summary and `attest key-id` prints only the id.
+#[test]
+fn attest_keygen_summary_and_key_id_are_scriptable() {
+    let scratch = Scratch::new("attest-summary");
+    let key = scratch.dir.join("build.key");
+    let public = scratch.dir.join("build.pub");
+    let keygen = elephc_in(&scratch)
+        .args(["attest", "keygen", "--out"])
+        .arg(&key)
+        .args(["--public-out"])
+        .arg(&public)
+        .output()
+        .expect("run keygen");
+    assert!(keygen.status.success(), "{}", stderr(&keygen));
+    let text = stdout(&keygen);
+    assert!(
+        text.starts_with("OK Generated ML-DSA-87 key pair\n"),
+        "{text}"
+    );
+    for needle in ["  private ", "  public ", "  key id ", "[attestation]"] {
+        assert!(text.contains(needle), "{text}");
+    }
+    assert!(stderr(&keygen).is_empty(), "{}", stderr(&keygen));
+
+    let key_id = elephc_in(&scratch)
+        .args(["attest", "key-id"])
+        .arg(&public)
+        .output()
+        .expect("print the key id");
+    assert!(key_id.status.success(), "{}", stderr(&key_id));
+    let id = stdout(&key_id);
+    assert_eq!(id.trim().lines().count(), 1, "{id}");
+    assert!(id.trim().starts_with("ML-DSA-87:SHA384:"), "{id}");
+    assert!(stderr(&key_id).is_empty(), "{}", stderr(&key_id));
+}
+
+/// `--attestation` without `--sign` is a usage error.
+#[test]
+fn attestation_requires_sign() {
+    let scratch = Scratch::new("attest-requires-sign");
+    usage_error_in(
+        &scratch,
+        &["build", "--attestation", "signed.json", "app.php"],
+        "--attestation requires --sign",
     );
 }
 
@@ -581,6 +967,7 @@ fn define_does_not_swallow_the_next_flag() {
 /// Every command family exposes help without touching a project or a program.
 #[test]
 fn subcommand_help_is_available() {
+    let scratch = Scratch::new("subcommand-help");
     let cases: &[(&[&str], &str)] = &[
         (&["native", "--help"], "elephc native add"),
         (&["native", "help"], "elephc native add"),
@@ -594,9 +981,13 @@ fn subcommand_help_is_available() {
         (&["run", "--help"], "elephc run"),
         (&["apm", "--help"], "elephc apm"),
         (&["trace", "--help"], "elephc trace stitch"),
+        (&["attest", "--help"], "keygen"),
+        (&["attest", "sign", "--help"], "elephc attest sign"),
+        (&["attest", "verify", "--help"], "elephc attest verify"),
+        (&["attest", "key-id", "--help"], "elephc attest key-id"),
     ];
     for &(args, needle) in cases {
-        let text = success(args);
+        let text = success_case(&scratch, args);
         assert!(text.contains(needle), "{} is missing {needle:?}", args.join(" "));
     }
 }
@@ -604,6 +995,7 @@ fn subcommand_help_is_available() {
 /// Every help screen indents its option rows so the shared renderer can style them.
 #[test]
 fn help_screens_indent_option_rows() {
+    let scratch = Scratch::new("help-indent");
     let topics = [
         "build",
         "check",
@@ -618,9 +1010,10 @@ fn help_screens_indent_option_rows() {
         "capabilities",
         "doctor",
         "init",
+        "attest",
     ];
     for topic in topics {
-        let text = success(&["help", topic]);
+        let text = success_case(&scratch, &["help", topic]);
         for line in text.lines() {
             // Option rows carry an aligned description, i.e. two or more spaces after the
             // flag token. Prose paragraphs also start with flags in this help, but with one

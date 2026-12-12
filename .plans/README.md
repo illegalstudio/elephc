@@ -20,6 +20,9 @@ or behavioral probes.
 | [TLS advisory rollout](webpki-advisories-20261020.md) | Dependency update merged in #1954; affected-branch refresh remains tracked in the plan. |
 | [PhpStorm plugin](phpstorm-plugin.md) | Unimplemented IDE proposal; SDK choice, language integration and qualification remain open. |
 | [ext/standard completion](standard-extension.md) | Aliases, constants and the pure string/array/math functions are native. Engine/ini, operating system, network, web SAPI, standard classes, `compact`/`extract`, eval parity and signature parity remain. |
+| [Signed build attestation](signed-binaries-attestation.md) | Implemented and verified: deterministic records with dependency provenance, DSSE/ML-DSA-87 `attest sign`/`attest verify`, trusted keyring, in-toto export, detached statement signatures, `attest keygen` and `build --sign=KEY`. External container formats remain outside the raw statement-signature format. |
+| [Post-quantum attestation migration](post-quantum-attestations.md) | ML-DSA-87 signatures, dual SHA-256/SHA-384 digests, `--require-algorithm` and keyring algorithm metadata shipped; Ed25519 compatibility removed. Optional future algorithm work remains. Tracked by `elephc-djdy`. |
+| [Reproducible builds](reproducible-builds.md) | Planned follow-up: byte-identical artifacts across checkout paths, build times and environments, with a fixed virtual source root and deterministic linker metadata. Tracked by `elephc-gp01.11`. |
 | [Optional-parameter widening](optional-parameter-widening.md) | Instance overrides and interface implementations are shipped by its branch; static-method widening, appended variadics, required-to-optional and `mixed`-receiver arity follow-ups remain. |
 
 Detailed execution plans, current task ownership and investigation evidence also

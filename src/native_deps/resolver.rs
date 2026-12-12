@@ -26,6 +26,7 @@ use super::toolchain::{SystemToolchains, ToolchainProvider};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedNativePackage {
     pub package: String,
+    pub version: Option<String>,
     pub artifact_root: PathBuf,
     pub archives: Vec<PathBuf>,
     pub system_libraries: Vec<String>,
@@ -229,8 +230,13 @@ pub(crate) fn resolve_for_compilation_with(
             archives.push(root.join(relative));
         }
         resolved.push(ResolvedNativePackage {
-            package: name.clone(), artifact_root: root, archives,
-            system_libraries: target_plan.system_libraries.clone(), library_paths: Vec::new(), frameworks: target_plan.frameworks.clone(),
+            package: name.clone(),
+            version: Some(version.version.to_string()),
+            artifact_root: root,
+            archives,
+            system_libraries: target_plan.system_libraries.clone(),
+            library_paths: Vec::new(),
+            frameworks: target_plan.frameworks.clone(),
         });
         let package_dependencies = locked.dependencies.clone();
         for (offset, dependency) in package_dependencies.iter().enumerate() {

@@ -335,6 +335,36 @@ pub(crate) fn link_with_plan(
         plan, forced_whole_archive).map(|_| ())
 }
 
+/// Returns the exact static archives a link plan will consume, without running the linker.
+///
+/// Used by the build-record path to snapshot dependency bytes before the link, so the
+/// record can describe the archives that were actually linked rather than a later re-read.
+pub(crate) fn resolve_archive_inputs(
+    target: Target,
+    plan: &LinkPlan,
+    forced_whole_archive: &[String],
+) -> Result<Vec<(PathBuf, Option<String>)>, LinkError> {
+    let resolved = bridges::resolve(plan, forced_whole_archive, target.platform)?;
+    Ok(archive_inputs(&resolved.plan))
+}
+
+/// Returns every static archive in a resolved plan with its bridge name, when one applies.
+fn archive_inputs(plan: &LinkPlan) -> Vec<(PathBuf, Option<String>)> {
+    plan.items()
+        .iter()
+        .filter_map(|item| match item {
+            LinkItem::StaticArchive { path, origin, .. } => {
+                let bridge = match origin {
+                    crate::link_plan::LinkOrigin::Bridge { name } => Some(name.clone()),
+                    _ => None,
+                };
+                Some((path.clone(), bridge))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Links normally and returns exact archive paths plus bridge names for executable caches.
 pub(crate) fn link_with_plan_and_inputs(
     target: Target,
@@ -346,16 +376,7 @@ pub(crate) fn link_with_plan_and_inputs(
     forced_whole_archive: &[String],
 ) -> Result<Vec<(PathBuf, Option<String>)>, LinkError> {
     let resolved = bridges::resolve(plan, forced_whole_archive, target.platform)?;
-    let inputs = resolved.plan.items().iter().filter_map(|item| match item {
-        LinkItem::StaticArchive { path, origin, .. } => {
-            let bridge = match origin {
-                crate::link_plan::LinkOrigin::Bridge { name } => Some(name.clone()),
-                _ => None,
-            };
-            Some((path.clone(), bridge))
-        }
-        _ => None,
-    }).collect();
+    let inputs = archive_inputs(&resolved.plan);
     let prepared = (target.platform == Platform::MacOS)
         .then(|| archive_dedup::prepare(&resolved.plan));
     let render_plan = prepared
