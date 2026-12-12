@@ -487,6 +487,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
             mixed_narrowing::lower_return_boundary_mixed_to_int(ctx, &inst)
         }
         Op::ScalarParamGuard => scalar_param_guard::lower_scalar_param_guard(ctx, &inst),
+        Op::ScalarParamBind => objects::lower_scalar_param_bind(ctx, &inst),
         Op::PropertyBoundaryCheckedToInt | Op::TypedLocalCheckedToInt => {
             mixed_narrowing::lower_property_boundary_checked_to_int(ctx, &inst)
         }

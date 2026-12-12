@@ -155,3 +155,29 @@ var_dump($g->num);
     );
     assert!(out.stdout.contains("NULL"), "{}", out.stdout);
 }
+
+/// A runtime `null` bound to `GMP::__construct(string|int $num)` in coercive mode takes PHP's
+/// internal-function path: the "Passing null" deprecation, then `GMP(0)`, never a `TypeError`.
+#[test]
+fn test_gmp_constructor_runtime_null_takes_the_internal_deprecation() {
+    if crate::support::skip_without_gmp_native("test_gmp_constructor_runtime_null_takes_the_internal_deprecation") {
+        return;
+    }
+    let out = compile_and_run_capture_merged_with_gmp(
+        r#"<?php
+function box(mixed $v): mixed { return $v; }
+$g = new GMP(box(null));
+var_dump(gmp_strval($g));
+"#,
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert!(
+        out.stdout.contains(
+            "GMP::__construct(): Passing null to parameter #1 ($num) of type string|int is deprecated"
+        ),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("TypeError"), "{}", out.stdout);
+    assert!(out.stdout.ends_with("string(1) \"0\"\n"), "{}", out.stdout);
+}

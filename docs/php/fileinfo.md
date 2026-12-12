@@ -111,15 +111,11 @@ a particular PHP release.
 - `pack()` has no eval-interpreter home: a statically known eval fragment is
   compiled with the program, but an opaque runtime fragment that calls `pack()`
   reports an unsupported construct.
-- Under `strict_types`, a boxed `mixed` argument bound to a scalar union such as
-  `int|string` is checked exactly and reports PHP's runtime type. Coercive mode
-  accepts every scalar member and rejects a container or a `null` no member
-  accepts with PHP's `TypeError`; only the conversion of a scalar that another
-  member would accept is still missing. That gap follows the argument's
-  **static** type: a `mixed` holding `true` passed to `int|string` stays boolean
-  where PHP passes `int(1)`, and one holding `1.5` stays a float where PHP passes
-  `int(1)` with its `Deprecated:` notice. A statically typed concrete scalar
-  follows the coercive table; this remains a known divergence.
+- A boxed `mixed` argument bound to a user-declared scalar union such as
+  `int|string` is bound at run time as PHP binds it: under `strict_types` only an
+  exact member passes, and coercive mode converts the value to the member PHP
+  selects (see [Runtime-typed arguments](types.md#runtime-typed-arguments)). A
+  statically typed concrete scalar still follows the coercive table.
 - The `finfo` query methods keep their declared `string` parameters strict, as
   compiler-injected classes do. `$f->file(false)` and `$f->file(null)` are
   compile errors where PHP's weak argument handling coerces the value to `""`;

@@ -63,7 +63,7 @@ pub(super) fn lower_iterator_iterator_new(ctx: &mut FunctionContext<'_>, inst: &
         is_packed: false,
         width: None,
         is_reference: false,
-        abstract_setter_type_error_prefix: None,
+        argument_type_error: None,
         reference_declaration: None,
     };
     emit_object_allocation(
