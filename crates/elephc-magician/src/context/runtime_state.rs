@@ -853,9 +853,15 @@ impl ElephcEvalContext {
         let site = crate::diag_site::site_for(&magic, line);
         self.site_file = (site.file, site.file_len);
         crate::diag_site::publish(site);
+        // The `eval()` frame of a trace sits below everything this fragment calls; its own call
+        // site is the enclosing code's current line (an eval site when evals nest).
+        let frame = crate::diag_site::EvalFrame::enter(
+            crate::diag_site::enclosing_call_site_word(line),
+        );
         let saved_id = crate::diag_site::set_active_id(crate::diag_site::site_id(site));
         let result = run(self);
         crate::diag_site::set_active_id(saved_id);
+        drop(frame);
         self.site_file = saved_file;
         crate::diag_site::publish(saved_site);
         result

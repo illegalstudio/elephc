@@ -575,7 +575,7 @@ fn emit_frame_reader_callback(ctx: &mut FunctionContext<'_>, materialize: bool) 
     allocate_mixed_hash(ctx, 8);
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     let file = ctx.module.source_path.clone().unwrap_or_else(|| "Unknown".to_string());
-    insert_boxed_string(ctx, "file", &file);
+    insert_callback_file(ctx, &file);
     insert_callback_line(ctx);
     let (class, function, call_type) = frame_function_parts(ctx);
     insert_boxed_string(ctx, "function", &function);
@@ -682,6 +682,28 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
     Ok(())
 }
 
+/// Inserts the call-site file: the module path, or the eval'd-code name when eval made the call.
+fn insert_callback_file(ctx: &mut FunctionContext<'_>, default_file: &str) {
+    let (label, len) = ctx.data.add_string(default_file.as_bytes());
+    let (arg0, arg1, arg2) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi", "rdx"),
+    };
+    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, CALLBACK_LINE_OFFSET + 16);
+    abi::emit_symbol_address(ctx.emitter, arg1, &label);
+    abi::emit_load_int_immediate(ctx.emitter, arg2, len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_trace_decode_site");
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction(&format!("mov {ptr_reg}, rsi"));                // the decoder returns the file pointer in rsi
+        if len_reg != "rdx" {
+            ctx.emitter.instruction(&format!("mov {len_reg}, rdx"));            // and its length in rdx
+        }
+    }
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    insert_current_boxed_hash_value(ctx, "file");
+}
+
 /// Inserts the dynamic call-site line saved in the activation record.
 fn insert_callback_line(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_temporary_stack_slot(
@@ -689,6 +711,20 @@ fn insert_callback_line(ctx: &mut FunctionContext<'_>) {
         abi::int_result_reg(ctx.emitter),
         CALLBACK_LINE_OFFSET + 16,
     );
+    // A caller inside eval publishes its line with the eval-site flag; keep only the line.
+    let plain = ctx.next_label("backtrace_line_plain");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("tbz x0, #62, {plain}"));          // compiled call sites carry a plain line
+            ctx.emitter.instruction("mov w0, w0");                              // drop the eval-site flag and id above the line
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("bt rax, 62");                              // compiled call sites carry a plain line
+            ctx.emitter.instruction(&format!("jnc {plain}"));                   // skip the decode for plain lines
+            ctx.emitter.instruction("mov eax, eax");                            // drop the eval-site flag and id above the line
+        }
+    }
+    ctx.emitter.label(&plain);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     insert_current_boxed_hash_value(ctx, "line");
 }
@@ -1108,13 +1144,18 @@ fn emit_printed_frame(ctx: &mut FunctionContext<'_>) -> Result<()> {
     );
     abi::emit_write_stdout(ctx.emitter, &PhpType::Int);
     let file = ctx.module.source_path.as_deref().unwrap_or("Unknown");
-    write_static_trace_bytes(ctx, &format!(" {file}("));
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        CALLBACK_LINE_OFFSET,
-    );
-    abi::emit_write_stdout(ctx.emitter, &PhpType::Int);
+    write_static_trace_bytes(ctx, " ");
+    // The caller's location word may carry an eval site, so the shared helper resolves the file
+    // (the module path unless eval called this frame) and prints `FILE(LINE`.
+    let (label, len) = ctx.data.add_string(file.as_bytes());
+    let (arg0, arg1, arg2) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi", "rdx"),
+    };
+    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, CALLBACK_LINE_OFFSET);
+    abi::emit_symbol_address(ctx.emitter, arg1, &label);
+    abi::emit_load_int_immediate(ctx.emitter, arg2, len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_trace_write_site");
     write_static_trace_bytes(ctx, &format!("): {}(", display_function_name(ctx)));
     emit_printed_live_arguments(ctx)?;
     write_static_trace_bytes(ctx, ")\n");

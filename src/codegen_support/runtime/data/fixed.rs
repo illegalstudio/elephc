@@ -1197,6 +1197,9 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_uncaught_exc_object_open", "(Object("),
         ("_uncaught_exc_internal_close", "))\\n"),
         ("_uncaught_internal_serialize_name", "serialize"),
+        // One blob for the eval() pseudo-frame: its trace text (7 bytes) and the three hash keys
+        // (`file` at +7, `line` at +11, `function` at +15) of its debug_backtrace() element.
+        ("_eval_frame_text", "eval()\\nfilelinefunction"),
     ] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
     }
