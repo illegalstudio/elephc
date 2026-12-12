@@ -769,11 +769,14 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
   `fputcsv()`, reports its CSV `ValueError`s with `getLine()` `0`, and prints the `$escape`
   deprecation without the caller's file and line.
 
-- `html_entity_decode()` decodes only `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#039;` in a string
-  known at run time in compiled code; other named entities (`&eacute;`) and numeric references
-  (`&#39;`, `&#60;`, `&#x3C;`) stay encoded. A literal argument whose entities are all numeric references is
-  decoded at compile time. Encodings other than UTF-8 and the `ENT_HTML5`, `ENT_XML1` and
-  `ENT_XHTML` doctype flags are refused at compile time.
+- `html_entity_decode()` decodes only `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#039;` in compiled
+  code; other named entities (`&eacute;`) and numeric references (`&#39;`, `&#60;`, `&#x3C;`)
+  stay encoded. The exception is a literal string whose entities are all numeric references,
+  decoded at compile time when `$flags` is omitted or the constant `ENT_NOQUOTES`, `ENT_COMPAT`,
+  `ENT_QUOTES` or `ENT_QUOTES | ENT_SUBSTITUTE`, and `$encoding` is omitted, `"UTF-8"` or
+  `"UTF8"`. `$encoding` must be `null` or a literal `"UTF-8"`, `"UTF8"` or `"CP65001"`. The
+  `ENT_HTML5`, `ENT_XML1` and `ENT_XHTML` doctype flags are a compile error in a constant
+  `$flags` and throw an `Error` at run time in a variable one.
 
 - `stream_filter_append()` and `stream_filter_prepend()` return `false` on a user-wrapper or
   `phar://` stream and attach nothing, where PHP applies the filter. These streams have no

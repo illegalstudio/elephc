@@ -17929,7 +17929,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         arity_error: None,
         returns: TypeSpec::Str,
         by_ref_return: false,
-        summary: "Converts HTML entities in a string back into their corresponding characters. Compiled code accepts the HTML 4.01 quote flags (ENT_QUOTES, ENT_COMPAT, ENT_NOQUOTES) and UTF-8 only; other doctype flags or encodings are rejected at compile time.",
+        summary: "Converts HTML entities in a string back into their corresponding characters. Compiled code supports the HTML 4.01 doctype and UTF-8 only: a constant HTML5, XML or XHTML doctype flag or any other encoding argument is a compile error, and a doctype flag in a variable throws at run time.",
         examples: &[
         ],
         php_manual: Some("https://www.php.net/manual/en/function.html-entity-decode.php"),
