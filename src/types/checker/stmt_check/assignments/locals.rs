@@ -1398,7 +1398,15 @@ fn merge_local_assignment_type(
                     return Ok(());
                 }
             }
-            if !checker.strict_locals && stmt_form && checker.local_binding_is_killable(name) {
+            // A tagged by-reference local has no widening path: its frame slot is the callee's
+            // `?int` cell, so a store of another storage class re-binds the name to a fresh slot
+            // exactly like the ordinary retype below. The name is frame-private, so no other
+            // name reaches the old cell.
+            if !checker.strict_locals
+                && stmt_form
+                && (checker.local_binding_is_killable(name)
+                    || checker.tagged_reference_local_is_rebindable(name))
+            {
                 // Parser-generated incdec captures are internal places, not user locals. A
                 // native XML property read captures the proxy object while the operator's
                 // numeric region pre-types the temporary, so reporting the storage widening
@@ -1502,6 +1510,37 @@ fn merge_local_assignment_type(
                 if !independent_split {
                     checker.numeric_region_retypes.insert((span, name.to_owned()));
                 }
+            }
+            // A `?int &$v` call pinned this local's slot to the parameter's inline tagged cell, and
+            // that cell only holds an int or null. Any merged storage the cell cannot carry — the
+            // `int|float` an increment may produce, a string, a container — re-binds the name to a
+            // fresh slot at a retype site instead of widening the pinned one, which the callee
+            // already wrote through with a 16-byte store.
+            let tagged_storage_change = checker.tagged_reference_locals.contains(name)
+                && stmt_form
+                && span.identifies_a_node()
+                && {
+                    let current_storage = checker
+                        .guarded_local_storage_type(&Expr::var(name), env)
+                        .unwrap_or(existing)
+                        .codegen_repr();
+                    current_storage == PhpType::TaggedScalar
+                        && !matches!(
+                            merged_ty.codegen_repr(),
+                            PhpType::TaggedScalar
+                                | PhpType::Int
+                                | PhpType::Bool
+                                | PhpType::Void
+                                | PhpType::Never
+                        )
+                }
+                && checker.tagged_reference_local_is_rebindable(name);
+            if tagged_storage_change {
+                checker
+                    .local_retype_sites
+                    .entry(span)
+                    .or_default()
+                    .insert(name.to_string());
             }
             // A regex output that an ordinary merge widens to `mixed` (`$m = $v;` after a
             // flag-form capture) diverges from the path that skips the store the same way as

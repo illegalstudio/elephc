@@ -719,6 +719,15 @@ pub(crate) struct Checker {
     /// A reference can escape through a callee, so the alias is permanent for the rest of the
     /// body.
     pub ref_aliased_locals: HashSet<String>,
+    /// Locals of the current body that a `?int &$v` call bound to the parameter's inline tagged
+    /// cell (see `Checker::require_boxed_by_ref_storage`).
+    ///
+    /// The frame slot is pinned to that cell for the whole body: a later store of any other
+    /// storage class (`$a += 1`, whose checked result is the `int|float` overflow union) must
+    /// mint a FRESH slot at a recorded retype site instead of widening the tagged one the callee
+    /// already wrote through. Only frame-private names qualify; an explicit `=&` alias, a
+    /// by-reference capture, a global, a static or a declared local keeps the refusal.
+    pub tagged_reference_locals: HashSet<String>,
     /// Locals bound by `$local =& $object->property`.
     ///
     /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
@@ -980,6 +989,7 @@ pub(crate) struct SavedLocalBindingScope {
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
+    tagged_reference: HashSet<String>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
@@ -1204,6 +1214,7 @@ impl Checker {
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
+            tagged_reference: std::mem::take(&mut self.tagged_reference_locals),
             non_builtin_ref_aliased: std::mem::take(
                 &mut self.non_builtin_ref_aliased_locals,
             ),
@@ -1256,6 +1267,7 @@ impl Checker {
         self.loop_flow_frames = saved.loop_flow_frames;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
+        self.tagged_reference_locals = saved.tagged_reference;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;

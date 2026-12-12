@@ -546,6 +546,21 @@ impl Checker {
         // on. Recorded before entering the closure scope, which saves and restores the
         // enclosing set.
         for capture in capture_refs {
+            // A local bound to a `?int &$v` parameter holds the caller-side tagged cell, which is
+            // the 16-byte nullable-integer pair. A by-reference capture needs one boxed `Mixed`
+            // cell the closure can write any value through, and widening the tagged slot in place
+            // would reinterpret the words the callee already wrote. PHP rebinds the variable; a
+            // native frame would have to move it, so the capture is refused instead.
+            if self.tagged_reference_locals.contains(capture) {
+                return Err(CompileError::new(
+                    expr.span,
+                    &format!(
+                        "Cannot capture ${capture} by reference after it was bound to a `?int &$v` \
+                         parameter: the variable holds that nullable-integer cell, while a \
+                         by-reference capture needs a boxed cell. Capture a separate variable"
+                    ),
+                ));
+            }
             self.pending_ref_capture_invalidations.insert(capture.clone());
             self.ref_aliased_locals.insert(capture.clone());
             self.by_ref_captured_locals.insert(capture.clone());

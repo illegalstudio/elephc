@@ -806,6 +806,17 @@ fn widened_local_storage_type(current: &PhpType, incoming: &PhpType) -> PhpType 
             PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never,
             PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never,
         ) => incoming,
+        // A nullable tagged cell (`?int`) is one `{payload, tag}` pair. A concrete int, bool or
+        // null value stored into it converts to that pair, and the cell keeps its tagged layout
+        // when a concrete value is stored back into it. The by-reference promotion at a
+        // `?int &$v` call boundary relies on both directions: the local's earlier stores become
+        // tagged stores, and later assignments keep feeding the same cell.
+        (PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never, PhpType::TaggedScalar) => {
+            incoming
+        }
+        (PhpType::TaggedScalar, PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never) => {
+            current.clone()
+        }
         _ => PhpType::Mixed,
     }
 }

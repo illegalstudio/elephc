@@ -351,6 +351,7 @@ fn lower_signature_argument(
     }
     guard_boxed_object_reference_argument(ctx, sig, index, place_arg);
     promote_boxed_reference_local_argument(ctx, sig, index, place_arg);
+    promote_tagged_reference_local_argument(ctx, sig, index, place_arg);
     promote_reference_return_local_argument(ctx, sig, index, place_arg);
     // A property by-reference rewrite stages `$temp = <place>` as the argument so the read
     // happens at this argument's source position. Execute that assignment now, then pass the
@@ -764,6 +765,46 @@ fn promote_boxed_reference_local_argument(
 
         ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
     }
+}
+
+/// Gives a whole local the inline nullable tagged cell a `?int &$v` parameter binds.
+///
+/// `?int`'s EIR storage is one `{payload, tag}` pair, while a concrete int or bool local keeps
+/// its value in a raw word. The callee reads and writes through the caller's storage with the
+/// tagged layout, so the slot must be widened before its address is taken. The checker accepts
+/// this only for an ordinary local (`can_widen_local`), which is the same set lowering may
+/// relabel; a declared, aliased, global or static local keeps its storage and is refused there.
+fn promote_tagged_reference_local_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
+        return;
+    }
+    let Some((_, param_ty)) = sig.params.get(index) else {
+        return;
+    };
+    if param_ty.codegen_repr() != PhpType::TaggedScalar {
+        return;
+    }
+    let ExprKind::Variable(name) = &arg.kind else {
+        return;
+    };
+    let current = ctx.local_type(name);
+    if current.codegen_repr() == PhpType::TaggedScalar {
+        // An earlier binding (or a declared `?int` local) already holds the parameter's cell.
+        return;
+    }
+    if !matches!(
+        current.codegen_repr(),
+        PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never
+    ) || !ctx.local_can_own_reference_cell(name)
+    {
+        return;
+    }
+    ctx.promote_local_tagged_ref_storage(name, param_ty);
 }
 
 /// Applies the selected constructor's storage contract after dynamic class dispatch.
