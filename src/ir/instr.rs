@@ -221,9 +221,8 @@ impl Instruction {
                 Some(Immediate::RuntimeCall(
                     RuntimeCallTarget::UnaryString(_) | RuntimeCallTarget::StringOffsetSet,
                 )) => true,
-                Some(Immediate::RuntimeCall(
-                    RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::ThrowableToString,
-                )) => true,
+                Some(Immediate::RuntimeCall(RuntimeCallTarget::ExecutablePath
+                    | RuntimeCallTarget::PrepareArrayReferenceReceiver)) => true,
                 Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => matches!(
                     target.result_ownership(),
                     crate::builtins::semantics::BuiltinResultOwnership::Fresh
