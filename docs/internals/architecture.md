@@ -387,6 +387,8 @@ src/
 ├── main.rs                    CLI binary entry point: calls `entry::run`, declares no modules
 ├── entry.rs                   Top-level command dispatch (build/run/check, help, repl, native, extension, monitor/apm/trace, test, doctor, init)
 ├── cli.rs                     Command-line option parsing
+├── terminal_style.rs          CLI styling: the Ember palette, color capability detection, help rendering, and the Unicode/ASCII glyph set
+├── init.rs                    `elephc init`: writes a documented `elephc.toml` template
 ├── repl/                      Interactive `elephc repl` session: parsing, cached native host, and history
 ├── pipeline.rs                Frontend/backend compilation pipeline
 │   └── artifact_io.rs         Generated-artifact write policy: preflight destination
@@ -406,7 +408,7 @@ src/
 │   ├── doctor.rs              Read-only project/artifact/cache-size diagnostics
 │   ├── prune.rs               Explicit stale-fingerprint and abandoned-staging cleanup
 │   ├── resolver.rs            Read-only compile requirement to exact archive resolution
-│   └── recipes/               Reviewed PCRE2, zlib, OpenSSL, nghttp2, libssh2, curl, Oniguruma, libxml2, GMP, and libmagic source-build recipes
+│   └── recipes/               Reviewed PCRE2, zlib, bzip2, xz, OpenSSL, nghttp2, libssh2, curl, Oniguruma, libxml2, GMP, libmagic, libpq, libtidy, libzip, libsodium, and ICU source-build recipes, plus their C/C++ shims
 ├── timings.rs                 Phase timing collection/reporting
 ├── span.rs                    Source position (line, col)
 ├── intrinsics.rs              Compiler-recognized intrinsic method calls for runtime-managed core objects
@@ -477,6 +479,15 @@ src/
 ├── ftp_prelude/               FTP usage detection, built class/function declarations, and fragments
 ├── readline_prelude.rs        Usage-gated `readline*` declaration injection over the elephc_readline bridge
 ├── readline_prelude/          Readline usage detection, built function declarations, and fragments
+├── hash_prelude.rs            `HashContext`, incremental hashing, HMAC files, `hash_pbkdf2`/`hash_hkdf`, `mhash*`, and `$options` helpers over the elephc_crypto bridge
+├── hash_prelude/              Hash usage detection, built declarations, and parity fragments
+├── ffi_prelude.rs             Usage-gated `FFI`, `FFI\CData`, `FFI\CType`, and FFI exception declarations over the elephc_ffi bridge
+├── ffi_prelude/               FFI usage detection, built declarations, and test-only parity fragments
+├── intl/                      Managed ICU `ext/intl` surface built as synthetic AST: functions, classes, class constants, and UConverter callbacks
+├── proc_prelude.rs            `__elephc_proc_*` helpers behind `proc_open()` and its family over the elephc_proc bridge
+├── proc_prelude/              proc_* usage detection and built declarations
+├── sysv_prelude.rs            System V message queue, semaphore, and shared-memory classes and host functions over the elephc_sysv bridge
+├── sysv_prelude/              System V surface declarations
 ├── apm_prelude.rs             Transaction boundaries for `--apm-transaction` and Symfony Messenger in transaction-monitoring builds
 ├── simplexml_prelude.rs       Cached synthetic AST declarations for the SimpleXML surface
 ├── simplexml_prelude/         Built SimpleXML classes, functions, and native bridge declarations
@@ -565,7 +576,7 @@ src/
 │   ├── function_variants.rs   Include-loaded function-variant dispatcher emission
 │   ├── literal_defaults.rs    Literal property defaults → backend-native values
 │   ├── eval_*_helpers.rs      Eval-to-native bridge helpers: arguments, callables, class constants, constructors, error handlers, methods, properties, ref args, reflection (+ owners), static properties, and values (13 files)
-│   ├── shared_*.rs            Shared once-per-program helper frames: the count() TypeError guard, mbstring callable dispatch, the boxed-mixed __toString ladder, the shared property-read ladder, their common helper-frame plumbing, and the module-wide state that dedupes callable descriptors and owns the label counter (6 files)
+│   ├── shared_*.rs            Shared once-per-program helper frames: the count() TypeError guard, mbstring callable dispatch, the boxed-mixed __toString ladder, the shared property-read ladder, the literal-name property read and write frames for boxed receivers, their common helper-frame plumbing, and the module-wide state that dedupes callable descriptors and owns the label counter (8 files)
 │   ├── fibers.rs              Fiber-aware EIR codegen integration
 │   └── web.rs                 `--web` program-entry lowering
 │
@@ -632,19 +643,19 @@ src/
 │       ├── resource_ids.rs    Runtime resource-kind identifiers shared by cleanup paths
 │       ├── round_mode.rs      PHP rounding-mode constants used by runtime helpers
 │       ├── sysv_call_alignment.rs x86_64 SysV nested-call stack-alignment helpers
-│       ├── strings/           itoa, concat, resource display, ftoa, sprintf, hashes, iconv, mbstring, parse_url, and conversion helpers (118 top-level Rust files + 69 nested Rust helpers)
-│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (237 top-level Rust files + 26 nested target/debug/test helpers)
+│       ├── strings/           itoa, concat, resource display, ftoa, sprintf, hashes, iconv, mbstring, parse_url, and conversion helpers (144 top-level Rust files + 70 nested Rust helpers)
+│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (239 top-level Rust files + 26 nested target/debug/test helpers)
 │       ├── callables/         Runtime `is_callable()` fallback, descriptor release, and Closure conversion and binding (8 files)
 │       ├── compare/           Loose/strict comparison and truthiness helpers (5 top-level Rust files + 1 nested object-conversion helper)
-│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (135 top-level Rust files + 2 nested response-metadata helpers)
+│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (137 top-level Rust files + 2 nested response-metadata helpers)
 │       ├── buffers/           Generation-safe handle resolution, allocation/free, length, bounds/size/use-after-free diagnostics (8 files incl. mod.rs)
 │       ├── bcmath/            Target-aware C-ABI marshalling for exact decimal bridge calls (3 files incl. target assembly)
 │       ├── curl/              Easy, multi, share, callback, multipart, error, and version bridge adapters (14 files)
-│       ├── eval_bridge/       Magician value, array, cast, reflection, clone, mbstring, output, and builtin adapters (44 top-level files + 1 nested output helper)
+│       ├── eval_bridge/       Magician value, array, cast, reflection, clone, mbstring, output, and builtin adapters (45 top-level files + 1 nested output helper)
 │       ├── exceptions.rs      Exception runtime module root / re-exports
 │       ├── exceptions/        cleanup frames, handler dispatch, dynamic instanceof, matching, throwing, and Throwable helpers (24 top-level Rust files + 3 nested cleanup helpers)
 │       ├── pdo/               Target-aware PDO callable callback adapters (5 files)
-│       ├── system/            build_argv, time, getenv, shell_exec, date/JSON/strtotime, serialize/unserialize, preg_*, ... (55 top-level Rust files + 65 nested Rust files)
+│       ├── system/            build_argv, time, getenv, shell_exec, date/JSON/strtotime, serialize/unserialize, preg_*, ... (59 top-level Rust files + 65 nested Rust files)
 │       ├── pointers/          ptoa, ptr_check_nonnull, str_to_cstr, cstr_to_str, ptr_read_string, ptr_write_string, ... (7 files)
 │       ├── fibers/            stack allocation/free, context switch, entry trampoline (5 top-level files) + `api/` (4 target-aware public API helper files)
 │       ├── objects/           stdClass, object handles, Mixed property/index autovivification, object-vars/export, destructor dispatch, and new-by-name helpers (22 files)
@@ -662,8 +673,9 @@ crates/
 ├── elephc-builtin-contract/   Dependency-neutral builtin catalog and signatures
 ├── elephc-bcmath/             Pure-Rust arbitrary-precision decimal bridge for PHP `bc*()` functions and immutable `BcMath\Number` objects
 ├── elephc-chopper/            PHP scanner, parser, AST, and tokenizer validation
-├── elephc-crypto/             Pure-Rust hashing/HMAC bridge staticlib behind PHP `hash()` / `hash_hmac()`
+├── elephc-crypto/             Pure-Rust bridge staticlib behind PHP's `ext/hash`: digests, HMAC, PBKDF2/HKDF key derivation, and mhash
 ├── elephc-curl/               Static libcurl easy, multi, share, callback, and multipart bridge
+├── elephc-ffi/                PHP `ext/ffi` bridge: C declaration parser, CData/CType model, and dynamic C calls over bundled libffi
 ├── elephc-fileinfo/           Binary-safe fileinfo bridge over the managed libmagic package
 ├── elephc-filter/             PHP validation, sanitization, and request-input filter bridge
 ├── elephc-ftp/                Pure-Rust FTP and explicit-FTPS client bridge, a port of php-src's `ftp.c` protocol engine
@@ -672,19 +684,24 @@ crates/
 ├── elephc-iconv/              Charset-conversion and RFC 2047 MIME bridge staticlib behind PHP `iconv*()`
 ├── elephc-image/              Pure-Rust image bridge staticlib (GD, Exif, Imagick, Gmagick, Cairo C ABI)
 ├── elephc-instr/              Exact profiling instrumentation runtime
+├── elephc-intl/               `ext/intl` bridge over the managed ICU package and its C++ shim
 ├── elephc-magician/           Embedded PHP interpreter, EvalIR bytecode and tree-walk execution, native bridge, and REPL input
 ├── elephc-mbstring/           Shared mbstring engine and native bridge with managed Oniguruma-backed mbregex
 ├── elephc-monitoring-contract/ Typed monitoring policy shared by the compiler and every bridge
 ├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider
+├── elephc-password/           Core `password_*` bcrypt provider
 ├── elephc-pcntl/              Unix process control, wait, exec, priority, and signal bridge staticlib
 ├── elephc-pdo/                Multi-driver database bridge staticlib behind the PDO prelude
 ├── elephc-pgsql/              Procedural PostgreSQL bridge over the managed libpq package
 ├── elephc-phar/               Pure-Rust PHAR/tar/zip archive bridge for `phar://` runtime paths
 ├── elephc-probe/              Sampled profiling and authenticated service endpoint
+├── elephc-proc/               `posix_spawn`-backed `proc_open()` family bridge and C ABI
 ├── elephc-process-context/    Shared worker signal deferral and child-process inheritance
 ├── elephc-random/             Pure-Rust `ext/random` engines, CSPRNG, and global Mt19937 state bridge
 ├── elephc-readline/           Pure-Rust line editor bridge behind `ext/readline`: termios sessions, GNU Readline's emacs keymap, history, completion
 ├── elephc-reference/          Dependency-neutral native property-reference metadata and validation
+├── elephc-sodium/             libsodium-backed `ext/sodium` engine and C ABI
+├── elephc-sysv/               Host System V message queue, semaphore, and shared-memory bridge (Linux and macOS)
 ├── elephc-tidy/               ext/tidy bridge over the catalog's static libtidy 5.8.0
 ├── elephc-tls/                TLS bridge for the `https://` stream wrapper
 ├── elephc-tokenizer/          Standalone C bridge for the PHP tokenizer APIs

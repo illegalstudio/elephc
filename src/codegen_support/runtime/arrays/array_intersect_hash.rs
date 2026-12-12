@@ -213,7 +213,7 @@ fn emit_array_intersect_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // did the values string-cast equal?
     emitter.instruction("jz __rt_array_intersect_hash_second_loop_x86");        // no: probe the next second value
     emitter.instruction("cmp QWORD PTR [rbp - 152], 0");                        // is this an intersect or a diff?
-    emitter.instruction("jne __rt_array_intersect_hash_drop_x86");             // diff drops a matching candidate
+    emitter.instruction("jne __rt_array_intersect_hash_drop_x86");              // diff drops a matching candidate
     emitter.instruction("jmp __rt_array_intersect_hash_keep_x86");              // intersect keeps it
 
     emitter.label("__rt_array_intersect_hash_keep_x86");
