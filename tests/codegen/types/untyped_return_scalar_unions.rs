@@ -443,6 +443,34 @@ array(2) {
     );
 }
 
+/// A `__toString()` that throws while `array_unique()`, `array_fill_keys()` or `array_combine()`
+/// renders a boxed element propagates the exception, and the helpers release their partial
+/// result tables, the retained fill payload and the paired values (heap debug, three rounds).
+/// Expected output copied from `php` 8.5.
+#[test]
+fn test_boxed_element_builtins_release_partial_tables_when_to_string_throws() {
+    let out = crate::support::compile_and_run_with_heap_debug(
+        r#"<?php
+class S { public function __construct(private string $m) {} public function __toString(): string { throw new RuntimeException($this->m); } }
+class P { public function __construct(public int $n) {} }
+function f($x) { if ($x > 1) { return "s$x"; } return $x; }
+for ($round = 0; $round < 3; $round++) {
+    try { var_dump(array_unique([f(1), f(2), "1", new S("unique $round")])); } catch (RuntimeException $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump(array_fill_keys([f(1), f(2), new S("fill $round"), f(3)], new P(9))); } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+    try { var_dump(array_combine([f(1), new S("combine $round")], [new P(1), new P(2)])); } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+}
+$ok = array_fill_keys([f(1), f(2)], new P(4));
+echo count($ok), " ", $ok["s2"]->n, "\n";
+"#,
+    );
+    assert_eq!(out.stdout, "RuntimeException: unique 0\nfill 0\ncombine 0\nRuntimeException: unique 1\nfill 1\ncombine 1\nRuntimeException: unique 2\nfill 2\ncombine 2\n2 4\n", "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "a throwing __toString() leaked the boxed-element helpers' partial tables: {}",
+        out.stderr
+    );
+}
+
 /// Strips the script path from `... in <path> on line N` diagnostics.
 fn without_script_path(output: &str) -> String {
     output

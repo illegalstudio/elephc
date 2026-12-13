@@ -43,6 +43,7 @@ mod array_fill_assoc;
 mod array_fill_keys;
 mod array_fill_keys_refcounted;
 mod array_fill_keys_mixed;
+mod cast_boundary;
 mod array_unique_mixed;
 mod array_fill_refcounted;
 mod array_fill_str;

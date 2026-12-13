@@ -16,7 +16,12 @@
 //!   scratch-buffer renderings are skipped by that helper.
 //! - Kept cells are retained and stored under their original integer index with the Mixed tag,
 //!   so the result owns what it holds and the source is only borrowed.
+//! - The rendering can run a throwing `__toString()`, so the loop runs as
+//!   `__rt_array_unique_mixed_body` under `super::cast_boundary`. The body publishes the result
+//!   and seen tables into the boundary's context block, which releases both before a throw
+//!   propagates.
 
+use super::cast_boundary::{self, CastBoundary};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 const FRAME: usize = 96;
@@ -27,22 +32,42 @@ const INDEX: usize = 24;
 const CELL: usize = 32;
 const RENDER_LO: usize = 40;
 const RENDER_HI: usize = 48;
+const CTX: usize = 56;
+
+/// Context fields shared with the boundary: the borrowed source, then the two owned tables.
+const FIELD_SOURCE: usize = 0;
+const FIELD_RESULT: usize = 1;
+const FIELD_SEEN: usize = 2;
 
 /// Runtime value tag of a boxed Mixed cell stored in a hash entry.
 const MIXED_TAG: i64 = 7;
 
 /// Input: arg0 = packed `array<mixed>` (borrowed). Returns an owned `hash<int, mixed>`.
 pub fn emit_array_unique_mixed(emitter: &mut Emitter) {
+    cast_boundary::emit_cast_boundary(emitter, &CastBoundary {
+        name: "__rt_array_unique_mixed",
+        inputs: 1,
+        fields: 3,
+        owned: &[FIELD_RESULT, FIELD_SEEN],
+        result: FIELD_RESULT,
+        release_on_success: &[(FIELD_SEEN, "__rt_decref_hash")],
+    });
+    emit_body(emitter);
+}
+
+/// Input: the boundary's context block. Fills its result and seen fields.
+fn emit_body(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     let arg = |emitter: &Emitter, index| abi::int_arg_reg_name(emitter.target, index);
     emitter.blank();
-    emitter.comment("--- runtime: array_unique_mixed ---");
-    emitter.label_global("__rt_array_unique_mixed");
+    emitter.comment("--- runtime: array_unique_mixed body ---");
+    emitter.label_global("__rt_array_unique_mixed_body");
     abi::emit_frame_prologue(emitter, FRAME);
-    let arg0 = arg(emitter, 0);
-    abi::emit_store_to_sp(emitter, arg0, SOURCE);
+    cast_boundary::emit_save_context(emitter, CTX);
+    cast_boundary::emit_load_field(emitter, result, CTX, FIELD_SOURCE);
+    abi::emit_store_to_sp(emitter, result, SOURCE);
 
-    for (slot, value_type) in [(RESULT, MIXED_TAG), (SEEN, 0)] {
+    for (slot, field, value_type) in [(RESULT, FIELD_RESULT, MIXED_TAG), (SEEN, FIELD_SEEN, 0)] {
         let (arg0, arg1) = (arg(emitter, 0), arg(emitter, 1));
         abi::emit_load_temporary_stack_slot(emitter, arg0, SOURCE);
         abi::emit_load_from_address(emitter, arg0, arg0, 0);
@@ -53,6 +78,7 @@ pub fn emit_array_unique_mixed(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, arg1, value_type);
         abi::emit_call_label(emitter, "__rt_hash_new");
         abi::emit_store_to_sp(emitter, result, slot);
+        cast_boundary::emit_publish_result(emitter, CTX, field);
     }
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_store_to_sp(emitter, result, INDEX);
@@ -100,6 +126,7 @@ pub fn emit_array_unique_mixed(emitter: &mut Emitter) {
     }
     abi::emit_call_label(emitter, "__rt_hash_set");
     abi::emit_store_to_sp(emitter, result, SEEN);
+    cast_boundary::emit_publish_result(emitter, CTX, FIELD_SEEN);
 
     abi::emit_load_temporary_stack_slot(emitter, result, CELL);
     abi::emit_call_label(emitter, "__rt_incref");
@@ -113,6 +140,7 @@ pub fn emit_array_unique_mixed(emitter: &mut Emitter) {
     }
     abi::emit_call_label(emitter, "__rt_hash_set");
     abi::emit_store_to_sp(emitter, result, RESULT);
+    cast_boundary::emit_publish_result(emitter, CTX, FIELD_RESULT);
 
     emitter.label("__rt_array_unique_mixed_next");
     abi::emit_load_temporary_stack_slot(emitter, result, RENDER_LO);
@@ -126,9 +154,6 @@ pub fn emit_array_unique_mixed(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_array_unique_mixed_loop");
 
     emitter.label("__rt_array_unique_mixed_done");
-    abi::emit_load_temporary_stack_slot(emitter, result, SEEN);
-    abi::emit_call_label(emitter, "__rt_decref_hash");
-    abi::emit_load_temporary_stack_slot(emitter, result, RESULT);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 }
@@ -145,6 +170,10 @@ mod tests {
             let mut emitter = Emitter::new(Target::parse(target).unwrap());
             emit_array_unique_mixed(&mut emitter);
             let asm = emitter.output();
+            let (boundary, body) = asm.split_once("__rt_array_unique_mixed_body:").unwrap();
+            assert_eq!(boundary.matches("__rt_cleanup_invoke").count(), 3, "{target}: guarded body plus one guarded release per owned table");
+            assert!(boundary.contains("__rt_throw_current"), "{target}");
+            assert!(body.contains("__rt_mixed_cast_string"), "{target}");
             for helper in [
                 "__rt_mixed_cast_string",
                 "__rt_hash_get",
