@@ -17,10 +17,15 @@
 //! - In combine mode the payload argument is a values array of 8-byte slots, read at the key's
 //!   index without a bound check: `lower_array_combine()` throws PHP's `ValueError` on a
 //!   length mismatch before the call.
+//! - The cast can run a throwing `__toString()`, so the loop runs as
+//!   `__rt_array_fill_keys_mixed_body` under `super::cast_boundary`. The body publishes the
+//!   result hash into the boundary's context block, which releases it before a throw propagates.
 
+use super::cast_boundary::{self, CastBoundary};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 const FRAME: usize = 112;
+const CTX: usize = 88;
 const KEYS: usize = 0;
 const VALUE: usize = 8;
 const TAG: usize = 16;
@@ -33,6 +38,9 @@ const KEY_HI: usize = 64;
 const COMBINE: usize = 72;
 const CURRENT: usize = 80;
 
+/// Context fields shared with the boundary: the five inputs in argument order, then the hash.
+const FIELD_HASH: usize = 5;
+
 /// Emits one target instruction chosen by architecture.
 fn ins(emitter: &mut Emitter, aarch64: &str, x86_64: &str) {
     emitter.instruction(if emitter.target.arch == Arch::AArch64 { aarch64 } else { x86_64 }); // emit the shared operation for the host ABI
@@ -42,24 +50,40 @@ fn ins(emitter: &mut Emitter, aarch64: &str, x86_64: &str) {
 /// combine mode, a borrowed values array of 8-byte slots), arg2 = result value_type tag,
 /// arg3 = 1 to retain the payload per entry, arg4 = 1 for combine mode. Returns a new hash.
 pub fn emit_array_fill_keys_mixed(emitter: &mut Emitter) {
+    cast_boundary::emit_cast_boundary(emitter, &CastBoundary {
+        name: "__rt_array_fill_keys_mixed",
+        inputs: 5,
+        fields: 6,
+        owned: &[FIELD_HASH],
+        result: FIELD_HASH,
+        release_on_success: &[],
+    });
+    emit_body(emitter);
+}
+
+/// Input: the boundary's context block. Fills its hash field.
+fn emit_body(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     let arg = |emitter: &Emitter, index| abi::int_arg_reg_name(emitter.target, index);
     emitter.blank();
-    emitter.comment("--- runtime: array_fill_keys_mixed ---");
-    emitter.label_global("__rt_array_fill_keys_mixed");
+    emitter.comment("--- runtime: array_fill_keys_mixed body ---");
+    emitter.label_global("__rt_array_fill_keys_mixed_body");
     abi::emit_frame_prologue(emitter, FRAME);
-    for (index, offset) in [(0, KEYS), (1, VALUE), (2, TAG), (3, RETAIN), (4, COMBINE)] {
-        let reg = arg(emitter, index);
-        abi::emit_store_to_sp(emitter, reg, offset);
+    cast_boundary::emit_save_context(emitter, CTX);
+    for (field, offset) in [(0, KEYS), (1, VALUE), (2, TAG), (3, RETAIN), (4, COMBINE)] {
+        cast_boundary::emit_load_field(emitter, result, CTX, field);
+        abi::emit_store_to_sp(emitter, result, offset);
     }
 
     // The hash grows on demand, so the key count plus headroom is only a starting capacity.
     let (arg0, arg1) = (arg(emitter, 0), arg(emitter, 1));
+    abi::emit_load_temporary_stack_slot(emitter, arg0, KEYS);
     abi::emit_load_from_address(emitter, arg0, arg0, 0);
     ins(emitter, "add x0, x0, #16", "add rdi, 16");                             // start with room for every key plus the minimum bucket count
     abi::emit_load_temporary_stack_slot(emitter, arg1, TAG);
     abi::emit_call_label(emitter, "__rt_hash_new");
     abi::emit_store_to_sp(emitter, result, HASH);
+    cast_boundary::emit_publish_result(emitter, CTX, FIELD_HASH);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_store_to_sp(emitter, result, INDEX);
 
@@ -121,6 +145,7 @@ pub fn emit_array_fill_keys_mixed(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, reg, 0);
     abi::emit_call_label(emitter, "__rt_hash_set");
     abi::emit_store_to_sp(emitter, result, HASH);
+    cast_boundary::emit_publish_result(emitter, CTX, FIELD_HASH);
     abi::emit_load_temporary_stack_slot(emitter, result, CAST_PTR);
     abi::emit_call_label(emitter, "__rt_heap_free_safe");
     abi::emit_load_temporary_stack_slot(emitter, result, INDEX);
@@ -129,7 +154,6 @@ pub fn emit_array_fill_keys_mixed(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_array_fill_keys_mixed_loop");
 
     emitter.label("__rt_array_fill_keys_mixed_done");
-    abi::emit_load_temporary_stack_slot(emitter, result, HASH);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 }
@@ -146,6 +170,10 @@ mod tests {
             let mut emitter = Emitter::new(Target::parse(target).unwrap());
             emit_array_fill_keys_mixed(&mut emitter);
             let asm = emitter.output();
+            let (boundary, body) = asm.split_once("__rt_array_fill_keys_mixed_body:").unwrap();
+            assert_eq!(boundary.matches("__rt_cleanup_invoke").count(), 2, "{target}: guarded body plus one guarded release per owned table");
+            assert!(boundary.contains("__rt_throw_current"), "{target}");
+            assert!(body.contains("__rt_mixed_cast_string"), "{target}");
             for helper in [
                 "__rt_mixed_cast_string",
                 "__rt_hash_normalize_key",
