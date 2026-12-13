@@ -80,18 +80,18 @@ fn emit_hook(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_shutdown_hook", 0);
-            emitter.instruction("cbz x9, __rt_shutdown_hook_none");                 // nothing registered: no runner to call
-            emitter.instruction("br x9");                                           // tail-call the runner with force still in x0
+            emitter.instruction("cbz x9, __rt_shutdown_hook_none");             // nothing registered: no runner to call
+            emitter.instruction("br x9");                                       // tail-call the runner with force still in x0
             emitter.label("__rt_shutdown_hook_none");
-            emitter.instruction("ret");                                             // back to the exit sequence
+            emitter.instruction("ret");                                         // back to the exit sequence
         }
         Arch::X86_64 => {
             abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_shutdown_hook", 0);
-            emitter.instruction("test r11, r11");                                   // was a shutdown callback ever registered?
-            emitter.instruction("jz __rt_shutdown_hook_none");                      // nothing registered: no runner to call
-            emitter.instruction("jmp r11");                                         // tail-call the runner with force still in rdi
+            emitter.instruction("test r11, r11");                               // was a shutdown callback ever registered?
+            emitter.instruction("jz __rt_shutdown_hook_none");                  // nothing registered: no runner to call
+            emitter.instruction("jmp r11");                                     // tail-call the runner with force still in rdi
             emitter.label("__rt_shutdown_hook_none");
-            emitter.instruction("ret");                                             // back to the exit sequence
+            emitter.instruction("ret");                                         // back to the exit sequence
         }
     }
 }

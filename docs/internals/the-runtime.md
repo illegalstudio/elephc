@@ -1005,9 +1005,36 @@ and only then does the host advance. The builder retains the first `auto` expans
 and rejects finalization after a failed entry. This allows callbacks between
 elements without retaining a Rust request-state borrow across PHP execution.
 
+### ext/standard string routines
+
+These routines back the native `ext/standard` string builtins and are emitted for
+both architectures. Most of their builtins also reach them from `eval()` through the
+runtime bridge. `str_rot13()` and `strpbrk()` run on their own Magician implementations
+inside `eval()`, and the locale helpers serve compiled numeric conversion (numeric
+strings, float formatting, `unserialize()`, JSON) rather than a builtin.
+
+| Routine | What it does |
+|---|---|
+| `__rt_strspn` | Length of the initial segment that matches (or, for `strcspn()`, avoids) a character mask, shared by `strspn()` and `strcspn()` |
+| `__rt_strpbrk_pos` | Offset of the first byte of a string that appears in a character set, searched through a 256-bit byte bitmap |
+| `__rt_strrchr_pos` | Last offset of one byte in a string, for `strrchr()` |
+| `__rt_substr_compare` | `substr_compare()` with PHP's offset, length, and case-insensitive rules |
+| `__rt_levenshtein` | Levenshtein distance with PHP's insertion, replacement, and deletion costs |
+| `__rt_soundex` | Four-character Soundex key |
+| `__rt_str_rot13` | Bytewise ROT13 that preserves NUL, punctuation, and non-ASCII bytes |
+| `__rt_str_shuffle` | Random permutation of a string's bytes |
+| `__rt_stripcslashes` / `__rt_quoted_printable_decode` | Decode C-style backslash escapes and quoted-printable text |
+| `__rt_convert_uuencode` / `__rt_convert_uudecode` | Uuencode and uudecode a binary string |
+| `__rt_utf8_encode` / `__rt_utf8_decode` | Convert between ISO-8859-1 and UTF-8 |
+| `__rt_htmlspecialchars_decode` | Decode the entities `htmlspecialchars()` produces, honoring the quote flags |
+| `__rt_get_html_translation_table` | Build the entity table for a table, flag, and charset selection from runtime data generated from PHP 8.5.10 |
+| `__rt_http_build_query` / `__rt_http_build_query_walk` | Encode nested arrays and objects as a query string; the walk recurses into nested keys |
+| `__rt_unpack` | Decode a binary string by an `unpack()` format into an array |
+| `__rt_locale_strtod` / `__rt_normalize_decimal_point` | `__rt_locale_strtod` parses numbers through `strtod_l` with a process-wide `"C"` locale; `__rt_normalize_decimal_point` asks `localeconv()` for the decimal separator and rewrites it to `.` in a formatted float. Numeric strings and float output keep `.` after `setlocale()` |
+
 ## Callable routines
 
-**Source:** `src/codegen_support/runtime/callables/` (7 files including `mod.rs`)
+**Source:** `src/codegen_support/runtime/callables/` (8 files including `mod.rs`)
 
 These routines implement the runtime fallback path for `is_callable()` when the argument is not a compile-time literal or statically known callable value, plus the `Closure::bind` family helper. They consult generated metadata for builtins, user functions, public methods, public static methods, and `__invoke` objects.
 
@@ -1041,7 +1068,7 @@ Extern callback trampolines use the same descriptor invoker from a C-facing entr
 
 ## Array routines
 
-**Source:** `src/codegen_support/runtime/arrays/` (212 top-level Rust files plus 14 nested target/debug/test helpers)
+**Source:** `src/codegen_support/runtime/arrays/` (239 top-level Rust files plus 26 nested target/debug/test helpers)
 
 ### Core allocation
 
@@ -1216,6 +1243,7 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 | `__rt_array_walk` | Call callback on each element (side-effects); an optional third argument carries a captured-callback environment |
 | `__rt_usort` | Sort an indexed array of 8-byte payload slots using a user comparison callback; an optional third argument carries a captured-callback environment |
 | `__rt_usort_str` | Stable insertion sort over an indexed string array's 16-byte `[ptr][len]` slots using a user comparison callback that receives both strings as pointer/length pairs; an optional third argument carries a captured-callback environment |
+| `__rt_array_intersect_hash` | `array_intersect()` and `array_diff()` over hash storage: compares each first-operand value's string cast with the second operand's and keeps the first operand's keys |
 
 ### Reference counting
 
@@ -1285,7 +1313,7 @@ path for from a leaf helper.
 
 ## System routines
 
-**Source:** `src/codegen_support/runtime/system/` (50 top-level Rust files plus 61 files in nested JSON, serialization, date, and parsing modules; 111 Rust files recursively)
+**Source:** `src/codegen_support/runtime/system/` (59 top-level Rust files plus 65 files in nested JSON, serialization, date, and parsing modules; 124 Rust files recursively)
 
 ### `__rt_build_argv` — Build $argv array
 
@@ -1311,6 +1339,11 @@ At program start, the OS passes `argc` (argument count) in `x0` and `argv` (poin
 | `__rt_startup_locale` | Select PHP's startup `LC_CTYPE` like php-src's `zend_reset_lc_ctype_locale()`: `setlocale(LC_CTYPE, "C.UTF-8")`, then `"C"` when the libc rejects it. The CLI entry and the `--web` master call it once; library entries leave the host's locale alone | — | — |
 | `__rt_cmd_max_len` | `sysconf(_SC_ARG_MAX)`, or `_POSIX_ARG_MAX` (4096) when it answers `-1`, cached in `_rt_cmd_max_len` on first use | — | `x0` = limit |
 | `__rt_escapeshellarg` / `__rt_escapeshellcmd` | Port php-src's `php_escape_shell_arg()` / `php_escape_shell_cmd()`: bytes below `0x80` go straight to the escaping rules, other bytes are classified with libc `mblen()` under the active `LC_CTYPE` (invalid bytes dropped, multibyte characters copied). The output is reserved from the concat buffer at the worst-case size and published only on success | `x1`/`x2` = string | `x1`/`x2` = escaped string; `x0` = status: 0 ok, 1 NUL byte, 2 input past `ARG_MAX - 3`, 3 result past `ARG_MAX + 1` |
+| `__rt_last_error_record` | Record the last diagnostic for `error_get_last()` at php-src's `php_error_cb` points (before `error_reporting` and `@` apply), keeping private copies of the message and file | type, message, file, line | — |
+| `__rt_error_get_last` / `__rt_error_clear_last` | Return the recorded error as a fresh `["type", "message", "file", "line"]` array or `null`, or free the record | — | `x0` = boxed `Mixed` (get) |
+| `__rt_shutdown_register` | Append a `register_shutdown_function()` entry (retained callable descriptor, boxed argument container, registration scope) to the FIFO queue | descriptor, arguments, scope | — |
+| `__rt_shutdown_hook` / `__rt_shutdown_run` | Run the queue once from every exit path (end of script, `exit()`, fatal exits, uncaught exceptions), before destructors and the output flush; the hook does nothing until something is registered | `x0` = force flag | — |
+| `__rt_shutdown_release` | Drop the queue between `--web` requests | — | — |
 
 ### Call-stack overflow guard
 
@@ -1365,7 +1398,7 @@ backend that registered its handler.
 
 ## Exception routines
 
-**Source:** `src/codegen_support/runtime/exceptions.rs` plus `src/codegen_support/runtime/exceptions/` (23 top-level Rust files plus 2 nested cleanup helpers)
+**Source:** `src/codegen_support/runtime/exceptions.rs` plus `src/codegen_support/runtime/exceptions/` (24 top-level Rust files plus 3 nested cleanup helpers)
 
 elephc lowers exceptions with a small runtime layer around the libc `_setjmp` / `_longjmp` pair on every supported target. These internal boundaries do not save or restore the signal mask, so ordinary protected releases avoid a signal-mask syscall and deliberate PHP signal-mask changes survive a throw. PCNTL dispatch restores its own temporary mask before exception unwinding resumes a handler outside that dispatch; exceptions caught inside a signal handler keep the current masked snapshot active. Codegen publishes the current exception object into `_exc_value`, pushes a handler record into `_exc_handler_top`, and then uses these helpers to unwind, match catch clauses, and resume control flow through `catch` / `finally`.
 
@@ -1623,7 +1656,7 @@ maps the stored `_preg_last_error` code to PHP's message table.
 
 ## I/O routines
 
-**Source:** `src/codegen_support/runtime/io/` (126 top-level files plus 1 nested response-metadata helper)
+**Source:** `src/codegen_support/runtime/io/` (137 top-level files plus 2 nested response-metadata helpers)
 
 These routines handle file and filesystem operations through target-aware libc/syscall helpers. PHP strings (pointer + length) must be converted to null-terminated C strings before passing to C or OS APIs — `__rt_cstr` handles the primary buffer and also emits `__rt_cstr2` for routines that need a second simultaneous C string.
 
@@ -1634,6 +1667,10 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_cstr` | Convert PHP string (ptr+len) to null-terminated C string |
 | `__rt_fopen` | Open file via target-aware `open()` handling, or return `-1` after emitting a suppressible warning for open failures and invalid modes |
 | `__rt_fgets` | Read line from file descriptor |
+| `__rt_fgets_max` | Bounded line read used by `fgetcsv()`'s `$length`; `__rt_fgets` branches to it with no budget |
+| `__rt_csv_controls` | Validate the `$separator`, `$enclosure`, and `$escape` controls of the CSV functions and pack them into one control word; an invalid control returns a negative code and the call-site lowering raises PHP's `ValueError` |
+| `__rt_csv_parse` | The CSV record parser shared by `str_getcsv()` and `fgetcsv()`, a port of php-src's `php_fgetcsv()` with multi-line quoted fields |
+| `__rt_fd_slot_grow` / `__rt_fd_table_clear` | Grow a per-descriptor runtime table (EOF flags, stream filters, TLS sessions, popen and dir handles) to cover a new fd, or zero-fill a table's entries for the `--web` request reset |
 | `__rt_fgetc` | Read a single byte from a file descriptor (tail-calls `__rt_fread` with length 1) |
 | `__rt_feof` | Check end-of-file flag for a file descriptor |
 | `__rt_fread` | Read N bytes from file descriptor |
@@ -1794,7 +1831,7 @@ These helpers support the compiler-specific pointer builtins.
 
 ## zval bridge routines
 
-**Source:** `src/codegen_support/runtime/zval/` (11 files including `mod.rs`)
+**Source:** `src/codegen_support/runtime/zval/` (12 files including `mod.rs`)
 
 These helpers back the PHP `zval` bridge extension: they convert elephc runtime values (boxed `Mixed` cells, indexed/hash arrays, strings) into PHP `zval` / `zend_string` / `zend_array` structures and back. String and array children are freshly allocated through `__rt_heap_alloc`, so a produced `zval` owns independent PHP-shaped storage.
 
@@ -1862,7 +1899,7 @@ so collection resolves resurrection before notifying unreachable keys.
 | `__rt_weak_reference_retire` | Clear forward and reverse weak-reference identity before object or wrapper storage reuse |
 | `__rt_weak_map_notify` | Retire native weak-reference observers and invoke the registered WeakMap key-retirement callback when needed |
 
-**Source:** `src/codegen_support/runtime/objects/` (19 files)
+**Source:** `src/codegen_support/runtime/objects/` (22 files)
 
 These helpers support `stdClass`, `json_decode()` object results, boxed Mixed property/index access, object destructor dispatch, and dynamic `new $name()` instantiation. `stdClass` instances use a compact `[class_id][hash_ptr]` payload, with dynamic properties stored in a hash of boxed `Mixed` values.
 
@@ -1949,7 +1986,7 @@ Generators are stamped as object heap blocks (heap kind `4`) because `Generator`
 
 ## Fiber routines
 
-**Source:** `src/codegen_support/runtime/fibers/` (4 top-level files plus 4 files in the `api/` subdirectory)
+**Source:** `src/codegen_support/runtime/fibers/` (5 top-level files plus 4 files in the `api/` subdirectory)
 
 These helpers implement PHP 8.1-style cooperative coroutines. They are emitted by the shared runtime on every supported target.
 
@@ -2276,6 +2313,16 @@ Additionally, the runtime emits static data tables:
 - `_php_uname_mode_len_msg`, `_php_uname_mode_value_msg` — fatal `php_uname()` argument diagnostics for invalid mode strings
 - `_filetype_*`, `_stat_key_*`, `_dirname_*`, `_pathinfo_key_*`, `_parse_url_*`, `_tmpfile_template` — file metadata, path, URL-component, stat-array, and temporary-file lookup strings used by runtime helpers
 - `_locale_utf8_name`, `_locale_env_name` — locale selectors used by runtime helpers that need host locale fallback
+- `_elephc_c_locale`, `_elephc_c_locale_name` - the process-wide `"C"` locale handle `__rt_locale_strtod` passes to `strtod_l`, so numeric parsing ignores `LC_NUMERIC`
+- `_strtok_ptr`, `_strtok_len`, `_strtok_pos`, `_strtok_active` - the string and position `strtok()` continues from across calls
+- `_hebrev_class`, `_hebrev_mirror` - byte-class and bracket-mirror tables used by `hebrev()`
+- `_preg_mark_key` - the `MARK` key `__rt_preg_capture_mark` appends to a compiled `preg_match()` result
+- `_rt_last_error_type`, `_rt_last_error_message`, `_rt_last_error_message_len`, `_rt_last_error_file`, `_rt_last_error_file_len`, `_rt_last_error_line` - the record behind `error_get_last()`; `_rt_last_error_k_*` hold its array keys and `_rt_last_error_unknown` the `Unknown` file name
+- `_rt_shutdown_head`, `_rt_shutdown_tail`, `_rt_shutdown_running`, `_rt_shutdown_hook` - the `register_shutdown_function()` FIFO queue, its run-once flag, and the exit-path hook slot that stays empty until a callback is registered
+- `_rt_tempnam_*` - `tempnam()` notice and error texts, the `/tmp` fallback directory, and path fragments
+- `_std_streams_marked`, `_fd_slot_sink` - the once flag that marks descriptors 0-2 as `php://` streams, and the scratch entry per-descriptor tables return for synthetic fds
+- `_elephc_proc_release_fn` - `elephc_proc_release`'s address, published by `proc_open()` so the shared resource destructor can reap a dropped process without naming the bridge
+- `_ffi_cdata_class_id`, `_ffi_cdata_type_name_offset`, `_ffi_ctype_class_id`, `_ffi_ctype_type_name_offset` - the `FFI\CData`/`FFI\CType` class ids and hidden type-name slot offsets `var_dump()` uses to print `FFI\CData:<C type>`; `(-1, 0)` without FFI
 - `_json_true`, `_json_false`, `_json_null` — JSON keyword strings used by `__rt_json_encode_bool` and `__rt_json_encode_null`
 - `_json_int_max_str`, `_json_int_min_str` — decimal threshold strings used by `JSON_BIGINT_AS_STRING` overflow detection without wrapping through integer parsing
 - `_json_err_msg_0` ... `_json_err_msg_10`, `_json_err_msg_table`, `_json_err_msg_count`, `_json_err_loc_prefix`, `_json_err_loc_colon` — `json_last_error_msg()` lookup data and location-suffix fragments for the supported `JSON_ERROR_*` code range
