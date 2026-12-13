@@ -370,6 +370,9 @@ fn execute_program_rejects_repeated_interfaces() {
         "interface RepI {} enum RepE implements RepI, RepI { case A; }",
         "interface RepI {} interface RepJ extends RepI, RepI {}",
         "class RepC implements KnownInterface, KnownInterface {}",
+        "interface RepI {} class_alias('RepI', 'RepA'); class RepC implements RepI, RepA {}",
+        "interface RepI {} class_alias('RepI', 'RepA'); enum RepE implements RepA, RepI { case A; }",
+        "interface RepI {} class_alias('RepI', 'RepA'); interface RepJ extends RepI, RepA {}",
     ] {
         let program = parse_fragment(source.as_bytes()).expect("parse eval fragment");
         let mut scope = ElephcEvalScope::new();
@@ -388,6 +391,8 @@ fn execute_program_accepts_indirectly_repeated_interfaces() {
         "interface OkI {} interface OkJ extends OkI {} enum OkE implements OkJ, OkI { case A; } return true;",
         "interface OkI {} class OkP implements OkI {} class OkC extends OkP implements OkI, OkI {} return true;",
         "class OkC extends KnownClass implements KnownInterface, KnownInterface {} return true;",
+        "interface OkI {} class_alias('OkI', 'OkA'); class OkP implements OkI {} class OkC extends OkP implements OkA, OkA {} return true;",
+        "interface OkI {} class_alias('OkI', 'OkA'); class OkP implements OkA {} class OkC extends OkP implements OkI, OkI {} return true;",
     ] {
         let program = parse_fragment(source.as_bytes()).expect("parse eval fragment");
         let mut scope = ElephcEvalScope::new();

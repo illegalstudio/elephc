@@ -24,7 +24,9 @@ pub(super) fn pending_class_interface_names(class: &EvalClass, context: &ElephcE
     interfaces
 }
 
-/// Rejects a name repeated in one `implements` or `extends` list, compared case-insensitively.
+/// Rejects an interface repeated in one `implements` or `extends` list. Names are compared
+/// case-insensitively once `class_alias()` aliases are resolved: PHP compares the interfaces
+/// themselves, not their spellings.
 ///
 /// As in PHP, a class may repeat an interface its `parent` (eval-declared or compiled) already
 /// implements; enums and interfaces pass no parent. The compiled counterpart is
@@ -35,10 +37,18 @@ pub(super) fn validate_eval_interface_list_is_unique(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
+    let canonical = |name: &str| {
+        context
+            .resolve_class_like_name(name)
+            .as_deref()
+            .unwrap_or(name)
+            .trim_start_matches('\\')
+            .to_ascii_lowercase()
+    };
     let mut seen = std::collections::HashSet::new();
     let repeated: Vec<String> = listed
         .iter()
-        .map(|name| name.trim_start_matches('\\').to_ascii_lowercase())
+        .map(|name| canonical(name))
         .filter(|name| !seen.insert(name.clone()))
         .collect();
     if repeated.is_empty() {
@@ -60,7 +70,7 @@ pub(super) fn validate_eval_interface_list_is_unique(
         }
     };
     if repeated.iter().all(|name| {
-        inherited.iter().any(|known| known.trim_start_matches('\\').eq_ignore_ascii_case(name))
+        inherited.iter().any(|known| canonical(known) == *name)
     }) {
         Ok(())
     } else {
