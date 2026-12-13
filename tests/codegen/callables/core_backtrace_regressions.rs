@@ -216,3 +216,16 @@ echo printedViaStringVariable(1);
 "#);
     assert_eq!(out, "ok");
 }
+
+/// A named-argument call through `call_user_func_array` gives the callee an `iterable` hidden
+/// collector; reading its frame (here `debug_backtrace()`) used to panic the compiler.
+#[test]
+fn test_core_backtrace_regression_named_array_call_reads_iterable_collector() {
+    let out = compile_and_run(r#"<?php
+function two($a, $b = null) { return "$a|$b|" . count(debug_backtrace()[0]["args"]); }
+$v = $argc;
+echo call_user_func_array('two', ['b' => $v + 1, 'a' => $v]), "\n";
+echo two(5), "\n";
+"#);
+    assert_eq!(out, "1|2|2\n5||1\n");
+}

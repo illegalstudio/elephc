@@ -659,6 +659,25 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
             .local_slot_by_name(crate::func_args::HIDDEN_ARGS_PARAM)
             .expect("optional argument-count metadata requires a hidden collector");
         ctx.load_local_to_result(collector)?;
+        let unknown_count = ctx.next_label("debug_backtrace_count_unknown");
+        let count_done = ctx.next_label("debug_backtrace_count_done");
+        let runtime_kind = matches!(ctx.local_php_type(collector)?, PhpType::Iterable);
+        if runtime_kind {
+            // An `iterable` collector may be a hash (named arguments): it carries no count prefix.
+            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+            abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("cmp x0, #2");                      // is the collector an indexed array?
+                    ctx.emitter.instruction(&format!("b.ne {unknown_count}"));  // a hash has no count prefix: report unknown
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("cmp rax, 2");                      // is the collector an indexed array?
+                    ctx.emitter.instruction(&format!("jne {unknown_count}"));   // a hash has no count prefix: report unknown
+                }
+            }
+            abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        }
         match ctx.emitter.target.arch {
             Arch::AArch64 => ctx.emitter.instruction("ldr x0, [x0, #24]"),      // load the hidden caller argument count
             Arch::X86_64 => ctx.emitter.instruction("mov rax, QWORD PTR [rax + 24]"), // load the hidden caller argument count
@@ -669,6 +688,19 @@ fn capture_callback_argument_count(ctx: &mut FunctionContext<'_>) -> Result<()> 
             Arch::X86_64 => {
                 abi::emit_store_to_sp(ctx.emitter, "rdi", CALLBACK_ARG_COUNT_OFFSET)
             }
+        }
+        if runtime_kind {
+            abi::emit_jump(ctx.emitter, &count_done);
+            ctx.emitter.label(&unknown_count);
+            let discard = abi::secondary_scratch_reg(ctx.emitter);
+            abi::emit_pop_reg(ctx.emitter, discard);
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), -1);
+            abi::emit_store_to_sp(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                CALLBACK_ARG_COUNT_OFFSET,
+            );
+            ctx.emitter.label(&count_done);
         }
         return Ok(());
     }
@@ -813,14 +845,7 @@ fn emit_argument_array_from_live_locals(ctx: &mut FunctionContext<'_>) -> Result
     }
     if let Some(hidden_args) = ctx.local_slot_by_name(crate::func_args::HIDDEN_ARGS_PARAM) {
         let hidden_ty = ctx.local_php_type(hidden_args)?;
-        let element_ty = match hidden_ty {
-            PhpType::Array(element_ty) => *element_ty,
-            other => {
-                return Err(crate::codegen::CodegenIrError::unsupported(format!(
-                    "backtrace hidden argument collector PHP type {other:?}"
-                )));
-            }
-        };
+        let (element_ty, runtime_kind) = hidden_collector_element_type(hidden_ty)?;
         ctx.load_local_to_result(hidden_args)?;
         let starts_with_count = ctx
             .local_slot_by_name(crate::func_args::HIDDEN_ARGC_PARAM)
@@ -829,19 +854,45 @@ fn emit_argument_array_from_live_locals(ctx: &mut FunctionContext<'_>) -> Result
                 .as_ref()
                 .is_some_and(crate::func_args::sig_collects_optional_arg_count);
         let sensitive = source_variadic.as_ref().is_some_and(|name| super::backtrace_sensitive::is_sensitive(ctx, name));
-        append_argument_array_range(ctx, usize::from(starts_with_count), &element_ty, sensitive)?;
+        append_argument_array_range(
+            ctx,
+            usize::from(starts_with_count),
+            &element_ty,
+            sensitive,
+            runtime_kind,
+        )?;
     }
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     trim_argument_array_to_actual_count(ctx);
     Ok(())
 }
 
+/// Resolves the element type and storage kind of the hidden argument collector.
+///
+/// An indexed `array<T>` is read directly. The `iterable` collector that a call with
+/// runtime-keyed (named) arguments installs holds boxed `Mixed` entries in either an indexed
+/// array or a hash, so it reads as `Mixed` elements behind a runtime heap-kind check (the second
+/// tuple field). Any other collector type is a compiler defect and is reported, not guessed.
+fn hidden_collector_element_type(hidden_ty: PhpType) -> Result<(PhpType, bool)> {
+    match hidden_ty {
+        PhpType::Array(element_ty) => Ok((*element_ty, false)),
+        PhpType::Iterable => Ok((PhpType::Mixed, true)),
+        other => Err(crate::codegen::CodegenIrError::unsupported(format!(
+            "backtrace hidden argument collector PHP type {other:?}"
+        ))),
+    }
+}
+
 /// Appends an indexed-array range into the boxed-Mixed destination saved on the stack.
+///
+/// With `runtime_kind` the collector is an `iterable` pointer: a hash (named extras) carries no
+/// positional tail, so the range is emptied unless the block is an indexed array.
 fn append_argument_array_range(
     ctx: &mut FunctionContext<'_>,
     start: usize,
     element_ty: &PhpType,
     sensitive: bool,
+    runtime_kind: bool,
 ) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter).to_string();
     abi::emit_push_reg(ctx.emitter, &result_reg);
@@ -852,6 +903,9 @@ fn append_argument_array_range(
     abi::emit_load_temporary_stack_slot(ctx.emitter, source_reg, 32);
     abi::emit_load_from_address(ctx.emitter, source_reg, source_reg, 0);
     abi::emit_store_to_sp(ctx.emitter, source_reg, 8);
+    if runtime_kind {
+        empty_range_unless_indexed(ctx);
+    }
 
     let loop_label = ctx.next_label("debug_backtrace_arg_tail");
     let done = ctx.next_label("debug_backtrace_arg_tail_done");
@@ -871,6 +925,31 @@ fn append_argument_array_range(
     let discard = abi::secondary_scratch_reg(ctx.emitter);
     abi::emit_pop_reg(ctx.emitter, discard);
     Ok(())
+}
+
+/// Zeroes the saved range length when the collector at stack slot 32 is not an indexed array.
+///
+/// Expects the range scratch frame of the tail readers: index at slot 0, length at slot 8 and the
+/// collector pointer at slot 32. `__rt_heap_kind` answers 2 for an indexed array; a hash holding
+/// named extras has no positional tail, and reading it with indexed offsets would misread entries.
+fn empty_range_unless_indexed(ctx: &mut FunctionContext<'_>) {
+    let indexed = ctx.next_label("backtrace_arg_tail_indexed");
+    let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+    abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, 32);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #2");                              // is the collector an indexed array?
+            ctx.emitter.instruction(&format!("b.eq {indexed}"));                // keep the positional tail length
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 2");                              // is the collector an indexed array?
+            ctx.emitter.instruction(&format!("je {indexed}"));                  // keep the positional tail length
+        }
+    }
+    abi::emit_load_int_immediate(ctx.emitter, &result_reg, 0);
+    abi::emit_store_to_sp(ctx.emitter, &result_reg, 8);
+    ctx.emitter.label(&indexed);
 }
 
 /// Branches after every requested hidden argument has been appended.
@@ -1248,20 +1327,13 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
                     .as_ref()
                     .is_some_and(|name| super::backtrace_sensitive::is_sensitive(ctx, name));
                 ctx.load_local_to_result(variadic_slot)?;
-                emit_printed_argument_array_range(ctx, 0, &element_ty, &done, sensitive)?;
+                emit_printed_argument_array_range(ctx, 0, &element_ty, &done, sensitive, false)?;
             }
         }
     }
     if let Some(hidden_args) = ctx.local_slot_by_name(crate::func_args::HIDDEN_ARGS_PARAM) {
         let hidden_ty = ctx.local_php_type(hidden_args)?;
-        let element_ty = match hidden_ty {
-            PhpType::Array(element_ty) => *element_ty,
-            other => {
-                return Err(crate::codegen::CodegenIrError::unsupported(format!(
-                    "backtrace hidden argument collector PHP type {other:?}"
-                )));
-            }
-        };
+        let (element_ty, runtime_kind) = hidden_collector_element_type(hidden_ty)?;
         ctx.load_local_to_result(hidden_args)?;
         let starts_with_count = ctx
             .local_slot_by_name(crate::func_args::HIDDEN_ARGC_PARAM)
@@ -1275,6 +1347,7 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
             &element_ty,
             &done,
             source_variadic.as_ref().is_some_and(|name| super::backtrace_sensitive::is_sensitive(ctx, name)),
+            runtime_kind,
         )?;
     }
     ctx.emitter.label(&done);
@@ -1381,6 +1454,7 @@ fn emit_printed_argument_array_range(
     element_ty: &PhpType,
     all_done: &str,
     sensitive: bool,
+    runtime_kind: bool,
 ) -> Result<()> {
     let source_reg = abi::int_result_reg(ctx.emitter).to_string();
     abi::emit_push_reg(ctx.emitter, &source_reg);
@@ -1391,6 +1465,9 @@ fn emit_printed_argument_array_range(
     abi::emit_load_temporary_stack_slot(ctx.emitter, length_reg, 32);
     abi::emit_load_from_address(ctx.emitter, length_reg, length_reg, 0);
     abi::emit_store_to_sp(ctx.emitter, length_reg, 8);
+    if runtime_kind {
+        empty_range_unless_indexed(ctx);
+    }
 
     let loop_label = ctx.next_label("debug_print_backtrace_arg_tail");
     let range_done = ctx.next_label("debug_print_backtrace_arg_tail_done");
