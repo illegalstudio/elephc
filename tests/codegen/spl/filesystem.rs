@@ -214,6 +214,199 @@ echo (new CustomInfo("dir", "file"))->getPathname(), "\n";
     );
 }
 
+/// Verifies surplus `SplFileInfo` constructor arguments stay rooted through argument evaluation
+/// and error unwinding so destructors run after later argument side effects.
+#[test]
+fn test_spl_file_info_surplus_argument_temporary_cleanup_order() {
+    let out = compile_and_run(
+        r#"<?php
+class Probe {
+    public function __construct(public string $label) {
+        echo "new:", $this->label, "\n";
+    }
+    public function __destruct() {
+        echo "del:", $this->label, "\n";
+    }
+}
+class InheritedInfo extends SplFileInfo {}
+function mark(string $value): string {
+    echo "mark:", $value, "\n";
+    return $value;
+}
+function boom(): string {
+    echo "mark:boom\n";
+    throw new RuntimeException("boom");
+}
+
+try {
+    new SplFileInfo(new Probe("first"), mark("second"));
+} catch (ArgumentCountError $e) {
+    echo "catch:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(new Probe("x"), new Probe("y"));
+} catch (ArgumentCountError $e) {
+    echo "catch:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(new Probe("guard"), boom());
+} catch (RuntimeException $e) {
+    echo "catch-rt:", $e->getMessage(), "\n";
+}
+try {
+    new InheritedInfo("file", new Probe("mid"), mark("last"));
+} catch (ArgumentCountError $e) {
+    echo "catch:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(new Probe("spread"), ...[mark("after")]);
+} catch (ArgumentCountError $e) {
+    echo "catch:", $e->getMessage(), "\n";
+}
+"#,
+    );
+    let two = "SplFileInfo::__construct() expects exactly 1 argument, 2 given";
+    let three = "SplFileInfo::__construct() expects exactly 1 argument, 3 given";
+    assert_eq!(
+        out,
+        format!(
+            concat!(
+                "new:first\nmark:second\ndel:first\ncatch:{two}\n",
+                "new:x\nnew:y\ndel:x\ndel:y\ncatch:{two}\n",
+                "new:guard\nmark:boom\ndel:guard\ncatch-rt:boom\n",
+                "new:mid\nmark:last\ndel:mid\ncatch:{three}\n",
+                "new:spread\nmark:after\ndel:spread\ncatch:{two}\n",
+            ),
+            two = two,
+            three = three,
+        )
+    );
+}
+
+/// Verifies dynamic unpacked positional arguments are counted before binding across both direct
+/// and dynamic `SplFileInfo` construction paths, succeeding for 1 argument and throwing
+/// `ArgumentCountError` otherwise.
+#[test]
+fn test_spl_file_info_unpacked_positional_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+class InheritedInfo extends SplFileInfo {}
+class CustomInfo extends SplFileInfo {
+    public function __construct(string $dir, string $name) {
+        parent::__construct($dir . "/" . $name);
+    }
+}
+function make_from_mixed(mixed $args): SplFileInfo {
+    return new SplFileInfo(...$args);
+}
+function make_dynamic(string $class, mixed $args): object {
+    return new $class(...$args);
+}
+
+$one = $argc > 0 ? ["file"] : ["other"];
+$two = $argc > 0 ? ["dir", "file"] : ["other"];
+$empty = $argc > 0 ? [] : ["extra"];
+$extra = $argc > 0 ? ["extra"] : [];
+$mixedOne = $argc > 0 ? ["mixed-file"] : [123, "bad"];
+$mixedTwo = $argc > 0 ? [123, "extra"] : ["ok"];
+
+echo "direct-1:", (new SplFileInfo(...$one))->getPathname(), "\n";
+echo "prefix-0:", (new SplFileInfo("file", ...$empty))->getPathname(), "\n";
+echo "multi-1:", (new SplFileInfo(...$empty, ...$one))->getPathname(), "\n";
+echo "mixed-1:", make_from_mixed($mixedOne)->getPathname(), "\n";
+echo "inherited-1:", (new InheritedInfo(...$one))->getPathname(), "\n";
+echo "custom-2:", (new CustomInfo(...$two))->getPathname(), "\n";
+
+$inherited = InheritedInfo::class;
+$directClass = SplFileInfo::class;
+echo "dyn-inherited-1:", (new $inherited(...$one))->getPathname(), "\n";
+echo "dyn-prefix-0:", (new $inherited("file", ...$empty))->getPathname(), "\n";
+echo "dyn-direct-1:", (new $directClass(...$one))->getPathname(), "\n";
+
+try {
+    new SplFileInfo(...$two);
+} catch (ArgumentCountError $e) {
+    echo "err-direct-2:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...$empty);
+} catch (ArgumentCountError $e) {
+    echo "err-direct-0:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo("file", ...$extra);
+} catch (ArgumentCountError $e) {
+    echo "err-prefix-2:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...$one, ...$extra);
+} catch (ArgumentCountError $e) {
+    echo "err-multi-2:", $e->getMessage(), "\n";
+}
+try {
+    make_from_mixed($mixedTwo);
+} catch (ArgumentCountError $e) {
+    echo "err-mixed-2:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...["file", "extra"]);
+} catch (ArgumentCountError $e) {
+    echo "err-static-2:", $e->getMessage(), "\n";
+}
+try {
+    new $inherited(...$two);
+} catch (ArgumentCountError $e) {
+    echo "err-dyn-inherited-2:", $e->getMessage(), "\n";
+}
+try {
+    new $inherited("file", ...$extra);
+} catch (ArgumentCountError $e) {
+    echo "err-dyn-prefix-2:", $e->getMessage(), "\n";
+}
+try {
+    new $directClass(...$two);
+} catch (ArgumentCountError $e) {
+    echo "err-dyn-direct-2:", $e->getMessage(), "\n";
+}
+try {
+    make_dynamic($inherited, $mixedTwo);
+} catch (ArgumentCountError $e) {
+    echo "err-dyn-mixed-2:", $e->getMessage(), "\n";
+}
+"#,
+    );
+    let zero = "SplFileInfo::__construct() expects exactly 1 argument, 0 given";
+    let two = "SplFileInfo::__construct() expects exactly 1 argument, 2 given";
+    assert_eq!(
+        out,
+        format!(
+            concat!(
+                "direct-1:file\n",
+                "prefix-0:file\n",
+                "multi-1:file\n",
+                "mixed-1:mixed-file\n",
+                "inherited-1:file\n",
+                "custom-2:dir/file\n",
+                "dyn-inherited-1:file\n",
+                "dyn-prefix-0:file\n",
+                "dyn-direct-1:file\n",
+                "err-direct-2:{two}\n",
+                "err-direct-0:{zero}\n",
+                "err-prefix-2:{two}\n",
+                "err-multi-2:{two}\n",
+                "err-mixed-2:{two}\n",
+                "err-static-2:{two}\n",
+                "err-dyn-inherited-2:{two}\n",
+                "err-dyn-prefix-2:{two}\n",
+                "err-dyn-direct-2:{two}\n",
+                "err-dyn-mixed-2:{two}\n",
+            ),
+            zero = zero,
+            two = two,
+        )
+    );
+}
+
 /// Verifies SplFileInfo factories honor explicit and stored class-string overrides.
 #[test]
 fn test_spl_file_info_factory_class_overrides() {

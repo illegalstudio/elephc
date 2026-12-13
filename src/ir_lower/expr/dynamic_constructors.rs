@@ -239,6 +239,9 @@ fn dynamic_new_class_is_planning_candidate(
     if php_symbol_key(class_name).starts_with("__elephc") {
         return false;
     }
+    if super::spl_file_info_args::is_spl_file_info_dynamic_new_candidate(ctx, class_name, args) {
+        return true;
+    }
     if crate::codegen_support::dynamic_new::known_dynamic_new_builtin_class_names()
         .contains(&class_name)
     {

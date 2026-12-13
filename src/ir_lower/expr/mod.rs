@@ -141,6 +141,7 @@ mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;
 mod object_construction;
+mod spl_file_info_args;
 mod property_access;
 mod property_probes;
 mod reference_returns;

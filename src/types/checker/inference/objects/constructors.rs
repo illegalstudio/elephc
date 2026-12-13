@@ -186,12 +186,16 @@ impl Checker {
                 }
                 // SplFileInfo reports surplus arguments at runtime before binding the path.
                 if declaring_class == "SplFileInfo"
-                    && args.len() > 1
                     && !crate::types::call_args::has_named_args(args)
-                    && !args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+                    && min_positional_spl_file_info_arg_count(args) > 1
                 {
+                    self.require_valid_unresolved_call_argument_order(args, &constructor_label)?;
                     for arg in args {
-                        self.infer_type(arg, env)?;
+                        let inner = match &arg.kind {
+                            ExprKind::Spread(inner) => inner.as_ref(),
+                            _ => arg,
+                        };
+                        self.infer_type(inner, env)?;
                     }
                     return Ok(PhpType::Object(class_name));
                 }
@@ -1469,4 +1473,18 @@ fn attributes_have_unsupported_args(
     args: &[Option<Vec<crate::types::AttrArgEntry>>],
 ) -> bool {
     names.len() != args.len() || args.iter().any(Option::is_none)
+}
+
+/// Returns the minimum positional argument count for a nameless `SplFileInfo` construction call,
+/// expanding static indexed array spreads so guaranteed-surplus calls defer to runtime arity errors.
+fn min_positional_spl_file_info_arg_count(args: &[Expr]) -> usize {
+    args.iter()
+        .map(|arg| match &arg.kind {
+            ExprKind::Spread(inner) => match &inner.kind {
+                ExprKind::ArrayLiteral(items) => items.len(),
+                _ => 0,
+            },
+            _ => 1,
+        })
+        .sum()
 }
