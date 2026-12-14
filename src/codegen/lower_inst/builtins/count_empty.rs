@@ -118,7 +118,7 @@ fn emit_non_countable_object_type_error(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("ldr x0, [x0, #8]");                        // unbox the object payload from the Mixed cell
-            // A Countable class may answer -1 itself: only a class without `count` raises.
+            // -- a Countable class may answer -1 itself: only a class without `count` raises --
             ctx.emitter.instruction("ldr x11, [x0]");                           // load the receiver's class id (x9 is the symbol scratch)
             ctx.emitter.instruction(&format!("tbnz x11, #63, {}", not_countable)); // synthetic negative ids have no metadata
             abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_iface_method_count", 0);
@@ -130,7 +130,7 @@ fn emit_non_countable_object_type_error(
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // unbox the object payload from the Mixed cell
-            // A Countable class may answer -1 itself: only a class without `count` raises.
+            // -- a Countable class may answer -1 itself: only a class without `count` raises --
             ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the receiver's class id
             ctx.emitter.instruction("test r10, r10");                           // reject negative synthetic class ids
             ctx.emitter.instruction(&format!("js {}", not_countable));          // synthetic ids have no metadata
