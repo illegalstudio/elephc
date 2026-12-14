@@ -820,6 +820,231 @@ try {
     );
 }
 
+/// Verifies `SplFileInfo` validates every unpacked spread key before constructor arity — including
+/// after a positional filename or first spread element — rejecting unknown keys, duplicate
+/// `$filename`, non-int/string keys, and positional arguments after named arguments within one spread
+/// on both direct and dynamic constructors while keeping lifetimes clean.
+#[test]
+fn test_spl_file_info_spread_key_validation_and_lifetimes() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class InheritedInfo extends SplFileInfo {}
+class OtherClass {
+    public function __construct(public string $b = "default") {}
+}
+class Probe implements Stringable {
+    public function __construct(public string $label) {
+        echo "new:", $this->label, "\n";
+    }
+    public function __toString(): string {
+        echo "str:", $this->label, "\n";
+        return $this->label;
+    }
+    public function __destruct() {
+        echo "del:", $this->label, "\n";
+    }
+}
+class PairIter implements Iterator {
+    private int $index = 0;
+    public function __construct(private string $label, private array $pairs) {
+        echo "new-pi:", $this->label, "\n";
+    }
+    public function rewind(): void { $this->index = 0; }
+    public function valid(): bool { return $this->index < count($this->pairs); }
+    public function current(): mixed { return $this->pairs[$this->index][1]; }
+    public function key(): mixed { return $this->pairs[$this->index][0]; }
+    public function next(): void { $this->index++; }
+    public function __destruct() { echo "del-pi:", $this->label, "\n"; }
+}
+
+function mixed_probe(string $label): mixed {
+    return new Probe($label);
+}
+function later(string $tag): mixed {
+    echo "later:", $tag, "\n";
+    return [];
+}
+function later_str(string $tag): string {
+    echo "later-str:", $tag, "\n";
+    return $tag;
+}
+function probe_assoc(string $key, string $label): mixed {
+    return [$key => new Probe($label)];
+}
+function probe_list(string $label): mixed {
+    return [new Probe($label)];
+}
+function pair_iter(string $label, array $pairs): mixed {
+    return new PairIter($label, $pairs);
+}
+function make_dyn_one(string $class, mixed $a): object {
+    return new $class(...$a);
+}
+function make_dyn_prefix(string $class, mixed $a): object {
+    return new $class("file", ...$a);
+}
+function make_dyn_two(string $class, mixed $a, mixed $b): object {
+    return new $class(...$a, ...$b);
+}
+function make_dyn_named_tail(string $class, mixed $a, string $name): object {
+    return new $class(...$a, filename: $name);
+}
+
+$bad = $argc > 0 ? ["bad" => "x"] : ["other" => "y"];
+$named = $argc > 0 ? ["filename" => "named-file"] : ["filename" => "alt"];
+$one = $argc > 0 ? ["first-file"] : ["alt"];
+$empty = $argc > 0 ? [] : ["alt"];
+$mixedOne = $argc > 0 ? ["mixed-pos"] : [123];
+$posAndBad = $argc > 0 ? ["file", "bad" => "x"] : ["alt"];
+$filenameAndBad = $argc > 0 ? ["filename" => "file", "bad" => "x"] : ["alt"];
+$posAndFilename = $argc > 0 ? ["file", "filename" => "other"] : ["alt"];
+$namedThenPos = $argc > 0 ? ["filename" => "a", 0 => "b"] : ["alt"];
+$bAssoc = $argc > 0 ? ["b" => "ok-other"] : ["b" => "alt"];
+
+// Valid named spreads and canonical numeric string keys (direct and dynamic).
+echo "v1:", (new SplFileInfo(...$named))->getPathname(), "\n";
+echo "v2:", (new SplFileInfo(...$empty, ...$named))->getPathname(), "\n";
+echo "v3:", (new SplFileInfo(...$named, ...$empty))->getPathname(), "\n";
+$f4 = make_dyn_two(SplFileInfo::class, $named, $empty);
+echo "v4:", $f4->getPathname(), "\n";
+$f5 = make_dyn_two(InheritedInfo::class, $empty, $named);
+echo "v5:", $f5->getPathname(), "\n";
+$f6 = new SplFileInfo(...pair_iter("num-str", [["0", "str-zero"]]));
+echo "v6:", $f6->getPathname(), "\n";
+echo "v7:", (new SplFileInfo(...$empty, filename: "explicit-ok"))->getPathname(), "\n";
+$f8 = make_dyn_named_tail(InheritedInfo::class, $empty, "dyn-explicit");
+echo "v8:", $f8->getPathname(), "\n";
+$otherClass = OtherClass::class;
+$f9 = new $otherClass(...$bAssoc);
+echo "v9:", $f9->b, "\n";
+
+// Unknown keys after positional filename, surplus positionals, or first spread element.
+try { new SplFileInfo("file", ...$bad); } catch (Error $e) { echo "u1:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo("a", "b", ...$bad); } catch (Error $e) { echo "u2:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new InheritedInfo("file", ...$bad); } catch (Error $e) { echo "u3:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_prefix(SplFileInfo::class, $bad); } catch (Error $e) { echo "u4:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$posAndBad); } catch (Error $e) { echo "u5:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$filenameAndBad); } catch (Error $e) { echo "u6:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$one, ...$bad); } catch (Error $e) { echo "u7:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$bad); } catch (Error $e) { echo "u8:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_one(InheritedInfo::class, $posAndBad); } catch (Error $e) { echo "u9:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_two(SplFileInfo::class, $one, $bad); } catch (Error $e) { echo "u10:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...pair_iter("lead-zero", [["00", "x"]])); } catch (Error $e) { echo "u11:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$bad, filename: later_str("never-u12")); } catch (Error $e) { echo "u12:", get_class($e), ":", $e->getMessage(), "\n"; }
+
+// Duplicate $filename after positional filename, first spread element, or across spreads.
+try { new SplFileInfo("file", ...$named); } catch (Error $e) { echo "d1:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo("a", "b", ...$named); } catch (Error $e) { echo "d2:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$posAndFilename); } catch (Error $e) { echo "d3:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$one, ...$named); } catch (Error $e) { echo "d4:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$named, ...$named); } catch (Error $e) { echo "d5:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...pair_iter("dup-it", [["filename", "a"], ["filename", "b"]])); } catch (Error $e) { echo "d6:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_prefix(InheritedInfo::class, $named); } catch (Error $e) { echo "d7:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_two(SplFileInfo::class, $named, $named); } catch (Error $e) { echo "d8:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$one, filename: "dup"); } catch (Error $e) { echo "d9:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_named_tail(SplFileInfo::class, $named, "dup"); } catch (Error $e) { echo "d10:", get_class($e), ":", $e->getMessage(), "\n"; }
+
+// Positional after named within a spread and across spreads (indexed, mixed, iterator, dynamic).
+try { new SplFileInfo(...$namedThenPos); } catch (Error $e) { echo "p1:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$named, ...$one); } catch (Error $e) { echo "p2:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...$named, ...$mixedOne); } catch (Error $e) { echo "p3:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo(...pair_iter("np-a", [["filename", "a"]]), ...pair_iter("np-b", [[0, "b"]])); } catch (Error $e) { echo "p4:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_one(SplFileInfo::class, $namedThenPos); } catch (Error $e) { echo "p5:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { make_dyn_two(InheritedInfo::class, $named, $one); } catch (Error $e) { echo "p6:", get_class($e), ":", $e->getMessage(), "\n"; }
+
+// Non-int/string keys from Traversable (first element and after positional filename).
+try { new SplFileInfo(...pair_iter("bad-k1", [[1.5, "x"]])); } catch (Error $e) { echo "k1:", get_class($e), ":", $e->getMessage(), "\n"; }
+try { new SplFileInfo("file", ...pair_iter("bad-k2", [[true, "x"]])); } catch (Error $e) { echo "k2:", get_class($e), ":", $e->getMessage(), "\n"; }
+
+// Short-circuit evaluation order and temporary lifetimes on rejection (direct and dynamic).
+$cls = SplFileInfo::class;
+try {
+    new SplFileInfo(mixed_probe("prefix-bad"), ...probe_assoc("bad", "val-bad"), ...later("never-l1"));
+} catch (Error $e) {
+    echo "l1:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...probe_list("first-ok"), ...probe_assoc("filename", "dup-val"), ...later("never-l2"));
+} catch (Error $e) {
+    echo "l2:", $e->getMessage(), "\n";
+}
+try {
+    new $cls(...$namedThenPos, ...later("never-l3"));
+} catch (Error $e) {
+    echo "l3:", $e->getMessage(), "\n";
+}
+"#,
+    );
+    let unk_bad = "Unknown named parameter $bad";
+    let arity = "SplFileInfo::__construct() expects exactly 1 argument, 2 given";
+    let unk_00 = "Unknown named parameter $00";
+    let dup = "Named parameter $filename overwrites previous argument";
+    let pos_after = "Cannot use positional argument after named argument during unpacking";
+    let bad_key = "Keys must be of type int|string during argument unpacking";
+    assert_eq!(
+        out.stdout,
+        format!(
+            concat!(
+                "v1:named-file\n",
+                "v2:named-file\n",
+                "v3:named-file\n",
+                "v4:named-file\n",
+                "v5:named-file\n",
+                "new-pi:num-str\ndel-pi:num-str\nv6:str-zero\n",
+                "v7:explicit-ok\n",
+                "v8:dyn-explicit\n",
+                "v9:ok-other\n",
+                "u1:Error:{unk_bad}\n",
+                "u2:Error:{unk_bad}\n",
+                "u3:Error:{unk_bad}\n",
+                "u4:Error:{unk_bad}\n",
+                "u5:Error:{unk_bad}\n",
+                "u6:Error:{unk_bad}\n",
+                "u7:Error:{unk_bad}\n",
+                "u8:Error:{unk_bad}\n",
+                "u9:Error:{unk_bad}\n",
+                "u10:Error:{unk_bad}\n",
+                "new-pi:lead-zero\ndel-pi:lead-zero\nu11:Error:{unk_00}\n",
+                "u12:Error:{unk_bad}\n",
+                "d1:Error:{dup}\n",
+                "d2:Error:{dup}\n",
+                "d3:Error:{dup}\n",
+                "d4:Error:{dup}\n",
+                "d5:Error:{dup}\n",
+                "new-pi:dup-it\ndel-pi:dup-it\nd6:Error:{dup}\n",
+                "d7:Error:{dup}\n",
+                "d8:Error:{dup}\n",
+                "d9:Error:{dup}\n",
+                "d10:Error:{dup}\n",
+                "p1:Error:{pos_after}\n",
+                "p2:ArgumentCountError:{arity}\n",
+                "p3:ArgumentCountError:{arity}\n",
+                "new-pi:np-a\ndel-pi:np-a\nnew-pi:np-b\ndel-pi:np-b\np4:ArgumentCountError:{arity}\n",
+                "p5:Error:{pos_after}\n",
+                "p6:ArgumentCountError:{arity}\n",
+                "new-pi:bad-k1\ndel-pi:bad-k1\nk1:Error:{bad_key}\n",
+                "new-pi:bad-k2\ndel-pi:bad-k2\nk2:Error:{bad_key}\n",
+                "new:prefix-bad\nnew:val-bad\ndel:val-bad\ndel:prefix-bad\nl1:{unk_bad}\n",
+                "new:first-ok\nnew:dup-val\ndel:dup-val\ndel:first-ok\nl2:{dup}\n",
+                "l3:{pos_after}\n",
+            ),
+            unk_bad = unk_bad,
+            arity = arity,
+            unk_00 = unk_00,
+            dup = dup,
+            pos_after = pos_after,
+            bad_key = bad_key,
+        ),
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "stderr: {}",
+        out.stderr
+    );
+}
+
 /// Verifies SplFileInfo factories honor explicit and stored class-string overrides.
 #[test]
 fn test_spl_file_info_factory_class_overrides() {

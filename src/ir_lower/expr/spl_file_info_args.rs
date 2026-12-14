@@ -8,8 +8,9 @@
 //! Key details:
 //! - Keeps evaluated argument temporaries rooted through argument evaluation and arity throws so
 //!   destructors run after later argument side effects and unwind cleanly.
-//! - Counts dynamic unpacked positional arguments before binding `$filename` so both direct and
-//!   dynamic-class construction throw PHP's `ArgumentCountError`.
+//! - Validates every unpacked spread key (key type, unknown names, duplicate `$filename`, and
+//!   positional arguments after named arguments within a spread) and counts unpacked arguments
+//!   before binding `$filename` on both direct and dynamic-class construction.
 
 use super::*;
 
@@ -27,8 +28,8 @@ pub(super) fn owner_declares_spl_file_info_constructor(
 }
 
 /// Returns whether `class_name` should dispatch through fixed-class `SplFileInfo` lowering for a
-/// dynamic `new $class(...)` call with unpacked positional arguments or direct `SplFileInfo`
-/// surplus positional arguments.
+/// dynamic `new $class(...)` call with unpacked arguments or direct `SplFileInfo` surplus
+/// positional arguments.
 pub(super) fn is_spl_file_info_dynamic_new_candidate(
     ctx: &LoweringContext<'_, '_>,
     class_name: &str,
@@ -39,17 +40,17 @@ pub(super) fn is_spl_file_info_dynamic_new_candidate(
     if !owner_declares_spl_file_info_constructor(owner) {
         return false;
     }
+    if args.iter().any(is_spread_arg) {
+        return true;
+    }
     if crate::types::call_args::has_named_args(args) {
         return false;
-    }
-    if args.iter().any(is_spread_arg) {
-        return !is_string_keyed_assoc_spread_only(ctx, args);
     }
     trimmed == "SplFileInfo" && args.len() > 1
 }
 
-/// Lowers `SplFileInfo` (and inheriting subclass) constructions that require runtime arity checks
-/// before parameter binding, returning `None` when ordinary fixed-arity lowering applies.
+/// Lowers `SplFileInfo` (and inheriting subclass) constructions that require runtime key or arity
+/// checks before parameter binding, returning `None` when ordinary fixed-arity lowering applies.
 pub(super) fn lower_spl_file_info_new_object(
     ctx: &mut LoweringContext<'_, '_>,
     class_name: &Name,
@@ -60,57 +61,53 @@ pub(super) fn lower_spl_file_info_new_object(
     if !owner_declares_spl_file_info_constructor(owner) {
         return None;
     }
-    if crate::types::call_args::has_named_args(args) {
-        return None;
-    }
-    let expanded = has_static_call_spread_args(args).then(|| expand_static_call_spread_args(args));
-    let effective_args = expanded.as_deref().unwrap_or(args);
-    if crate::types::call_args::has_named_args(effective_args) {
+    let has_spread = args.iter().any(is_spread_arg);
+    if !has_spread && crate::types::call_args::has_named_args(args) {
         return None;
     }
     let php_type = PhpType::Object(class_name.as_str().to_string());
-    if plain_positional_call_args(effective_args) {
-        if effective_args.len() == 1 {
+    if !has_spread {
+        if args.len() == 1 {
             return None;
         }
         return Some(lower_spl_file_info_static_arity_throw(
             ctx,
-            effective_args,
+            args,
             php_type,
             expr.span,
         ));
     }
-    if is_string_keyed_assoc_spread_only(ctx, effective_args) {
-        return None;
-    }
     let sig = owner
         .and_then(|(_, info)| info.methods.get("__construct"))
         .cloned()?;
+    if has_static_call_spread_args(args) {
+        let expanded = expand_static_call_spread_args(args);
+        if plain_positional_call_args(&expanded) {
+            if expanded.len() == 1 {
+                return None;
+            }
+            return Some(lower_spl_file_info_static_arity_throw(
+                ctx,
+                &expanded,
+                php_type,
+                expr.span,
+            ));
+        }
+        if !expanded.iter().any(is_spread_arg)
+            && crate::types::call_args::plan_call_args(&sig, &expanded, expr.span, false, false)
+                .is_ok()
+        {
+            return None;
+        }
+    }
     Some(lower_spl_file_info_dynamic_spread(
         ctx,
         class_name,
         &sig,
-        effective_args,
+        args,
         php_type,
         expr.span,
     ))
-}
-
-/// Returns true when the call is a single spread over a statically non-int-keyed associative array.
-fn is_string_keyed_assoc_spread_only(ctx: &LoweringContext<'_, '_>, args: &[Expr]) -> bool {
-    let [arg] = args else {
-        return false;
-    };
-    let ExprKind::Spread(inner) = &arg.kind else {
-        return false;
-    };
-    if !is_assoc_spread_source(ctx, inner) {
-        return false;
-    }
-    !matches!(
-        spread_source_storage_type_for_ir(ctx, inner).codegen_repr(),
-        PhpType::AssocArray { key, .. } if key.codegen_repr() == PhpType::Int
-    )
 }
 
 /// Evaluates positional arguments in source order with shared call-operand rooting and throws
@@ -168,7 +165,10 @@ fn lower_spl_file_info_dynamic_spread(
     php_type: PhpType,
     span: Span,
 ) -> LoweredValue {
-    let positional_count = args.iter().filter(|arg| !is_spread_arg(arg)).count();
+    let positional_count = args
+        .iter()
+        .filter(|arg| !is_spread_arg(arg) && !matches!(arg.kind, ExprKind::NamedArg { .. }))
+        .count();
     let can_succeed = positional_count <= 1;
     let result_staging = can_succeed
         .then(|| {
@@ -197,15 +197,29 @@ fn lower_spl_file_info_dynamic_spread(
     begin_call_argument_evaluation(ctx);
     let mut positional_operands = Vec::with_capacity(positional_count);
     for (index, arg) in args.iter().enumerate() {
-        if let ExprKind::Spread(inner) = &arg.kind {
-            consume_spl_file_info_spread_arg(
-                ctx,
-                inner,
-                arg.span,
-                &total_slot,
-                captured_first.as_deref(),
-            );
-            continue;
+        match &arg.kind {
+            ExprKind::Spread(inner) => {
+                consume_spl_file_info_spread_arg(
+                    ctx,
+                    inner,
+                    arg.span,
+                    &total_slot,
+                    captured_first.as_deref(),
+                );
+                continue;
+            }
+            ExprKind::NamedArg { name, value } => {
+                consume_spl_file_info_named_arg(
+                    ctx,
+                    name,
+                    value,
+                    arg.span,
+                    &total_slot,
+                    captured_first.as_deref(),
+                );
+                continue;
+            }
+            _ => {}
         }
         let value = lower_expr(ctx, arg);
         let value = if index + 1 < args.len() {
@@ -214,17 +228,7 @@ fn lower_spl_file_info_dynamic_spread(
             value.value
         };
         positional_operands.push(value);
-        let current = ctx.load_local(&total_slot, Some(arg.span));
-        let one = emit_i64_at_span(ctx, 1, arg.span);
-        let incremented = ctx.emit_value(
-            Op::IAdd,
-            vec![current.value, one.value],
-            None,
-            PhpType::Int,
-            Op::IAdd.default_effects(),
-            Some(arg.span),
-        );
-        ctx.store_local(&total_slot, incremented, PhpType::Int, Some(arg.span));
+        increment_total_slot(ctx, &total_slot, arg.span);
     }
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut positional_operands);
     let roots = root_user_call_operands(
@@ -347,9 +351,64 @@ fn lower_spl_file_info_dynamic_spread(
     take_prepublished_call_result(ctx, result_staging, object, span)
 }
 
+/// Evaluates one explicit named argument at its source position, validates the parameter name and
+/// occupancy, and captures `$filename` when unbound.
+fn consume_spl_file_info_named_arg(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    value_expr: &Expr,
+    arg_span: Span,
+    total_slot: &str,
+    captured_first: Option<&str>,
+) {
+    begin_call_argument_evaluation(ctx);
+    let value = lower_expr(ctx, value_expr);
+    let value = pin_evaluated_call_argument(ctx, value, arg_span);
+    let mut named_operands = vec![value.value];
+    let named_intermediates = finish_call_argument_evaluation(ctx, &mut named_operands);
+    let named_roots = root_user_call_operands(
+        ctx,
+        &mut named_operands,
+        None,
+        &ReturnArgAlias::None,
+        &PhpType::Void,
+        arg_span,
+    );
+
+    if name != "filename" {
+        let invalid = lower_expr(ctx, &Expr::new(ExprKind::BoolLiteral(false), arg_span));
+        super::array_push_spread::require(
+            ctx,
+            invalid,
+            "Error",
+            &format!("Unknown named parameter ${name}"),
+            true,
+            arg_span,
+        );
+    } else {
+        require_spl_file_info_filename_unbound(ctx, total_slot, arg_span);
+        if let Some(first_slot) = captured_first {
+            let borrowed = borrow_rooted_value(ctx, named_operands[0], arg_span);
+            store_value_into_temp(ctx, first_slot, PhpType::Mixed, borrowed, arg_span);
+        }
+        increment_total_slot(ctx, total_slot, arg_span);
+    }
+
+    release_owned_call_arg_temporaries_with_roots(
+        ctx,
+        &named_operands,
+        None,
+        &ReturnArgAlias::None,
+        None,
+        &named_roots,
+        arg_span,
+    );
+    retire_call_argument_intermediates(ctx, &named_intermediates);
+}
+
 /// Evaluates, validates, consumes once, and retires one `...$source` argument at its source
-/// position before later argument expressions run, updating `total_slot` and optionally capturing
-/// the first unpacked element into `captured_first`.
+/// position before later argument expressions run, updating `total_slot`
+/// and optionally capturing the first unpacked element into `captured_first`.
 fn consume_spl_file_info_spread_arg(
     ctx: &mut LoweringContext<'_, '_>,
     inner: &Expr,
@@ -383,22 +442,22 @@ fn consume_spl_file_info_spread_arg(
             Op::ArrayLen.default_effects(),
             Some(arg_span),
         );
+        let zero = emit_i64_at_span(ctx, 0, arg_span);
+        let len_positive = ctx.emit_value(
+            Op::ICmp,
+            vec![len.value, zero.value],
+            Some(Immediate::CmpPredicate(CmpPredicate::Sgt)),
+            PhpType::Bool,
+            Op::ICmp.default_effects(),
+            Some(arg_span),
+        );
         if !matches!(*elem_ty, PhpType::Void | PhpType::Never) {
             if let Some(first_slot) = captured_first {
                 let current = ctx.load_local(total_slot, Some(arg_span));
-                let zero = emit_i64_at_span(ctx, 0, arg_span);
                 let total_is_zero = ctx.emit_value(
                     Op::ICmp,
                     vec![current.value, zero.value],
                     Some(Immediate::CmpPredicate(CmpPredicate::Eq)),
-                    PhpType::Bool,
-                    Op::ICmp.default_effects(),
-                    Some(arg_span),
-                );
-                let len_positive = ctx.emit_value(
-                    Op::ICmp,
-                    vec![len.value, zero.value],
-                    Some(Immediate::CmpPredicate(CmpPredicate::Sgt)),
                     PhpType::Bool,
                     Op::ICmp.default_effects(),
                     Some(arg_span),
@@ -463,8 +522,9 @@ fn consume_spl_file_info_spread_arg(
     retire_call_argument_intermediates(ctx, &spread_intermediates);
 }
 
-/// Iterates one non-indexed spread source once to count its entries and optionally capture the
-/// first element while rejecting unknown string keys.
+/// Iterates one non-indexed spread source once, validating every key (type, unknown names,
+/// duplicate `$filename`, and positional arguments after named arguments) before counting
+/// entries and optionally capturing the first argument.
 fn count_non_indexed_spl_file_info_spread(
     ctx: &mut LoweringContext<'_, '_>,
     spread_id: ValueId,
@@ -472,6 +532,15 @@ fn count_non_indexed_spl_file_info_spread(
     captured_first: Option<&str>,
     span: Span,
 ) {
+    // PHP resets named-key ordering for each unpack, but filename occupancy spans the call.
+    let named_seen_slot = ctx.declare_hidden_temp(PhpType::Bool);
+    store_expr_into_temp(
+        ctx,
+        &named_seen_slot,
+        PhpType::Bool,
+        &Expr::new(ExprKind::BoolLiteral(false), span),
+        span,
+    );
     let source = borrow_rooted_value(ctx, spread_id, span);
     super::array_push_spread::validate_unpack_source_value(ctx, source, span);
     let (iterator, iterator_owner, _) = ctx.emit_iter_start(source, false, span);
@@ -540,6 +609,81 @@ fn count_non_indexed_spl_file_info_spread(
         Some(span),
     );
     ctx.store_local(&key_slot, current_key, PhpType::Mixed, Some(span));
+
+    let named_key = ctx
+        .builder
+        .create_named_block("spl_file_info.iter.named", Vec::new());
+    let positional_key = ctx
+        .builder
+        .create_named_block("spl_file_info.iter.positional", Vec::new());
+    let after_key = ctx
+        .builder
+        .create_named_block("spl_file_info.iter.after_key", Vec::new());
+    let key_val = ctx.load_local(&key_slot, Some(span));
+    super::array_push_spread::classify_unpack_key(
+        ctx,
+        key_val,
+        named_key,
+        positional_key,
+        span,
+    );
+
+    ctx.builder.position_at_end(named_key);
+    let key_expr = Expr::new(ExprKind::Variable(key_slot.clone()), span);
+    let matches_filename_expr = Expr::new(
+        ExprKind::BinaryOp {
+            left: Box::new(key_expr.clone()),
+            op: BinOp::StrictEq,
+            right: Box::new(Expr::new(
+                ExprKind::StringLiteral("filename".to_string()),
+                span,
+            )),
+        },
+        span,
+    );
+    let matches_filename = lower_expr(ctx, &matches_filename_expr);
+    let filename_match = ctx
+        .builder
+        .create_named_block("spl_file_info.iter.filename", Vec::new());
+    let unknown_name = ctx
+        .builder
+        .create_named_block("spl_file_info.iter.unknown_name", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: matches_filename.value,
+        then_target: filename_match,
+        then_args: Vec::new(),
+        else_target: unknown_name,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(unknown_name);
+    let unknown_msg = super::enum_argument_guards::concat(
+        Expr::new(
+            ExprKind::StringLiteral("Unknown named parameter $".to_string()),
+            span,
+        ),
+        key_expr,
+        span,
+    );
+    super::enum_argument_guards::throw_message(ctx, "Error", unknown_msg, span);
+
+    ctx.builder.position_at_end(filename_match);
+    require_spl_file_info_filename_unbound(ctx, total_slot, span);
+    store_expr_into_temp(
+        ctx,
+        &named_seen_slot,
+        PhpType::Bool,
+        &Expr::new(ExprKind::BoolLiteral(true), span),
+        span,
+    );
+    branch_to(ctx, after_key);
+
+    ctx.builder.position_at_end(positional_key);
+    let named_before = ctx.load_local(&named_seen_slot, Some(span));
+    super::array_push_spread::require_positional_before_named(ctx, named_before, span);
+    branch_to(ctx, after_key);
+
+    ctx.builder.position_at_end(after_key);
     if let Some(first_slot) = captured_first {
         let current = ctx.load_local(total_slot, Some(span));
         let zero = emit_i64_at_span(ctx, 0, span);
@@ -551,90 +695,19 @@ fn count_non_indexed_spl_file_info_spread(
             Op::ICmp.default_effects(),
             Some(span),
         );
-        let capture = ctx
+        let store_value = ctx
             .builder
-            .create_named_block("spl_file_info.iter.capture", Vec::new());
+            .create_named_block("spl_file_info.iter.store_value", Vec::new());
         let after_capture = ctx
             .builder
             .create_named_block("spl_file_info.iter.after_capture", Vec::new());
         ctx.builder.terminate(Terminator::CondBr {
             cond: is_first.value,
-            then_target: capture,
+            then_target: store_value,
             then_args: Vec::new(),
             else_target: after_capture,
             else_args: Vec::new(),
         });
-
-        ctx.builder.position_at_end(capture);
-        let key_expr = Expr::new(ExprKind::Variable(key_slot.clone()), span);
-        let is_string_expr = Expr::new(
-            ExprKind::FunctionCall {
-                name: Name::unqualified("is_string"),
-                args: vec![key_expr.clone()],
-            },
-            span,
-        );
-        let is_string = lower_expr(ctx, &is_string_expr);
-        let check_name = ctx
-            .builder
-            .create_named_block("spl_file_info.iter.check_name", Vec::new());
-        let store_value = ctx
-            .builder
-            .create_named_block("spl_file_info.iter.store_value", Vec::new());
-        ctx.builder.terminate(Terminator::CondBr {
-            cond: is_string.value,
-            then_target: check_name,
-            then_args: Vec::new(),
-            else_target: store_value,
-            else_args: Vec::new(),
-        });
-
-        ctx.builder.position_at_end(check_name);
-        let matches_filename_expr = Expr::new(
-            ExprKind::BinaryOp {
-                left: Box::new(key_expr.clone()),
-                op: BinOp::StrictEq,
-                right: Box::new(Expr::new(
-                    ExprKind::StringLiteral("filename".to_string()),
-                    span,
-                )),
-            },
-            span,
-        );
-        let matches_filename = lower_expr(ctx, &matches_filename_expr);
-        let unknown_name = ctx
-            .builder
-            .create_named_block("spl_file_info.iter.unknown_name", Vec::new());
-        ctx.builder.terminate(Terminator::CondBr {
-            cond: matches_filename.value,
-            then_target: store_value,
-            then_args: Vec::new(),
-            else_target: unknown_name,
-            else_args: Vec::new(),
-        });
-
-        ctx.builder.position_at_end(unknown_name);
-        let unknown_msg = Expr::new(
-            ExprKind::BinaryOp {
-                left: Box::new(Expr::new(
-                    ExprKind::StringLiteral("Unknown named parameter $".to_string()),
-                    span,
-                )),
-                op: BinOp::Concat,
-                right: Box::new(key_expr),
-            },
-            span,
-        );
-        let exc_expr = Expr::new(
-            ExprKind::NewObject {
-                class_name: Name::unqualified("Error"),
-                args: vec![unknown_msg],
-            },
-            span,
-        );
-        let exc = lower_expr(ctx, &exc_expr);
-        ctx.builder
-            .terminate(Terminator::Throw { value: exc.value });
 
         ctx.builder.position_at_end(store_value);
         let captured = ctx.load_local(&value_slot, Some(span));
@@ -643,6 +716,45 @@ fn count_non_indexed_spl_file_info_spread(
         ctx.builder.position_at_end(after_capture);
     }
 
+    increment_total_slot(ctx, total_slot, span);
+    branch_to(ctx, header);
+
+    ctx.builder.position_at_end(exit);
+    retire_owned_call_operand(ctx, ctx.local_slots[&key_slot], span);
+    retire_owned_call_operand(ctx, ctx.local_slots[&value_slot], span);
+    if let Some(slot) = iterator_owner {
+        ctx.retire_iter_start_owner(slot, span);
+    }
+}
+
+/// Rejects binding `$filename` by name when an earlier positional or named argument already bound it.
+fn require_spl_file_info_filename_unbound(
+    ctx: &mut LoweringContext<'_, '_>,
+    total_slot: &str,
+    span: Span,
+) {
+    let current = ctx.load_local(total_slot, Some(span));
+    let zero = emit_i64_at_span(ctx, 0, span);
+    let unbound = ctx.emit_value(
+        Op::ICmp,
+        vec![current.value, zero.value],
+        Some(Immediate::CmpPredicate(CmpPredicate::Eq)),
+        PhpType::Bool,
+        Op::ICmp.default_effects(),
+        Some(span),
+    );
+    super::array_push_spread::require(
+        ctx,
+        unbound,
+        "Error",
+        "Named parameter $filename overwrites previous argument",
+        true,
+        span,
+    );
+}
+
+/// Increments the running unpacked argument counter slot by one.
+fn increment_total_slot(ctx: &mut LoweringContext<'_, '_>, total_slot: &str, span: Span) {
     let current = ctx.load_local(total_slot, Some(span));
     let one = emit_i64_at_span(ctx, 1, span);
     let incremented = ctx.emit_value(
@@ -654,14 +766,6 @@ fn count_non_indexed_spl_file_info_spread(
         Some(span),
     );
     ctx.store_local(total_slot, incremented, PhpType::Int, Some(span));
-    branch_to(ctx, header);
-
-    ctx.builder.position_at_end(exit);
-    retire_owned_call_operand(ctx, ctx.local_slots[&key_slot], span);
-    retire_owned_call_operand(ctx, ctx.local_slots[&value_slot], span);
-    if let Some(slot) = iterator_owner {
-        ctx.retire_iter_start_owner(slot, span);
-    }
 }
 
 /// Emits a `Borrow` view of an already rooted operand so reads do not claim or release its owner.
