@@ -843,9 +843,10 @@ fn is_assert_call(name: &Name) -> bool {
     }
 }
 
-/// Returns whether the last of a call's `args` is the description [`add_assert_message`]
-/// generated: it carries the span of the argument it was printed from, which no written
-/// argument can share.
+/// Returns whether the last of a call's `args` can be the description [`add_assert_message`]
+/// generated: a string, named `description` or positional, with the span of the argument it
+/// was printed from. The exporter confirms it by its text, since the tokens of an interpolated
+/// `{...}` part share one span and two written arguments there can share it too.
 pub(crate) fn has_generated_assert_message(args: &[Expr]) -> bool {
     match args {
         [argument, description] => {
@@ -868,7 +869,7 @@ pub(crate) fn has_generated_assert_message(args: &[Expr]) -> bool {
 /// added positionally, or as `description:` when the argument was named. A lone spread cannot
 /// take a positional argument after it, so it is php-src's compile error. `tokens` are the
 /// argument tokens, which keep the written spelling of the constants the lexer folded. The
-/// description takes the argument's span, which marks it as generated (see
+/// description takes the argument's span, which with its text marks it as generated (see
 /// [`has_generated_assert_message`]): php-src compiles an outer `assert()` before the ones in
 /// its argument, so the outer description prints them without theirs.
 fn add_assert_message(args: &mut Vec<Expr>, tokens: &[SpannedToken], span: Span) -> Result<(), CompileError> {

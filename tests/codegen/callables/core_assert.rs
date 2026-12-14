@@ -295,8 +295,9 @@ foreach ([5, 1.5, true, false, new Label(), "text", null] as $d) {
     );
 }
 
-/// Verifies `use function` imports decide which calls are `assert()`, and an `assert()` in the
-/// argument of another is printed without its own generated description, as in PHP 8.5.12.
+/// Verifies `use function` imports decide which calls are `assert()`, an `assert()` in the
+/// argument of another is printed without its own generated description, and a two-argument
+/// call inside an interpolated part keeps both arguments, as in PHP 8.5.12.
 #[test]
 fn test_core_assert_aliases_and_nested_calls_follow_php() {
     let out = compile_and_run(
@@ -311,12 +312,17 @@ try { check(1 > 2); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
 try { assert(!assert(true)); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
 try { assert(assert(false, "inner") && true); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
 try { assert(assertion: !assert(assertion: true)); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+class Box { public function label(string $text): string { return $text; } }
+function pick(string $a, string $b): string { return $a . $b; }
+$box = new Box();
+try { assert("<{$box->label(pick("a", 'b'))}>" === ""); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
 }
 "##,
     );
     assert_eq!(
         out,
-        "int(3)\nassert(1 > 2)\nassert(!assert(true))\ninner\nassert(assertion: !assert(assertion: true))\n"
+        "int(3)\nassert(1 > 2)\nassert(!assert(true))\ninner\nassert(assertion: !assert(assertion: true))\n\
+         assert(\"<{$box->label(pick('a', 'b'))}>\" === '')\n"
     );
 }
 

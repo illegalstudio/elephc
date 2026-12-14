@@ -40,17 +40,20 @@ const FLOAT_PRECISION: i32 = 14;
 /// (raw bytes above ASCII as private-use characters), ready for a `StringLiteral`.
 pub fn assert_message(argument: &Expr, tokens: &[SpannedToken]) -> String {
     let mut printer = Printer::new(tokens);
-    printer.out.extend_from_slice(b"assert(");
-    printer.expr(argument, 0, 0);
-    printer.out.push(b')');
-    let mut literal = String::with_capacity(printer.out.len());
-    for ch in String::from_utf8_lossy(&printer.out).chars() {
+    printer.assert_message(argument)
+}
+
+/// Encodes exported bytes in the parser's literal encoding (raw bytes above ASCII as
+/// private-use characters).
+fn literal_from_bytes(bytes: &[u8]) -> String {
+    let mut literal = String::with_capacity(bytes.len());
+    for ch in String::from_utf8_lossy(bytes).chars() {
         elephc_builtin_contract::string_literal::push_literal_char(ch, &mut literal);
     }
-    if std::str::from_utf8(&printer.out).is_err() {
+    if std::str::from_utf8(bytes).is_err() {
         // Non-UTF-8 bytes come from string literals; keep them byte for byte.
         literal.clear();
-        for byte in &printer.out {
+        for byte in bytes {
             elephc_builtin_contract::string_literal::push_escaped_byte(*byte, &mut literal);
         }
     }
@@ -772,14 +775,40 @@ impl Printer {
                 self.name_at(name, expr.span);
                 // php-src prints an inner `assert()` before compiling it, without the
                 // description the parser has already given it.
-                let written = if crate::syntax::parser::expr::has_generated_assert_message(args) {
-                    &args[..1]
-                } else {
-                    args
-                };
+                let written = if self.is_generated_assert_message(args) { &args[..1] } else { args };
                 self.args(written, indent);
             }
         }
+    }
+
+    /// Returns `assert(<argument>)` in the parser's literal encoding, the description
+    /// `zend_compile_assert()` generates, leaving the printed output as it was.
+    fn assert_message(&mut self, argument: &Expr) -> String {
+        let printed = std::mem::take(&mut self.out);
+        self.out.extend_from_slice(b"assert(");
+        self.expr(argument, 0, 0);
+        self.out.push(b')');
+        let message = std::mem::replace(&mut self.out, printed);
+        literal_from_bytes(&message)
+    }
+
+    /// Returns whether the last of a call's two `args` is the description the parser generated
+    /// for it: it shares its argument's span and holds exactly `assert(<argument>)`. The span
+    /// alone is not enough, since the tokens of an interpolated `{...}` part share one span.
+    fn is_generated_assert_message(&mut self, args: &[Expr]) -> bool {
+        if !crate::syntax::parser::expr::has_generated_assert_message(args) {
+            return false;
+        }
+        let literal = match &args[1].kind {
+            ExprKind::StringLiteral(literal) => literal,
+            ExprKind::NamedArg { value, .. } => match &value.kind {
+                ExprKind::StringLiteral(literal) => literal,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let generated = self.assert_message(&args[0]);
+        *literal == generated
     }
 
     /// Exports a parenthesized argument list; php-src prints each argument at priority 20.

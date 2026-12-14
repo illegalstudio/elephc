@@ -319,3 +319,13 @@ fn nested_assert_prints_without_its_description() {
     assert!(matches!(&args[1].kind, ExprKind::NamedArg { value, .. }
         if matches!(&value.kind, ExprKind::StringLiteral(m) if m == "assert(assertion: !assert(assertion: true))")));
 }
+
+/// Verifies a written two-argument call inside an interpolated part keeps both arguments in the
+/// description, although the tokens of that part share one span.
+#[test]
+fn interpolated_call_keeps_its_arguments() {
+    assert_eq!(
+        description("\"a{$o->label(f(1, 'x'))}b\" === 'z'"),
+        "assert(\"a{$o->label(f(1, 'x'))}b\" === 'z')"
+    );
+}
