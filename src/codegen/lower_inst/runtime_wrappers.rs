@@ -405,12 +405,17 @@ fn build_runtime_call_wrapper_function(
                 && elephc_builtin_contract::lookup(name)
                     .is_some_and(|contract| contract.module == elephc_builtin_contract::PhpModule::Gmp)
         });
-        // The boxed proc wrappers reuse it too, so the helper sees the caller's strict_types.
+        // The boxed proc wrappers reuse it too, so the helper sees the caller's strict_types,
+        // and so does every runtime target whose wrapper binds by the caller's mode.
         if prepared_eir_lowering
             || crate::builtins::proc::callable_takes_boxed_operands(name)
             || crate::builtins::registry::lookup(name).is_some_and(|def| matches!(
             def.spec.semantics.argument_lowering,
             crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { .. }
+        ) || matches!(
+            def.spec.semantics.runtime_functions,
+            crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)
+                if target.callable_wrapper_reads_caller_strict_types()
         )) {
             let function = crate::ir_lower::lower_prepared_builtin_callable(
                 module, label, name, sig, strict_php,

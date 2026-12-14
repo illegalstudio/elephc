@@ -1553,8 +1553,27 @@ impl RuntimeFnId {
             | RuntimeFnId::Arsort => {
                 set_callable_param_type(sig, 0, PhpType::Array(Box::new(PhpType::Int)));
             }
+            // The wrapper binds `$seconds` itself, by the caller's `strict_types`: an `int` slot
+            // would let the invoker cast `false` to 0 before a strict caller could refuse it.
+            RuntimeFnId::SetTimeLimit => {
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Returns whether this target's callable wrapper binds its arguments by the caller's
+    /// `strict_types`, read from the descriptor invoker's hidden invocation-scope word.
+    ///
+    /// Such a wrapper receives the PHP arguments unconverted, as `mixed`, and lowers the builtin
+    /// once per mode. A runtime-selected `$f(false)` in a strict file then throws `TypeError`
+    /// like PHP, while a callback an internal function such as `array_map()` invokes stays
+    /// coercive, because those runtimes pass a weak scope.
+    pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
+        matches!(self, RuntimeFnId::SetTimeLimit)
     }
 
     /// Returns the conservative observable effects for this typed backend operation.
@@ -3001,7 +3020,9 @@ impl RuntimeFnId {
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
-            RuntimeFnId::SetTimeLimit => source.is_none_or(|ty| matches!(ty, PhpType::Int)),
+            // The wrapper takes `$seconds` as `mixed` and binds it like php's `int` parameter,
+            // so a dynamically selected source of any type fits.
+            RuntimeFnId::SetTimeLimit => true,
             // ctype accepts PHP's whole `mixed` surface and implements the non-string
             // fallback itself, so a dynamically selected source value always fits.
             RuntimeFnId::CtypeAlnum

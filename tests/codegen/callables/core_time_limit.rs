@@ -220,6 +220,115 @@ limit(false);
     assert_eq!(out, format!("{deprecated}0\n7\n{deprecated}0\n{deprecated}0\n4\n1\n0\n"));
 }
 
+/// Verifies a `set_time_limit` callable chosen at run time binds by the invoking file's
+/// `strict_types`, like PHP 8.5.10: a strict `$f(false)`, first-class callable,
+/// `call_user_func()` or `call_user_func_array()` throws `TypeError` and keeps the limit. The
+/// descriptor invoker used to cast the argument to `int` before the wrapper ran, so `false`
+/// removed the limit.
+#[test]
+fn test_core_time_limit_strict_types_binds_runtime_selected_callables() {
+    let out = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+function pick(): string { $names = ["strlen", "set_time_limit"]; return $names[random_int(1, 1)]; }
+$f = pick();
+set_time_limit(5);
+try { $f(false); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $f("6"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $f(null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$g = set_time_limit(...);
+try { $g(true); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { call_user_func($f, 6.0); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { call_user_func_array($f, ["8"]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+echo ini_get("max_execution_time"), "\n";
+$f(7);
+echo ini_get("max_execution_time"), "\n";
+set_time_limit(0);
+"##,
+    );
+    let refused = |given: &str| format!("set_time_limit(): Argument #1 ($seconds) must be of type int, {given} given\n");
+    let expected: String = ["false", "string", "null", "true", "float", "string"]
+        .iter()
+        .map(|given| refused(given))
+        .collect::<String>()
+        + "5\n7\n";
+    assert_eq!(out, expected);
+}
+
+/// Verifies callbacks an internal function invokes bind `set_time_limit()` coercively, as
+/// PHP 8.5.10 does whatever the file's `strict_types`, while a coercive runtime-selected call
+/// applies PHP's own `int` binding: the `null` deprecation, the precision deprecation and the
+/// `TypeError` for a non-numeric string or an array. The unrolled `array_map()` used to
+/// inherit the file's strict mode, and the invoker cast `null` and `"abc"` to 0 silently.
+#[test]
+fn test_core_time_limit_internal_and_coercive_callbacks_bind_like_php() {
+    let strict = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function pick(): string { $names = ["strlen", "set_time_limit"]; return $names[random_int(1, 1)]; }
+set_time_limit(5);
+echo count(array_map("set_time_limit", [false])), ini_get("max_execution_time"), "\n";
+echo count(array_map("set_time_limit", [null])), ini_get("max_execution_time"), "\n";
+echo count(array_map(pick(), [9, 8.0])), ini_get("max_execution_time"), "\n";
+set_time_limit(0);
+"##,
+    );
+    let deprecated = "8192|set_time_limit(): Passing null to parameter #1 ($seconds) of type int is deprecated\n";
+    assert_eq!(strict, format!("10\n{deprecated}10\n28\n"));
+    let coercive = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function pick(): string { $names = ["strlen", "set_time_limit"]; return $names[random_int(1, 1)]; }
+$f = pick();
+set_time_limit(5);
+$f(null); echo ini_get("max_execution_time"), "\n";
+$f("7"); echo ini_get("max_execution_time"), "\n";
+$f(6.5); echo ini_get("max_execution_time"), "\n";
+$f(true); echo ini_get("max_execution_time"), "\n";
+try { $f("abc"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $f([1]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+echo ini_get("max_execution_time"), "\n";
+call_user_func($f, false); echo ini_get("max_execution_time"), "\n";
+set_time_limit(0);
+"##,
+    );
+    let refused = |given: &str| format!("set_time_limit(): Argument #1 ($seconds) must be of type int, {given} given\n");
+    assert_eq!(
+        coercive,
+        format!(
+            "{deprecated}0\n7\n8192|Implicit conversion from float 6.5 to int loses precision\n6\n1\n{}{}1\n0\n",
+            refused("string"),
+            refused("array"),
+        ),
+    );
+}
+
+/// Verifies a fresh string or boxed array a runtime-selected `set_time_limit` callable refuses
+/// under `strict_types=1` is released when its `TypeError` is caught.
+#[test]
+fn test_core_time_limit_refused_callable_arguments_are_released() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+declare(strict_types=1);
+function pick(): string { $names = ["strlen", "set_time_limit"]; return $names[random_int(1, 1)]; }
+function run(): int {
+    $f = pick();
+    $refused = 0;
+    for ($i = 0; $i < 50; $i++) {
+        try { $f(str_repeat("x", 1024 + $i) . "y"); } catch (TypeError $e) { $refused++; }
+        try { $f(json_decode('["a","b"]')); } catch (TypeError $e) { $refused++; }
+    }
+    return $refused;
+}
+echo run(), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "100\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies a refused temporary argument is released when its `TypeError` is caught: a fresh
 /// string, a fresh boxed array and a fresh boxed string, refused over and over inside a
 /// function, leave the heap clean. Without `MAY_THROW` on `set_time_limit()` the caller did not
