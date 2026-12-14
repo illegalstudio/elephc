@@ -114,10 +114,16 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the operator opcode
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the helper frame before the tail call
+    // The numeric helpers are global symbols, which a Mach-O conditional branch cannot target,
+    // so each tail call is an unconditional branch behind a local test.
     emitter.instruction("cmp x9, #1");                                          // is this the subtraction entry?
-    emitter.instruction("b.eq __rt_mixed_numeric_sub");                         // numeric subtraction returns to our caller
+    emitter.instruction("b.ne __rt_mixed_operator_numeric_not_sub");            // no: try multiplication
+    emitter.instruction("b __rt_mixed_numeric_sub");                            // numeric subtraction returns to our caller
+    emitter.label("__rt_mixed_operator_numeric_not_sub");
     emitter.instruction("cmp x9, #2");                                          // is this the multiplication entry?
-    emitter.instruction("b.eq __rt_mixed_numeric_mul");                         // numeric multiplication returns to our caller
+    emitter.instruction("b.ne __rt_mixed_operator_numeric_add");                // no: it is addition
+    emitter.instruction("b __rt_mixed_numeric_mul");                            // numeric multiplication returns to our caller
+    emitter.label("__rt_mixed_operator_numeric_add");
     emitter.instruction("b __rt_mixed_numeric_add");                            // numeric addition returns to our caller
 
     emitter.label("__rt_mixed_operator_left_array");
