@@ -154,6 +154,17 @@ jobs:
           SOURCE_SHA: ${{ steps.bump.outputs.sha }}
         run: gh workflow run development-builds.yml --ref main -f "source-sha=$SOURCE_SHA"
 
+      - name: Refresh the generated documentation on main
+        # Pull Requests do not commit the builtin reference and compatibility pages: the
+        # nightly Repository Stats workflow regenerates them (CONTRIBUTING.md, "Generated
+        # documentation"). Dispatching it now publishes the pages for this release at
+        # once instead of at the next scheduled run. Not part of the release itself, so
+        # a failed dispatch does not stop the builds.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run traffic.yml --ref main
+
   build:
     name: Build ${{ matrix.target }}
     permissions:
