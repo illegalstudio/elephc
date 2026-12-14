@@ -353,3 +353,42 @@ f(new A, "x"); f(new B, "x"); f(new B, null); A::go("x"); B::go(null);
     assert_eq!(output.stdout, format!("{instance}{instance}{instance}{late_static}{late_static}"));
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
+
+/// Arguments are released first to last, as PHP does: after the call, while unwinding, and when
+/// the destructor of an earlier one throws, in which case the others still die before the catch.
+#[test]
+fn test_override_call_releases_its_arguments_in_order() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class D {
+    function __construct(public string $n, public bool $t = false) {}
+    function __destruct() { echo "~{$this->n} "; if ($this->t) throw new Exception("d{$this->n}"); }
+}
+class A {
+    function m(string $x, $a, $b, $c): void {}
+    function x(string $x, $a, $b): void { throw new Exception("x"); }
+    static function s(string $x, $a, $b, $c): void {}
+    static function go(mixed $v, bool $t) {
+        try { static::s($v, new D("A", $t), new D("B"), new D("C")); } catch (Exception $e) { echo $e->getMessage(), " "; }
+        echo "after\n";
+    }
+}
+class B extends A {
+    function m(mixed $x, $a, $b, $c): void {}
+    function x(mixed $x, $a, $b): void { throw new Exception("x"); }
+    static function s(mixed $x, $a, $b, $c): void {}
+}
+function f(A $o, bool $t) {
+    try { $o->m("x", new D("A", $t), new D("B"), new D("C")); } catch (Exception $e) { echo $e->getMessage(), " "; }
+    echo "after\n";
+}
+function g(A $o) { try { $o->x("x", new D("A"), new D("B")); } catch (Exception) { echo "x "; } echo "after\n"; }
+f(new A, false); f(new B, false); f(new A, true); f(new B, true);
+B::go("x", false); B::go("x", true); g(new A); g(new B);
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    let (plain, throwing, callee) = ("~A ~B ~C after\n", "~A ~B ~C dA after\n", "~A ~B x after\n");
+    assert_eq!(output.stdout, [plain, plain, throwing, throwing, plain, throwing, callee, callee].concat());
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
