@@ -1164,3 +1164,36 @@ end
 "##
     );
 }
+
+/// Verifies an error handler that throws for the `ini_set('assert.callback', ...)` deprecation
+/// sees the old callback dropped and the new one not yet called, and the callback is still
+/// stored, bound and called by a later failed assertion, as PHP 8.5.12 does.
+#[test]
+fn test_core_assert_callback_survives_a_throwing_deprecation_handler() {
+    let out = compile_and_run(
+        r##"<?php
+function old_cb($file, $line, $code, $description = null) { echo "old_cb ", $description, "\n"; }
+function cb($file, $line, $code, $description = null) { echo "cb ", $description, "\n"; }
+@assert_options(ASSERT_CALLBACK, "old_cb");
+set_error_handler(function (int $no, string $message): bool {
+    echo "handler sees ", var_export(ini_get("assert.callback"), true), " ", var_export(@assert_options(ASSERT_CALLBACK), true), "\n";
+    try { assert(false, "inside the handler"); } catch (AssertionError $e) { echo "inner ", $e->getMessage(), "\n"; }
+    throw new ErrorException($message, 0, $no);
+});
+try { ini_set("assert.callback", "cb"); } catch (ErrorException $e) { echo "caught ", $e->getMessage(), "\n"; }
+restore_error_handler();
+var_dump(ini_get("assert.callback"));
+try { assert(false, "after"); } catch (AssertionError $e) { echo "outer ", $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"handler sees '' NULL
+inner inside the handler
+caught ini_set(): assert.callback INI setting is deprecated
+string(2) "cb"
+cb after
+outer after
+"##
+    );
+}

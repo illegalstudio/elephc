@@ -36,6 +36,9 @@
 //!   startup one when `{main}` starts: `_assert_bindings` holds the descriptor, the scope word
 //!   and php-src's `Invalid callback ...` text of the current callback and of the startup one,
 //!   and `_assert_callback_pending` tells that `_assert_callback` changed since it was bound.
+//!   What an error handler throws for the `assert.callback` deprecation waits in
+//!   `_assert_deferred_throw` until that code has bound the new callback and called
+//!   `__rt_assert_callback_settle`.
 //!   An exception the callback throws, or the `Error` of an invalid one, becomes the previous
 //!   exception of the `AssertionError`, silences the warning when a user error handler takes
 //!   warnings, is reported as `Warning: Uncaught ...` under `assert.bail`, and is thrown
@@ -152,6 +155,7 @@ pub(crate) fn emit_assertions_data(out: &mut String, target: crate::codegen_supp
     out.push_str(&comm_directive("_assert_callback", 8, target));
     out.push_str(&comm_directive("_assert_bindings", BINDING_BYTES * 2, target));
     out.push_str(&comm_directive("_assert_callback_pending", 8, target));
+    out.push_str(&comm_directive("_assert_deferred_throw", 8, target));
     out.push_str(".p2align 3\n.globl _assert_names\n_assert_names:\n");
     for (index, name) in ASSERT_DIRECTIVES.iter().enumerate() {
         out.push_str(&format!("    .quad _assert_name_{index}\n    .quad {}\n", name.len()));
@@ -637,6 +641,8 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.label("done");
     a.load(t0, S_THROWN);
     a.bri(Cond::Eq, t0, 0, "return");
+    a.load(t1, S_DIRECTIVE);
+    a.bri(Cond::Eq, t1, CALLBACK, "deferred");
     a.note("-- the change is complete: what the error handler threw leaves the call now --");
     a.call("__rt_decref_mixed");
     a.load(t0, S_THROWN);
@@ -644,6 +650,10 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.store_word(t0, t1, 0);
     abi::emit_frame_restore(a.e, S_FRAME);
     abi::emit_jump(a.e, "__rt_throw_current");
+    a.label("deferred");
+    a.note("-- the caller binds the new callback first, then __rt_assert_callback_settle throws --");
+    a.symbol(t1, "_assert_deferred_throw");
+    a.store_word(t0, t1, 0);
     a.label("return");
     abi::emit_frame_restore(a.e, S_FRAME);
     abi::emit_return(a.e);
@@ -1434,7 +1444,10 @@ fn binding_address(a: &mut Asm<'_>, dst: &str, scratch: &str) {
 ///   `Invalid callback ...` text for a callback that cannot be called;
 /// - `__rt_assert_callback_take()` answers the callback stored since the last binding, retained,
 ///   or null, and clears the pending flag;
-/// - `__rt_assert_callback_release_startup()` drops the startup binding when the program ends.
+/// - `__rt_assert_callback_release_startup()` drops the startup binding when the program or
+///   a web request ends, and before a web request's heap arena is reset;
+/// - `__rt_assert_callback_settle()` throws what an error handler threw for the deprecation of
+///   the `assert.callback` change just bound, if anything.
 fn emit_callback_bindings(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: assertion callback binding drop ---");
@@ -1538,6 +1551,24 @@ fn emit_callback_bindings(emitter: &mut Emitter) {
     emitter.label_global("__rt_assert_callback_release_startup");
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), BINDING_STARTUP);
     abi::emit_jump(emitter, "__rt_assert_callback_drop");
+
+    emitter.blank();
+    emitter.comment("--- runtime: assertion callback settle ---");
+    emitter.label_global("__rt_assert_callback_settle");
+    let mut a = Asm::new(emitter, "__rt_assert_callback_settle");
+    let [t0, t1, ..] = a.t;
+    a.symbol(t1, "_assert_deferred_throw");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Eq, t0, 0, "none");
+    a.note("-- the callback is bound: what the deprecation's error handler threw leaves now --");
+    let zero = a.t[2];
+    a.li(zero, 0);
+    a.store_word(zero, t1, 0);
+    a.symbol(t1, "_exc_value");
+    a.store_word(t0, t1, 0);
+    abi::emit_jump(a.e, "__rt_throw_current");
+    a.label("none");
+    abi::emit_return(a.e);
 }
 
 /// Emits `__rt_assert_callback_call(descriptor, arguments, scope)`, which calls the callback

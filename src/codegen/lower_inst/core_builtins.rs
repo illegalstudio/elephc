@@ -90,6 +90,7 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::AssertCallbackTake => assert_callback::lower_assert_callback_take(ctx),
         CoreBuiltinOp::AssertCallbackBind => assert_callback::lower_assert_callback_bind(ctx, inst)?,
         CoreBuiltinOp::AssertCallbackRefuse => assert_callback::lower_assert_callback_refuse(ctx, inst)?,
+        CoreBuiltinOp::AssertCallbackSettle => assert_callback::lower_assert_callback_settle(ctx),
         CoreBuiltinOp::DiagnosticCallerLine => backtrace::lower_diagnostic_caller_line(ctx),
         CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
         CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,

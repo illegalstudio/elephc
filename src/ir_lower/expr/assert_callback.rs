@@ -16,6 +16,9 @@
 //!   `assert()` raises as an `Error`.
 //! - A callback stored where nothing binds it (a dynamic `assert_options()` call or `eval()`)
 //!   stays pending: the next binding site takes it, and until then `assert()` does not call it.
+//! - An error handler can throw for the `ini_set()` deprecation. php-src stores the callback
+//!   anyway, so the runtime keeps that exception and `AssertCallbackSettle` rethrows it after
+//!   the binding.
 //! - The startup `assert.callback` is a compile-time string, bound to its own entry when
 //!   `{main}` starts, in the global scope.
 
@@ -25,11 +28,51 @@ use super::*;
 const SYNCED_FUNCTIONS: [&str; 2] = ["assert_options", "__elephc_ini_assert_set"];
 
 /// Binds the callback a direct call to `assert_options()` or `__elephc_ini_assert_set()` may have
-/// just stored. Other calls are left alone.
-pub(super) fn bind_after_call(ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span) {
-    if !SYNCED_FUNCTIONS.contains(&php_symbol_key(name.trim_start_matches('\\')).as_str()) {
-        return;
+/// just stored, and answers the call's `result`. Other calls are left alone.
+///
+/// After `__elephc_ini_assert_set()` the deprecation's exception, if an error handler threw
+/// one, leaves through `AssertCallbackSettle`; the result stays published in a frame slot
+/// until then, so the unwinder releases it.
+pub(super) fn bind_after_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    result: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let key = php_symbol_key(name.trim_start_matches('\\'));
+    if !SYNCED_FUNCTIONS.contains(&key.as_str()) {
+        return result;
     }
+    let settles = key == "__elephc_ini_assert_set";
+    let (result, root) = if settles {
+        root_owned_call_operand(ctx, result, span)
+    } else {
+        (result, None)
+    };
+    bind_current(ctx, span);
+    if !settles {
+        return result;
+    }
+    let operation = crate::ir::CoreBuiltinOp::AssertCallbackSettle;
+    ctx.emit_value(
+        Op::CoreBuiltin,
+        Vec::new(),
+        Some(Immediate::I64(operation.as_i64())),
+        PhpType::Void,
+        operation.effects(),
+        Some(span),
+    );
+    let Some(slot) = root else {
+        return result;
+    };
+    // The answer leaves the slot as the call's own owner again.
+    let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, result, Some(span));
+    retire_owned_call_operand(ctx, slot, span);
+    owned
+}
+
+/// Binds the callback stored since the last binding, if any, to the current entry.
+fn bind_current(ctx: &mut LoweringContext<'_, '_>, span: Span) {
     let operation = crate::ir::CoreBuiltinOp::AssertCallbackTake;
     let taken = ctx.emit_owned_value(
         Op::CoreBuiltin,

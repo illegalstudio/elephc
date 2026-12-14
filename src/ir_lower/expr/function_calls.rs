@@ -17,7 +17,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     let value = lower_function_call_unviewed(ctx, name, args, expr);
     // `assert_options()` and the ini wrappers can store an `assert.callback` callback, which
     // the code that stored it binds to a descriptor right away.
-    super::assert_callback::bind_after_call(ctx, name.as_str(), expr.span);
+    let value = super::assert_callback::bind_after_call(ctx, name.as_str(), value, expr.span);
     // A call returning a promotable `array<int>` may hand back hash storage; where the checker
     // typed the result as a whole value, it takes the kind-aware `array<mixed>` view. The result
     // is a fresh owner, so the conversion consumes it directly.

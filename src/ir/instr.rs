@@ -935,6 +935,9 @@ pub enum CoreBuiltinOp {
     /// Records php-src's `Invalid callback ...` text for an `assert.callback` callback that
     /// cannot be called: the text, then the `_assert_bindings` entry.
     AssertCallbackRefuse = 34,
+    /// Rethrows what an error handler threw for an `assert.callback` deprecation, once the
+    /// code that stored the callback has bound it.
+    AssertCallbackSettle = 35,
 }
 
 impl CoreBuiltinOp {
@@ -973,7 +976,8 @@ impl CoreBuiltinOp {
             | Self::RegisterTickFunction
             | Self::UnregisterTickFunction
             | Self::AssertCallbackBind
-            | Self::AssertCallbackRefuse => BuiltinResultOwnership::NonHeap,
+            | Self::AssertCallbackRefuse
+            | Self::AssertCallbackSettle => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -1020,6 +1024,7 @@ impl CoreBuiltinOp {
             32 => Some(Self::AssertCallbackTake),
             33 => Some(Self::AssertCallbackBind),
             34 => Some(Self::AssertCallbackRefuse),
+            35 => Some(Self::AssertCallbackSettle),
             _ => None,
         }
     }
@@ -1057,7 +1062,8 @@ impl CoreBuiltinOp {
             | Self::CallStrictTypes
             | Self::DiagnosticCallerFile
             | Self::DeprecatedOnceBegin
-            | Self::AssertCallbackTake => 0,
+            | Self::AssertCallbackTake
+            | Self::AssertCallbackSettle => 0,
             Self::PublishCallStrictness => 1,
             Self::GetDefinedFunctions => 1,
         }
@@ -1124,7 +1130,8 @@ impl CoreBuiltinOp {
             | Self::RegisterShutdownFunction
             | Self::RegisterTickFunction
             | Self::AssertCallbackBind
-            | Self::AssertCallbackRefuse => Effects::from_bits_retain(
+            | Self::AssertCallbackRefuse
+            | Self::AssertCallbackSettle => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::WRITES_GLOBAL.bits()
                     | E::READS_HEAP.bits()
