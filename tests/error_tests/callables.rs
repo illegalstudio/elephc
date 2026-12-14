@@ -122,6 +122,20 @@ fn test_error_call_user_func_wrong_args() {
     );
 }
 
+/// Verifies `forward_static_call()` without a callback and `forward_static_call_array()`
+/// without its argument array are rejected like their `call_user_func*()` counterparts.
+#[test]
+fn test_error_forward_static_call_wrong_args() {
+    expect_error(
+        r#"<?php forward_static_call();"#,
+        "forward_static_call() takes at least 1 argument",
+    );
+    expect_error(
+        r#"<?php forward_static_call_array("strlen");"#,
+        "forward_static_call_array() takes exactly 2 arguments",
+    );
+}
+
 /// Verifies that error function exists wrong args.
 #[test]
 fn test_error_function_exists_wrong_args() {

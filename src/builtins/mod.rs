@@ -44,3 +44,15 @@ mod types;
 pub(crate) mod xml;
 #[cfg(test)]
 mod parity_tests;
+
+/// Answers the `call_user_func*()` builtin whose callback and argument handling the builtin
+/// `key` (a canonical lowercase name) shares, or `key` itself. `forward_static_call()` and
+/// `forward_static_call_array()` take, check and call their callback like `call_user_func()`
+/// and `call_user_func_array()`; only the late-static-binding class of a static method differs.
+pub(crate) fn call_user_func_equivalent(key: &str) -> &str {
+    match key {
+        "forward_static_call" => "call_user_func",
+        "forward_static_call_array" => "call_user_func_array",
+        _ => key,
+    }
+}

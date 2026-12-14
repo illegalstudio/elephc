@@ -10,7 +10,7 @@
 //!   `call_user_func_array`.
 
 use super::super::super::*;
-use super::super::registry::eval_call_user_func_with_values_from_scope;
+use super::super::registry::{eval_call_user_func_values_as, eval_call_user_func_with_values_from_scope};
 use super::func_args::eval_literal_func_args_callback;
 use crate::runtime_hooks::owner_frames::with_runtime_owners;
 
@@ -29,6 +29,18 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_builtin_call_user_func_as("call_user_func", args, context, scope, values)
+}
+
+/// Evaluates `call_user_func()` or `forward_static_call()`, as `function_name` says, inside a
+/// runtime eval fragment.
+pub(in crate::interpreter) fn eval_builtin_call_user_func_as(
+    function_name: &str,
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     if args.is_empty() {
         return Err(EvalStatus::RuntimeFatal);
     }
@@ -42,7 +54,11 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func(
     }
     let callback = eval_owned_expr(&args[0], context, scope, values)?;
     if let Some(name) = eval_owned_argument_callback_name(callback, context, Some(scope), values)? {
-        if eval_builtin_uses_owned_arguments(&name) {
+        // `forward_static_call()` refuses a frame without a class scope even for a builtin
+        // callback; the general path below raises that error.
+        if eval_builtin_uses_owned_arguments(&name)
+            && (function_name != "forward_static_call" || context.current_class_scope().is_some())
+        {
             let arguments = args[1..].iter().cloned().map(EvalCallArg::positional).collect::<Vec<_>>();
             let result = with_runtime_owners(&callback, ||
                 eval_builtin_call_by_value(&name, &arguments, context, scope, values));
@@ -58,7 +74,7 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func(
     }
     let borrowed = operands.iter().copied().map(RuntimeCellHandle::borrowed).collect();
     let result = with_runtime_owners(&operands, ||
-        eval_call_user_func_with_values_from_scope(borrowed, Some(scope), context, values));
+        eval_call_user_func_values_as(function_name, borrowed, Some(scope), context, values));
     finish_eval_argument_values(result, operands, context, values)
 }
 

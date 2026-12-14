@@ -2837,3 +2837,29 @@ return $object->tally(first: 1);');
 
     assert_eq!(out, "1:1:1|2:2:2|1:1:1|1:1:1");
 }
+
+/// Verifies `forward_static_call*()` inside `eval()` forwards the called class of the method
+/// that runs the fragment, of an eval-declared class too, and throws PHP's `Error` from a
+/// fragment evaluated outside a class, where the array form still calls (PHP 8.6 output).
+#[test]
+fn test_eval_forward_static_call_forwards_the_called_class() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public static function who() { echo static::class, "\n"; } }
+class B extends A {
+    public static function t() { eval("forward_static_call(['A', 'who']); forward_static_call_array(['A', 'who'], []);"); }
+}
+class C extends B {}
+B::t();
+C::t();
+eval('class E extends A { public static function t() { forward_static_call(["A", "who"]); } }');
+E::t();
+try { eval("forward_static_call(['A', 'who']);"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+eval("forward_static_call_array(['A', 'who'], []);");
+"#,
+    );
+    assert_eq!(
+        out,
+        "B\nB\nC\nC\nE\nError: Cannot call forward_static_call() when no class scope is active\nA\n"
+    );
+}

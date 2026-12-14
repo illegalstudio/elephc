@@ -649,6 +649,41 @@ classes that redeclare the method get a runtime check; when none does, the call 
 directly, and when every redeclaration has the private method's signature the check is a
 branch inside the one call.
 
+## forward_static_call()
+
+`forward_static_call($callback, ...$args)` and `forward_static_call_array($callback, $args)`
+call a callback like `call_user_func()` and `call_user_func_array()`, with the same argument
+binding, but a static method keeps the caller's late static binding: when the calling
+class is the callback's class or one of its descendants, `static::` inside the method names
+the calling class, as `parent::method()` would. Any other callback (a function, a closure,
+an object method) is called unchanged.
+
+```php
+<?php
+class Model {
+    public static function create() { return static::class; }
+}
+class User extends Model {
+    public static function make() {
+        echo call_user_func([Model::class, 'create']), "\n";      // Model
+        echo forward_static_call([Model::class, 'create']), "\n"; // User
+    }
+}
+User::make();
+```
+
+Outside a class, `forward_static_call()` evaluates its arguments and throws
+`Error: Cannot call forward_static_call() when no class scope is active`;
+`forward_static_call_array()` has no such check and calls like `call_user_func_array()`.
+
+Compiled code forwards a static method callback known at compile time: an array of a
+literal class name (or `Class::class`, `self::class`) and method name, `Class::method(...)`,
+or a local that holds one. A callback known only at run time, or an object callable that
+names a static method, runs like `call_user_func()` does, with the callback's own class.
+Outside a class, compiled code throws the `Error` without validating the callback first,
+where PHP reports an invalid callback's `TypeError` before it. Inside `eval()`, a static
+method callback forwards in every form, including one known only at run time.
+
 ## Static methods
 Called with `::`, no `$this`.
 

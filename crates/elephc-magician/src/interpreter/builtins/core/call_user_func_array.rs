@@ -9,7 +9,9 @@
 //!   the callable engine is shared beyond this builtin.
 
 use super::super::super::*;
-use super::super::registry::eval_call_user_func_array_with_values_from_scope;
+use super::super::registry::{
+    eval_call_user_func_array_values_as, eval_call_user_func_array_with_values_from_scope,
+};
 use super::func_args::eval_literal_func_args_callback;
 
 eval_builtin! {
@@ -22,6 +24,18 @@ eval_builtin! {
 
 /// Evaluates `call_user_func_array($name, $args)` inside a runtime eval fragment.
 pub(in crate::interpreter) fn eval_builtin_call_user_func_array(
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_builtin_call_user_func_array_as("call_user_func_array", args, context, scope, values)
+}
+
+/// Evaluates `call_user_func_array()` or `forward_static_call_array()`, as `function_name`
+/// says, inside a runtime eval fragment.
+pub(in crate::interpreter) fn eval_builtin_call_user_func_array_as(
+    function_name: &str,
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
@@ -41,8 +55,8 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func_array(
         }
     }
     let result = with_eval_operands(&[arg_array], context, scope, values, |args, context, scope, values| {
-        eval_call_user_func_array_with_values_from_scope(
-            callback, args[0], Some(scope), context, values,
+        eval_call_user_func_array_values_as(
+            function_name, callback, args[0], Some(scope), context, values,
         )
     });
     finish_eval_argument_values(result, [callback], context, values)

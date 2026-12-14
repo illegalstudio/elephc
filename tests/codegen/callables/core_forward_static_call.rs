@@ -1,0 +1,219 @@
+//! Purpose:
+//! End-to-end tests for `forward_static_call()` and `forward_static_call_array()`: a static
+//! method callback runs with the caller's called class when that class is the callback's
+//! class or one of its descendants.
+//!
+//! Called from:
+//! - `cargo test --test codegen_tests_core test_core_forward_static_call_`.
+//!
+//! Key details:
+//! - Expected output was taken from PHP 8.6.0.
+//! - The forwarding applies to a static method callback known at compile time; any other
+//!   callback is called as `call_user_func*()` calls it.
+
+use crate::support::*;
+
+/// Verifies the caller's called class reaches the method through every compile-time callback
+/// form (array literal, first-class callable, `self::class`), from a static method, a closure
+/// and an instance method, while `call_user_func()` keeps the callback's class, a builtin or
+/// closure callback runs unchanged and the name is case-insensitive.
+#[test]
+fn test_core_forward_static_call_forwards_the_called_class() {
+    let out = compile_and_run(
+        r##"<?php
+class A {
+    public static function who(...$args) {
+        echo static::class, " ", implode(",", $args), "\n";
+        return static::class;
+    }
+}
+class B extends A {
+    public static function viaForward() {
+        forward_static_call(['A', 'who'], 1, 2);
+        forward_static_call(A::who(...), 3);
+        forward_static_call([self::class, 'who']);
+        forward_static_call_array(['A', 'who'], [4, 5]);
+        forward_static_call_array(A::who(...), [6]);
+        FORWARD_STATIC_CALL(['A', 'who'], 7);
+        call_user_func(['A', 'who'], 8);
+        var_dump(forward_static_call(['A', 'who']));
+        var_dump(forward_static_call('strtoupper', 'x'));
+        forward_static_call(function () { echo "closure ", static::class, "\n"; });
+        forward_static_call(fn() => print("arrow " . static::class . "\n"));
+        $later = function () { forward_static_call(['A', 'who'], 9); };
+        $later();
+    }
+    public function inst() {
+        forward_static_call(['A', 'who'], 10);
+    }
+}
+class C extends B {}
+B::viaForward();
+C::viaForward();
+(new C)->inst();
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"B 1,2
+B 3
+B 
+B 4,5
+B 6
+B 7
+A 8
+B 
+string(1) "B"
+string(1) "X"
+closure B
+arrow B
+B 9
+C 1,2
+C 3
+C 
+C 4,5
+C 6
+C 7
+A 8
+C 
+string(1) "C"
+string(1) "X"
+closure C
+arrow C
+C 9
+C 10
+"##
+    );
+}
+
+/// Verifies a callback class that extends the lexical class forwards only the called classes
+/// that descend from it, and an unrelated callback class never forwards, from a namespace with
+/// a fully qualified call.
+#[test]
+fn test_core_forward_static_call_forwards_only_descendants_of_the_callback_class() {
+    let out = compile_and_run(
+        r##"<?php
+namespace App;
+
+class A {
+    public static function who() { echo static::class, "\n"; }
+    public static function viaDescendant() { \forward_static_call([B::class, 'who']); }
+}
+class B extends A {}
+class C extends B {}
+class D extends A {}
+class Other {
+    public static function who() { echo "other ", static::class, "\n"; }
+}
+class E extends A {
+    public static function viaUnrelated() { forward_static_call([Other::class, 'who']); }
+}
+// Other is also called directly: issue 2792 leaves the name of a class reached only
+// through a runtime callable array empty.
+Other::who();
+A::viaDescendant();
+B::viaDescendant();
+C::viaDescendant();
+D::viaDescendant();
+E::viaUnrelated();
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"other App\Other
+App\B
+App\B
+App\C
+App\B
+other App\Other
+"##
+    );
+}
+
+/// Verifies `forward_static_call()` evaluates its arguments, then throws PHP's `Error` outside
+/// a class scope (top level, a function, a closure created there), while
+/// `forward_static_call_array()` calls the method as `call_user_func_array()` does.
+#[test]
+fn test_core_forward_static_call_needs_a_class_scope() {
+    let out = compile_and_run(
+        r##"<?php
+function side($v) { echo "arg $v\n"; return $v; }
+class A {
+    public static function who() { echo "who ", static::class, "\n"; }
+}
+try {
+    forward_static_call(['A', 'who'], side(1), side(2));
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+forward_static_call_array(['A', 'who'], [side(3)]);
+function f() {
+    try {
+        forward_static_call(['A', 'who']);
+    } catch (Error $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+}
+f();
+$c = function () {
+    try {
+        forward_static_call(['A', 'who']);
+    } catch (Error $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+};
+$c();
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"arg 1
+arg 2
+Error: Cannot call forward_static_call() when no class scope is active
+arg 3
+who A
+Error: Cannot call forward_static_call() when no class scope is active
+Error: Cannot call forward_static_call() when no class scope is active
+"##
+    );
+}
+
+/// Verifies the arguments bind as `call_user_func*()` binds them: a by-reference parameter
+/// gets a copy and PHP's warning, a reference element of the array form is written through,
+/// named entries reach a builtin, and a private method is reachable from its own class.
+#[test]
+fn test_core_forward_static_call_binds_arguments_like_call_user_func() {
+    let out = compile_and_run_capture(
+        r##"<?php
+class A {
+    public static function byRef(&$x) { $x++; }
+    private static function hidden() { echo "hidden ", static::class, "\n"; }
+    public static function callHidden() { forward_static_call(['A', 'hidden']); }
+}
+class B extends A {
+    public static function bind() {
+        $n = 1;
+        forward_static_call(['A', 'byRef'], $n);
+        echo "n=$n\n";
+        $m = 1;
+        forward_static_call_array(['A', 'byRef'], [&$m]);
+        echo "m=$m\n";
+        echo forward_static_call('str_repeat', 'ab', 2), "\n";
+        echo forward_static_call_array('str_repeat', ['times' => 3, 'string' => 'c']), "\n";
+    }
+}
+class C extends B {}
+C::callHidden();
+C::bind();
+"##,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "hidden C\nn=1\nm=2\nabab\nccc\n");
+    assert!(
+        out.stderr.contains(
+            "Warning: A::byRef(): Argument #1 ($x) must be passed by reference, value given in "
+        ),
+        "{}",
+        out.stderr
+    );
+}

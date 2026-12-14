@@ -78,6 +78,7 @@ mod weak_map_places;
 mod static_property_updates;
 use static_property_updates::{finish_static_compound_receiver, guard_static_compound_property_read};
 mod function_calls;
+mod forward_static_calls;
 mod eval_barriers;
 mod lazy_isset;
 mod native_isset;

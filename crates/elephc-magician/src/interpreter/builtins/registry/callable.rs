@@ -14,6 +14,7 @@
 mod array_dispatch;
 mod call_user_func;
 mod execution;
+mod forward_static_call;
 mod native_descriptor;
 mod object_dispatch;
 mod ownership;
@@ -74,14 +75,35 @@ pub(in crate::interpreter) fn eval_call_user_func_array_with_values_from_scope(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_call_user_func_array_values_as(
+        "call_user_func_array",
+        callback,
+        arg_array,
+        lexical_scope,
+        context,
+        values,
+    )
+}
+
+/// Dispatches `call_user_func_array()` or `forward_static_call_array()`, named by
+/// `function_name` in callback errors; the latter forwards the frame's called class.
+pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
+    function_name: &str,
+    callback: RuntimeCellHandle,
+    arg_array: RuntimeCellHandle,
+    lexical_scope: Option<&ElephcEvalScope>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let callback_is_object = values.type_tag(callback)? == EVAL_TAG_OBJECT;
     let callback = eval_call_user_func_callback(
         callback,
-        "call_user_func_array",
+        function_name,
         lexical_scope,
         context,
         values,
     )?;
+    let callback = forward_static_call::eval_forward_called_class(function_name, callback, context, values)?;
     callback.with_values(context, values, |callback, context, values| {
         if !values.is_array_like(arg_array)? {
             return Err(EvalStatus::RuntimeFatal);
@@ -120,12 +142,25 @@ pub(in crate::interpreter) fn eval_call_user_func_with_values_from_scope(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_call_user_func_values_as("call_user_func", evaluated_args, lexical_scope, context, values)
+}
+
+/// Dispatches `call_user_func()` or `forward_static_call()`, named by `function_name` in
+/// callback errors; the latter forwards the frame's called class.
+pub(in crate::interpreter) fn eval_call_user_func_values_as(
+    function_name: &str,
+    evaluated_args: Vec<RuntimeCellHandle>,
+    lexical_scope: Option<&ElephcEvalScope>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some((callback, callback_args)) = evaluated_args.split_first() else {
         return Err(EvalStatus::RuntimeFatal);
     };
     let callback_is_object = values.type_tag(*callback)? == EVAL_TAG_OBJECT;
     let callback =
-        eval_call_user_func_callback(*callback, "call_user_func", lexical_scope, context, values)?;
+        eval_call_user_func_callback(*callback, function_name, lexical_scope, context, values)?;
+    let callback = forward_static_call::eval_forward_called_class(function_name, callback, context, values)?;
     callback.with_values(context, values, |callback, context, values| {
         if let EvaluatedCallable::Named { name, .. } = &callback {
             if let Some(forbidden) = eval_forbidden_dynamic_scope_builtin(name) {

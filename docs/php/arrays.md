@@ -606,6 +606,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `uasort()` | `uasort($arr, $callback): bool` | Sort with user comparison, maintain keys |
 | `call_user_func()` | `call_user_func($callback, ...): mixed` | Call a callback value |
 | `call_user_func_array()` | `call_user_func_array($callback, $args): mixed` | Call with args from array |
+| `forward_static_call()` | `forward_static_call($callback, ...): mixed` | Call a callback, forwarding the caller's late static binding to a static method (see [classes](classes.md#forward_static_call)) |
+| `forward_static_call_array()` | `forward_static_call_array($callback, $args): mixed` | `forward_static_call()` with args from array |
 | `function_exists()` | `function_exists(string $name): bool` | Check if a global or fully-qualified function name is defined. A literal name const-folds; any other string expression is matched case-insensitively at run time against the functions this binary declares |
 | `isset()` | `isset($var, ...$vars): int` | Check that every variable or offset is defined and not null. Like PHP, the probed variable does not have to exist: `isset($neverDefined)` is `false`, `empty($neverDefined)` is `true`, `$neverDefined ?? "d"` is `"d"`, and `unset($neverDefined)` is a no-op. A name that is *also* assigned elsewhere in the same scope must still be defined before it is probed |
 

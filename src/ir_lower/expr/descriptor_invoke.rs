@@ -207,15 +207,33 @@ pub(super) fn lower_dynamic_call_user_func_array(
     }
     let signature = callable_descriptor_signature_for_expr(ctx, callback_expr);
     let callback = lower_expr(ctx, callback_expr);
+    Some(lower_call_user_func_array_from_lowered_callback(
+        ctx,
+        callback,
+        arg_array_expr,
+        signature.as_ref(),
+        expr,
+    ))
+}
+
+/// Lowers `call_user_func_array()` for an already evaluated callback through the descriptor
+/// invoker: the callback is published before the argument array is evaluated.
+pub(super) fn lower_call_user_func_array_from_lowered_callback(
+    ctx: &mut LoweringContext<'_, '_>,
+    callback: LoweredValue,
+    arg_array_expr: &Expr,
+    signature: Option<&FunctionSig>,
+    expr: &Expr,
+) -> LoweredValue {
     // The decision between the ref-marker builder and a plain array expression is made from the
     // argument SYNTAX, before either one emits anything, so the callback can be published first.
-    let result_type = descriptor_invoker_result_type(signature.as_ref());
+    let result_type = descriptor_invoker_result_type(signature);
     let callback = root_descriptor_callback(ctx, callback, result_type, expr.span);
     let arg_array = match descriptor_invoker_ref_marker_array_items(arg_array_expr) {
         Some(items) => lower_descriptor_invoker_arg_array_for_call_user_func_array(
             ctx,
             &items,
-            signature.as_ref(),
+            signature,
             arg_array_expr.span,
         ),
         None if matches!(arg_array_expr.kind, ExprKind::ArrayLiteralAssoc(_)) => {
@@ -224,7 +242,7 @@ pub(super) fn lower_dynamic_call_user_func_array(
         }
         None => lower_expr(ctx, arg_array_expr),
     };
-    Some(emit_callable_descriptor_invoke(ctx, callback, arg_array, true, expr.span))
+    emit_callable_descriptor_invoke(ctx, callback, arg_array, true, expr.span)
 }
 
 /// Returns the callable signature available to descriptor-invoker argument lowering.
@@ -568,7 +586,9 @@ pub(super) fn lower_call_user_func_descriptor_invoke_from_value(
     let mut callback = root_descriptor_callback(ctx, callback, result_type, expr.span);
     let native_references = !matches!(&expr.kind, ExprKind::FunctionCall { name, .. }
         if matches!(
-            php_symbol_key(name.as_str().trim_start_matches('\\')).as_str(),
+            crate::builtins::call_user_func_equivalent(
+                &php_symbol_key(name.as_str().trim_start_matches('\\'))
+            ),
             "call_user_func" | "call_user_func_array"
         ));
     let arg_container = if native_references

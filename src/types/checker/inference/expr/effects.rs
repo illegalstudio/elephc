@@ -453,7 +453,9 @@ impl Checker {
                         let runtime_iterated_spread = idx > 0
                             && matches!(arg.kind, ExprKind::Spread(_))
                             && matches!(
-                                php_symbol_key(builtin_name).as_str(),
+                                crate::builtins::call_user_func_equivalent(
+                                    &php_symbol_key(builtin_name)
+                                ),
                                 "array_push" | "call_user_func"
                             );
                         if runtime_iterated_spread {

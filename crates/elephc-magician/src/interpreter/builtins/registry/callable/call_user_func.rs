@@ -1,5 +1,6 @@
 //! Purpose:
-//! Forwards named call_user_func arguments to its callback without binding them to the wrapper.
+//! Forwards named call_user_func (and forward_static_call) arguments to its callback without
+//! binding them to the wrapper.
 //!
 //! Called from:
 //! - `registry::owned_arguments::with_owned_builtin_arguments()` after source-order evaluation.
@@ -11,7 +12,10 @@
 use super::*;
 
 /// Selects the wrapper callback and preserves every remaining argument's name for its target.
+/// `function_name` is `call_user_func` or `forward_static_call`, which also forwards the
+/// frame's called class.
 pub(in crate::interpreter) fn eval_call_user_func_with_call_args_from_scope(
+    function_name: &str,
     arguments: Vec<EvaluatedCallArg>,
     lexical_scope: Option<&ElephcEvalScope>,
     context: &mut ElephcEvalContext,
@@ -34,12 +38,13 @@ pub(in crate::interpreter) fn eval_call_user_func_with_call_args_from_scope(
         }
     }
     let Some(callback) = callback else {
-        eval_check_builtin_arity("call_user_func", 0, context, values)?;
+        eval_check_builtin_arity(function_name, 0, context, values)?;
         return Err(EvalStatus::RuntimeFatal);
     };
     let callback_is_object = values.type_tag(callback)? == EVAL_TAG_OBJECT;
     let callback =
-        eval_call_user_func_callback(callback, "call_user_func", lexical_scope, context, values)?;
+        eval_call_user_func_callback(callback, function_name, lexical_scope, context, values)?;
+    let callback = super::forward_static_call::eval_forward_called_class(function_name, callback, context, values)?;
     callback.with_values(context, values, |callback, context, values| {
         if let EvaluatedCallable::Named { name, .. } = &callback {
             if let Some(forbidden) = eval_forbidden_dynamic_scope_builtin(name) {

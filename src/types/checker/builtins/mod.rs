@@ -164,7 +164,8 @@ impl Checker {
         let is_lazy_construct = matches!(builtin_key.as_str(), "isset" | "unset");
         // CUF accepts named variadic entries, then checks them against the callback.
         // Its own callback parameter must still obey duplicate and ordering rules.
-        let forwards_callback_names = builtin_key == "call_user_func";
+        let forwards_callback_names =
+            crate::builtins::call_user_func_equivalent(&builtin_key) == "call_user_func";
         let normalized_args;
         let mut builtin_arg_plan = None;
         let args = if let Some(sig) =

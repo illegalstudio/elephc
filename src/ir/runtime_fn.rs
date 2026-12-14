@@ -198,6 +198,8 @@ pub enum RuntimeFnId {
     Usort,
     CallUserFunc,
     CallUserFuncArray,
+    ForwardStaticCall,
+    ForwardStaticCallArray,
     CloneWith,
     ClassAlias,
     ClassExists,
@@ -2513,8 +2515,8 @@ impl RuntimeFnId {
                     E::READS_HEAP.bits() | E::WRITES_HEAP.bits() | E::REFCOUNT_OP.bits(),
                 )
             }
-            RuntimeFnId::CallUserFunc => E::PURE,
-            RuntimeFnId::CallUserFuncArray => E::READS_HEAP,
+            RuntimeFnId::CallUserFunc | RuntimeFnId::ForwardStaticCall => E::PURE,
+            RuntimeFnId::CallUserFuncArray | RuntimeFnId::ForwardStaticCallArray => E::READS_HEAP,
             _ => self.effects(),
         }
     }
@@ -3213,7 +3215,9 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::ArrayMap
             | RuntimeFnId::CallUserFunc
-            | RuntimeFnId::CallUserFuncArray => Some(0),
+            | RuntimeFnId::CallUserFuncArray
+            | RuntimeFnId::ForwardStaticCall
+            | RuntimeFnId::ForwardStaticCallArray => Some(0),
             RuntimeFnId::ArrayFilter
             | RuntimeFnId::ArrayReduce
             | RuntimeFnId::ArrayWalk
@@ -4002,6 +4006,8 @@ impl RuntimeFnId {
             RuntimeFnId::Usort => "usort",
             RuntimeFnId::CallUserFunc => "call_user_func",
             RuntimeFnId::CallUserFuncArray => "call_user_func_array",
+            RuntimeFnId::ForwardStaticCall => "forward_static_call",
+            RuntimeFnId::ForwardStaticCallArray => "forward_static_call_array",
             RuntimeFnId::CloneWith => "clone",
             RuntimeFnId::ClassAlias => "class_alias",
             RuntimeFnId::ClassExists => "class_exists",

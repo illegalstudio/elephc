@@ -49,6 +49,8 @@ const CALLBACK_PARAMETERS: &[CallbackParameters] = &[
     callback_parameters("array_walk_recursive", CALLBACK),
     callback_parameters("call_user_func", CALLBACK),
     callback_parameters("call_user_func_array", CALLBACK),
+    callback_parameters("forward_static_call", CALLBACK),
+    callback_parameters("forward_static_call_array", CALLBACK),
     callback_parameters("iterator_apply", CALLBACK),
     callback_parameters("mb_ereg_replace_callback", CALLBACK),
     callback_parameters("ob_start", CALLBACK),
