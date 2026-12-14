@@ -156,9 +156,10 @@ fn lower_spl_file_info_static_arity_throw(
     result
 }
 
-/// Evaluates positional prefix and spread sources with shared rooting, counts the unpacked
-/// positional arguments before binding `$filename`, and either throws `ArgumentCountError` or
-/// constructs the `SplFileInfo` instance.
+/// Evaluates positional arguments and consumes each spread source once at its argument position
+/// before the next argument expression runs, counts the unpacked positional arguments before
+/// binding `$filename`, and either throws `ArgumentCountError` or constructs the `SplFileInfo`
+/// instance.
 fn lower_spl_file_info_dynamic_spread(
     ctx: &mut LoweringContext<'_, '_>,
     class_name: &Name,
@@ -175,51 +176,72 @@ fn lower_spl_file_info_dynamic_spread(
         })
         .flatten();
 
+    let total_slot = ctx.declare_hidden_temp(PhpType::Int);
+    let zero = emit_i64_at_span(ctx, 0, span);
+    ctx.store_local(&total_slot, zero, PhpType::Int, Some(span));
+    let captured_first = if can_succeed && positional_count == 0 {
+        let name = ctx.declare_hidden_temp(PhpType::Mixed);
+        store_expr_into_temp(
+            ctx,
+            &name,
+            PhpType::Mixed,
+            &Expr::new(ExprKind::Null, span),
+            span,
+        );
+        register_owned_call_operand(ctx, ctx.local_slots[&name], span);
+        Some(name)
+    } else {
+        None
+    };
+
     begin_call_argument_evaluation(ctx);
-    let mut raw_operands = Vec::with_capacity(args.len());
-    let mut is_spread = Vec::with_capacity(args.len());
+    let mut positional_operands = Vec::with_capacity(positional_count);
     for (index, arg) in args.iter().enumerate() {
-        let (inner, spread_flag) = match &arg.kind {
-            ExprKind::Spread(inner) => (inner.as_ref(), true),
-            _ => (arg, false),
-        };
-        let value = lower_expr(ctx, inner);
+        if let ExprKind::Spread(inner) = &arg.kind {
+            consume_spl_file_info_spread_arg(
+                ctx,
+                inner,
+                arg.span,
+                &total_slot,
+                captured_first.as_deref(),
+            );
+            continue;
+        }
+        let value = lower_expr(ctx, arg);
         let value = if index + 1 < args.len() {
-            root_evaluated_call_argument(ctx, value, arg.span).value
+            pin_evaluated_call_argument(ctx, value, arg.span).value
         } else {
             value.value
         };
-        raw_operands.push(value);
-        is_spread.push(spread_flag);
+        positional_operands.push(value);
+        let current = ctx.load_local(&total_slot, Some(arg.span));
+        let one = emit_i64_at_span(ctx, 1, arg.span);
+        let incremented = ctx.emit_value(
+            Op::IAdd,
+            vec![current.value, one.value],
+            None,
+            PhpType::Int,
+            Op::IAdd.default_effects(),
+            Some(arg.span),
+        );
+        ctx.store_local(&total_slot, incremented, PhpType::Int, Some(arg.span));
     }
-    let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut raw_operands);
+    let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut positional_operands);
     let roots = root_user_call_operands(
         ctx,
-        &mut raw_operands,
+        &mut positional_operands,
         None,
         &ReturnArgAlias::None,
         &php_type,
         span,
     );
-
-    let (total, captured_first) = count_spl_file_info_unpacked_args(
-        ctx,
-        args,
-        &raw_operands,
-        &is_spread,
-        positional_count,
-        can_succeed,
-        span,
-    );
+    let total = ctx.load_local(&total_slot, Some(span));
 
     if !can_succeed {
         let result = emit_spl_file_info_dynamic_arity_throw_expr(ctx, total, span, php_type);
-        if let Some(slot_name) = captured_first {
-            retire_owned_call_operand(ctx, ctx.local_slots[&slot_name], span);
-        }
         release_owned_call_arg_temporaries_with_roots(
             ctx,
-            &raw_operands,
+            &positional_operands,
             None,
             &ReturnArgAlias::None,
             None,
@@ -227,6 +249,9 @@ fn lower_spl_file_info_dynamic_spread(
             span,
         );
         retire_call_argument_intermediates(ctx, &evaluation_intermediates);
+        if let Some(slot_name) = captured_first {
+            retire_owned_call_operand(ctx, ctx.local_slots[&slot_name], span);
+        }
         return result;
     }
 
@@ -259,11 +284,12 @@ fn lower_spl_file_info_dynamic_spread(
     ctx.builder.position_at_end(ok_block);
     begin_call_argument_evaluation(ctx);
     let filename_arg = if positional_count == 1 {
-        borrow_rooted_value(ctx, raw_operands[0], span)
-    } else if let Some(first_slot) = &captured_first {
-        ctx.load_local(first_slot, Some(span))
+        borrow_rooted_value(ctx, positional_operands[0], span)
     } else {
-        extract_indexed_first_element(ctx, raw_operands[0], span)
+        let first_slot = captured_first
+            .as_deref()
+            .expect("zero-positional call captures first unpacked argument");
+        ctx.load_local(first_slot, Some(span))
     };
     let prepared = prepare_spl_file_info_filename_operand(ctx, filename_arg, span);
     let previous_description = ctx
@@ -305,12 +331,9 @@ fn lower_spl_file_info_dynamic_spread(
         span,
     );
     retire_call_argument_intermediates(ctx, &bind_intermediates);
-    if let Some(slot_name) = captured_first {
-        retire_owned_call_operand(ctx, ctx.local_slots[&slot_name], span);
-    }
     release_owned_call_arg_temporaries_with_roots(
         ctx,
-        &raw_operands,
+        &positional_operands,
         None,
         &ReturnArgAlias::None,
         None,
@@ -318,99 +341,51 @@ fn lower_spl_file_info_dynamic_spread(
         span,
     );
     retire_call_argument_intermediates(ctx, &evaluation_intermediates);
+    if let Some(slot_name) = captured_first {
+        retire_owned_call_operand(ctx, ctx.local_slots[&slot_name], span);
+    }
     take_prepublished_call_result(ctx, result_staging, object, span)
 }
 
-/// Counts total positional arguments contributed by `positional_count` plus every spread operand,
-/// capturing the first unpacked element into a rooted `Mixed` slot when multiple spreads or
-/// non-indexed iterables can supply `$filename`.
-fn count_spl_file_info_unpacked_args(
+/// Evaluates, validates, consumes once, and retires one `...$source` argument at its source
+/// position before later argument expressions run, updating `total_slot` and optionally capturing
+/// the first unpacked element into `captured_first`.
+fn consume_spl_file_info_spread_arg(
     ctx: &mut LoweringContext<'_, '_>,
-    args: &[Expr],
-    raw_operands: &[ValueId],
-    is_spread: &[bool],
-    positional_count: usize,
-    can_succeed: bool,
-    span: Span,
-) -> (LoweredValue, Option<String>) {
-    let spread_indices: Vec<usize> = is_spread
-        .iter()
-        .enumerate()
-        .filter_map(|(index, flag)| flag.then_some(index))
-        .collect();
-    let all_indexed = spread_indices.iter().all(|&index| {
-        matches!(
-            ctx.builder.value_php_type(raw_operands[index]).codegen_repr(),
-            PhpType::Array(_)
-        )
-    });
-    if all_indexed && (positional_count >= 1 || spread_indices.len() == 1) {
-        let mut total = emit_i64_at_span(ctx, positional_count as i64, span);
-        for index in spread_indices {
-            let arg_span = args[index].span;
-            let source = borrow_rooted_value(ctx, raw_operands[index], arg_span);
-            super::array_push_spread::validate_unpack_source_value(ctx, source, arg_span);
-            let len = ctx.emit_value(
-                Op::ArrayLen,
-                vec![raw_operands[index]],
-                None,
-                PhpType::Int,
-                Op::ArrayLen.default_effects(),
-                Some(arg_span),
-            );
-            total = if positional_count == 0 && index == 0 {
-                len
-            } else {
-                ctx.emit_value(
-                    Op::IAdd,
-                    vec![total.value, len.value],
-                    None,
-                    PhpType::Int,
-                    Op::IAdd.default_effects(),
-                    Some(arg_span),
-                )
-            };
-        }
-        return (total, None);
-    }
+    inner: &Expr,
+    arg_span: Span,
+    total_slot: &str,
+    captured_first: Option<&str>,
+) {
+    begin_call_argument_evaluation(ctx);
+    let value = lower_expr(ctx, inner);
+    let value = pin_evaluated_call_argument(ctx, value, arg_span);
+    let mut spread_operands = vec![value.value];
+    let spread_intermediates = finish_call_argument_evaluation(ctx, &mut spread_operands);
+    let spread_roots = root_user_call_operands(
+        ctx,
+        &mut spread_operands,
+        None,
+        &ReturnArgAlias::None,
+        &PhpType::Void,
+        arg_span,
+    );
+    let spread_id = spread_operands[0];
 
-    let total_slot = ctx.declare_hidden_temp(PhpType::Int);
-    let initial_total = emit_i64_at_span(ctx, positional_count as i64, span);
-    ctx.store_local(&total_slot, initial_total, PhpType::Int, Some(span));
-    let captured_first = if can_succeed && positional_count == 0 {
-        let name = ctx.declare_hidden_temp(PhpType::Mixed);
-        store_expr_into_temp(
-            ctx,
-            &name,
-            PhpType::Mixed,
-            &Expr::new(ExprKind::Null, span),
-            span,
+    if let PhpType::Array(elem_ty) = ctx.builder.value_php_type(spread_id).codegen_repr() {
+        let source = borrow_rooted_value(ctx, spread_id, arg_span);
+        super::array_push_spread::validate_unpack_source_value(ctx, source, arg_span);
+        let len = ctx.emit_value(
+            Op::ArrayLen,
+            vec![spread_id],
+            None,
+            PhpType::Int,
+            Op::ArrayLen.default_effects(),
+            Some(arg_span),
         );
-        register_owned_call_operand(ctx, ctx.local_slots[&name], span);
-        Some(name)
-    } else {
-        None
-    };
-
-    for index in spread_indices {
-        let arg_span = args[index].span;
-        let spread_id = raw_operands[index];
-        if matches!(
-            ctx.builder.value_php_type(spread_id).codegen_repr(),
-            PhpType::Array(_)
-        ) {
-            let source = borrow_rooted_value(ctx, spread_id, arg_span);
-            super::array_push_spread::validate_unpack_source_value(ctx, source, arg_span);
-            let len = ctx.emit_value(
-                Op::ArrayLen,
-                vec![spread_id],
-                None,
-                PhpType::Int,
-                Op::ArrayLen.default_effects(),
-                Some(arg_span),
-            );
-            if let Some(first_slot) = &captured_first {
-                let current = ctx.load_local(&total_slot, Some(arg_span));
+        if !matches!(*elem_ty, PhpType::Void | PhpType::Never) {
+            if let Some(first_slot) = captured_first {
+                let current = ctx.load_local(total_slot, Some(arg_span));
                 let zero = emit_i64_at_span(ctx, 0, arg_span);
                 let total_is_zero = ctx.emit_value(
                     Op::ICmp,
@@ -455,29 +430,37 @@ fn count_spl_file_info_unpacked_args(
                 branch_to(ctx, after_block);
                 ctx.builder.position_at_end(after_block);
             }
-            let current = ctx.load_local(&total_slot, Some(arg_span));
-            let sum = ctx.emit_value(
-                Op::IAdd,
-                vec![current.value, len.value],
-                None,
-                PhpType::Int,
-                Op::IAdd.default_effects(),
-                Some(arg_span),
-            );
-            ctx.store_local(&total_slot, sum, PhpType::Int, Some(arg_span));
-            continue;
         }
-
+        let current = ctx.load_local(total_slot, Some(arg_span));
+        let sum = ctx.emit_value(
+            Op::IAdd,
+            vec![current.value, len.value],
+            None,
+            PhpType::Int,
+            Op::IAdd.default_effects(),
+            Some(arg_span),
+        );
+        ctx.store_local(total_slot, sum, PhpType::Int, Some(arg_span));
+    } else {
         count_non_indexed_spl_file_info_spread(
             ctx,
             spread_id,
-            &total_slot,
-            captured_first.as_deref(),
+            total_slot,
+            captured_first,
             arg_span,
         );
     }
 
-    (ctx.load_local(&total_slot, Some(span)), captured_first)
+    release_owned_call_arg_temporaries_with_roots(
+        ctx,
+        &spread_operands,
+        None,
+        &ReturnArgAlias::None,
+        None,
+        &spread_roots,
+        arg_span,
+    );
+    retire_call_argument_intermediates(ctx, &spread_intermediates);
 }
 
 /// Iterates one non-indexed spread source once to count its entries and optionally capture the
@@ -492,18 +475,24 @@ fn count_non_indexed_spl_file_info_spread(
     let source = borrow_rooted_value(ctx, spread_id, span);
     super::array_push_spread::validate_unpack_source_value(ctx, source, span);
     let (iterator, iterator_owner, _) = ctx.emit_iter_start(source, false, span);
-    let key_slot = captured_first.map(|_| {
-        let name = ctx.declare_hidden_temp(PhpType::Mixed);
-        store_expr_into_temp(
-            ctx,
-            &name,
-            PhpType::Mixed,
-            &Expr::new(ExprKind::Null, span),
-            span,
-        );
-        register_owned_call_operand(ctx, ctx.local_slots[&name], span);
-        name
-    });
+    let value_slot = ctx.declare_hidden_temp(PhpType::Mixed);
+    store_expr_into_temp(
+        ctx,
+        &value_slot,
+        PhpType::Mixed,
+        &Expr::new(ExprKind::Null, span),
+        span,
+    );
+    register_owned_call_operand(ctx, ctx.local_slots[&value_slot], span);
+    let key_slot = ctx.declare_hidden_temp(PhpType::Mixed);
+    store_expr_into_temp(
+        ctx,
+        &key_slot,
+        PhpType::Mixed,
+        &Expr::new(ExprKind::Null, span),
+        span,
+    );
+    register_owned_call_operand(ctx, ctx.local_slots[&key_slot], span);
     let header = ctx
         .builder
         .create_named_block("spl_file_info.iter.next", Vec::new());
@@ -533,7 +522,25 @@ fn count_non_indexed_spl_file_info_spread(
     });
 
     ctx.builder.position_at_end(body);
-    if let (Some(first_slot), Some(key_slot)) = (captured_first, key_slot.as_deref()) {
+    let current_value = ctx.emit_value(
+        Op::IterCurrentValue,
+        vec![iterator.value],
+        None,
+        PhpType::Mixed,
+        Op::IterCurrentValue.default_effects(),
+        Some(span),
+    );
+    ctx.store_local(&value_slot, current_value, PhpType::Mixed, Some(span));
+    let current_key = ctx.emit_value(
+        Op::IterCurrentKey,
+        vec![iterator.value],
+        None,
+        PhpType::Mixed,
+        Op::IterCurrentKey.default_effects(),
+        Some(span),
+    );
+    ctx.store_local(&key_slot, current_key, PhpType::Mixed, Some(span));
+    if let Some(first_slot) = captured_first {
         let current = ctx.load_local(total_slot, Some(span));
         let zero = emit_i64_at_span(ctx, 0, span);
         let is_first = ctx.emit_value(
@@ -559,16 +566,7 @@ fn count_non_indexed_spl_file_info_spread(
         });
 
         ctx.builder.position_at_end(capture);
-        let key_value = ctx.emit_value(
-            Op::IterCurrentKey,
-            vec![iterator.value],
-            None,
-            PhpType::Mixed,
-            Op::IterCurrentKey.default_effects(),
-            Some(span),
-        );
-        ctx.store_local(key_slot, key_value, PhpType::Mixed, Some(span));
-        let key_expr = Expr::new(ExprKind::Variable(key_slot.to_string()), span);
+        let key_expr = Expr::new(ExprKind::Variable(key_slot.clone()), span);
         let is_string_expr = Expr::new(
             ExprKind::FunctionCall {
                 name: Name::unqualified("is_string"),
@@ -639,15 +637,8 @@ fn count_non_indexed_spl_file_info_spread(
             .terminate(Terminator::Throw { value: exc.value });
 
         ctx.builder.position_at_end(store_value);
-        let current_value = ctx.emit_value(
-            Op::IterCurrentValue,
-            vec![iterator.value],
-            None,
-            PhpType::Mixed,
-            Op::IterCurrentValue.default_effects(),
-            Some(span),
-        );
-        ctx.store_local(first_slot, current_value, PhpType::Mixed, Some(span));
+        let captured = ctx.load_local(&value_slot, Some(span));
+        store_value_into_temp(ctx, first_slot, PhpType::Mixed, captured, span);
         branch_to(ctx, after_capture);
         ctx.builder.position_at_end(after_capture);
     }
@@ -666,9 +657,8 @@ fn count_non_indexed_spl_file_info_spread(
     branch_to(ctx, header);
 
     ctx.builder.position_at_end(exit);
-    if let Some(key_slot) = key_slot {
-        retire_owned_call_operand(ctx, ctx.local_slots[&key_slot], span);
-    }
+    retire_owned_call_operand(ctx, ctx.local_slots[&key_slot], span);
+    retire_owned_call_operand(ctx, ctx.local_slots[&value_slot], span);
     if let Some(slot) = iterator_owner {
         ctx.retire_iter_start_owner(slot, span);
     }

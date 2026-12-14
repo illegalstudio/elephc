@@ -586,6 +586,240 @@ try {
     );
 }
 
+/// Verifies `SplFileInfo` spread arguments evaluate and consume each iterator once at its argument
+/// position before later expressions run on both direct and dynamic constructors while preserving
+/// operand lifetimes cleanly.
+#[test]
+fn test_spl_file_info_spread_evaluation_order_and_lifetimes() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class InheritedInfo extends SplFileInfo {}
+class Probe implements Stringable {
+    public function __construct(public string $label) {
+        echo "new:", $this->label, "\n";
+    }
+    public function __toString(): string {
+        echo "str:", $this->label, "\n";
+        return $this->label;
+    }
+    public function __destruct() {
+        echo "del:", $this->label, "\n";
+    }
+}
+class CountingIter implements Iterator {
+    private int $index = 0;
+    public int $rewinds = 0;
+    public function __construct(
+        private string $label,
+        private array $items,
+        private string $throwAt = "",
+    ) {
+        echo "new-ci:", $this->label, "\n";
+    }
+    public function rewind(): void {
+        $this->rewinds++;
+        echo "rewind:", $this->label, ":", $this->rewinds, "\n";
+        $this->index = 0;
+    }
+    public function valid(): bool {
+        echo "valid:", $this->label, ":", $this->index, "\n";
+        if ($this->throwAt === "valid") {
+            throw new RuntimeException("boom-valid:" . $this->label);
+        }
+        return $this->index < count($this->items);
+    }
+    public function current(): mixed {
+        echo "current:", $this->label, ":", $this->index, "\n";
+        if ($this->throwAt === "current") {
+            throw new RuntimeException("boom-current:" . $this->label);
+        }
+        return $this->items[$this->index];
+    }
+    public function key(): mixed {
+        return $this->index;
+    }
+    public function next(): void {
+        $this->index++;
+    }
+    public function __destruct() {
+        echo "del-ci:", $this->label, "\n";
+    }
+}
+class AggregateProbe implements IteratorAggregate {
+    public function __construct(
+        private string $label,
+        private array $items,
+        private bool $throwInGet = false,
+    ) {
+        echo "new-agg:", $this->label, "\n";
+    }
+    public function getIterator(): Traversable {
+        echo "get-agg:", $this->label, "\n";
+        if ($this->throwInGet) {
+            throw new RuntimeException("boom-get:" . $this->label);
+        }
+        return new ArrayIterator($this->items);
+    }
+    public function __destruct() {
+        echo "del-agg:", $this->label, "\n";
+    }
+}
+
+function agg(string $label, array $items, bool $throwInGet = false): mixed {
+    return new AggregateProbe($label, $items, $throwInGet);
+}
+function ci(string $label, array $items, string $throwAt = ""): mixed {
+    return new CountingIter($label, $items, $throwAt);
+}
+function mixed_probe(string $label): mixed {
+    return new Probe($label);
+}
+function bad_int(): mixed {
+    return 123;
+}
+function later(string $tag, array $items = []): mixed {
+    echo "later:", $tag, "\n";
+    return $items;
+}
+function later_throw(string $tag): mixed {
+    echo "later-throw:", $tag, "\n";
+    throw new RuntimeException("boom-later:" . $tag);
+}
+function later_str(string $tag): string {
+    echo "later-str:", $tag, "\n";
+    return $tag;
+}
+function make_dynamic_valid_err(string $class): object {
+    return new $class(...ci("dyn-err", ["x"], "valid"), ...later("never-dyn-1"));
+}
+function make_dynamic_prefix_err(string $class): object {
+    return new $class(
+        mixed_probe("dyn-prefix"),
+        ...agg("dyn-get", [], true),
+        ...later("never-dyn-2"),
+    );
+}
+function make_dynamic_ok(string $class): object {
+    return new $class(...ci("dyn-ok", ["dyn-file"]), ...later("dyn-ok", []));
+}
+function make_dynamic_extra(string $class): object {
+    return new $class(...agg("dyn-extra", ["a"]), ...later("dyn-extra", ["b"]));
+}
+function make_dynamic_local_ok(string $class, mixed $first): object {
+    return new $class(...$first, ...later("dyn-local", []));
+}
+
+try {
+    new SplFileInfo(...agg("d-get", [], true), ...later("never-1"));
+} catch (RuntimeException $e) {
+    echo "c1:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...ci("d-val", ["x"], "valid"), ...later("never-2"));
+} catch (RuntimeException $e) {
+    echo "c2:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(mixed_probe("p3"), ...ci("d-cur", ["x"], "current"), ...later("never-3"));
+} catch (RuntimeException $e) {
+    echo "c3:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...bad_int(), ...later("never-4"));
+} catch (TypeError $e) {
+    echo "c4:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...agg("d-stat-err", [], true), ...[later_str("never-5")]);
+} catch (RuntimeException $e) {
+    echo "c5:", $e->getMessage(), "\n";
+}
+
+$f6 = new SplFileInfo(...ci("d-ok", ["direct-file"]), ...later("6", []));
+echo "p6:", $f6->getPathname(), "\n";
+
+$f7 = new SplFileInfo(...agg("d-empty", []), ...[later_str("static-file")]);
+echo "p7:", $f7->getPathname(), "\n";
+
+$f8 = new SplFileInfo(...agg("d-probe-ok", [new Probe("elem8")]), ...later("8", []));
+echo "p8:", $f8->getPathname(), "\n";
+
+try {
+    new SplFileInfo(...agg("d-probe-err", [new Probe("elem9")]), ...later_throw("9"));
+} catch (RuntimeException $e) {
+    echo "c9:", $e->getMessage(), "\n";
+}
+try {
+    new InheritedInfo(...ci("inh-ok", ["a"]), ...later("10", ["b"]));
+} catch (ArgumentCountError $e) {
+    echo "c10:", $e->getMessage(), "\n";
+}
+
+try {
+    make_dynamic_valid_err(SplFileInfo::class);
+} catch (RuntimeException $e) {
+    echo "c11:", $e->getMessage(), "\n";
+}
+try {
+    make_dynamic_prefix_err(InheritedInfo::class);
+} catch (RuntimeException $e) {
+    echo "c12:", $e->getMessage(), "\n";
+}
+$f13 = make_dynamic_ok(SplFileInfo::class);
+echo "p13:", $f13->getPathname(), "\n";
+try {
+    make_dynamic_extra(InheritedInfo::class);
+} catch (ArgumentCountError $e) {
+    echo "c14:", $e->getMessage(), "\n";
+}
+$localIter = new CountingIter("dyn-local", ["local-file"]);
+$f15 = make_dynamic_local_ok(InheritedInfo::class, $localIter);
+echo "p15:", $f15->getPathname(), ":", $localIter->rewinds, "\n";
+$cls = SplFileInfo::class;
+try {
+    new $cls(...agg("dyn-probe", [new Probe("elem16")]), ...later_throw("16"));
+} catch (RuntimeException $e) {
+    echo "c16:", $e->getMessage(), "\n";
+}
+"#,
+    );
+    let two = "SplFileInfo::__construct() expects exactly 1 argument, 2 given";
+    let int_err = "Only arrays and Traversables can be unpacked, int given";
+    assert_eq!(
+        out.stdout,
+        format!(
+            concat!(
+                "new-agg:d-get\nget-agg:d-get\ndel-agg:d-get\nc1:boom-get:d-get\n",
+                "new-ci:d-val\nrewind:d-val:1\nvalid:d-val:0\ndel-ci:d-val\nc2:boom-valid:d-val\n",
+                "new:p3\nnew-ci:d-cur\nrewind:d-cur:1\nvalid:d-cur:0\ncurrent:d-cur:0\ndel-ci:d-cur\ndel:p3\nc3:boom-current:d-cur\n",
+                "c4:{int_err}\n",
+                "new-agg:d-stat-err\nget-agg:d-stat-err\ndel-agg:d-stat-err\nc5:boom-get:d-stat-err\n",
+                "new-ci:d-ok\nrewind:d-ok:1\nvalid:d-ok:0\ncurrent:d-ok:0\nvalid:d-ok:1\ndel-ci:d-ok\nlater:6\np6:direct-file\n",
+                "new-agg:d-empty\nget-agg:d-empty\ndel-agg:d-empty\nlater-str:static-file\np7:static-file\n",
+                "new:elem8\nnew-agg:d-probe-ok\nget-agg:d-probe-ok\ndel-agg:d-probe-ok\nlater:8\nstr:elem8\ndel:elem8\np8:elem8\n",
+                "new:elem9\nnew-agg:d-probe-err\nget-agg:d-probe-err\ndel-agg:d-probe-err\nlater-throw:9\ndel:elem9\nc9:boom-later:9\n",
+                "new-ci:inh-ok\nrewind:inh-ok:1\nvalid:inh-ok:0\ncurrent:inh-ok:0\nvalid:inh-ok:1\ndel-ci:inh-ok\nlater:10\nc10:{two}\n",
+                "new-ci:dyn-err\nrewind:dyn-err:1\nvalid:dyn-err:0\ndel-ci:dyn-err\nc11:boom-valid:dyn-err\n",
+                "new:dyn-prefix\nnew-agg:dyn-get\nget-agg:dyn-get\ndel-agg:dyn-get\ndel:dyn-prefix\nc12:boom-get:dyn-get\n",
+                "new-ci:dyn-ok\nrewind:dyn-ok:1\nvalid:dyn-ok:0\ncurrent:dyn-ok:0\nvalid:dyn-ok:1\ndel-ci:dyn-ok\nlater:dyn-ok\np13:dyn-file\n",
+                "new-agg:dyn-extra\nget-agg:dyn-extra\ndel-agg:dyn-extra\nlater:dyn-extra\nc14:{two}\n",
+                "new-ci:dyn-local\nrewind:dyn-local:1\nvalid:dyn-local:0\ncurrent:dyn-local:0\nvalid:dyn-local:1\nlater:dyn-local\np15:local-file:1\n",
+                "new:elem16\nnew-agg:dyn-probe\nget-agg:dyn-probe\ndel-agg:dyn-probe\nlater-throw:16\ndel:elem16\nc16:boom-later:16\n",
+                "del-ci:dyn-local\n",
+            ),
+            two = two,
+            int_err = int_err,
+        ),
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "stderr: {}",
+        out.stderr
+    );
+}
+
 /// Verifies SplFileInfo factories honor explicit and stored class-string overrides.
 #[test]
 fn test_spl_file_info_factory_class_overrides() {
