@@ -1762,6 +1762,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`session_unset()`](./builtins/web/session_unset.md) | `(): bool` | `bool` | ✓ | - |
 | [`session_write_close()`](./builtins/web/session_write_close.md) | `(): bool` | `bool` | ✓ | - |
 | [`set_include_path()`](./builtins/web/set_include_path.md) | `(string $include_path): string|false` | `string|false` | ✓ | ✓ |
+| [`set_time_limit()`](./builtins/web/set_time_limit.md) | `(int $seconds): bool` | `bool` | ✓ | ✓ |
 | [`setcookie()`](./builtins/web/setcookie.md) | `(mixed $name, mixed $value = '', mixed $expires = 0, mixed $path = '', mixed $domain = '', mixed $secure = false, mixed $httponly = false): mixed` | `mixed` | ✓ | - |
 | [`setrawcookie()`](./builtins/web/setrawcookie.md) | `(mixed $name, mixed $value = '', mixed $expires = 0, mixed $path = '', mixed $domain = '', mixed $secure = false, mixed $httponly = false): mixed` | `mixed` | ✓ | - |
 | [`simplexml_import_dom()`](./builtins/xml/simplexml_import_dom.md) | `(object $node, ?string $class_name = 'SimpleXMLElement'): ?SimpleXMLElement` | `?SimpleXMLElement` | ✓ | ✓ |

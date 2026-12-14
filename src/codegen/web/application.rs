@@ -46,8 +46,10 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     emitter.label_global(&begin);
     abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
     abi::emit_call_label(emitter, "__rt_web_ambient_reset");
-    // -- every request starts at the startup include_path, as the mbstring settings below do --
+    // -- every request starts at the startup include_path and max_execution_time, as the mbstring
+    // settings below do; an application lifecycle never arms the time limit's timer --
     abi::emit_call_label(emitter, "__rt_include_path_release");
+    abi::emit_call_label(emitter, "__rt_time_limit_release");
     // -- restore scalar request controls without disturbing application ownership or active catches --
     for symbol in [
         "_json_active_flags", "_json_active_depth", "_json_indent_depth",

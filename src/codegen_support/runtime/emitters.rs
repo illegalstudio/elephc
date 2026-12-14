@@ -243,6 +243,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_getdate(emitter);
     system::emit_last_error(emitter);
     system::emit_ini_config(emitter);
+    system::emit_time_limit(emitter);
     system::emit_shutdown_functions(emitter);
     system::emit_localtime(emitter);
     system::emit_hrtime(emitter);

@@ -373,6 +373,7 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "php_ini_scanned_files",
     "quoted_printable_decode",
     "set_include_path",
+    "set_time_limit",
     "similar_text",
     "soundex",
     "str_decrement",
@@ -536,9 +537,9 @@ mod tests {
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
-        // prelude's five resource helpers too, and `__elephc_ini_set_include_path`, which
-        // only the injected ini wrappers call.
-        assert_eq!(eval_internal, 170);
+        // prelude's five resource helpers too, and `__elephc_ini_set_include_path` and the two
+        // `max_execution_time` accessors, which only the injected ini wrappers call.
+        assert_eq!(eval_internal, 172);
         // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
         // `register_shutdown_function` among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
@@ -554,8 +555,8 @@ mod tests {
         // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd` run in eval on
         // their compiled runtime routine, and so do `error_get_last`, `error_clear_last` and `dl`,
         // and the six native ini configuration functions from `get_cfg_var` to
-        // `set_include_path`.
-        assert_eq!(eval_runtime_bridge, 48);
+        // `set_include_path`, and `set_time_limit`.
+        assert_eq!(eval_runtime_bridge, 49);
         assert_eq!(eval_runtime_bridge, EVAL_RUNTIME_BRIDGE.len());
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
@@ -584,8 +585,9 @@ mod tests {
         // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk`,
         // `error_get_last`, `error_clear_last` and `dl`, the six native ini configuration
         // functions from `get_cfg_var` to `set_include_path`, and the internal
-        // `__elephc_ini_set_include_path` setter.
-        assert_eq!(aot_registry, 1103);
+        // `__elephc_ini_set_include_path` setter, `set_time_limit` and the two internal
+        // `max_execution_time` accessors.
+        assert_eq!(aot_registry, 1106);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -695,8 +697,9 @@ mod tests {
         // `error_get_last`, `error_clear_last` and `dl`, nor `register_shutdown_function`.
         // Nor do the six native ini configuration functions from `get_cfg_var` to
         // `set_include_path`, the `ini_alter` prelude alias and the internal
-        // `__elephc_ini_set_include_path` setter.
-        assert_eq!(unsupported, 812);
+        // `__elephc_ini_set_include_path` setter, nor `set_time_limit` and its two internal
+        // `max_execution_time` accessors.
+        assert_eq!(unsupported, 815);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

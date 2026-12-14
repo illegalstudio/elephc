@@ -4,6 +4,8 @@
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::lower_instruction`.
+//! - Builtin lowerings whose `int` parameter must refuse what PHP refuses
+//!   ([`emit_builtin_int_argument`], e.g. `set_time_limit()`).
 //!
 //! Key details:
 //! - The hot path reads the cell's tag and branches once; everything else lives in the
@@ -289,6 +291,167 @@ fn emit_string_to_int_parameter(ctx: &mut FunctionContext<'_>, refuse: &str) {
     abi::emit_pop_reg_pair(ctx.emitter, payload, length);
     super::objects::emit_string_into_int_diagnostics(ctx, refuse);
     ctx.emitter.label(&done);
+}
+
+/// A builtin's `int` parameter as PHP names it in its diagnostics, and the call site's mode.
+pub(in crate::codegen::lower_inst) struct BuiltinIntParam<'a> {
+    /// The builtin's PHP name, e.g. `set_time_limit`.
+    pub(in crate::codegen::lower_inst) function: &'a str,
+    /// The 1-based argument position.
+    pub(in crate::codegen::lower_inst) position: usize,
+    /// The parameter's name, without `$`.
+    pub(in crate::codegen::lower_inst) name: &'a str,
+    /// Whether the calling file declared `strict_types=1`.
+    pub(in crate::codegen::lower_inst) strict: bool,
+}
+
+impl BuiltinIntParam<'_> {
+    /// Returns the `TypeError` message up to the refused value's type name.
+    fn refusal_prefix(&self) -> String {
+        format!("{}(): Argument #{} (${}) must be of type int, ", self.function, self.position, self.name)
+    }
+
+    /// Emits PHP 8.1's deprecation for `null` bound to the non-nullable parameter in coercive
+    /// mode, then leaves the 0 it binds as in the int result register.
+    fn emit_null_binding(&self, ctx: &mut FunctionContext<'_>) {
+        let message = format!(
+            "Deprecated: {}(): Passing null to parameter #{} (${}) of type int is deprecated\n",
+            self.function, self.position, self.name
+        );
+        super::runtime_class_messages::emit_static_diagnostic(ctx, &message, true);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    }
+}
+
+/// Binds a builtin's `int` argument by PHP's parameter rules, leaving the integer in the int
+/// result register.
+///
+/// Under `strict_types=1` only an int binds: any other value throws
+/// `TypeError(<prefix> . <type name> . " given")`, booleans named `true`/`false`, before
+/// anything converts it. In coercive mode a string, raw or boxed, binds only through the numeric
+/// scan the user-function guard uses (an integer-form string exactly, a float-form one after
+/// the precision deprecation and range refusal), `null` binds as 0 after PHP's null-argument
+/// deprecation, a float and a bool keep `load_as_int()`'s weak conversion, and a non-numeric
+/// string or a boxed array, object, resource or closure throws.
+pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinIntParam<'_>,
+) -> Result<()> {
+    let prefix = param.refusal_prefix();
+    let given = match ctx.load_value_to_result(value)?.codegen_repr() {
+        PhpType::Int => return Ok(()),
+        PhpType::Mixed | PhpType::Union(_) => {
+            return emit_boxed_builtin_int_argument(ctx, value, param, &prefix);
+        }
+        PhpType::TaggedScalar => {
+            emit_tagged_builtin_int_argument(ctx, param, &prefix);
+            return Ok(());
+        }
+        PhpType::Void if !param.strict => {
+            param.emit_null_binding(ctx);
+            return Ok(());
+        }
+        PhpType::Str if !param.strict => {
+            emit_static_numeric_conversion(ctx, &PhpType::Str, Numeric::Int, &prefix, " given", false);
+            return Ok(());
+        }
+        PhpType::Void => "null",
+        PhpType::Str => "string",
+        PhpType::Float if param.strict => "float",
+        PhpType::Bool if param.strict => {
+            emit_strict_bool_refusal(ctx, &prefix);
+            return Ok(());
+        }
+        _ => return super::builtins::strings::load_as_int(ctx, value, param.function),
+    };
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
+    Ok(())
+}
+
+/// Throws a strict call's `TypeError` for the bool in the int result register, naming it
+/// `true` or `false` as PHP does.
+fn emit_strict_bool_refusal(ctx: &mut FunctionContext<'_>, prefix: &str) {
+    let falsy = ctx.next_label("builtin_int_argument_false");
+    let value = abi::int_result_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction(&format!("cbz {value}, {falsy}")), // a zero bool is PHP false
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {value}, {value}"));         // inspect the refused bool
+            ctx.emitter.instruction(&format!("jz {falsy}"));                    // a zero bool is PHP false
+        }
+    }
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}true given"));
+    ctx.emitter.label(&falsy);
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}false given"));
+}
+
+/// Binds an inline `int|null` argument: the int binds, and null takes the coercive deprecation
+/// or, under `strict_types=1`, the `TypeError`.
+fn emit_tagged_builtin_int_argument(ctx: &mut FunctionContext<'_>, param: &BuiltinIntParam<'_>, prefix: &str) {
+    let null_label = ctx.next_label("builtin_int_argument_tagged_null");
+    let done = ctx.next_label("builtin_int_argument_tagged_done");
+    // -- an int payload binds as it is, already in the int result register --
+    crate::codegen::sentinels::emit_branch_if_tagged_scalar_null(ctx.emitter, &null_label);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&null_label);
+    if param.strict {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}null given"));
+    } else {
+        param.emit_null_binding(ctx);
+    }
+    ctx.emitter.label(&done);
+}
+
+/// Binds a boxed builtin `int` argument. An int binds in both modes. In coercive mode a float
+/// or bool keeps the weak conversion, a string takes the numeric scan and null the deprecation;
+/// every other tag, and under `strict_types=1` every tag but int, throws with PHP's name for
+/// the value's type.
+fn emit_boxed_builtin_int_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinIntParam<'_>,
+    prefix: &str,
+) -> Result<()> {
+    let string_label = ctx.next_label("builtin_int_argument_string");
+    let null_arg = ctx.next_label("builtin_int_argument_null_arg");
+    let convert = ctx.next_label("builtin_int_argument_convert");
+    let refuse = ctx.next_label("builtin_int_argument_refuse");
+    let null_label = ctx.next_label("builtin_int_argument_null");
+    let done = ctx.next_label("builtin_int_argument_done");
+    let tag = abi::int_result_reg(ctx.emitter);
+    // -- dispatch on the boxed value's tag --
+    emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::enums::emit_mixed_tag_branch(ctx, tag, 0, &convert);
+    if !param.strict {
+        super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
+        for scalar in [2, 3] {
+            super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
+        }
+    }
+    abi::emit_jump(ctx.emitter, &refuse);
+    if !param.strict {
+        // -- coercive: a boxed string binds only through the numeric scan --
+        ctx.emitter.label(&string_label);
+        emit_string_to_int_parameter(ctx, &refuse);
+        abi::emit_jump(ctx.emitter, &done);
+        // -- coercive: null binds as 0 after the deprecation --
+        ctx.emitter.label(&null_arg);
+        param.emit_null_binding(ctx);
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    // -- an int (or, coercively, a float or bool) keeps the weak conversion --
+    ctx.emitter.label(&convert);
+    super::builtins::strings::load_as_int(ctx, value, param.function)?;
+    abi::emit_jump(ctx.emitter, &done);
+    // -- anything else is refused with PHP's name for its type --
+    ctx.emitter.label(&refuse);
+    emit_rejected_type_name(ctx, value, &null_label)?;
+    emit_throw_with_name(ctx, prefix, " given", &[], false)?;
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Converts the integer result register to a double in the float result register.

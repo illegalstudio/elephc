@@ -6369,6 +6369,7 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::IsCallable
                         | crate::ir::RuntimeFnId::ObStart
                         | crate::ir::RuntimeFnId::StripTags
+                        | crate::ir::RuntimeFnId::SetTimeLimit
                         | crate::ir::RuntimeFnId::Implode
                         | crate::ir::RuntimeFnId::Join
                 ) || target.string_callback_operand_index().is_some()

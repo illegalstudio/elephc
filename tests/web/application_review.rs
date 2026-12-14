@@ -227,6 +227,26 @@ Elephc\Web\Worker::register(new Application());
     for _ in 0..3 { assert_eq!(body(&addr, "/"), ".:.:/private"); }
 }
 
+/// `max_execution_time` starts every application request at its startup value: the value bootstrap
+/// or an earlier request set through `set_time_limit()` is recorded, never armed, and not kept.
+#[test]
+fn web_application_review_time_limit_resets_per_request() {
+    let fixture = Fixture(make_test_dir("web_application_review_time_limit"));
+    let binary = application(&fixture, r#"<?php
+class Application implements Elephc\Web\WorkerApplication {
+    public function handle(Elephc\Web\Request $request): void {
+        echo ini_get('max_execution_time'), ':', var_export(set_time_limit(30), true), ':', ini_get('max_execution_time');
+    }
+    public function shutdown(): void {}
+}
+set_time_limit(9);
+Elephc\Web\Worker::register(new Application());
+"#);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&binary, &addr, "1");
+    for _ in 0..3 { assert_eq!(body(&addr, "/"), "0:true:30"); }
+}
+
 /// Reserved phase methods reject request-time calls without detaching the active application.
 #[test]
 fn web_application_review_rejects_out_of_phase_worker_methods() {
