@@ -230,6 +230,16 @@ pub(super) fn evaluate_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: 
         }
         evaluated.push(Expr::new(ExprKind::Variable(name), arg.span));
     }
+    // Owner records are a stack. Put the first argument on top: PHP frees arguments first to
+    // last, after the call and while unwinding, and the ones still waiting stay protected when
+    // an earlier destructor throws.
+    let owners = staged_argument_slots(ctx, &evaluated, args).into_iter()
+        .filter(|slot| staged_argument_needs_owner(&ctx.builder.local_php_type(*slot)))
+        .collect::<Vec<_>>();
+    if let (true, Some(last)) = (owners.len() > 1, args.last()) {
+        for slot in owners.iter().rev() { unregister_owned_call_operand(ctx, *slot, last.span); }
+        for slot in owners.iter().rev() { register_owned_call_operand(ctx, *slot, last.span); }
+    }
     evaluated
 }
 
@@ -244,23 +254,26 @@ fn staged_argument_needs_owner(ty: &PhpType) -> bool {
 pub(super) fn release_evaluated_arguments(
     ctx: &mut LoweringContext<'_, '_>, evaluated: &[Expr], args: &[Expr], span: Span,
 ) {
-    let slots = evaluated.iter().zip(args).filter_map(|(staged, source)| {
-        if std::ptr::eq(staged, source) || staged == source { return None; }
-        let ExprKind::Variable(name) = &staged.kind else { return None; };
-        ctx.local_slots.get(name).copied()
-    }).collect::<Vec<_>>();
-    // The owner records are a stack; PHP then frees the values first to last.
-    for slot in slots.iter().rev() {
-        if staged_argument_needs_owner(&ctx.builder.local_php_type(*slot)) {
-            unregister_owned_call_operand(ctx, *slot, span);
+    for slot in staged_argument_slots(ctx, evaluated, args) {
+        if staged_argument_needs_owner(&ctx.builder.local_php_type(slot)) {
+            unregister_owned_call_operand(ctx, slot, span);
         }
-    }
-    for slot in slots {
         ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
             Op::ReleaseLocalSlot.default_effects(), Some(span));
         ctx.emit_void(Op::ZeroLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
             Op::ZeroLocalSlot.default_effects(), Some(span));
     }
+}
+
+/// The slots of the arguments `evaluate_arguments_first` staged, in source order.
+fn staged_argument_slots(
+    ctx: &LoweringContext<'_, '_>, evaluated: &[Expr], args: &[Expr],
+) -> Vec<LocalSlotId> {
+    evaluated.iter().zip(args).filter_map(|(staged, source)| {
+        if std::ptr::eq(staged, source) || staged == source { return None; }
+        let ExprKind::Variable(name) = &staged.kind else { return None; };
+        ctx.local_slots.get(name).copied()
+    }).collect()
 }
 
 /// A default that evaluates to the same value whichever class declares it.
