@@ -508,6 +508,10 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
             scoped_constant_array_type_for_ir(ctx, receiver, name, array)
         }
         ExprKind::ConstRef(name) => global_constant_array_type_for_ir(ctx, name.as_str(), array),
+        // A nested read (`K::X["a"]["b"]`, `$m["a"]["b"]`) is typed by the element its inner
+        // read yields.
+        ExprKind::ArrayAccess { array: inner, .. } => array_access_expr_value_type_for_ir(ctx, inner)
+            .or_else(|| buffer_receiver_type_for_ir(ctx, array)),
         // Any other receiver that loads a buffer (`make()[0]`, `($b ?? $c)[0]`) is typed from
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),

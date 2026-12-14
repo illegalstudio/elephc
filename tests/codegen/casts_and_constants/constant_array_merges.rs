@@ -8,8 +8,8 @@
 //! Key details:
 //! - The lowering's merge typer used to answer `int` for `Q::X['a']`, so each string arm was
 //!   stored through `str_to_i` and the ternary read 0.
-//! - Covers class constants, global constants, `match` arms, top-level code and `static::`,
-//!   whose constant a subclass may override.
+//! - Covers class constants, global constants, nested reads, `match` arms, top-level code and
+//!   `static::`, whose constant a subclass may override.
 //! - Expected output is reference PHP 8.5 output for the same programs.
 
 use super::*;
@@ -86,4 +86,22 @@ echo (new Base())->pick(true), "|", (new Child())->pick(true), "|", (new Child()
 "#,
     );
     assert_eq!(out, "base|child|base\n");
+}
+
+/// A nested read is typed by the element its inner read yields, for constant and local arrays.
+#[test]
+fn test_ternary_of_nested_array_reads_keeps_the_element_type() {
+    let out = compile_and_run(
+        r#"<?php
+class K { const X = ["a" => ["b" => "xb"]]; const Y = ["a" => ["b" => "yb"]]; }
+function g(bool $b): string { return $b ? K::X["a"]["b"] : K::Y["a"]["b"]; }
+function l(bool $b): string {
+    $m = ["a" => ["b" => "lb"]];
+    $n = ["a" => ["b" => "nb"]];
+    return $b ? $m["a"]["b"] : $n["a"]["b"];
+}
+echo g(true), g(false), "|", l(true), l(false), "\n";
+"#,
+    );
+    assert_eq!(out, "xbyb|lbnb\n");
 }
