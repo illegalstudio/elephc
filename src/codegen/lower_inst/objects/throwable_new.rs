@@ -383,7 +383,7 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         if boxed {
             // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // x0 = runtime tag, x1 = payload low word
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6: does the box hold an object?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("b.ne {}", null_label));           // a boxed null stores a null previous
             ctx.emitter.instruction("mov x0, x1");                              // continue with the unboxed previous object pointer
         }
@@ -420,7 +420,7 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         if boxed {
             // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // rax = runtime tag, rdi = payload low word
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6: does the box hold an object?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("jne {}", null_label));            // a boxed null stores a null previous
             ctx.emitter.instruction("mov rax, rdi");                            // continue with the unboxed previous object pointer
         }
