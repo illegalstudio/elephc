@@ -869,15 +869,11 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
             s_array_assign(&result, e_str("max_execution_time"), time_limit_row),
         ]
         .into_iter()
+        // `zend.assertions` is a Core directive and the `assert.*` ones belong to `standard`;
+        // the null and Core filters are both unfiltered, so both list all six.
         .chain(assertion_rows(&result, details, &[0]))
+        .chain(assertion_rows(&result, details, &STANDARD_ASSERTION_INDEXES))
         .collect(),
-        vec![],
-        None,
-    ));
-    // The `assert.*` directives belong to `standard`, which only the unfiltered list includes.
-    body.push(s_if(
-        e_binop(e_var("extension"), BinOp::StrictEq, e_null()),
-        assertion_rows(&result, details, &STANDARD_ASSERTION_INDEXES),
         vec![],
         None,
     ));

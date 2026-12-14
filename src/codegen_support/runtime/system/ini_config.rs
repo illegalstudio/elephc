@@ -346,9 +346,18 @@ fn store_const(a: &mut Asm<'_>, scratch: &str, value: i64, slot: usize) {
 /// `__rt_ini_parse_quantity_setting(value, value_len, setting, setting_len)`, the parse of an ini
 /// directive's value: its diagnostic starts with the `setting` text, as
 /// `zend_ini_parse_quantity_warn()` prefixes `Invalid "<directive>" setting. `.
+///
+/// The plain entry is its own helper that tail-calls the setting entry without a setting, so
+/// neither global symbol branches into a label of the other: each stays one atom under macOS
+/// `-dead_strip` and one section under `--gc-sections`.
 fn emit_parse_quantity(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ini_parse_quantity ---");
+    emitter.label_global("__rt_ini_parse_quantity");
+    let target = emitter.target;
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 2), 0);
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 3), 0);
+    abi::emit_jump(emitter, "__rt_ini_parse_quantity_setting");
     emitter.label_global("__rt_ini_parse_quantity_setting");
     abi::emit_frame_prologue(emitter, Q_FRAME);
     let mut a = Asm::new(emitter, "__rt_ini_parse_quantity");
@@ -356,13 +365,9 @@ fn emit_parse_quantity(emitter: &mut Emitter) {
     let ret = a.ret;
     let (first, second) = (a.arg(0), a.arg(1));
     let (setting, setting_len) = (a.arg(2), a.arg(3));
+    a.note("-- a null setting text selects ini_parse_quantity()'s own diagnostic --");
     a.store(setting, Q_SETTING);
     a.store(setting_len, Q_SETTING_LEN);
-    a.jmp("parse");
-    a.e.label_global("__rt_ini_parse_quantity");
-    abi::emit_frame_prologue(a.e, Q_FRAME);
-    store_const(&mut a, t0, 0, Q_SETTING);
-    a.label("parse");
     a.store(first, Q_PTR);
     a.store(second, Q_LEN);
     for slot in [Q_NEG, Q_ACC, Q_OVERFLOW, Q_KIND, Q_RANGE] {

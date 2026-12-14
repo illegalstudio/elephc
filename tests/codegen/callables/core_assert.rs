@@ -413,8 +413,9 @@ string(4) "0x10"
 }
 
 /// Verifies a startup `zend.assertions=0` skips the call and its arguments, the startup values
-/// of `--ini` reach `ini_get()`, `ini_get_all()` and `assert_options()`, and a change to `-1` is
-/// refused, as PHP 8.5.12 does with `-d`.
+/// of `--ini` reach `ini_get()`, `ini_get_all()` and `assert_options()`, the Core filter lists
+/// the `assert.*` directives like the unfiltered one, and a change to `-1` is refused, as PHP
+/// 8.5.12 does with `-d`.
 #[test]
 fn test_core_assert_startup_zero_skips_the_arguments() {
     let out = compile_and_run_capture_with_ini(
@@ -426,6 +427,8 @@ var_dump(assert(side()));
 $all = ini_get_all();
 var_dump($all["zend.assertions"], $all["assert.callback"], $all["assert.exception"]);
 var_dump(ini_get_all("core", false)["zend.assertions"], array_keys(array_filter(ini_get_all("standard", false), fn ($key) => str_starts_with($key, "assert."), ARRAY_FILTER_USE_KEY)));
+$core = ini_get_all("core", false);
+var_dump(array_key_exists("assert.callback", $core), $core === ini_get_all(null, false));
 var_dump(assert_options(ASSERT_CALLBACK), ini_set("zend.assertions", "1"), ini_get("zend.assertions"));
 var_dump(ini_set("zend.assertions", "-1"));
 "##,
@@ -475,6 +478,8 @@ array(5) {
   [4]=>
   string(14) "assert.warning"
 }
+bool(true)
+bool(true)
 8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
 8192|Function assert_options() is deprecated since 8.3
 string(2) "cb"
