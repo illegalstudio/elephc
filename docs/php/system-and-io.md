@@ -337,8 +337,7 @@ The differences from php-src:
   not by the program at startup;
 - the stack trace of an uncaught `AssertionError` has no `#0 … assert(…)` frame;
 - `ini_get_all('standard')` lists only the `assert.*` directives;
-- `ini_alter()` names `ini_set()` in its deprecation, and a deprecation that an error handler
-  turns into an exception still leaves the new value stored;
+- `ini_alter()` names `ini_set()` in its deprecation;
 - a description given to `assert()` through `call_user_func()`, a variable function or
   `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
   `strict_types` (php binds those calls by the calling file); an object of a class declared in

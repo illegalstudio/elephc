@@ -688,3 +688,44 @@ for ($i = 0; $i < 3; $i++) {
         .collect();
     assert_eq!(out.stdout, rounds);
 }
+
+/// Verifies an error handler that throws on an assertion directive's deprecation sees the old
+/// state, and the change still completes before the exception leaves `ini_set()`, as php-src's
+/// handlers go on with the exception pending (PHP 8.5.12).
+#[test]
+fn test_core_assert_deprecation_thrown_by_a_handler_completes_the_change() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool {
+    echo "handler sees ", var_export(ini_get("assert.warning"), true), " ", var_export(ini_get("assert.callback"), true), " ", var_export(@assert_options(ASSERT_CALLBACK), true), "\n";
+    throw new ErrorException($message, 0, $no);
+});
+foreach (["assert.warning" => "0", "assert.exception" => "0", "assert.callback" => "cb"] as $directive => $value) {
+    try { ini_set($directive, $value); } catch (ErrorException $e) { echo "caught ", $e->getMessage(), "\n"; }
+    echo $directive, " = ", var_export(ini_get($directive), true), "\n";
+}
+try { ini_restore("assert.warning"); } catch (ErrorException $e) { echo "caught ", $e->getMessage(), "\n"; }
+echo "assert.warning = ", var_export(ini_get("assert.warning"), true), "\n";
+restore_error_handler();
+var_dump(@assert_options(ASSERT_CALLBACK));
+ini_set("assert.callback", "");
+var_dump(@assert(false, "quiet"));
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"handler sees '1' '' NULL
+caught ini_set(): assert.warning INI setting is deprecated
+assert.warning = '0'
+handler sees '0' '' NULL
+caught ini_set(): assert.exception INI setting is deprecated
+assert.exception = '0'
+handler sees '0' '' NULL
+caught ini_set(): assert.callback INI setting is deprecated
+assert.callback = 'cb'
+assert.warning = '1'
+string(2) "cb"
+bool(false)
+"##
+    );
+}

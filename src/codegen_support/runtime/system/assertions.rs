@@ -36,6 +36,7 @@
 //!   unwinder releases it.
 
 use crate::codegen_support::data_section::comm_directive;
+use crate::codegen_support::runtime::exceptions::emit_protected;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, ASSERT_DIRECTIVES};
 
@@ -193,7 +194,8 @@ const S_OLD: usize = 56;
 const S_OLD_LEN: usize = 64;
 const S_RESULT: usize = 72;
 const S_NEGATIVE: usize = 80;
-const S_FRAME: usize = 96;
+const S_THROWN: usize = 88;
+const S_FRAME: usize = 112;
 
 // Frame of `__rt_ini_assert_get` and `__rt_assert_reset`.
 const G_DIRECTIVE: usize = 8;
@@ -203,11 +205,12 @@ const G_FRAME: usize = 32;
 pub fn emit_assertions(emitter: &mut Emitter) {
     assert!(A_FRAME - 16 >= A_PAYLOAD);
     assert!(O_FRAME - 16 >= O_TEXT_LEN);
-    assert!(S_FRAME - 16 >= S_NEGATIVE);
+    assert!(S_FRAME - 16 >= S_THROWN);
     assert!(G_FRAME - 16 >= G_DIRECTIVE);
     emit_reset(emitter);
     emit_ini_get(emitter);
     emit_ini_set(emitter);
+    emit_protected(emitter, "__rt_ini_assert_deprecate", deprecate_body);
     emit_assert(emitter);
     emit_assert_options(emitter);
 }
@@ -430,6 +433,11 @@ fn parse_bool(a: &mut Asm<'_>) {
 /// `code` is the directive index plus 8 times the mode: 0 is `ini_set()`, 1 is
 /// `ini_restore()`, which ignores the text and goes back to the startup one, and 2 is
 /// `assert_options()`, whose stage raises no deprecation.
+///
+/// The deprecation comes where php-src's handlers raise it: after a switch's value, and
+/// between dropping the old callback and storing the new one. An exception an error handler
+/// throws for it is rethrown once the value and the text have changed, because php-src's
+/// handler and `zend_alter_ini_entry_ex()` go on with the exception pending.
 fn emit_ini_set(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: assertion directive write ---");
@@ -448,6 +456,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.store(t0, S_DIRECTIVE);
     a.li(t0, 0);
     a.store(t0, S_NULL);
+    a.store(t0, S_THROWN);
 
     a.load(t0, S_MODE);
     a.bri(Cond::Ne, t0, MODE_RESTORE, "value");
@@ -522,6 +531,8 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.bri(Cond::Ne, t0, 0, "texts");
     a.load(t0, S_TEXT_LEN);
     a.bri(Cond::Eq, t0, 0, "texts");
+    a.note("-- the deprecation comes between dropping the old callback and storing the new one --");
+    deprecate(&mut a, "callback");
     let [kind, low, high] = a.boxed;
     a.load(high, S_TEXT_LEN);
     a.load(low, S_TEXT);
@@ -529,24 +540,10 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.call("__rt_mixed_from_value");
     a.symbol(t1, "_assert_callback");
     a.store_word(ret, t1, 0);
+    a.jmp("texts");
 
     a.label("deprecated");
-    a.load(t0, S_MODE);
-    a.bri(Cond::Eq, t0, MODE_OPTIONS, "texts");
-    send_symbol(&mut a, "_rt_deprecated_prefix", "Deprecated: ".len());
-    a.load(t0, S_MODE);
-    a.bri(Cond::Eq, t0, MODE_RESTORE, "deprecated_restore");
-    send_symbol(&mut a, "_assert_ini_set", text_len("_assert_ini_set"));
-    a.jmp("deprecated_name");
-    a.label("deprecated_restore");
-    send_symbol(&mut a, "_assert_ini_restore", text_len("_assert_ini_restore"));
-    a.label("deprecated_name");
-    let [pointer, length] = a.message;
-    entry_address(&mut a, t1, t2, "_assert_names", S_DIRECTIVE, 4);
-    a.load_word(length, t1, 8);
-    a.load_word(pointer, t1, 0);
-    a.call("__rt_diag_warning_fragment");
-    raise_with(&mut a, "_assert_deprecated");
+    deprecate(&mut a, "switch");
 
     a.label("texts");
     a.note("-- the handler succeeded: the text changes hands and the caller gets the old one --");
@@ -588,8 +585,64 @@ fn emit_ini_set(emitter: &mut Emitter) {
     box_text(&mut a, "__rt_ini_assert_set_startup");
 
     a.label("done");
+    a.load(t0, S_THROWN);
+    a.bri(Cond::Eq, t0, 0, "return");
+    a.note("-- the change is complete: what the error handler threw leaves the call now --");
+    a.call("__rt_decref_mixed");
+    a.load(t0, S_THROWN);
+    a.symbol(t1, "_exc_value");
+    a.store_word(t0, t1, 0);
+    abi::emit_frame_restore(a.e, S_FRAME);
+    abi::emit_jump(a.e, "__rt_throw_current");
+    a.label("return");
     abi::emit_frame_restore(a.e, S_FRAME);
     abi::emit_return(a.e);
+}
+
+/// Raises php-src's `ini_set(): assert.X INI setting is deprecated` (or `ini_restore()`'s) for
+/// the directive `__rt_ini_assert_set` is changing, unless `assert_options()` is. An error
+/// handler that throws does not stop the change: php-src's handler goes on with the exception
+/// pending, so the throwable waits in `S_THROWN` until the store is complete.
+fn deprecate(a: &mut Asm<'_>, tag: &str) {
+    let [t0, t1, t2, ..] = a.t;
+    let ret = a.ret;
+    let done = format!("{tag}_deprecated");
+    a.load(t0, S_MODE);
+    a.bri(Cond::Eq, t0, MODE_OPTIONS, &done);
+    let (name, name_len, mode) = (a.arg(0), a.arg(1), a.arg(2));
+    entry_address(a, t1, t2, "_assert_names", S_DIRECTIVE, 4);
+    a.load_word(name_len, t1, 8);
+    a.load_word(name, t1, 0);
+    a.load(mode, S_MODE);
+    a.call("__rt_ini_assert_deprecate");
+    a.bri(Cond::Eq, ret, 0, &done);
+    a.symbol(t1, "_exc_value");
+    a.load_word(t0, t1, 0);
+    a.store(t0, S_THROWN);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.label(&done);
+}
+
+/// The body of `__rt_ini_assert_deprecate(name, name_len, mode)`, an exception boundary that
+/// answers 2 when the error handler throws: the deprecation of the directive `name` names,
+/// for `ini_restore()` when `mode` is its mode and for `ini_set()` otherwise.
+fn deprecate_body(emitter: &mut Emitter) {
+    let mut a = Asm::new(emitter, "__rt_ini_assert_deprecate");
+    let [t0, ..] = a.t;
+    send_symbol(&mut a, "_rt_deprecated_prefix", "Deprecated: ".len());
+    abi::emit_load_temporary_stack_slot(a.e, t0, 240);
+    a.bri(Cond::Eq, t0, MODE_RESTORE, "restore");
+    send_symbol(&mut a, "_assert_ini_set", text_len("_assert_ini_set"));
+    a.jmp("name");
+    a.label("restore");
+    send_symbol(&mut a, "_assert_ini_restore", text_len("_assert_ini_restore"));
+    a.label("name");
+    let [pointer, length] = a.message;
+    abi::emit_load_temporary_stack_slot(a.e, pointer, 224);
+    abi::emit_load_temporary_stack_slot(a.e, length, 232);
+    a.call("__rt_diag_warning_fragment");
+    raise_with(&mut a, "_assert_deprecated");
 }
 
 /// Converts the `Mixed` cell in `cell_slot` with `__rt_mixed_cast_string`, leaving the string
