@@ -682,6 +682,9 @@ fn borrow_rooted_value(
 ) -> LoweredValue {
     let php_type = ctx.builder.value_php_type(value_id);
     let ir_type = ctx.builder.value_type(value_id);
+    if matches!(Ownership::for_php_type(&php_type), Ownership::NonHeap) {
+        return LoweredValue { value: value_id, ir_type };
+    }
     let borrowed = ctx
         .builder
         .emit_with_effects(
