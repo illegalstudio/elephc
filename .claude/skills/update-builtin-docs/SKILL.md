@@ -1,12 +1,17 @@
 ---
 name: update-builtin-docs
-description: Regenerate and audit Elephc's generated builtin documentation from the shared builtin contract plus builtin! and eval_builtin! backend bindings. Use when a change touches crates/elephc-builtin-contract, src/builtins, crates/elephc-magician/src/interpreter/builtins, builtin signatures, builtin lowering hooks, docs/php/builtins, docs/internals/builtins, scripts/docs/builtin_registry.json, or before opening a PR that changes PHP builtins.
+description: Regenerate and audit Elephc's generated builtin documentation from the shared builtin contract plus builtin! and eval_builtin! backend bindings, to verify it generates; the output is never committed in a Pull Request. Use when a change touches crates/elephc-builtin-contract, src/builtins, crates/elephc-magician/src/interpreter/builtins, builtin signatures, builtin lowering hooks, docs/php/builtins, docs/internals/builtins, scripts/docs/builtin_registry.json, or before opening a PR that changes PHP builtins.
 ---
 
 # Update Builtin Docs
 
-Run the same generated-docs workflow enforced by the `builtins-docs-sync` CI job.
-Use the repo root as the working directory.
+Run the same generation and audit sequence as the `builtins-docs-sync` CI job, to prove
+the change still generates and validates. Use the repo root as the working directory.
+
+The output is **not committed in a Pull Request**. The nightly `Repository Stats`
+workflow regenerates these files from `main`, and CI's `Generated docs untouched` job
+fails a Pull Request that changes them (CONTRIBUTING.md § "Generated documentation").
+Finish with step 5.
 
 ## Workflow
 
@@ -36,21 +41,30 @@ python3 scripts/docs/elephc_builtins/validate_site_compat.py
 python3 scripts/audit_builtin_eir_boundary.py --enforce-target-architecture
 ```
 
-4. Inspect generated changes before reporting or committing:
+4. Inspect the generated changes: they are what the nightly run will publish once the
+   change merges.
 
 ```bash
 git status --short -- docs/php docs/internals/builtins scripts/docs/builtin_registry.json scripts/docs/symbol_registry.json
 git diff --check
 ```
 
+5. Put the generated files back, so the Pull Request does not carry them. Hand-written
+   edits to module pages are kept; only their generated block is restored.
+
+```bash
+git fetch origin main
+python3 scripts/docs/generated_docs.py restore --base origin/main --merge-base
+python3 scripts/docs/generated_docs.py check --base origin/main --merge-base
+```
+
 ## Rules
 
 - Treat `crates/elephc-builtin-contract` as the PHP-surface source of truth. Treat `src/builtins/` (`builtin!`) and `crates/elephc-magician/src/interpreter/builtins/` (`eval_builtin!`) as implementation bindings for the AOT and eval support dimensions respectively.
 - Do not hand-edit generated builtin pages to fix drift; fix the registry, lowering metadata, or `scripts/docs/elephc_builtins/` generator inputs, then rerun the workflow.
-- If the user asked only for a sync check, also run:
-
-```bash
-git diff --exit-code -- docs/php/builtins.md docs/php/builtins docs/internals/builtins scripts/docs/builtin_registry.json
-```
-
-- If generated files changed, include those files in the same PR as the builtin change unless the user explicitly wants a separate docs-only follow-up.
+- Never include the regenerated files in a Pull Request, and never push them to `main`
+  by hand. To publish them before the nightly run, the maintainer dispatches the
+  workflow: `gh workflow run traffic.yml --ref main`.
+- A difference between the committed files and a fresh generation is expected on any
+  branch that changes builtins, and on `main` between two nightly runs. It is not drift
+  to fix.
