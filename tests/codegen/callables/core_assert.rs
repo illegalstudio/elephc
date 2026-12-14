@@ -11,7 +11,11 @@
 //!   appears in them. PHP's startup deprecations (`PHP Startup: assert.exception INI setting is
 //!   deprecated`) are printed by the compiler and are not part of the program's output.
 //! - An AssertionError raised by `assert()` has no `#0 assert(...)` frame in its trace, where
-//!   PHP 8.5 lists the internal call; the uncaught report is checked around it.
+//!   PHP 8.5 lists the internal call; the uncaught report is checked around it. The same holds
+//!   for the `[internal function]` frame of an `assert.callback` call.
+//! - The `assert.callback` fixtures declare the callback's parameters: an untyped variadic
+//!   parameter reached through a runtime callable still receives its placeholder element type
+//!   (issue #2781).
 
 use crate::support::*;
 
@@ -687,6 +691,319 @@ for ($i = 0; $i < 3; $i++) {
         })
         .collect();
     assert_eq!(out.stdout, rounds);
+}
+
+/// Verifies `assert.callback` is called when an assertion fails, before the warning or the
+/// exception, with the file, the line, null and the description (NUL bytes included, only when
+/// there is one), as PHP 8.5.12 does: a function name, a `Class::method` string, an instance
+/// array, a closure, a first-class callable, one set by `ini_set()`, a private method installed
+/// inside its class, and `ini_restore()` forgetting it. The return value is ignored.
+#[test]
+fn test_core_assert_callback_receives_the_failure_like_php() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function cb($file, $line, $code, $description = "none") {
+    echo "cb ", var_export($file === __FILE__, true), " ", $line, " ", var_export($code, true), " ", str_replace("\0", "\\0", $description), "\n";
+    return "ignored";
+}
+class K {
+    public static function s($file, $line, $code, $description = "none") { echo "K::s ", $line, " ", $description, "\n"; }
+    public function m($file, $line, $code, $description = "none") { echo "K->m ", $description, "\n"; }
+    private function p() { echo "K->p private\n"; }
+    public function viaPrivate(): void {
+        assert_options(ASSERT_CALLBACK, [$this, "p"]);
+        try { assert(false); } catch (AssertionError $e) { echo "caught ", $e->getMessage(), "\n"; }
+    }
+}
+ini_set("assert.exception", "0");
+assert_options(ASSERT_CALLBACK, "cb");
+var_dump(assert(1 > 2, "with desc"));
+var_dump(call_user_func("assert", false));
+assert_options(ASSERT_CALLBACK, "K::s");
+assert(false);
+assert_options(ASSERT_CALLBACK, [new K, "m"]);
+assert(false, "arr");
+assert_options(ASSERT_CALLBACK, function ($file, $line, $code, $description = null) { echo "closure ", $line, " ", var_export($description, true), "\n"; });
+assert(false);
+var_dump(assert_options(ASSERT_CALLBACK) instanceof Closure);
+assert_options(ASSERT_CALLBACK, cb(...));
+assert(false, "first-class");
+ini_set("assert.callback", "cb");
+assert(false, "from ini");
+assert(false, "nul\0byte");
+var_dump(assert(true, "passes"));
+ini_set("assert.exception", "1");
+(new K)->viaPrivate();
+ini_restore("assert.callback");
+var_dump(ini_get("assert.callback"));
+try { assert(false, "restored"); } catch (AssertionError $e) { echo "caught ", $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"8192|ini_set(): assert.exception INI setting is deprecated
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+cb true 18 NULL with desc
+2|assert(): with desc failed
+bool(false)
+cb true 19 NULL none
+2|assert(): Assertion failed
+bool(false)
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+K::s 21 assert(false)
+2|assert(): assert(false) failed
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+K->m arr
+2|assert(): arr failed
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+closure 25 'assert(false)'
+2|assert(): assert(false) failed
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+bool(true)
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+cb true 28 NULL first-class
+2|assert(): first-class failed
+8192|ini_set(): assert.callback INI setting is deprecated
+cb true 30 NULL from ini
+2|assert(): from ini failed
+cb true 31 NULL nul\0byte
+2|assert(): nul failed
+bool(true)
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+K->p private
+caught assert(false)
+string(0) ""
+caught restored
+"##
+    );
+}
+
+/// Verifies a callback that cannot be called raises php-src's `Invalid callback NAME, REASON`
+/// Error, which becomes the AssertionError's previous exception, and an exception the callback
+/// throws does the same; under `assert.exception=0` either propagates from `assert()`, and the
+/// warning is skipped when an error handler would receive it, as PHP 8.5.12 does.
+#[test]
+fn test_core_assert_callback_errors_chain_like_php() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+foreach (["nope", "K::x", "Nope::x", 5, ["a"], [1, 2], [null, "m"], ["K", 3]] as $cb) {
+    @assert_options(ASSERT_CALLBACK, $cb);
+    try { assert(false, "d"); } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage();
+        $p = $e->getPrevious();
+        echo $p ? " <- " . get_class($p) . ": " . $p->getMessage() : "", "\n";
+    }
+}
+class K {}
+@assert_options(ASSERT_CALLBACK, function () { throw new RuntimeException("from callback"); });
+try { assert(false, "d"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), " <- ", get_class($e->getPrevious()), "\n"; }
+@ini_set("assert.exception", "0");
+try { var_dump(assert(false, "w")); } catch (Throwable $e) { echo "caught ", get_class($e), ": ", $e->getMessage(), "\n"; }
+@assert_options(ASSERT_CALLBACK, "nope");
+try { var_dump(assert(false, "w2")); } catch (Throwable $e) { echo "caught ", get_class($e), ": ", $e->getMessage(), "\n"; }
+@ini_set("assert.warning", "0");
+try { var_dump(assert(false, "w3")); } catch (Throwable $e) { echo "caught ", get_class($e), ": ", $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback nope, function "nope" not found or invalid function name
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback K::x, class K does not have a method "x"
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback Nope::x, class "Nope" not found
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback 5, no array or string given
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback Array, array callback must have exactly two members
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback Array, first array member is not a valid class name or object
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback Array, first array member is not a valid class name or object
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- Error: Invalid callback Array, second array member is not a valid method
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+AssertionError: d <- RuntimeException
+8192|ini_set(): assert.exception INI setting is deprecated
+caught RuntimeException: from callback
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+caught Error: Invalid callback nope, function "nope" not found or invalid function name
+8192|ini_set(): assert.warning INI setting is deprecated
+caught Error: Invalid callback nope, function "nope" not found or invalid function name
+"##
+    );
+}
+
+/// Verifies the startup `assert.callback` of `--ini` is called from `{main}`, a run-time value
+/// replaces it, and an empty value or null falls back to it, as PHP 8.5.12 does with `-d`.
+#[test]
+fn test_core_assert_startup_callback_is_called() {
+    let out = compile_and_run_capture_with_ini(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function startup_cb($file, $line, $code, $description = null) { echo "startup_cb ", $line, " ", var_export($description, true), "\n"; }
+function other_cb($file, $line) { echo "other_cb ", $line, "\n"; }
+var_dump(ini_get("assert.callback"));
+try { assert(false); } catch (AssertionError $e) { echo "caught ", $e->getMessage(), "\n"; }
+ini_set("assert.callback", "other_cb");
+try { assert(false); } catch (AssertionError $e) { echo "caught ", $e->getMessage(), "\n"; }
+ini_set("assert.callback", "");
+try { assert(false, "empty falls back"); } catch (AssertionError $e) { echo "caught ", $e->getMessage(), "\n"; }
+assert_options(ASSERT_CALLBACK, null);
+try { assert(false, "null falls back"); } catch (AssertionError $e) { echo "caught ", $e->getMessage(), "\n"; }
+restore_error_handler();
+"##,
+        &[("assert.callback".to_string(), "startup_cb".to_string())],
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"string(10) "startup_cb"
+startup_cb 6 'assert(false)'
+caught assert(false)
+8192|ini_set(): assert.callback INI setting is deprecated
+other_cb 8
+caught assert(false)
+startup_cb 10 'empty falls back'
+caught empty falls back
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+startup_cb 12 'null falls back'
+caught null falls back
+"##
+    );
+}
+
+/// Verifies `assert.bail` reports an exception the callback threw as `Warning: Uncaught ...`,
+/// then runs the shutdown functions and exits with status 0, and a shutdown function that throws
+/// afterwards is still fatal (255), as PHP 8.5.12's `zend_exception_error(..., E_WARNING)` and
+/// `zend_throw_unwind_exit()` do. The raw capture keeps php's display copy on stdout.
+#[test]
+fn test_core_assert_bail_reports_the_callback_exception_as_a_warning() {
+    let bail = r##"<?php
+register_shutdown_function(function () { echo "shutdown\n"; });
+@assert_options(ASSERT_CALLBACK, function () { throw new RuntimeException("cb throws"); });
+@ini_set("assert.exception", "0");
+@ini_set("assert.bail", "1");
+assert(false);
+echo "unreachable\n";
+"##;
+    let out = compile_and_run_capture_raw(bail);
+    assert!(
+        out.stdout.starts_with("\nWarning: assert(): assert(false) failed in "),
+        "stdout: {}\nstderr: {}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(out.stdout.contains("\nWarning: Uncaught RuntimeException: cb throws in "), "{}", out.stdout);
+    assert!(out.stdout.ends_with(" on line 3\nshutdown\n"), "{}", out.stdout);
+    assert!(!out.stdout.contains("unreachable") && !out.stdout.contains("Fatal error"), "{}", out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", out.stderr);
+
+    let throwing_shutdown = bail.replace(
+        r#"echo "shutdown\n"; }"#,
+        r#"echo "shutdown\n"; throw new LogicException("from shutdown"); }"#,
+    );
+    let out = compile_and_run_capture_raw(&throwing_shutdown);
+    assert!(out.stdout.contains("\nWarning: Uncaught RuntimeException: cb throws in "), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("shutdown\n\nFatal error: Uncaught LogicException: from shutdown in "),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
+}
+
+/// Verifies every binding, argument array, refusal text and thrown exception of the callback
+/// calls is released exactly once, under the heap debugger.
+#[test]
+fn test_core_assert_callback_calls_release_everything() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+function cb($file, $line, $code, $description = null) { echo "cb ", $description, "\n"; }
+class K {
+    public function __construct(private string $tag) {}
+    public function m($file, $line, $code, $description = null) { echo $this->tag, " ", $description, "\n"; }
+}
+for ($i = 0; $i < 3; $i++) {
+    @assert_options(ASSERT_CALLBACK, "cb");
+    try { assert(false, "s" . $i); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+    @assert_options(ASSERT_CALLBACK, [new K("k" . $i), "m"]);
+    try { assert(false, "a" . $i); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+    $suffix = "c" . $i;
+    @assert_options(ASSERT_CALLBACK, function ($file, $line, $code, $description = null) use ($suffix) { echo $suffix, " ", $description, "\n"; });
+    try { assert(false); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+    @assert_options(ASSERT_CALLBACK, "missing" . $i);
+    try { assert(false, "m" . $i); } catch (AssertionError $e) { echo $e->getPrevious()->getMessage(), "\n"; }
+    @assert_options(ASSERT_CALLBACK, function () use ($i) { throw new RuntimeException("t" . $i); });
+    try { assert(false, "t" . $i); } catch (AssertionError $e) { echo $e->getMessage(), " <- ", $e->getPrevious()->getMessage(), "\n"; }
+    @ini_set("assert.exception", "0");
+    try { var_dump(@assert(false, "w" . $i)); } catch (RuntimeException $e) { echo "caught ", $e->getMessage(), "\n"; }
+    @ini_set("assert.exception", "1");
+    @ini_set("assert.callback", "cb");
+    try { assert(false, "i" . $i); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+}
+@assert_options(ASSERT_CALLBACK, null);
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"cb s0
+s0
+k0 a0
+a0
+c0 assert(false)
+assert(false)
+Invalid callback missing0, function "missing0" not found or invalid function name
+t0 <- t0
+caught t0
+cb i0
+i0
+cb s1
+s1
+k1 a1
+a1
+c1 assert(false)
+assert(false)
+Invalid callback missing1, function "missing1" not found or invalid function name
+t1 <- t1
+caught t1
+cb i1
+i1
+cb s2
+s2
+k2 a2
+a2
+c2 assert(false)
+assert(false)
+Invalid callback missing2, function "missing2" not found or invalid function name
+t2 <- t2
+caught t2
+cb i2
+i2
+"##
+    );
 }
 
 /// Verifies an error handler that throws on an assertion directive's deprecation sees the old

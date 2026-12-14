@@ -1982,7 +1982,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // exit paths (the uncaught-exception report) call it; they cannot name the engine directly.
     out.push_str(&comm_directive("_php_exit_hook", 8, target));
     // _uncaught_report_mode: 1 once an exception escaping `__debugInfo()` selected the
-    // `Warning: Uncaught` + fatal flavour of the uncaught report.
+    // `Warning: Uncaught` + fatal flavour of the uncaught report, 2 while `assert.bail` reports
+    // the exception its callback threw as a warning before exiting with status 0.
     out.push_str(&comm_directive("_uncaught_report_mode", 8, target));
     // _debuginfo_call_line: source line of the dump call (var_dump/print_r/...) that fetched the
     // `__debugInfo()` result in flight; PHP names it in the `__debuginfo() must return an array` fatal.

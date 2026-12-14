@@ -236,7 +236,7 @@ fn require_valid_callback(ctx: &mut LoweringContext<'_, '_>, name: &str, functio
 /// A method that exists but that the registering scope cannot call (private, protected, or an
 /// instance method named statically) reports `class C does not have a method "m"`: telling it
 /// apart needs method metadata a running program does not keep.
-fn invalid_callback_reason(value: &Expr) -> Expr {
+pub(super) fn invalid_callback_reason(value: &Expr) -> Expr {
     use crate::synthetic_class::{
         e_binop, e_bool, e_call, e_concat_all, e_index, e_int, e_not, e_str, e_ternary,
     };

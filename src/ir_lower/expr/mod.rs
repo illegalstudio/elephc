@@ -93,6 +93,7 @@ mod pending_owners;
 mod descriptor_args;
 mod shutdown_functions;
 mod tick_functions;
+pub(crate) mod assert_callback;
 mod descriptor_unpack;
 mod static_array_callbacks;
 mod callable_tracking;

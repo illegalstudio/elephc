@@ -359,6 +359,18 @@ impl Scanner<'_> {
                 );
             }
             "method_exists" => self.method_exists(args),
+            // The `assert.callback` callback is called when an assertion fails: a value given to
+            // `assert_options(ASSERT_CALLBACK, ...)` or `ini_set('assert.callback', ...)` names it.
+            "assert_options" if may_name_assert_callback(first) => {
+                if let Some(value) = normalized.get(1) {
+                    self.scan_callable_argument(value);
+                }
+            }
+            "ini_set" | "ini_alter" if names_assert_callback_directive(first) => {
+                if let Some(value) = normalized.get(1) {
+                    self.scan_callable_argument(value);
+                }
+            }
             "get_class_methods" => self.usage.hazards.dynamic_method = true,
             "class_exists" | "interface_exists" | "enum_exists" | "trait_exists" => self.literal_class_or_hazard(first),
             "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize"
@@ -665,6 +677,18 @@ impl Scanner<'_> {
                 }
                 crate::builtins::semantics::BuiltinRequirement::RuntimeFeature(_) => {}
             }
+        }
+    }
+
+    /// Records the startup `assert.callback` (`--ini`, `elephc.toml`) as a callable target of
+    /// the executable roots: `{main}` binds it when it starts.
+    pub(super) fn record_startup_assert_callback(&mut self) {
+        let Some(text) = crate::codegen_support::startup_assertion_texts()[4].clone() else {
+            return;
+        };
+        if !text.is_empty() {
+            let callback = Expr::new(ExprKind::StringLiteral(text), crate::span::Span::dummy());
+            self.callable_or_hazard(Some(&callback));
         }
     }
 
@@ -1547,4 +1571,26 @@ mod tests {
             }
         }
     }
+}
+
+/// Returns whether an `assert_options()` option can be `ASSERT_CALLBACK` (2): it is that value
+/// or constant, or not known before run time.
+fn may_name_assert_callback(option: Option<&Expr>) -> bool {
+    match option.map(|option| &option.kind) {
+        Some(ExprKind::IntLiteral(value)) => *value == 2,
+        Some(ExprKind::ConstRef(name)) => {
+            let name = name.as_str().trim_start_matches('\\');
+            !name.starts_with("ASSERT_") || name == "ASSERT_CALLBACK"
+        }
+        _ => true,
+    }
+}
+
+/// Returns whether an `ini_set()` directive names `assert.callback`. A directive known only at
+/// run time is not followed, so a callback set that way needs another reference to stay.
+fn names_assert_callback_directive(directive: Option<&Expr>) -> bool {
+    matches!(
+        directive.map(|directive| &directive.kind),
+        Some(ExprKind::StringLiteral(name)) if name.eq_ignore_ascii_case("assert.callback")
+    )
 }

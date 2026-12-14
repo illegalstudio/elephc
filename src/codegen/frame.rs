@@ -871,6 +871,11 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_include_path_release");
     abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
     abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
+    // The startup `assert.callback` binding `{main}` made lives until the program ends; an
+    // application lifecycle keeps it for its requests.
+    if !ctx.module.web_application {
+        abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
+    }
     // php-src frees the last error at request shutdown (`php_free_request_globals`).
     abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
     // The exact root brackets every PHP callback that shutdown can invoke:

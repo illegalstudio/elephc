@@ -2058,6 +2058,7 @@ fn lower_body_into_function(
     }
     let owner_name = function.name.clone();
     let eager_parameters = function.flags.is_generator;
+    let binds_startup_assert_callback = function.flags.is_main;
     let function_by_ref_return = function.flags.by_ref_return;
     let by_ref_params = function
         .params
@@ -2266,6 +2267,9 @@ fn lower_body_into_function(
                     }
                     crate::ir_lower::expr::guard_reference_parameter_entry(ctx, display, *position, name, php_type);
                 }
+            }
+            if binds_startup_assert_callback {
+                crate::ir_lower::expr::assert_callback::bind_startup(ctx);
             }
             crate::ir_lower::reflection_deprecations::emit_pending_prologue(ctx);
             crate::ir_lower::numeric_storage::lower_body(ctx, body);

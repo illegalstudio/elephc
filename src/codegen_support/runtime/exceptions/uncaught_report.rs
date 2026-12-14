@@ -10,6 +10,8 @@
 //! - `__rt_report_debuginfo_exception`, the entry for an exception escaping a run-time
 //!   `__debugInfo()` call, which selects the `Warning: Uncaught ...` flavour and appends PHP's
 //!   `__debuginfo() must return an array` fatal.
+//! - `__rt_assert` under `assert.bail`, for an exception its callback threw: the same
+//!   `Warning: Uncaught ...` flavour, then the exit with status 0 (`UNCAUGHT_WARNING_MODE`).
 //!
 //! Key details:
 //! - Reference PHP 8.5, measured with `php -n -d display_errors=1`:
@@ -138,6 +140,12 @@ const UNCAUGHT_FALLBACK_LEN: usize = 32;
 /// status a script sees would depend on which kind of exception went unhandled.
 pub(crate) const UNCAUGHT_EXIT_STATUS: u32 = 255;
 
+/// The `_uncaught_report_mode` of `assert.bail` reporting an exception its callback threw:
+/// php-src's `zend_exception_error(EG(exception), E_WARNING)`, a `Warning: Uncaught ...` report
+/// followed by `zend_throw_unwind_exit()`, so the program ends with status 0 after the shutdown
+/// functions. The mode is cleared first, so a shutdown function's uncaught exception is fatal.
+pub(crate) const UNCAUGHT_WARNING_MODE: i64 = 2;
+
 /// Emits `__rt_report_uncaught_exception` and its helpers; the report never returns.
 pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
@@ -205,6 +213,11 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_stdout_write");                                // terminate the report
     abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
     emitter.instruction("cbz x10, __rt_uncaught_exit");                         // ordinary uncaught exception: the report is complete
+    emitter.instruction(&format!("cmp x10, #{UNCAUGHT_WARNING_MODE}"));         // assert.bail reporting the exception its callback threw?
+    emitter.instruction("b.ne __rt_uncaught_debuginfo_fatal");                  // no: the exception escaped __debugInfo()
+    abi::emit_store_zero_to_symbol(emitter, "_uncaught_report_mode", 0);
+    abi::emit_exit(emitter, 0);
+    emitter.label("__rt_uncaught_debuginfo_fatal");
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
@@ -658,8 +671,13 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
     emitter.instruction("call __rt_stdout_write");                              // terminate the report
     abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
-    emitter.instruction("test r10, r10");                                       // is this the exception-escaping-__debugInfo() flavour?
+    emitter.instruction("test r10, r10");                                       // is this a `Warning: Uncaught ...` flavour?
     emitter.instruction("jz __rt_uncaught_exit");                               // ordinary uncaught exception: the report is complete
+    emitter.instruction(&format!("cmp r10, {UNCAUGHT_WARNING_MODE}"));          // assert.bail reporting the exception its callback threw?
+    emitter.instruction("jne __rt_uncaught_debuginfo_fatal");                   // no: the exception escaped __debugInfo()
+    abi::emit_store_zero_to_symbol(emitter, "_uncaught_report_mode", 0);
+    abi::emit_exit(emitter, 0);
+    emitter.label("__rt_uncaught_debuginfo_fatal");
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
