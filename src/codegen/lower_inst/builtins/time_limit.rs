@@ -13,8 +13,9 @@
 //!   prologue configuration that arms the startup value is `crate::codegen::frame`'s.
 
 use crate::codegen::context::FunctionContext;
+use crate::codegen::lower_inst::scalar_param_guard::{emit_builtin_int_argument, BuiltinIntParam};
 use crate::codegen::{abi, Result};
-use crate::ir::Instruction;
+use crate::ir::{Immediate, Instruction, RuntimeCallTarget};
 
 use super::strings::load_value_as_string_to_regs;
 use super::{ensure_arg_count, expect_operand, store_if_result};
@@ -32,17 +33,20 @@ fn load_startup_text(ctx: &mut FunctionContext<'_>, first: usize) {
 
 /// Lowers `set_time_limit($seconds)`, which always answers `true`.
 ///
-/// A runtime value PHP's `int` parameter refuses (a non-numeric string, an array, an object)
-/// throws `TypeError` before the directive or the timer changes, as in PHP: casting it would
-/// turn `"abc"` into 0 and silently lift the limit.
+/// A value PHP's `int` parameter refuses (a non-numeric string, an array, an object, and under
+/// the caller's `strict_types=1` anything but an int) throws `TypeError` before the directive or
+/// the timer changes, as in PHP: casting it would turn `"abc"` or `false` into 0 and silently
+/// lift the limit. A coercive `null` binds as 0 after PHP's null-argument deprecation.
 pub(crate) fn lower_set_time_limit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "set_time_limit", 1)?;
-    crate::codegen::lower_inst::scalar_param_guard::emit_builtin_int_argument(
-        ctx,
-        expect_operand(inst, 0)?,
-        "set_time_limit(): Argument #1 ($seconds) must be of type int, ",
-        "set_time_limit",
-    )?;
+    // A direct call carries its file's `strict_types`; a callable wrapper defers it (`None`)
+    // and binds coercively here, after its descriptor invoker validated the argument.
+    let strict = matches!(
+        inst.immediate,
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
+    );
+    let param = BuiltinIntParam { function: "set_time_limit", position: 1, name: "seconds", strict };
+    emit_builtin_int_argument(ctx, expect_operand(inst, 0)?, &param)?;
     let result = abi::int_result_reg(ctx.emitter);
     let seconds = abi::int_arg_reg_name(ctx.emitter.target, 0);
     abi::emit_reg_move(ctx.emitter, seconds, result);

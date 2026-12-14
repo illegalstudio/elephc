@@ -147,6 +147,79 @@ set_time_limit(): Argument #1 ($seconds) must be of type int, stdClass given
     );
 }
 
+/// Verifies a `strict_types=1` caller binds only an int to `set_time_limit()`, against PHP
+/// 8.5.10: a literal, a typed variable, a boxed `mixed` value, an `int|null` result, a dynamic
+/// name and `call_user_func()` throw `TypeError` for every other value (booleans named `true` or
+/// `false`) and leave the directive as it was, so `false` cannot lift the limit.
+#[test]
+fn test_core_time_limit_strict_types_binds_only_an_int() {
+    let out = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+function maybe(int $x): ?int { return $x > 0 ? $x : null; }
+function limit(mixed $v): void {
+    try { set_time_limit($v); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+set_time_limit(5);
+foreach ([false, true, "7", 6.0, 6.5, null, [1]] as $v) { limit($v); }
+try { set_time_limit("7"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { set_time_limit(6.0); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { set_time_limit(true); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { set_time_limit(null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$off = random_int(0, 0) === 1;
+try { set_time_limit($off); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { set_time_limit(maybe(0)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$f = "set_time_limit";
+try { $f(false); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { call_user_func("set_time_limit", "6"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+echo ini_get("max_execution_time"), "\n";
+limit(9);
+echo ini_get("max_execution_time"), "\n";
+set_time_limit(maybe(4));
+echo ini_get("max_execution_time"), "\n";
+set_time_limit(0);
+"##,
+    );
+    let refused = |given: &str| format!("set_time_limit(): Argument #1 ($seconds) must be of type int, {given} given\n");
+    let expected: String = [
+        "false", "true", "string", "float", "float", "null", "array",
+        "string", "float", "true", "null", "false", "null", "false", "string",
+    ]
+    .iter()
+    .map(|given| refused(given))
+    .collect::<String>()
+        + "5\n9\n4\n";
+    assert_eq!(out, expected);
+}
+
+/// Verifies a coercive `null` argument binds `set_time_limit()` to 0 after PHP 8.5.10's
+/// null-argument deprecation, whether it is a literal, a boxed `mixed` value or an `int|null`
+/// result, while a boxed bool still converts silently.
+#[test]
+fn test_core_time_limit_coercive_null_is_deprecated() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function maybe(int $x): ?int { return $x > 0 ? $x : null; }
+function limit(mixed $v): void { set_time_limit($v); echo ini_get("max_execution_time"), "\n"; }
+set_time_limit(5);
+set_time_limit(null);
+echo ini_get("max_execution_time"), "\n";
+limit(7);
+limit(null);
+set_time_limit(5);
+set_time_limit(maybe(0));
+echo ini_get("max_execution_time"), "\n";
+set_time_limit(maybe(4));
+echo ini_get("max_execution_time"), "\n";
+limit(true);
+limit(false);
+"##,
+    );
+    let deprecated = "8192|set_time_limit(): Passing null to parameter #1 ($seconds) of type int is deprecated\n";
+    assert_eq!(out, format!("{deprecated}0\n7\n{deprecated}0\n{deprecated}0\n4\n1\n0\n"));
+}
+
 /// Verifies a refused temporary argument is released when its `TypeError` is caught: a fresh
 /// string, a fresh boxed array and a fresh boxed string, refused over and over inside a
 /// function, leave the heap clean. Without `MAY_THROW` on `set_time_limit()` the caller did not
