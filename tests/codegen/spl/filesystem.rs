@@ -1045,6 +1045,204 @@ try {
     );
 }
 
+/// Verifies every unpacked `SplFileInfo` argument — including surplus objects from arrays,
+/// `Iterator`s, and `IteratorAggregate`s — stays alive across later argument evaluation and
+/// constructor arity throws on both direct and dynamic constructors, while releasing iterator
+/// sources at their own unpack point and maintaining clean heap ownership.
+///
+/// Expected catch-vs-destructor order follows PHP with `zend.exception_ignore_args=1`, the
+/// non-retaining exception trace configuration elephc implements (destructor runs during unwind
+/// after later evaluation and after `ArgumentCountError` is raised, chaining it as previous if the
+/// destructor throws).
+#[test]
+fn test_spl_file_info_unpacked_surplus_value_lifetimes() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class InheritedInfo extends SplFileInfo {}
+class Probe {
+    public function __construct(public string $label = "destroy", private bool $throwOnDestruct = false) {}
+    public function __destruct() {
+        echo $this->label, "\n";
+        if ($this->throwOnDestruct) {
+            throw new LogicException("dtor:" . $this->label);
+        }
+    }
+}
+class CountingIter implements Iterator {
+    private int $index = 0;
+    public int $rewinds = 0;
+    public function __construct(private string $label, private array $items) {}
+    public function rewind(): void {
+        $this->rewinds++;
+        echo "rewind:", $this->label, ":", $this->rewinds, "\n";
+        $this->index = 0;
+    }
+    public function valid(): bool { return $this->index < count($this->items); }
+    public function current(): mixed { return $this->items[$this->index]; }
+    public function key(): mixed { return $this->index; }
+    public function next(): void { $this->index++; }
+    public function __destruct() { echo "del-ci:", $this->label, "\n"; }
+}
+class AggregateProbe implements IteratorAggregate {
+    public function __construct(private string $label, private array $items) {}
+    public function getIterator(): Traversable {
+        echo "get-agg:", $this->label, "\n";
+        return new ArrayIterator($this->items);
+    }
+    public function __destruct() { echo "del-agg:", $this->label, "\n"; }
+}
+
+function items(): array {
+    return ["file", new Probe()];
+}
+function mixed_items(string $label): mixed {
+    return ["file", new Probe($label)];
+}
+function single_probe_array(string $label): array {
+    return [new Probe($label)];
+}
+function many_probes(): array {
+    return ["file", new Probe("m1"), new Probe("m2"), new Probe("m3"), new Probe("m4"), new Probe("m5")];
+}
+function later(string $tag = "later"): array {
+    echo $tag, "\n";
+    return [];
+}
+function later_throw(string $tag): array {
+    echo "later-throw:", $tag, "\n";
+    throw new RuntimeException("boom:" . $tag);
+}
+function iter_items(string $label, string $probeLabel): mixed {
+    return new CountingIter($label, ["file", new Probe($probeLabel)]);
+}
+function agg_items(string $label, string $probeLabel): mixed {
+    return new AggregateProbe($label, ["file", new Probe($probeLabel)]);
+}
+function make_dyn(string $class): object {
+    return new $class(...items(), ...later());
+}
+function make_dyn_prefix(string $class, string $label): object {
+    return new $class("file", ...single_probe_array($label), ...later("later-dyn-prefix"));
+}
+function make_dyn_iter(string $class, string $iterLabel, string $probeLabel): object {
+    return new $class(...iter_items($iterLabel, $probeLabel), ...later("later-dyn-iter"));
+}
+
+// 1. Core regression: direct constructor with indexed array surplus Probe across later() and ArgumentCountError.
+try {
+    new SplFileInfo(...items(), ...later());
+} catch (ArgumentCountError $e) {
+    echo "count error\n";
+}
+
+// 2. Dynamic constructor (SplFileInfo and InheritedInfo) with exact same unpacked surplus Probe.
+try {
+    make_dyn(SplFileInfo::class);
+} catch (ArgumentCountError $e) {
+    echo "dyn-spl count error\n";
+}
+try {
+    make_dyn(InheritedInfo::class);
+} catch (ArgumentCountError $e) {
+    echo "dyn-inh count error\n";
+}
+
+// 3. Throwing destructor during ArgumentCountError unwind chains ArgumentCountError as previous.
+try {
+    new SplFileInfo(...["file", new Probe("chain", true)], ...later("later-chain"));
+} catch (Throwable $e) {
+    $prev = $e->getPrevious();
+    echo get_class($e), ":", $e->getMessage(), " <- ", $prev ? get_class($prev) : "none", "\n";
+}
+
+// 4. Surplus object after positional prefix(es) on direct and dynamic constructors.
+try {
+    new SplFileInfo("file", ...single_probe_array("p-after-1"), ...later("later-p1"));
+} catch (ArgumentCountError $e) {
+    echo "p1 count error\n";
+}
+try {
+    new SplFileInfo("a", "b", ...single_probe_array("p-after-2"), ...later("later-p2"));
+} catch (ArgumentCountError $e) {
+    echo "p2 count error\n";
+}
+try {
+    make_dyn_prefix(InheritedInfo::class, "p-dyn-prefix");
+} catch (ArgumentCountError $e) {
+    echo "dyn-prefix count error\n";
+}
+
+// 5. Mixed-typed array and later throw keep surplus object alive until unwind.
+try {
+    new SplFileInfo(...mixed_items("m-throw"), ...later_throw("t1"));
+} catch (RuntimeException $e) {
+    echo "caught:", $e->getMessage(), "\n";
+}
+
+// 6. Iterator & IteratorAggregate sources release at their own unpack point (one-pass) while
+//    surplus objects remain alive across later() and unwind cleanly.
+try {
+    new SplFileInfo(...iter_items("ci1", "p-ci1"), ...later("later-ci1"));
+} catch (ArgumentCountError $e) {
+    echo "ci1 count error\n";
+}
+try {
+    new SplFileInfo(...agg_items("agg1", "p-agg1"), ...later("later-agg1"));
+} catch (ArgumentCountError $e) {
+    echo "agg1 count error\n";
+}
+try {
+    make_dyn_iter(SplFileInfo::class, "ci2", "p-ci2");
+} catch (ArgumentCountError $e) {
+    echo "ci2 count error\n";
+}
+
+// 7. Growth past initial retained-values capacity (> 4 items) and repeated loop unwinds.
+try {
+    new SplFileInfo(...many_probes(), ...later("later-many"));
+} catch (ArgumentCountError $e) {
+    echo "many count error\n";
+}
+for ($i = 0; $i < 4; $i++) {
+    try {
+        new SplFileInfo(...items(), ...later("loop"));
+    } catch (ArgumentCountError $e) {
+        echo "loop-err\n";
+    }
+}
+"#,
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "later\ndestroy\ncount error\n",
+            "later\ndestroy\ndyn-spl count error\n",
+            "later\ndestroy\ndyn-inh count error\n",
+            "later-chain\nchain\nLogicException:dtor:chain <- ArgumentCountError\n",
+            "later-p1\np-after-1\np1 count error\n",
+            "later-p2\np-after-2\np2 count error\n",
+            "later-dyn-prefix\np-dyn-prefix\ndyn-prefix count error\n",
+            "later-throw:t1\nm-throw\ncaught:boom:t1\n",
+            "rewind:ci1:1\ndel-ci:ci1\nlater-ci1\np-ci1\nci1 count error\n",
+            "get-agg:agg1\ndel-agg:agg1\nlater-agg1\np-agg1\nagg1 count error\n",
+            "rewind:ci2:1\ndel-ci:ci2\nlater-dyn-iter\np-ci2\nci2 count error\n",
+            "later-many\nm1\nm2\nm3\nm4\nm5\nmany count error\n",
+            "loop\ndestroy\nloop-err\n",
+            "loop\ndestroy\nloop-err\n",
+            "loop\ndestroy\nloop-err\n",
+            "loop\ndestroy\nloop-err\n",
+        ),
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "stderr: {}",
+        out.stderr
+    );
+}
+
 /// Verifies SplFileInfo factories honor explicit and stored class-string overrides.
 #[test]
 fn test_spl_file_info_factory_class_overrides() {

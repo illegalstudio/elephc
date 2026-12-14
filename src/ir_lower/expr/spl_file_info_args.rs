@@ -6,8 +6,10 @@
 //! - `crate::ir_lower::expr::dynamic_constructors::dynamic_new_class_is_planning_candidate()`
 //!
 //! Key details:
-//! - Keeps evaluated argument temporaries rooted through argument evaluation and arity throws so
-//!   destructors run after later argument side effects and unwind cleanly.
+//! - Keeps evaluated positional, named, and unpacked argument values (including surplus objects)
+//!   rooted through later argument evaluation and arity throws so destructors run after later
+//!   argument side effects and unwind cleanly, while each spread source/iterator is released once
+//!   its own unpack finishes.
 //! - Validates every unpacked spread key (key type, unknown names, duplicate `$filename`, and
 //!   positional arguments after named arguments within a spread) and counts unpacked arguments
 //!   before binding `$filename` on both direct and dynamic-class construction.
@@ -179,20 +181,18 @@ fn lower_spl_file_info_dynamic_spread(
     let total_slot = ctx.declare_hidden_temp(PhpType::Int);
     let zero = emit_i64_at_span(ctx, 0, span);
     ctx.store_local(&total_slot, zero, PhpType::Int, Some(span));
-    let captured_first = if can_succeed && positional_count == 0 {
-        let name = ctx.declare_hidden_temp(PhpType::Mixed);
-        store_expr_into_temp(
-            ctx,
-            &name,
-            PhpType::Mixed,
-            &Expr::new(ExprKind::Null, span),
-            span,
-        );
-        register_owned_call_operand(ctx, ctx.local_slots[&name], span);
-        Some(name)
-    } else {
-        None
-    };
+    let retained_type = PhpType::Array(Box::new(PhpType::Mixed));
+    let retained_values = ctx.declare_synthetic_php_local(retained_type.clone());
+    let empty_retained = ctx.emit_owned_value(
+        Op::ArrayNew,
+        Vec::new(),
+        Some(Immediate::Capacity(4)),
+        retained_type.clone(),
+        Op::ArrayNew.default_effects(),
+        Some(span),
+    );
+    ctx.store_local(&retained_values, empty_retained, retained_type, Some(span));
+    register_owned_call_operand(ctx, ctx.local_slots[&retained_values], span);
 
     begin_call_argument_evaluation(ctx);
     let mut positional_operands = Vec::with_capacity(positional_count);
@@ -204,7 +204,7 @@ fn lower_spl_file_info_dynamic_spread(
                     inner,
                     arg.span,
                     &total_slot,
-                    captured_first.as_deref(),
+                    &retained_values,
                 );
                 continue;
             }
@@ -215,7 +215,7 @@ fn lower_spl_file_info_dynamic_spread(
                     value,
                     arg.span,
                     &total_slot,
-                    captured_first.as_deref(),
+                    &retained_values,
                 );
                 continue;
             }
@@ -253,9 +253,7 @@ fn lower_spl_file_info_dynamic_spread(
             span,
         );
         retire_call_argument_intermediates(ctx, &evaluation_intermediates);
-        if let Some(slot_name) = captured_first {
-            retire_owned_call_operand(ctx, ctx.local_slots[&slot_name], span);
-        }
+        retire_owned_call_operand(ctx, ctx.local_slots[&retained_values], span);
         return result;
     }
 
@@ -290,10 +288,9 @@ fn lower_spl_file_info_dynamic_spread(
     let filename_arg = if positional_count == 1 {
         borrow_rooted_value(ctx, positional_operands[0], span)
     } else {
-        let first_slot = captured_first
-            .as_deref()
-            .expect("zero-positional call captures first unpacked argument");
-        ctx.load_local(first_slot, Some(span))
+        let retained = ctx.load_local(&retained_values, Some(span));
+        let first = extract_indexed_first_element(ctx, retained.value, span);
+        pin_evaluated_call_argument(ctx, first, span)
     };
     let prepared = prepare_spl_file_info_filename_operand(ctx, filename_arg, span);
     let previous_description = ctx
@@ -345,21 +342,19 @@ fn lower_spl_file_info_dynamic_spread(
         span,
     );
     retire_call_argument_intermediates(ctx, &evaluation_intermediates);
-    if let Some(slot_name) = captured_first {
-        retire_owned_call_operand(ctx, ctx.local_slots[&slot_name], span);
-    }
+    retire_owned_call_operand(ctx, ctx.local_slots[&retained_values], span);
     take_prepublished_call_result(ctx, result_staging, object, span)
 }
 
 /// Evaluates one explicit named argument at its source position, validates the parameter name and
-/// occupancy, and captures `$filename` when unbound.
+/// occupancy, and retains its value in `retained_values` when `$filename` is unbound.
 fn consume_spl_file_info_named_arg(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
     value_expr: &Expr,
     arg_span: Span,
     total_slot: &str,
-    captured_first: Option<&str>,
+    retained_values: &str,
 ) {
     begin_call_argument_evaluation(ctx);
     let value = lower_expr(ctx, value_expr);
@@ -387,10 +382,8 @@ fn consume_spl_file_info_named_arg(
         );
     } else {
         require_spl_file_info_filename_unbound(ctx, total_slot, arg_span);
-        if let Some(first_slot) = captured_first {
-            let borrowed = borrow_rooted_value(ctx, named_operands[0], arg_span);
-            store_value_into_temp(ctx, first_slot, PhpType::Mixed, borrowed, arg_span);
-        }
+        let borrowed = borrow_rooted_value(ctx, named_operands[0], arg_span);
+        append_spl_file_info_retained_value(ctx, retained_values, borrowed, arg_span);
         increment_total_slot(ctx, total_slot, arg_span);
     }
 
@@ -407,14 +400,14 @@ fn consume_spl_file_info_named_arg(
 }
 
 /// Evaluates, validates, consumes once, and retires one `...$source` argument at its source
-/// position before later argument expressions run, updating `total_slot`
-/// and optionally capturing the first unpacked element into `captured_first`.
+/// position before later argument expressions run, updating `total_slot` and appending every
+/// unpacked element to `retained_values`.
 fn consume_spl_file_info_spread_arg(
     ctx: &mut LoweringContext<'_, '_>,
     inner: &Expr,
     arg_span: Span,
     total_slot: &str,
-    captured_first: Option<&str>,
+    retained_values: &str,
 ) {
     begin_call_argument_evaluation(ctx);
     let value = lower_expr(ctx, inner);
@@ -434,78 +427,21 @@ fn consume_spl_file_info_spread_arg(
     if let PhpType::Array(elem_ty) = ctx.builder.value_php_type(spread_id).codegen_repr() {
         let source = borrow_rooted_value(ctx, spread_id, arg_span);
         super::array_push_spread::validate_unpack_source_value(ctx, source, arg_span);
-        let len = ctx.emit_value(
-            Op::ArrayLen,
-            vec![spread_id],
-            None,
-            PhpType::Int,
-            Op::ArrayLen.default_effects(),
-            Some(arg_span),
-        );
-        let zero = emit_i64_at_span(ctx, 0, arg_span);
-        let len_positive = ctx.emit_value(
-            Op::ICmp,
-            vec![len.value, zero.value],
-            Some(Immediate::CmpPredicate(CmpPredicate::Sgt)),
-            PhpType::Bool,
-            Op::ICmp.default_effects(),
-            Some(arg_span),
-        );
         if !matches!(*elem_ty, PhpType::Void | PhpType::Never) {
-            if let Some(first_slot) = captured_first {
-                let current = ctx.load_local(total_slot, Some(arg_span));
-                let total_is_zero = ctx.emit_value(
-                    Op::ICmp,
-                    vec![current.value, zero.value],
-                    Some(Immediate::CmpPredicate(CmpPredicate::Eq)),
-                    PhpType::Bool,
-                    Op::ICmp.default_effects(),
-                    Some(arg_span),
-                );
-                let take_first = ctx.emit_value(
-                    Op::IBitAnd,
-                    vec![total_is_zero.value, len_positive.value],
-                    None,
-                    PhpType::Bool,
-                    Op::IBitAnd.default_effects(),
-                    Some(arg_span),
-                );
-                let capture_block = ctx
-                    .builder
-                    .create_named_block("spl_file_info.spread.capture", Vec::new());
-                let after_block = ctx
-                    .builder
-                    .create_named_block("spl_file_info.spread.after", Vec::new());
-                ctx.builder.terminate(Terminator::CondBr {
-                    cond: take_first.value,
-                    then_target: capture_block,
-                    then_args: Vec::new(),
-                    else_target: after_block,
-                    else_args: Vec::new(),
-                });
-                ctx.builder.position_at_end(capture_block);
-                let elem = extract_indexed_first_element(ctx, spread_id, arg_span);
-                store_value_into_temp(ctx, first_slot, PhpType::Mixed, elem, arg_span);
-                branch_to(ctx, after_block);
-                ctx.builder.position_at_end(after_block);
-            }
+            retain_indexed_spl_file_info_spread(
+                ctx,
+                source,
+                total_slot,
+                retained_values,
+                arg_span,
+            );
         }
-        let current = ctx.load_local(total_slot, Some(arg_span));
-        let sum = ctx.emit_value(
-            Op::IAdd,
-            vec![current.value, len.value],
-            None,
-            PhpType::Int,
-            Op::IAdd.default_effects(),
-            Some(arg_span),
-        );
-        ctx.store_local(total_slot, sum, PhpType::Int, Some(arg_span));
     } else {
         count_non_indexed_spl_file_info_spread(
             ctx,
             spread_id,
             total_slot,
-            captured_first,
+            retained_values,
             arg_span,
         );
     }
@@ -522,14 +458,71 @@ fn consume_spl_file_info_spread_arg(
     retire_call_argument_intermediates(ctx, &spread_intermediates);
 }
 
+/// Iterates one indexed array spread once, appending every unpacked element to `retained_values`
+/// and counting entries before the spread container itself is released.
+fn retain_indexed_spl_file_info_spread(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: LoweredValue,
+    total_slot: &str,
+    retained_values: &str,
+    span: Span,
+) {
+    let (iterator, iterator_owner, _) = ctx.emit_iter_start(source, false, span);
+    let header = ctx
+        .builder
+        .create_named_block("spl_file_info.spread.next", Vec::new());
+    let body = ctx
+        .builder
+        .create_named_block("spl_file_info.spread.body", Vec::new());
+    let exit = ctx
+        .builder
+        .create_named_block("spl_file_info.spread.exit", Vec::new());
+    branch_to(ctx, header);
+
+    ctx.builder.position_at_end(header);
+    let next = ctx.emit_value(
+        Op::IterNext,
+        vec![iterator.value],
+        None,
+        PhpType::Bool,
+        Op::IterNext.default_effects(),
+        Some(span),
+    );
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: next.value,
+        then_target: body,
+        then_args: Vec::new(),
+        else_target: exit,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(body);
+    let current_value = ctx.emit_value(
+        Op::IterCurrentValue,
+        vec![iterator.value],
+        None,
+        PhpType::Mixed,
+        Op::IterCurrentValue.default_effects(),
+        Some(span),
+    );
+    append_spl_file_info_retained_value(ctx, retained_values, current_value, span);
+    increment_total_slot(ctx, total_slot, span);
+    branch_to(ctx, header);
+
+    ctx.builder.position_at_end(exit);
+    if let Some(slot) = iterator_owner {
+        ctx.retire_iter_start_owner(slot, span);
+    }
+}
+
 /// Iterates one non-indexed spread source once, validating every key (type, unknown names,
-/// duplicate `$filename`, and positional arguments after named arguments) before counting
-/// entries and optionally capturing the first argument.
+/// duplicate `$filename`, and positional arguments after named arguments) before retaining every
+/// unpacked element in `retained_values` and counting entries.
 fn count_non_indexed_spl_file_info_spread(
     ctx: &mut LoweringContext<'_, '_>,
     spread_id: ValueId,
     total_slot: &str,
-    captured_first: Option<&str>,
+    retained_values: &str,
     span: Span,
 ) {
     // PHP resets named-key ordering for each unpack, but filename occupancy spans the call.
@@ -684,37 +677,8 @@ fn count_non_indexed_spl_file_info_spread(
     branch_to(ctx, after_key);
 
     ctx.builder.position_at_end(after_key);
-    if let Some(first_slot) = captured_first {
-        let current = ctx.load_local(total_slot, Some(span));
-        let zero = emit_i64_at_span(ctx, 0, span);
-        let is_first = ctx.emit_value(
-            Op::ICmp,
-            vec![current.value, zero.value],
-            Some(Immediate::CmpPredicate(CmpPredicate::Eq)),
-            PhpType::Bool,
-            Op::ICmp.default_effects(),
-            Some(span),
-        );
-        let store_value = ctx
-            .builder
-            .create_named_block("spl_file_info.iter.store_value", Vec::new());
-        let after_capture = ctx
-            .builder
-            .create_named_block("spl_file_info.iter.after_capture", Vec::new());
-        ctx.builder.terminate(Terminator::CondBr {
-            cond: is_first.value,
-            then_target: store_value,
-            then_args: Vec::new(),
-            else_target: after_capture,
-            else_args: Vec::new(),
-        });
-
-        ctx.builder.position_at_end(store_value);
-        let captured = ctx.load_local(&value_slot, Some(span));
-        store_value_into_temp(ctx, first_slot, PhpType::Mixed, captured, span);
-        branch_to(ctx, after_capture);
-        ctx.builder.position_at_end(after_capture);
-    }
+    let current = ctx.load_local(&value_slot, Some(span));
+    append_spl_file_info_retained_value(ctx, retained_values, current, span);
 
     increment_total_slot(ctx, total_slot, span);
     branch_to(ctx, header);
@@ -725,6 +689,47 @@ fn count_non_indexed_spl_file_info_spread(
     if let Some(slot) = iterator_owner {
         ctx.retire_iter_start_owner(slot, span);
     }
+}
+
+/// Appends one unpacked or named argument value to `retained_values` so it stays rooted across
+/// later argument evaluation and constructor arity checks without leaking temporary owners.
+fn append_spl_file_info_retained_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    retained_values: &str,
+    value: LoweredValue,
+    span: Span,
+) {
+    let ty = ctx.builder.value_php_type(value.value).codegen_repr();
+    let pushed = if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
+        let copied = ctx.emit_owned_value(
+            Op::MixedClone,
+            vec![value.value],
+            None,
+            PhpType::Mixed,
+            Op::MixedClone.default_effects(),
+            Some(span),
+        );
+        if ctx.value_is_owning_temporary(value) {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        }
+        copied
+    } else {
+        value
+    };
+    let array = ctx.load_local(retained_values, Some(span));
+    ctx.emit_void(
+        Op::ArrayPush,
+        vec![array.value, pushed.value],
+        None,
+        Op::ArrayPush.default_effects(),
+        Some(span),
+    );
+    crate::ir_lower::stmt::release_indexed_array_write_operand(
+        ctx,
+        Some(&PhpType::Mixed),
+        pushed,
+        span,
+    );
 }
 
 /// Rejects binding `$filename` by name when an earlier positional or named argument already bound it.
