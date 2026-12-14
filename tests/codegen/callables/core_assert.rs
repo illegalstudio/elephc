@@ -934,6 +934,35 @@ echo "unreachable\n";
     assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
 }
 
+/// Verifies `@`, `error_reporting()` without `E_WARNING` and `display_errors=0` hide the
+/// `Warning: Uncaught ...` report of an exception the callback threw under `assert.bail`, and
+/// the program still runs the shutdown functions and exits with status 0, as PHP 8.5.12 does:
+/// `zend_exception_error(..., E_WARNING)` goes through `php_error_cb()`.
+#[test]
+fn test_core_assert_bail_hides_the_callback_exception_like_a_warning() {
+    for (setup, call) in [
+        ("", "@assert(false);"),
+        ("error_reporting(E_ALL & ~E_WARNING);", "assert(false);"),
+        ("ini_set(\"display_errors\", \"0\");", "assert(false);"),
+    ] {
+        let out = compile_and_run_capture_raw(&format!(
+            r##"<?php
+register_shutdown_function(function () {{ echo "shutdown\n"; }});
+@assert_options(ASSERT_CALLBACK, function () {{ throw new RuntimeException("cb throws"); }});
+@ini_set("assert.exception", "0");
+@ini_set("assert.bail", "1");
+@ini_set("assert.warning", "0");
+{setup}
+echo "before\n";
+{call}
+echo "unreachable\n";
+"##
+        ));
+        assert_eq!(out.stdout, "before\nshutdown\n", "{setup} {call}\nstderr: {}", out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{setup} {call}\nstderr: {}", out.stderr);
+    }
+}
+
 /// Verifies every binding, argument array, refusal text and thrown exception of the callback
 /// calls is released exactly once, under the heap debugger.
 #[test]

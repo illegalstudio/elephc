@@ -379,8 +379,9 @@ falls back to the startup callback. A value that cannot be called raises php-src
 `Invalid callback NAME, REASON` `Error`. That `Error`, or an exception the callback throws,
 becomes the previous exception of the `AssertionError`; under `assert.exception=0` it
 propagates from `assert()`, and the warning is skipped when an error handler would receive it.
-Under `assert.bail` it is reported as `Warning: Uncaught ...`, then the shutdown functions run
-and the program exits with status 0.
+Under `assert.bail` it is reported as `Warning: Uncaught ...`, which `@`, an
+`error_reporting()` mask without `E_WARNING` and `display_errors=0` hide, then the shutdown
+functions run and the program exits with status 0.
 
 The differences from php-src:
 
@@ -403,6 +404,8 @@ The differences from php-src:
   where `assert()` runs (a private method installed inside its class stays callable). A
   callback stored through `call_user_func()`, a variable function or `eval()` is called only
   after a later direct call of one of those functions.
+- that `Warning: Uncaught ...` report goes to stdout under `display_errors=stderr` too, and
+  `error_get_last()` does not see it, as for every uncaught exception report (#2785).
 
 ### Availability
 

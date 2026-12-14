@@ -199,6 +199,8 @@ const A_PAYLOAD: usize = 96;
 const A_STRICT: usize = 104;
 /// The exception the callback left, owned until it is thrown or chained.
 const A_PENDING: usize = 112;
+/// The bit of `E_WARNING` (2) in the `error_reporting` mask.
+const E_WARNING_BIT: u32 = 1;
 /// The description's length before the NUL cut: the callback receives all of it.
 const A_FULL_LEN: usize = 120;
 const A_DESCRIPTOR: usize = 128;
@@ -1271,6 +1273,19 @@ fn emit_assert(emitter: &mut Emitter) {
     a.bri(Cond::Eq, t0, 0, "failed");
     a.load(t0, A_PENDING);
     a.bri(Cond::Eq, t0, 0, "unwind_exit");
+    a.note("-- zend_exception_error(E_WARNING) goes through php_error_cb: @, error_reporting --");
+    a.note("-- and display_errors=0 hide the report, and the exit comes all the same --");
+    a.symbol(t1, "_rt_diag_suppression");
+    a.load_word(t2, t1, 0);
+    a.bri(Cond::Ne, t2, 0, "bail_hidden");
+    a.symbol(t1, "_php_error_reporting");
+    a.load_word(t2, t1, 0);
+    a.shr(t2, E_WARNING_BIT);
+    a.keep_low(t2, 1);
+    a.bri(Cond::Eq, t2, 0, "bail_hidden");
+    a.symbol(t1, "_rt_display_errors");
+    a.load_word(t2, t1, 0);
+    a.bri(Cond::Eq, t2, 0, "bail_hidden");
     a.note("-- zend_exception_error(E_WARNING) reports the callback's exception, then the exit --");
     a.symbol(t1, "_exc_value");
     a.store_word(t0, t1, 0);
@@ -1279,6 +1294,10 @@ fn emit_assert(emitter: &mut Emitter) {
     a.store_word(t0, t1, 0);
     abi::emit_frame_restore(a.e, A_FRAME);
     abi::emit_jump(a.e, "__rt_report_uncaught_exception");
+    a.label("bail_hidden");
+    let ret = a.ret;
+    a.mov(ret, t0);
+    a.call("__rt_decref_object");
     a.label("unwind_exit");
     a.note("-- assert.bail without an exception: zend_throw_unwind_exit() --");
     abi::emit_exit(a.e, 0);
