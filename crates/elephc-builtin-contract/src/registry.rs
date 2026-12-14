@@ -227,7 +227,6 @@ mod tests {
         // be a compiler builtin).
         // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE; proc adds ten.
         // +1: the internal `__elephc_array_iterator_allocate` ArrayObject iterator allocator.
-        // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE.
         // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
@@ -265,7 +264,7 @@ mod tests {
         // `php_ini_scanned_files` and the `ini_alter` prelude alias.
         // +1: the internal `__elephc_ini_set_include_path` setter the ini wrappers call.
         // +3: `set_time_limit` and the internal `max_execution_time` reader and writer.
-        assert_eq!(contracts().len(), 1941 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        assert_eq!(contracts().len(), 1942 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

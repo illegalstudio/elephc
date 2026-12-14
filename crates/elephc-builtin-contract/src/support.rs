@@ -538,8 +538,9 @@ mod tests {
         // validity probe, the internal `__elephc_str_zero` payload-wipe helper, and the
         // curl prelude's two handle helpers plus `__elephc_set_display_errors`. The proc
         // prelude's five resource helpers too, and `__elephc_ini_set_include_path` and the two
-        // `max_execution_time` accessors, which only the injected ini wrappers call.
-        assert_eq!(eval_internal, 172);
+        // `max_execution_time` accessors, which only the injected ini wrappers call,
+        // and the `ArrayObject::getIterator()` iterator allocator.
+        assert_eq!(eval_internal, 173);
         // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
         // `register_shutdown_function` among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
@@ -586,8 +587,9 @@ mod tests {
         // `error_get_last`, `error_clear_last` and `dl`, the six native ini configuration
         // functions from `get_cfg_var` to `set_include_path`, and the internal
         // `__elephc_ini_set_include_path` setter, `set_time_limit` and the two internal
-        // `max_execution_time` accessors.
-        assert_eq!(aot_registry, 1106);
+        // `max_execution_time` accessors, and the `ArrayObject` iterator allocator
+        // `__elephc_array_iterator_allocate`.
+        assert_eq!(aot_registry, 1107);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -698,8 +700,9 @@ mod tests {
         // Nor do the six native ini configuration functions from `get_cfg_var` to
         // `set_include_path`, the `ini_alter` prelude alias and the internal
         // `__elephc_ini_set_include_path` setter, nor `set_time_limit` and its two internal
-        // `max_execution_time` accessors.
-        assert_eq!(unsupported, 815);
+        // `max_execution_time` accessors. Nor does `__elephc_array_iterator_allocate`, which
+        // eval reaches through compiled ArrayObject.
+        assert_eq!(unsupported, 816);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {
