@@ -2551,3 +2551,22 @@ try { Sub::make(box("null"), "z"); } catch (TypeError $e) { echo substr($e->getM
     );
     assert_eq!(out, "Tok5x4 Sub6y Tok::__construct(): Argument #1 ($id) must be of type int, null given, cal\n");
 }
+
+/// A named argument keeps its name when `new static(...)` reaches a constructor the checked
+/// branches leave out, such as a variadic one.
+#[test]
+fn test_guarded_static_new_keeps_names_for_a_variadic_constructor() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    public $r;
+    function __construct(public int $id, string $text = "x") { $this->r = $text; }
+    static function make(mixed $v) { return new static($v, text: "y"); }
+}
+class B extends A { function __construct(int $id, ...$rest) { $this->id = $id; $this->r = $rest; } }
+class C extends A { function __construct(int $id, string $other = "o", string $text = "z") { $this->id = $id; $this->r = "$other/$text"; } }
+echo A::make(7)->r, " ", json_encode(B::make(7)->r), " ", C::make(7)->r, "\n";
+"#,
+    );
+    assert_eq!(out, "y {\"text\":\"y\"} o/y\n");
+}

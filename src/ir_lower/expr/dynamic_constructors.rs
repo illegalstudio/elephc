@@ -120,9 +120,14 @@ pub(super) fn lower_new_dynamic_planned_value(
     }
 
     let name_value = ctx.load_local(&name_temp, Some(expr.span));
+    // The late-bound opcode takes positional operands only; the generic one carries names and
+    // unpacks in a container that the constructor binds at run time.
+    let names_or_unpacks = args.iter().any(is_spread_arg) || crate::types::call_args::has_named_args(args);
     let fallback = match static_family {
-        Some(family) => super::scoped_values::lower_late_static_new(ctx, name_value, family, args, expr),
-        None => super::object_construction::lower_new_dynamic_generic(ctx, name_value, args, expr),
+        Some(family) if !names_or_unpacks => {
+            super::scoped_values::lower_late_static_new(ctx, name_value, family, args, expr)
+        }
+        _ => super::object_construction::lower_new_dynamic_generic(ctx, name_value, args, expr),
     };
     store_value_into_temp(ctx, &result_temp, PhpType::Mixed, fallback, expr.span);
     let mut joined_initialized = ctx.initialized_slots_snapshot();
