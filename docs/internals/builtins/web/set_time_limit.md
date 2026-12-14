@@ -24,7 +24,7 @@ description: "Compiler internals for set_time_limit(): lowering path, type check
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
 - **Result ownership**: `non_heap`
-- **Effects**: `static (6 declared effects)`
+- **Effects**: `static (8 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`

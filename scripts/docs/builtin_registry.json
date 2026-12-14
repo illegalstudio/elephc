@@ -181398,7 +181398,9 @@
           "reads_global",
           "writes_global",
           "writes_process",
-          "alloc_heap"
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
         ]
       },
       "lowering": {
