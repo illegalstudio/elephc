@@ -158,6 +158,22 @@ class GeneratedDocsTests(unittest.TestCase):
         self.assertEqual((self.repo / "docs/php/pdo.md").read_text(encoding="utf-8"), "New page.\n")
         self.assertEqual((self.repo / "src/lib.rs").read_text(encoding="utf-8"), "// feature\n")
 
+    def test_restore_deletes_pages_a_local_regeneration_created(self) -> None:
+        """Restore removes never-added generated pages so `git add --all` cannot pick them up."""
+        self.write("docs/php/builtins/string/strpbrk.md", "new page\n")
+        self.write("docs/internals/builtins/string/strpbrk.md", "new internals\n")
+        self.write("docs/php/builtins/index-extra.md", "new index\n")
+        self.write("src/lib.rs", "// feature\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(docs.restore(self.repo, self.base), 0)
+        self.assertFalse((self.repo / "docs/php/builtins/string/strpbrk.md").exists())
+        self.assertFalse((self.repo / "docs/internals/builtins/string/strpbrk.md").exists())
+        self.assertFalse((self.repo / "docs/php/builtins/index-extra.md").exists())
+        self.assertTrue((self.repo / "docs/php/builtins/string/strlen.md").exists())
+        self.assertEqual((self.repo / "src/lib.rs").read_text(encoding="utf-8"), "// feature\n")
+        self.commit("feature after a local regeneration")
+        self.assertEqual(self.run_check(self.base), (0, ""))
+
     def test_patch_carries_exactly_the_generated_changes(self) -> None:
         """The patch applies to a clean checkout and leaves unrelated edits behind."""
         self.write("docs/php/builtins.md", "nightly index\n")

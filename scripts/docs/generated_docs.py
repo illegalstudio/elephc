@@ -132,8 +132,10 @@ def restore(repo: Path, base: str) -> int:
     """Rewrite generated content from ``base`` in the work tree and the index.
 
     Every restored path is staged, module pages included, so a plain ``git commit``
-    records the whole restore. Staging a module page also stages any uncommitted
-    hand-written edit to its prose. Returns a process exit status.
+    records the whole restore. Untracked files under a fully generated path, such as the
+    pages a local regeneration writes for a new builtin, are deleted. Staging a module
+    page also stages any uncommitted hand-written edit to its prose. Returns a process
+    exit status.
     """
     for path in GENERATED_PATHS:
         in_base = git(repo, "ls-tree", "-r", "--name-only", base, "--", path).stdout.strip()
@@ -142,6 +144,8 @@ def restore(repo: Path, base: str) -> int:
             git(repo, "restore", f"--source={base}", "--staged", "--worktree", "--", path)
         elif in_tree:
             git(repo, "rm", "-r", "--quiet", "--", path)
+        # Neither command sees a file that was never added; ignored files stay.
+        git(repo, "clean", "--force", "-d", "--quiet", "--", path)
     restored = 0
     for page in module_pages():
         target = repo / page
