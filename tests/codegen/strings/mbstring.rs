@@ -54,7 +54,7 @@ eval($source);
 echo mb_strlen("Yw==", "BASE64");
 "#);
     assert_eq!(out.stdout, "1:1:1");
-    assert_eq!(out.stderr.matches("Handling Base64 via mbstring is deprecated").count(), 1);
+    assert_eq!(out.diagnostics.matches("Handling Base64 via mbstring is deprecated").count(), 1);
 }
 
 /// Verifies `mb_strlen()` counts valid UTF-8 across ASCII, multibyte, and empty strings.

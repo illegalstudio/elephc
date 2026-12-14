@@ -37,7 +37,7 @@ description: "Compiler internals for __elephc_phar_sign_hash(): lowering path, t
 ## Signature summary
 
 ```php
-function __elephc_phar_sign_hash(string $path, string $algo): bool
+function __elephc_phar_sign_hash(string $path, int $algo): bool
 ```
 
 ## What the type checker enforces

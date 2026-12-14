@@ -2087,8 +2087,57 @@ pub(crate) fn run_command_with_merged_output(cmd: Command, log: &Path) -> Output
     run_command_with_capture(cmd, Some(log))
 }
 
+/// Raises this process's soft descriptor limit so every fixture it spawns inherits the higher one.
+///
+/// macOS ships a soft `RLIMIT_NOFILE` of 256, and a CI runner keeps it. A fixture that needs more
+/// live streams than that — the TLS-registry test opens 257 sessions on purpose — hit `EMFILE`
+/// part-way through and reported a short count, which reads as a registry defect and is not one.
+/// The limit is a property of the host, so raising it belongs to the harness rather than to the
+/// compiled program: PHP does not raise its own either. Where the limit is already generous this
+/// is a no-op, and a refused raise is left alone for the fixture to run into as before.
+#[cfg(unix)]
+fn raise_descriptor_limit_once() {
+    /// Descriptors a fixture may need at once. Comfortably under macOS `kern.maxfilesperproc`.
+    const WANTED: u64 = 8192;
+    /// `RLIMIT_NOFILE`, whose number differs between the BSD and Linux headers.
+    const RLIMIT_NOFILE: i32 = if cfg!(target_os = "linux") { 7 } else { 8 };
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RLimit {
+        cur: u64,
+        max: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: i32, limit: *mut RLimit) -> i32;
+        fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
+    }
+
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut limit = RLimit { cur: 0, max: 0 };
+        // SAFETY: both calls take a pointer to a live, correctly shaped `struct rlimit`.
+        unsafe {
+            if getrlimit(RLIMIT_NOFILE, &mut limit) != 0 {
+                return;
+            }
+            let wanted = WANTED.min(limit.max);
+            if wanted <= limit.cur {
+                return;
+            }
+            let raised = RLimit { cur: wanted, max: limit.max };
+            let _ = setrlimit(RLIMIT_NOFILE, &raised);
+        }
+    });
+}
+
+/// Non-Unix hosts have no `rlimit` to raise.
+#[cfg(not(unix))]
+fn raise_descriptor_limit_once() {}
+
 /// Captures a command with either pipes or one shared log and the same deadline.
 fn run_command_with_capture(mut cmd: Command, merged_log: Option<&Path>) -> Output {
+    raise_descriptor_limit_once();
     let label = format!("{:?}", cmd);
     if let Some(path) = merged_log {
         let log = fs::File::create(path).expect("merged command log");
@@ -2212,12 +2261,20 @@ pub(crate) fn assemble_and_run_with_env(
 pub(crate) struct ProgramOutput {
     // Raw stdout bytes decoded as UTF-8.
     pub(crate) stdout: String,
-    // Raw stderr bytes decoded as UTF-8.
+    // Raw stderr bytes decoded as UTF-8, with php's display copy moved here by the harness.
     pub(crate) stderr: String,
     // true if the process exited with a successful (zero) exit code.
     pub(crate) success: bool,
     // Preserves the exit code or terminating signal for failure diagnostics.
     pub(crate) status: std::process::ExitStatus,
+    // The exit code itself, or None when a signal ended the process.
+    pub(crate) exit_code: Option<i32>,
+    // php's display diagnostics without the raw stderr tail, for the tests that assert them
+    // separately from anything the program wrote on fd 2.
+    pub(crate) diagnostics: String,
+    // The same diagnostics with php's ` in <file> on line <n>` suffix intact, the temporary
+    // script path folded to its basename so the value is stable across runs.
+    pub(crate) located_diagnostics: String,
 }
 
 
@@ -2304,10 +2361,10 @@ pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (Stri
         let mut end = stdout[start..]
             .find('\n')
             .map_or(stdout.len(), |offset| start + offset + 1);
-        // An uncaught throwable is one report: php prints the warning, the trace and the
-        // closing `Fatal error:`/`__debuginfo()` line together. Move the whole block so a
-        // test that asserts the uncaught report on stderr sees every line, not just the
-        // first one.
+        // An uncaught throwable is ONE report: the message line, the `Stack trace:` block and
+        // the closing `thrown in` line all belong to the diagnostic stream. Moving only the
+        // first line left the trace on stdout, where a fixture asserting an empty program
+        // surface saw it.
         if stdout[start..].starts_with("Warning: Uncaught ") {
             if let Some(relative) = stdout[start..].find("\nFatal error: ") {
                 let fatal = start + relative + 1;
@@ -2318,8 +2375,6 @@ pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (Stri
                 end = stdout.len();
             }
         } else if stdout[start..].starts_with("Fatal error: Uncaught ") {
-            // An uncaught fatal is one report too: the message line, the trace, and the
-            // closing `thrown in` line all belong on the diagnostic stream.
             if let Some(relative) = stdout[start..].find("\n  thrown in ") {
                 let thrown = start + relative + 1;
                 end = stdout[thrown..]
@@ -2401,10 +2456,85 @@ fn strip_display_location(line: &str) -> &str {
 ///
 /// The compiled program keeps php's real surface (a display copy on stdout). The codegen suites
 /// were written against the historical split, where program output is stdout and diagnostics are
-/// stderr, so every capture helper applies this translation before assertions.
-fn split_program_output(output: ProgramOutput) -> ProgramOutput {
-    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
-    ProgramOutput { stdout, stderr, ..output }
+/// stderr, so every capture helper applies this translation before assertions. The same split
+/// also fills `diagnostics` and `located_diagnostics` for the stream suites that assert the
+/// display copy on its own.
+fn split_program_output(output: ProgramOutput, dir: &Path) -> ProgramOutput {
+    let raw_stderr = output.stderr.clone();
+    let (stdout, display) = split_display_diagnostics(output.stdout, String::new());
+    // Runtime fatals and several diagnostics are written to fd 2, not the display copy on
+    // stdout. The message-only views still owe callers those lines.
+    let (_, stderr_display) = split_display_diagnostics(raw_stderr.clone(), String::new());
+    let display = format!("{display}{stderr_display}");
+    // macOS reports `/private/var/...` for a path created under `/var/...`; fold the
+    // CANONICAL path, or the replacement below leaves a `/private<basename>` remnant.
+    let script = dir.join("test.php");
+    let script_path = std::fs::canonicalize(&script)
+        .unwrap_or(script)
+        .to_string_lossy()
+        .into_owned();
+    let display = trim_diagnostic_separators(&display);
+    let diagnostics = strip_diagnostic_locations(&display);
+    let located_diagnostics = fold_diagnostic_locations(&display, &script_path);
+    ProgramOutput {
+        stdout,
+        stderr: display + &raw_stderr,
+        diagnostics,
+        located_diagnostics,
+        success: output.success,
+        status: output.status,
+        exit_code: output.exit_code,
+    }
+}
+
+/// Removes php's blank separator line before each display diagnostic.
+///
+/// `split_display_diagnostics` keeps the newline php writes ahead of every warning so the
+/// historical `stderr` assertions still see it. The `diagnostics`/`located_diagnostics`
+/// fields are the message views and start at the first diagnostic instead.
+fn trim_diagnostic_separators(display: &str) -> String {
+    const LEVELS: [&str; 6] = [
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Strict Standards: ",
+        "Fatal error: ",
+        "Parse error: ",
+    ];
+    let mut out = display.strip_prefix('\n').unwrap_or(display).to_string();
+    for level in LEVELS {
+        out = out.replace(&format!("\n\n{level}"), &format!("\n{level}"));
+    }
+    out
+}
+
+/// Drops php's ` in <file> on line <n>` suffix, leaving the diagnostic message alone.
+fn strip_diagnostic_locations(display: &str) -> String {
+    let mut out = String::with_capacity(display.len());
+    for line in display.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches('\n');
+        let message = trimmed
+            .rfind(" in ")
+            .filter(|index| trimmed[*index..].contains(" on line "))
+            .map_or(trimmed, |index| &trimmed[..index]);
+        out.push_str(message);
+        if line.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Folds the per-test temporary script path to its basename, keeping php's location tail.
+fn fold_diagnostic_locations(diagnostics: &str, script_path: &str) -> String {
+    if script_path.is_empty() {
+        return diagnostics.to_string();
+    }
+    let basename = std::path::Path::new(script_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| script_path.to_string());
+    diagnostics.replace(script_path, &basename)
 }
 
 /// Captures the compiled binary's raw output, leaving php's display copy on stdout.
@@ -2435,11 +2565,23 @@ pub(crate) fn assemble_and_run_capture_raw(
     if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
         super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);
     }
+    program_output(
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+        output.status,
+    )
+}
+
+/// Builds one capture result, filling the diagnostic projections with empty defaults.
+fn program_output(stdout: String, stderr: String, status: std::process::ExitStatus) -> ProgramOutput {
     ProgramOutput {
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-        success: output.status.success(),
-        status: output.status,
+        stdout,
+        stderr,
+        success: status.success(),
+        status,
+        exit_code: status.code(),
+        diagnostics: String::new(),
+        located_diagnostics: String::new(),
     }
 }
 
@@ -2452,14 +2594,17 @@ pub(crate) fn assemble_and_run_capture(
     extra_link_paths: &[String],
     extra_frameworks: &[String],
 ) -> ProgramOutput {
-    split_program_output(assemble_and_run_capture_raw(
-        user_asm,
-        runtime_obj,
+    split_program_output(
+        assemble_and_run_capture_raw(
+            user_asm,
+            runtime_obj,
+            dir,
+            requirements,
+            extra_link_paths,
+            extra_frameworks,
+        ),
         dir,
-        requirements,
-        extra_link_paths,
-        extra_frameworks,
-    ))
+    )
 }
 
 /// Assembles and runs one fixture with extra environment variables.
@@ -2494,12 +2639,14 @@ pub(crate) fn assemble_and_run_capture_with_env(
     if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
         super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);
     }
-    split_program_output(ProgramOutput {
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-        success: output.status.success(),
-        status: output.status,
-    })
+    split_program_output(
+        program_output(
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+            output.status,
+        ),
+        dir,
+    )
 }
 
 /// Assembles and runs one fixture with stderr merged into stdout at the OS level.
@@ -2530,12 +2677,11 @@ pub(crate) fn assemble_and_run_capture_merged(
     );
 
     let output = run_binary_merged(&bin_path, dir);
-    ProgramOutput {
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::new(),
-        success: output.status.success(),
-        status: output.status,
-    }
+    program_output(
+        String::from_utf8(output.stdout).unwrap(),
+        String::new(),
+        output.status,
+    )
 }
 
 /// Assembles and links a fixture ONCE, then runs the binary once per argument vector and
@@ -2570,12 +2716,14 @@ pub(crate) fn assemble_and_run_capture_per_argv(
         .iter()
         .map(|args| {
             let output = run_binary_with_args(&bin_path, dir, args);
-            split_program_output(ProgramOutput {
-                stdout: String::from_utf8(output.stdout).unwrap(),
-                stderr: String::from_utf8(output.stderr).unwrap(),
-                success: output.status.success(),
-                status: output.status,
-            })
+            split_program_output(
+                program_output(
+                    String::from_utf8(output.stdout).unwrap(),
+                    String::from_utf8(output.stderr).unwrap(),
+                    output.status,
+                ),
+                dir,
+            )
         })
         .collect()
 }

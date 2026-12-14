@@ -63,7 +63,9 @@ class ContractPipelineTests(unittest.TestCase):
                     # the 123 PostgreSQL functions, the version prelude's `uniqid`,
                     # `get_debug_type` and `socket_set_timeout`, the ini prelude's
                     # `ini_alter`, and the remaining injected preludes.
-                    "prelude": 547 + 123 + 137 + 19,
+                    # The twenty branch-added gz/zlib prelude routes: nineteen
+                    # gz_*/zlib_* functions and `dir`.
+                    "prelude": 547 + 20 + 123 + 137 + 19,
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.

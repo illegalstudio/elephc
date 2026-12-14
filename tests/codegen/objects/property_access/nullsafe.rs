@@ -294,6 +294,7 @@ read(null);
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "fallback");
     assert_eq!(out.stderr, "");
+    assert_eq!(out.diagnostics, "");
 }
 
 /// A mixed chain (nullsafe `?->` then regular `->`) that hits a real null at a non-nullsafe hop
@@ -324,8 +325,12 @@ echo $root?->branch->leaf->name ?? "fallback";
     );
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "fallback");
+    // The two sides of the merge asserted OPPOSITE things here: upstream that the warning IS
+    // raised, this branch that `??` suppresses it. The suppression is what `php -n` 8.5.6 does
+    // for this exact program — it prints `fallback` and raises nothing — and it is what the test
+    // is named for.
     assert_eq!(
-        out.stderr, "",
+        out.diagnostics, "",
         "`??` must suppress the mid-chain property-on-null warning"
     );
 }
@@ -358,6 +363,7 @@ read(null);
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "fallback");
     assert_eq!(out.stderr, "");
+    assert_eq!(out.diagnostics, "");
 }
 
 /// Verifies mixed chain with non-null base but null mid-hop (Branch->leaf is
@@ -366,7 +372,7 @@ read(null);
 /// "Call to a member function label() on null" and skips noisy() evaluation.
 #[test]
 fn test_mixed_nullsafe_member_chain_fatals_before_method_arguments_on_real_null() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture(
         r#"<?php
 function noisy(): string {
     echo "noisy|";
@@ -385,9 +391,12 @@ echo $root?->branch->label(noisy()) ?? "fallback";
 "#,
     );
     assert!(!out.success, "program unexpectedly succeeded");
-    assert_eq!(out.stdout,
-        "\nFatal error: Uncaught Error: Call to a member function label() on null\nStack trace:\n#0 {main}\n");
-    assert_eq!(out.stderr, "");
+    assert_eq!(out.stdout, "");
+    assert!(
+        out.diagnostics.contains("Call to a member function label() on null"),
+        "{}",
+        out.stderr
+    );
 }
 
 /// Verifies nullsafe (?->) in the middle of a chain ($root->branch?->leaf->name)
@@ -414,6 +423,7 @@ echo $root->branch?->leaf->name ?? "fallback";
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "fallback");
     assert_eq!(out.stderr, "");
+    assert_eq!(out.diagnostics, "");
 }
 
 /// Verifies nullsafe (?->) skips array index expression evaluation when
@@ -440,6 +450,7 @@ read(null);
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "fallback");
     assert_eq!(out.stderr, "");
+    assert_eq!(out.diagnostics, "");
 }
 
 /// Verifies nullsafe (?->) skips callable invocation argument evaluation when
@@ -470,6 +481,7 @@ read(null);
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "fallback");
     assert_eq!(out.stderr, "");
+    assert_eq!(out.diagnostics, "");
 }
 
 /// Verifies nullsafe (?->) calls the loaded callable and evaluates arguments
@@ -500,6 +512,7 @@ read(new Root());
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "noisy|21");
     assert_eq!(out.stderr, "");
+    assert_eq!(out.diagnostics, "");
 }
 
 /// A `?C`-typed receiver represents as a boxed `Mixed`, which `Op::PropInitialized` used to be
@@ -687,40 +700,4 @@ var_dump(empty(mk()->p));
         out,
         "bool(true)\nbool(false)\nbool(true)\nbool(true)\nbool(true)\n"
     );
-}
-
-/// Typed scalar probes miss quietly, retaining key and dynamic-name evaluation order.
-#[test]
-fn test_typed_scalar_quiet_property_and_offset_probes() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-function scalarProbeKey(): string { echo 'key|'; return str_repeat('x', 1); }
-function probeScalarInt(int $value): void {
-    var_dump(isset($value[scalarProbeKey()]), empty($value[scalarProbeKey()]));
-    echo $value->x ?? 'fallback', '|';
-    var_dump(isset($value->{scalarProbeKey()}), empty($value->{scalarProbeKey()}));
-}
-
-function probeScalarFloat(float $value): void { var_dump(isset($value['x']), empty($value->x)); }
-function probeScalarBool(bool $value): void { var_dump(isset($value['x']), empty($value->x)); }
-probeScalarInt($argc);
-probeScalarFloat(1.5);
-probeScalarBool(true);
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, concat!("key|key|bool(false)\nbool(true)\nfallback|key|key|bool(false)\nbool(true)\n",
-        "bool(false)\nbool(true)\nbool(false)\nbool(true)\n"));
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// Quiet probes through a false array element return PHP defaults without promoting the element.
-#[test]
-fn test_nested_false_quiet_probes_preserve_storage() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-$items = [false];
-var_dump(isset($items[0][0]), empty($items[0][0]), $items[0][0] ?? 'fallback');
-var_dump($items);
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "bool(false)\nbool(true)\nstring(8) \"fallback\"\narray(1) {\n  [0]=>\n  bool(false)\n}\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

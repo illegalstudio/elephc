@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::errors::CompileError;
 use crate::names::canonical_name_for_decl;
-use crate::parser::ast::{CatchClause, ClassMethod, ExprKind, Stmt, StmtKind};
+use crate::parser::ast::{CatchClause, ClassMethod, Expr, ExprKind, Stmt, StmtKind};
 
 use super::discovery::FunctionVariantRegistry;
 use super::engine_includes::{
@@ -115,6 +115,7 @@ pub(super) fn resolve_stmts(
             state,
             function_variants,
         )?;
+        track_string_locals(&stmt, state);
         match &stmt.kind {
             StmtKind::Include { path, once, required } => {
                 if let Some(mut resolved) = resolve_include_stmt(
@@ -422,7 +423,7 @@ pub(super) fn resolve_stmts(
                     base_dir,
                     declared_once,
                     include_chain,
-                    state,
+                    &state.for_function_body(),
                     function_variants,
                 )?;
                 result.push(Stmt::with_attributes(
@@ -543,6 +544,82 @@ pub(super) fn resolve_stmts(
     Ok(result)
 }
 
+/// Keeps `state.string_locals` true for the statement about to run.
+///
+/// A top-level `$v = <foldable string>` records the value; any other assignment to `$v` forgets
+/// it. Every other statement that MENTIONS a tracked name forgets it too — a call may take it by
+/// reference, a loop or branch may reassign it inside an isolated scope whose changes never reach
+/// this one, a function may reach it through `global`. That over-approximates on purpose: a name
+/// forgotten too eagerly only refuses an include php would also have run, the refusal elephc gave
+/// before this existed. `echo` and `include` only read, so they keep what they mention.
+pub(super) fn track_string_locals(stmt: &Stmt, state: &mut ResolveState) {
+    if state.string_locals.is_empty() && !matches!(stmt.kind, StmtKind::Assign { .. }) {
+        return;
+    }
+    match &stmt.kind {
+        StmtKind::Assign { name, value } => match fold_include_path(value, state) {
+            Ok(folded) => {
+                state.string_locals.insert(name.clone(), folded);
+            }
+            Err(_) => {
+                state.string_locals.remove(name);
+                forget_mentioned_string_locals(&format!("{value:?}"), state);
+                // The value may be a call; a function can rewrite ANY tracked local through
+                // `global`/`$GLOBALS` without naming it here, so a call makes every saved path
+                // stale.
+                if expression_may_run_code(value) {
+                    state.string_locals.clear();
+                }
+            }
+        },
+        StmtKind::Echo(expr) if fold_include_path(expr, state).is_ok() => {}
+        StmtKind::Include { path, .. } if fold_include_path(path, state).is_ok() => {}
+        StmtKind::ExprStmt(expr) => {
+            if expression_may_run_code(expr) {
+                state.string_locals.clear();
+            } else {
+                forget_mentioned_string_locals(&format!("{expr:?}"), state);
+            }
+        }
+        other => forget_mentioned_string_locals(&format!("{other:?}"), state),
+    }
+}
+
+/// Returns whether evaluating `expr` can run user code and therefore mutate a tracked local
+/// through `global`/`$GLOBALS`.
+///
+/// The rendered AST is the same conservative discriminator the mention check uses; listing the
+/// call and allocation variants explicitly keeps declaration nodes (which never execute here)
+/// from clearing the table.
+fn expression_may_run_code(expr: &Expr) -> bool {
+    let rendered = format!("{expr:?}");
+    [
+        "FunctionCall",
+        "ClosureCall",
+        "ExprCall",
+        "NewObject",
+        "NewGeneric",
+        "NewDynamic",
+        "NewDynamicObject",
+        "MethodCall",
+        "NullsafeMethodCall",
+        "NullsafeDynamicMethodCall",
+        "StaticMethodCall",
+        "FirstClassCallable",
+        "BufferNew",
+        "NewScopedObject",
+    ]
+    .iter()
+    .any(|needle| rendered.contains(needle))
+}
+
+/// Forgets every tracked string local whose name appears in `rendered`, an AST's debug form.
+fn forget_mentioned_string_locals(rendered: &str, state: &mut ResolveState) {
+    state
+        .string_locals
+        .retain(|name, _| !rendered.contains(&format!("\"{name}\"")));
+}
+
 /// Resolves statements in an isolated scope by cloning `state` so that include
 /// and constant effects do not leak back to the caller.
 ///
@@ -586,7 +663,7 @@ fn resolve_methods(
                 base_dir,
                 declared_once,
                 include_chain,
-                state,
+                &state.for_function_body(),
                 function_variants,
             )?;
             Ok(ClassMethod {

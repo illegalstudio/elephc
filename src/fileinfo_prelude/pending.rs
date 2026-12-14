@@ -46,7 +46,7 @@ fn read_pending() -> Vec<Stmt> {
             vec![s_return(e_str("directory"))], vec![], None),
         s_if(e_not(e_method_call(e_this(), "__elephc_magic_stat", vec![e_var("_pending"), e_var("_function")])), vec![s_return(e_bool(false))], vec![], None),
     ]);
-    body.push(super::stream_magic::read_phase(vec![
+    body.push(s_try(vec![super::stream_magic::read_phase(vec![
         s_assign("_data", e_call("stream_get_contents", vec![e_var("_pending"), e_int(7340032)])),
         s_if(eq(e_var("_data"), e_bool(false)), vec![s_return(e_bool(false))], vec![], None),
         s_assign("_cast_filtered", e_bool(false)),
@@ -63,7 +63,19 @@ fn read_pending() -> Vec<Stmt> {
             ], vec![], None)])),
             s_if(eq(e_var("_data"), e_bool(false)), vec![s_return(e_bool(false))], vec![], None),
         ]),
-    ], e_var("_function")));
+    ], e_var("_function"))], vec![(vec!["Throwable"], Some("_read_error"), vec![
+        // Mark the owned streams before this frame unwinds: the resource cleanup that runs on
+        // the way out would otherwise call their close hooks before the query's catch can.
+        s_foreach(e_var("_stages"), None, "_stage_owned", vec![
+            s_if(e_call("is_resource", vec![e_var("_stage_owned")]), vec![
+                s_expr(e_call("_rt_stream_mark_silent_php_id", vec![e_call("get_resource_id", vec![e_var("_stage_owned")])])),
+            ], vec![], None),
+        ]),
+        s_if(e_call("is_resource", vec![e_var("_pending")]), vec![
+            s_expr(e_call("_rt_stream_mark_silent_php_id", vec![e_call("get_resource_id", vec![e_var("_pending")])])),
+        ], vec![], None),
+        s_throw(e_var("_read_error")),
+    ])], None));
     body.push(s_if(e_not(e_var("_cast_filtered")), vec![s_expr(e_method_call(e_this(), "__elephc_magic_cast", vec![e_var("_pending"), e_var("_function")]))], vec![], None));
     body
 }
@@ -82,8 +94,27 @@ pub(super) fn query() -> Vec<Stmt> {
             s_if(e_call("is_resource", vec![e_var("_pending")]), read_pending(), vec![], None),
             s_if(e_var("_stream_directory"), vec![s_return(e_str("directory"))], vec![], None),
             s_return(e_method_call(e_this(), "__elephc_buffer", vec![e_var("_function"), e_cast(CastType::String, e_var("_data")), e_int(0)])),
-        ], vec![(vec!["Throwable"], Some("_query_error"), vec![s_assign("_query_unwind", e_bool(true)), s_throw(e_var("_query_error"))])],
-            Some(vec![s_expr(e_method_call(e_this(), "__elephc_close_streams", vec![e_var("_pending"), e_var("_stages"), e_var("_query_unwind")]))])),
+        ], vec![(vec!["Throwable"], Some("_query_error"), vec![
+            s_assign("_query_unwind", e_bool(true)),
+            // Mark every stream this query owns as silent before the exception unwinds. Their
+            // close hooks are skipped by the runtime when the frame finally releases them;
+            // closing them here would print php's "must not be manually closed" warning and
+            // leave the stream behind for the frame cleanup anyway.
+            s_foreach(e_var("_stages"), None, "_stage_owned", vec![
+                s_if(e_call("is_resource", vec![e_var("_stage_owned")]), vec![
+                    s_expr(e_call("_rt_stream_mark_silent_php_id", vec![e_call("get_resource_id", vec![e_var("_stage_owned")])])),
+                ], vec![], None),
+            ]),
+            s_if(e_call("is_resource", vec![e_var("_pending")]), vec![
+                s_expr(e_call("_rt_stream_mark_silent_php_id", vec![e_call("get_resource_id", vec![e_var("_pending")])])),
+            ], vec![], None),
+            s_throw(e_var("_query_error")),
+        ])],
+            Some(vec![
+                s_if(e_not(e_var("_query_unwind")), vec![
+                    s_expr(e_method_call(e_this(), "__elephc_close_streams", vec![e_var("_pending"), e_var("_stages"), e_bool(false)])),
+                ], vec![], None),
+            ])),
     ]
 }
 
@@ -100,7 +131,10 @@ pub(super) fn prepare_method() -> MethodBuilder {
         s_if(eq(e_var("_stage_stream"), e_bool(false)), vec![s_return(e_bool(false))], vec![], None),
         s_assign("_transferred", e_bool(false)), s_assign("_prepare_unwind", e_bool(false)),
         s_try(vec![
-            s_assign("_attached", e_call("stream_filter_append", vec![e_var("_stage_stream"), e_var("name"), e_ternary(e_var("write"), e_const("STREAM_FILTER_WRITE"), e_const("STREAM_FILTER_READ"))])),
+            s_try(vec![
+                s_expr(e_call("_rt_filter_attach_quiet_enter", vec![])),
+                s_assign("_attached", e_call("stream_filter_append", vec![e_var("_stage_stream"), e_var("name"), e_ternary(e_var("write"), e_const("STREAM_FILTER_WRITE"), e_const("STREAM_FILTER_READ"))])),
+            ], vec![], Some(vec![s_expr(e_call("_rt_filter_attach_quiet_leave", vec![]))])),
             s_if(eq(e_var("_attached"), e_bool(false)), vec![
                 super::build::warning(e_binop(e_binop(e_var("_function"), BinOp::Concat, e_str("(): Unable to locate filter \"")),
                     BinOp::Concat, e_binop(e_var("name"), BinOp::Concat, e_str("\"")))),

@@ -591,7 +591,7 @@ impl Checker {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
                     self.record_reference_alias_root(arg);
-                    let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
+                    let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env, true)?;
                     let property_place = match declared_ty.as_ref() {
                         Some(expected_ty) => {
                             (matches!(

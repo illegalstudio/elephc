@@ -129,7 +129,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_get_object");                    // branch on the current JSON decoder condition
     emitter.instruction("cmp x9, #8");                                          // tag = 8 (canonical PHP null)?
     emitter.instruction("b.eq __rt_mixed_array_get_null_container");            // null receivers warn only for ordinary reads
-    emitter.instruction("b __rt_mixed_array_get_null");                         // any other payload → null
+    emitter.instruction("b __rt_mixed_array_get_scalar");                       // any other payload is a non-container scalar
 
     // String: accept integer keys and integer-form numeric strings, then return one owned byte.
     emitter.label("__rt_mixed_array_get_string");
@@ -438,6 +438,14 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #48");                                     // release the local frame before the tail-call
     emitter.instruction("b __rt_throw_object_not_array");                       // never returns
 
+    emitter.label("__rt_mixed_array_get_scalar");
+    emitter.instruction("ldr x9, [sp, #40]");                                   // reload whether ordinary read warnings are enabled
+    emitter.instruction("tbz x9, #0, __rt_mixed_array_get_null");               // quiet read contexts suppress the scalar-offset warning
+    emitter.instruction("ldr x10, [sp, #0]");                                   // concrete boxed receiver
+    emitter.instruction("ldr x0, [x10]");                                       // runtime tag (int/float/bool/resource)
+    emitter.instruction("ldr x1, [x10, #8]");                                   // payload word; bool uses it for true/false
+    emitter.instruction("bl __rt_warn_array_offset_on_tag");                    // php's `Trying to access array offset on <word>` warning
+    emitter.instruction("b __rt_mixed_array_get_null");                         // answer null after the warning
     emitter.label("__rt_mixed_array_get_null_container");
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload whether ordinary read warnings are enabled
     emitter.instruction("tbz x9, #0, __rt_mixed_array_get_null");               // quiet read contexts suppress the null-offset warning
@@ -497,7 +505,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_get_object");                      // branch on the current JSON decoder condition
     emitter.instruction("cmp r10, 8");                                          // tag = 8 (canonical PHP null)?
     emitter.instruction("je __rt_mixed_array_get_null_container");              // null receivers warn only for ordinary reads
-    emitter.instruction("jmp __rt_mixed_array_get_null");                       // any other payload → null
+    emitter.instruction("jmp __rt_mixed_array_get_scalar_x86");                 // any other payload is a non-container scalar
 
     // String: accept integer keys and integer-form numeric strings, then return one owned byte.
     emitter.label("__rt_mixed_array_get_string");
@@ -797,6 +805,14 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before the tail-call
     emitter.instruction("jmp __rt_throw_object_not_array");                     // never returns
 
+    emitter.label("__rt_mixed_array_get_scalar_x86");
+    emitter.instruction("test QWORD PTR [rbp - 32], 1");                        // are ordinary read warnings enabled?
+    emitter.instruction("je __rt_mixed_array_get_null");                        // quiet read contexts suppress the scalar-offset warning
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // concrete boxed receiver
+    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // runtime tag (int/float/bool/resource)
+    emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // payload word; bool uses it for true/false
+    emitter.instruction("call __rt_warn_array_offset_on_tag");                  // php's `Trying to access array offset on <word>` warning
+    emitter.instruction("jmp __rt_mixed_array_get_null");                       // answer null after the warning
     emitter.label("__rt_mixed_array_get_null_container");
     emitter.instruction("test QWORD PTR [rbp - 32], 1");                        // are ordinary read warnings enabled?
     emitter.instruction("je __rt_mixed_array_get_null");                        // quiet read contexts suppress the null-offset warning
@@ -849,7 +865,9 @@ mod tests {
             assert!(dispatch.contains(mode), "{target}: {dispatch}");
             let warn = if target == "linux-x86_64" { "test QWORD PTR [rbp - 32], 1" }
                 else { "tbz x9, #0, __rt_mixed_array_get_null" };
-            assert_eq!(assembly.matches(warn).count(), 5, "{target}: write mode must stay quiet");
+            // Five container-key probes plus the scalar-offset warning probe. Every one is
+            // gated by the ordinary-read bit, so write mode stays quiet.
+            assert_eq!(assembly.matches(warn).count(), 6, "{target}: write mode must stay quiet");
         }
     }
 

@@ -27,6 +27,9 @@ fn compile_and_run_with_flags(prefix: &str, source: &str, flags: &[&str]) -> Pro
         stderr: String::from_utf8_lossy(&run.stderr).into_owned(),
         success: run.status.success(),
         status: run.status,
+        exit_code: run.status.code(),
+        diagnostics: String::new(),
+        located_diagnostics: String::new(),
     }
 }
 

@@ -141,7 +141,7 @@ echo $b->readA();
         "bool(false)\nNULL\nbool(false)\nNULL\nbool(false)\nNULL\nbool(false)\nNULL\n1"
     );
     assert_eq!(
-        out.stderr.matches("Warning: Undefined property: B::$n").count(),
+        out.diagnostics.matches("Warning: Undefined property: B::$n").count(),
         4,
         "each VALUE read warns and each probe stays silent: {}",
         out.stderr
@@ -177,7 +177,7 @@ echo $b->readA();
         "bool(false)\nbool(true)\nint(42)\nbool(true)\nint(42)\n1"
     );
     assert!(
-        !out.stderr.contains("Undefined property"),
+        !out.diagnostics.contains("Undefined property"),
         "a present dynamic entry must not warn: {}",
         out.stderr
     );
@@ -319,7 +319,7 @@ echo $d->readN();
          string(4) \"dflt\"\nread:Cannot access private property D::$n\nNULL\n7"
     );
     assert!(
-        !out.stderr.contains("Attempt to read property"),
+        !out.diagnostics.contains("Attempt to read property"),
         "a nullsafe hop must not warn on its null receiver: {}",
         out.stderr
     );
@@ -354,7 +354,7 @@ echo (new B())->readA();
         "bool(false)\nNULL\nbool(true)\nstring(4) \"dflt\"\n1"
     );
     assert_eq!(
-        out.stderr.matches("Warning: Undefined property: B::$n").count(),
+        out.diagnostics.matches("Warning: Undefined property: B::$n").count(),
         1,
         "only the VALUE read warns: {}",
         out.stderr
@@ -441,7 +441,7 @@ echo "inside:" . $m->readSecret() . ":" . $b->readA();
         out.stdout
     );
     assert!(
-        !out.stderr.contains("Undefined property"),
+        !out.diagnostics.contains("Undefined property"),
         "php answers the accessor here, so the undefined-property warning must not be emitted: {}",
         out.stderr
     );
@@ -481,7 +481,7 @@ echo get($object, $name), ':', $object->declared;
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "stored:slot");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimePlain"),
+        dynamic_property_notices(&out.diagnostics, "RuntimePlain"),
         1,
         "{}",
         out.stderr
@@ -535,13 +535,13 @@ echo $stored->{$outer}, ':', $stored->{$inner};
         "magic:fresh=typed;magic:fresh=mixed;self:outer;self:inner;value:nested"
     );
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimeMagic"),
+        dynamic_property_notices(&out.diagnostics, "RuntimeMagic"),
         0,
         "{}",
         out.stderr
     );
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimeSelfStore"),
+        dynamic_property_notices(&out.diagnostics, "RuntimeSelfStore"),
         2,
         "{}",
         out.stderr
@@ -576,7 +576,7 @@ echo $object->calls, ":", $object->outer, ":", $object->inner;
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "set:outer;set:inner;2:second:nested");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "DirectLiteralSet"),
+        dynamic_property_notices(&out.diagnostics, "DirectLiteralSet"),
         2,
         "{}",
         out.stderr
@@ -610,7 +610,7 @@ echo $object->calls, ":", $object->stored;
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "1:second");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "DirectSetChild"),
+        dynamic_property_notices(&out.diagnostics, "DirectSetChild"),
         1,
         "{}",
         out.stderr
@@ -654,7 +654,7 @@ echo $live->{$name};
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "set:park;set:next;ok");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimeFiberGuard"),
+        dynamic_property_notices(&out.diagnostics, "RuntimeFiberGuard"),
         1,
         "{}",
         out.stderr
@@ -772,13 +772,13 @@ echo $second->{$name};
         "set:outer;set:inner;value:nested|initial:eval;stored"
     );
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimeEvalSetGuard"),
+        dynamic_property_notices(&out.diagnostics, "RuntimeEvalSetGuard"),
         2,
         "{}",
         out.stderr
     );
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimeEvalInitialSetGuard"),
+        dynamic_property_notices(&out.diagnostics, "RuntimeEvalInitialSetGuard"),
         1,
         "{}",
         out.stderr
@@ -816,7 +816,7 @@ echo $first->{$name}, ':', $second->{$name};
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "first:same;second:same;value:value");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimePairGuard"),
+        dynamic_property_notices(&out.diagnostics, "RuntimePairGuard"),
         2,
         "{}",
         out.stderr
@@ -854,7 +854,7 @@ echo $object->{$name};
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "set:1;caught;set:2;kept");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimeThrowingSet"),
+        dynamic_property_notices(&out.diagnostics, "RuntimeThrowingSet"),
         1,
         "{}",
         out.stderr
@@ -894,8 +894,8 @@ echo $c->readP(), "\n";
     assert_eq!(out.stdout, "child-set\nbase-p\nglobal-set\nbase-p\n");
     // Exactly one creation, named for the receiver's runtime class: the second write finds the
     // property already there, which php reports nothing about.
-    assert_eq!(dynamic_property_notices(&out.stderr, "Child"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "Base"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Child"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Base"), 0, "{}", out.stderr);
 }
 
 /// Verifies compound assignment and pre/post increment reach the same scope-aware target.
@@ -928,7 +928,7 @@ class Tally extends Counter {
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "7\n100\n");
-    assert_eq!(dynamic_property_notices(&out.stderr, "Tally"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Tally"), 1, "{}", out.stderr);
 }
 
 /// Verifies `unset()` removes the distinct dynamic entry and leaves the declaring slot alone.
@@ -960,7 +960,7 @@ class User extends Holder {
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "base-p\ndyn\nbool(false)\nbase-p\n");
-    assert_eq!(dynamic_property_notices(&out.stderr, "User"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "User"), 1, "{}", out.stderr);
 }
 
 /// Verifies a RUNTIME-name write reaches the same distinct dynamic property on a class that
@@ -991,7 +991,7 @@ echo $g->readN();
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "int(42)\nint(42)\n1");
-    assert_eq!(dynamic_property_notices(&out.stderr, "Guest"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Guest"), 1, "{}", out.stderr);
 }
 
 /// Verifies a RUNTIME-name `unset()` removes the distinct dynamic entry and keeps the slot.
@@ -1024,7 +1024,7 @@ echo $o->readP(), "\n";
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "rt\nbase-p\nbool(false)\nbase-p\n");
-    assert_eq!(dynamic_property_notices(&out.stderr, "Opened"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Opened"), 1, "{}", out.stderr);
 }
 
 /// Verifies a RUNTIME-name `unset()` removes a plain `stdClass` key.
@@ -1075,7 +1075,7 @@ class Shadow extends Root {
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "written\nroot-p\n");
     assert!(
-        !out.stderr.contains("Creation of dynamic property"),
+        !out.diagnostics.contains("Creation of dynamic property"),
         "a redeclared private property is an ordinary slot write: {}",
         out.stderr
     );
@@ -1105,7 +1105,7 @@ echo $o->readP(), "\n";
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "string(9) \"mixed-set\"\nbase-p\n");
-    assert_eq!(dynamic_property_notices(&out.stderr, "Plain"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Plain"), 1, "{}", out.stderr);
 }
 
 /// Verifies the dynamic-property hash is addressed at the RUNTIME class's own offset, and that
@@ -1163,9 +1163,9 @@ echo $mid->readP(), "\n";
         out.stdout,
         "leaf-set\nmid-before\nleaf-extra\nleaf-after\nanc-p\nbool(false)\nmid-before\nleaf-after\nanc-p\nmid-set\nmid-before\nanc-p\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "Leaf"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "Mid"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "Anc"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Leaf"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Mid"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Anc"), 0, "{}", out.stderr);
 }
 
 /// Verifies a RUNTIME name on a base-typed receiver also follows the subclass layout.
@@ -1204,8 +1204,8 @@ echo $leaf->readP(), "\n";
         out.stdout,
         "leaf-set\nmid-before\nleaf-extra\nleaf-after\nanc-p\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "RLeaf"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "RMid"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "RLeaf"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "RMid"), 0, "{}", out.stderr);
 }
 
 /// Verifies a runtime subclass that redeclares the name PUBLIC uses its own slot, not the hash.
@@ -1246,8 +1246,8 @@ echo $mid->readP(), "\n";
         out.stdout,
         "leaf-declared\nleaf-set\nleaf-set\nanc-p\nmid-set\nanc-p\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "SLeaf"), 0, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "SMid"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "SLeaf"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "SMid"), 1, "{}", out.stderr);
 }
 
 /// Verifies the same polymorphic redeclaration through a RUNTIME name.
@@ -1274,7 +1274,7 @@ echo $leaf->readP(), "\n";
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "leaf-declared\nleaf-set\nanc-p\n");
-    assert_eq!(dynamic_property_notices(&out.stderr, "TLeaf"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "TLeaf"), 0, "{}", out.stderr);
 }
 
 /// Verifies `__set`, `__get` and `__unset` intercept a strict ancestor's private name.
@@ -1312,7 +1312,7 @@ echo $p->readP(), "\n";
         "set:p\nget:p\nmagic\nunset:p\nvault-p\nset:p\nget:p\nmagic\nunset:p\nvault-p\n"
     );
     assert!(
-        !out.stderr.contains("Creation of dynamic property"),
+        !out.diagnostics.contains("Creation of dynamic property"),
         "an accessor answers before any property is created: {}",
         out.stderr
     );
@@ -1376,9 +1376,9 @@ echo $plain->readP(), "\n";
          two-set:p=x\ntwo-get:p\ntwo-magic\ntwo-unset:p\nanc-p\n\
          w\nanc-p\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "Mixin"), 0, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "Mixin2"), 0, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "MMid"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Mixin"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "Mixin2"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "MMid"), 1, "{}", out.stderr);
 }
 
 /// Verifies an `#[\AllowDynamicProperties]` class keeps its php 8.5 exemption from the notice.
@@ -1401,7 +1401,7 @@ class Open extends Locked {
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "open-set\nlocked-p\n");
     assert!(
-        !out.stderr.contains("Creation of dynamic property"),
+        !out.diagnostics.contains("Creation of dynamic property"),
         "the attribute exempts the class from php 8.5's notice: {}",
         out.stderr
     );
@@ -1502,8 +1502,8 @@ echo $o->q, "\n";
         out.stdout,
         "string(17) \"mixed-runtime-set\"\nbase-p\nplain-q\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "MRPlain"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "MRSecret"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "MRPlain"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "MRSecret"), 0, "{}", out.stderr);
 }
 
 /// Verifies a RUNTIME-name `unset()` on a boxed `Mixed` receiver removes the distinct dynamic
@@ -1539,7 +1539,7 @@ echo $o->q, "\n";
         out.stdout,
         "string(9) \"mixed-set\"\nbool(false)\nbase-p\nplain-q\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "MUPlain"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "MUPlain"), 1, "{}", out.stderr);
 }
 
 /// Verifies a `Mixed`-receiver reference binding never publishes a zero pointer as a live cell.
@@ -1635,10 +1635,10 @@ echo $mid->readP(), "\n";
         out.stdout,
         "one-set\ntwo-set\nmid-set\nmid-a\none-b\nmid-a\ntwo-c\ntwo-d\nmid-a\nanc-p\nanc-p\nanc-p\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "PolyOne"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "PolyTwo"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "PolyMid"), 1, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "PolyAnc"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "PolyOne"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "PolyTwo"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "PolyMid"), 1, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "PolyAnc"), 0, "{}", out.stderr);
 }
 
 /// Verifies a RUNTIME name reaches a slot a runtime subclass INTRODUCES, on all three operations.
@@ -1682,8 +1682,8 @@ echo $kid->readP(), "\n";
         out.stdout,
         "kid-q\nkid-set\nkid-set\nbool(false)\nbase-p\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "IntroKid"), 0, "{}", out.stderr);
-    assert_eq!(dynamic_property_notices(&out.stderr, "IntroBase"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "IntroKid"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "IntroBase"), 0, "{}", out.stderr);
 }
 
 /// Verifies a `readonly` class that declares `__set` answers the accessor instead of refusing.
@@ -1713,7 +1713,7 @@ echo $c->readP(), "\n";
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "ro-set:p=x\nbase-p\n");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "ROMagicChild"),
+        dynamic_property_notices(&out.diagnostics, "ROMagicChild"),
         0,
         "{}",
         out.stderr
@@ -1744,7 +1744,7 @@ $object->{$name} = 1;
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "set:x|Cannot create dynamic property R::$x");
-    assert_eq!(dynamic_property_notices(&out.stderr, "R"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "R"), 0, "{}", out.stderr);
 }
 
 /// Verifies eval can enter a native readonly `__set`, and a same-pair eval write inside that
@@ -1776,7 +1776,7 @@ eval('$object->{$name} = $value;');
         "set:x|Cannot create dynamic property RuntimeEvalReadonlySet::$x"
     );
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "RuntimeEvalReadonlySet"),
+        dynamic_property_notices(&out.diagnostics, "RuntimeEvalReadonlySet"),
         0,
         "{}",
         out.stderr
@@ -1807,7 +1807,7 @@ eval($source);
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "created|updated|kept");
     assert_eq!(
-        dynamic_property_notices(&out.stderr, "OpaqueEvalPlain"),
+        dynamic_property_notices(&out.diagnostics, "OpaqueEvalPlain"),
         1,
         "{}",
         out.stderr
@@ -1839,7 +1839,7 @@ echo $kid->a, "\n";
     );
     assert!(out.success, "fixture must not fault: {}", out.stderr);
     assert_eq!(out.stdout, "string(7) \"kid-dyn\"\nbase-a\n");
-    assert_eq!(dynamic_property_notices(&out.stderr, "AttrKid"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "AttrKid"), 0, "{}", out.stderr);
 }
 
 /// Verifies a runtime subclass that WIDENS `protected` to `public` is reached by a runtime name.
@@ -1877,7 +1877,7 @@ var_dump(isset($kid->p));
         out.stdout,
         "kid-p\nruntime-set\nruntime-set\nruntime-set\nbool(false)\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "ProtKid"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "ProtKid"), 0, "{}", out.stderr);
 }
 
 /// Verifies an untyped fixed slot keeps PHP's removed state across direct, polymorphic, and Mixed
@@ -1922,7 +1922,7 @@ echo $boxed->boxed, "\n";
         out.stdout,
         "bool(false)\nNULL\nagain\nbool(false)\nNULL\nagain-poly\nbool(false)\nNULL\nagain-boxed\n"
     );
-    assert_eq!(out.stderr.matches("Warning: Undefined property:").count(), 3);
+    assert_eq!(out.diagnostics.matches("Warning: Undefined property:").count(), 3);
 }
 
 /// Verifies a boxed `Mixed` receiver round-trips an undeclared name through the runtime class's
@@ -1958,7 +1958,7 @@ echo $literal->a, "\n";
         out.stdout,
         "string(11) \"runtime-dyn\"\nattr-a\nstring(11) \"literal-dyn\"\nattr-a\n"
     );
-    assert_eq!(dynamic_property_notices(&out.stderr, "MixAttr"), 0, "{}", out.stderr);
+    assert_eq!(dynamic_property_notices(&out.diagnostics, "MixAttr"), 0, "{}", out.stderr);
 }
 
 /// Verifies a `Mixed` receiver whose runtime class declares a TYPED slot gets php's BOTH answers:

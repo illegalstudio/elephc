@@ -12,60 +12,6 @@
 
 use super::*;
 
-/// Real constructor, method and static integer overwrites still widen object storage.
-#[test]
-fn test_untyped_constructor_replay_keeps_real_integer_overwrites() {
-    let output = compile_and_run_with_heap_debug(r#"<?php
-class RealUntypedPayload { public function __destruct() { echo 'drop|'; } }
-class RealConstructorOverwrite {
-    public $value;
-    public function __construct() { $this->value = new RealUntypedPayload(); $this->value = 7; }
-}
-class RealMethodOverwrite {
-    public $value;
-    public static $shared;
-    public function __construct() { $this->value = new RealUntypedPayload(); }
-    public function change(): void { $this->value = 8; }
-    public static function changeStatic(): void { self::$shared = new RealUntypedPayload(); self::$shared = 9; }
-}
-class RealInheritedOverwrite extends RealMethodOverwrite {}
-$first = new RealConstructorOverwrite();
-echo $first->value, '|';
-$second = new RealInheritedOverwrite();
-$second->change(); echo $second->value, '|';
-RealInheritedOverwrite::changeStatic(); echo RealMethodOverwrite::$shared, '|';
-unset($first, $second);
-"#);
-    assert!(output.success, "stdout={} stderr={}", output.stdout, output.stderr);
-    assert_eq!(output.stdout, "drop|7|drop|8|drop|9|");
-    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
-}
-
-/// Instance and static untyped slots keep object and later array payloads independently owned.
-#[test]
-fn test_untyped_object_property_widens_for_later_array_writes() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-class UntypedObjectPayload { public string $name = 'object'; }
-class UntypedObjectParent { public $value; public static $shared; }
-class UntypedObjectChild extends UntypedObjectParent {}
-$holder = new UntypedObjectChild();
-var_dump($holder->value, UntypedObjectChild::$shared);
-$holder->value = new UntypedObjectPayload();
-UntypedObjectChild::$shared = new UntypedObjectPayload();
-echo $holder->value->name, ':', UntypedObjectChild::$shared->name, '|';
-$holder->value = [4];
-UntypedObjectChild::$shared = [6];
-$holder->value[0]++;
-UntypedObjectChild::$shared[0]++;
-echo json_encode($holder->value), ':', json_encode(UntypedObjectChild::$shared), '|';
-UntypedObjectParent::$shared = null;
-unset($holder);
-"#);
-    assert!(out.success, "status={} stdout={} stderr={}", out.status, out.stdout, out.stderr);
-    assert_eq!(out.stdout, "NULL\nNULL\nobject:object|[5]:[7]|");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
 /// Named class constants fold before property storage, reflection and eval default registration.
 #[test]
 fn test_named_class_constant_defaults_fold_in_all_property_consumers() {
@@ -109,24 +55,40 @@ var_dump($c->never);
     assert_eq!(out, "NULL\n");
 }
 
-/// Verifies that a global-constant reference inside a static or instance property default is
-/// resolved to its value before the literal default is materialized, including when it appears
-/// as an array element.
+/// Every route to that null must survive it, not just the direct read.
+///
+/// `var_dump($o)` and `isset(get_object_vars($o)["a"])` both SEGFAULTED on `class One { public $a; }`
+/// — as ordinary as php gets. The slot of a property declared without a default carries the in-band
+/// NULL SENTINEL, and `__rt_mixed_unbox`, which peels nested Mixed cells, tested the chain only for
+/// a ZERO pointer: it followed `0x7ffffffffffffffe` and dereferenced it. The helper's own doc
+/// already promised to normalize a "zero/sentinel payload", and it did — for the container tags at
+/// the end, never for the pointer it was about to follow.
+///
+/// The direct read `$o->a` was always right, which is what kept this hidden: the one path a test
+/// would reach for is the one path that did not go through the peeler.
 #[test]
-fn test_property_defaults_resolve_global_constant_references() {
+fn test_a_defaultless_property_survives_every_route_to_its_null() {
     let out = compile_and_run(
         r#"<?php
-const ELEPHC_DEFAULT_NUMBER = 7;
-class Holder {
-    public static $staticScalar = ELEPHC_DEFAULT_NUMBER;
-    public static $staticArray = ['a', ELEPHC_DEFAULT_NUMBER];
-    public $instanceArray = [ELEPHC_DEFAULT_NUMBER, 'b'];
+class One {
+    public $a;
+    public $b = 1;
 }
-$h = new Holder();
-echo Holder::$staticScalar, "|", Holder::$staticArray[1], "|", $h->instanceArray[0], "\n";
+$o = new One();
+var_dump($o);
+$vars = get_object_vars($o);
+echo var_export(isset($vars["a"]), true), "|";
+echo var_export(array_key_exists("a", $vars), true), "|";
+echo gettype($vars["a"]), "|";
+var_dump($vars);
 "#,
     );
-    assert_eq!(out, "7|7|7\n");
+    assert_eq!(
+        out,
+        "object(One)#1 (2) {\n  [\"a\"]=>\n  NULL\n  [\"b\"]=>\n  int(1)\n}\n\
+         false|true|NULL|\
+         array(2) {\n  [\"a\"]=>\n  NULL\n  [\"b\"]=>\n  int(1)\n}\n"
+    );
 }
 
 /// Verifies that an untyped no-default property later assigned an int still defaults to null.

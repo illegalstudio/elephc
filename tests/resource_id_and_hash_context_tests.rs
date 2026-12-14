@@ -322,6 +322,31 @@ fn standard_streams_keep_their_php_resource_ids() {
     );
 }
 
+/// Verifies a resource survives a by-value `foreach` well enough to be passed to a
+/// builtin that demands a stream.
+///
+/// The element type of `[STDIN, STDOUT, STDERR]` used to be run through
+/// `PhpType::codegen_repr()` before the foreach local was typed, and a resource's
+/// codegen representation is an integer. The loop variable therefore came out as `Int`
+/// and `stream_get_meta_data($s)` was REFUSED at compile time with "stream argument PHP
+/// type Int" — the program never ran at all, so this test asserts output rather than a
+/// diagnostic. Reference PHP 8.5.6 prints `1|2|3 res meta`; only environment-independent
+/// facts are asserted here because the host's `stream_type` for STDIN is `tcp_socket`
+/// under a piped stdin and `STDIO` otherwise.
+#[test]
+fn a_foreach_over_standard_streams_still_yields_resources() {
+    assert_program_output(
+        "resid_foreach_streams",
+        r#"<?php
+foreach ([STDIN, STDOUT, STDERR] as $s) {
+    $meta = stream_get_meta_data($s);
+    echo get_resource_id($s), " ", (is_resource($s) ? "res" : "not"), " ", (count($meta) > 0 ? "meta" : "empty"), "\n";
+}
+"#,
+        "1 res meta\n2 res meta\n3 res meta\n",
+    );
+}
+
 /// Verifies an alias shares its resource's id while a descriptor REUSED after `fclose()`
 /// gets a fresh one, byte-for-byte against reference PHP 8.5.6.
 ///
@@ -1077,19 +1102,20 @@ fn assert_asm_contains_ordered(asm: &str, needles: &[&str]) {
 fn the_runtime_defines_the_resource_type_name_helper_on_both_targets() {
     for (
         target_name,
-        closed_label,
         filter_label,
         context_label,
+        closed_label,
+        process_label,
         open_needles,
         closed_needles,
         filter_needles,
-        end_label,
     ) in [
         (
             "macos-aarch64",
+            "L__rt_resource_type_name_filter_pop:",
+            "L__rt_resource_type_name_context_pop:",
             "L__rt_resource_type_name_closed:",
-            "L__rt_resource_type_name_filter:",
-            "L__rt_resource_type_name_context:",
+            "L__rt_resource_type_name_process:",
             vec![
                 "tbnz x0, #63, L__rt_resource_type_name_closed",
                 "adrp x1, _resource_type_stream@PAGE",
@@ -1109,13 +1135,13 @@ fn the_runtime_defines_the_resource_type_name_helper_on_both_targets() {
                 "mov x2, #13",
                 "ret",
             ],
-            "__rt_resource_write_stdout",
         ),
         (
             "linux-x86_64",
+            "__rt_resource_type_name_filter_pop_x86:",
+            "__rt_resource_type_name_context_pop_x86:",
             "__rt_resource_type_name_closed_x86:",
-            "__rt_resource_type_name_filter_x86:",
-            "__rt_resource_type_name_context_x86:",
+            "__rt_resource_type_name_process_x86:",
             vec![
                 "test rax, rax",
                 "js __rt_resource_type_name_closed_x86",
@@ -1133,7 +1159,6 @@ fn the_runtime_defines_the_resource_type_name_helper_on_both_targets() {
                 "mov rdx, 13",
                 "ret",
             ],
-            "__rt_resource_write_stdout",
         ),
     ] {
         let target = elephc::codegen::platform::Target::parse(target_name).expect("valid target");
@@ -1142,24 +1167,28 @@ fn the_runtime_defines_the_resource_type_name_helper_on_both_targets() {
             target,
             elephc::codegen::RuntimeFeatures::none(),
         );
-        let open_arm = asm_between_labels(&runtime_asm, "__rt_resource_type_name:", closed_label);
+        let open_arm = asm_between_labels(&runtime_asm, "__rt_resource_type_name:", filter_label);
         assert_asm_contains_ordered(open_arm, &open_needles);
         assert!(
             !open_arm.contains("_resource_type_unknown"),
             "the open arm must not name the closed literal ({target_name}):\n{open_arm}"
         );
-        let closed_arm = asm_between_labels(&runtime_asm, closed_label, filter_label);
+        let filter_arm = asm_between_labels(&runtime_asm, filter_label, context_label);
+        assert_asm_contains_ordered(filter_arm, &filter_needles);
+        assert!(
+            !filter_arm.contains("_resource_type_stream_context"),
+            "the filter arm must not name the context literal ({target_name}):\n{filter_arm}"
+        );
+        let context_arm = asm_between_labels(&runtime_asm, context_label, closed_label);
+        assert!(
+            context_arm.contains("_resource_type_stream_context"),
+            "the context arm must name the stream-context literal ({target_name}):\n{context_arm}"
+        );
+        let closed_arm = asm_between_labels(&runtime_asm, closed_label, process_label);
         assert_asm_contains_ordered(closed_arm, &closed_needles);
         assert!(
             !closed_arm.contains("_resource_type_stream"),
             "the closed arm must not name the open literal ({target_name}):\n{closed_arm}"
-        );
-        let filter_arm = asm_between_labels(&runtime_asm, filter_label, context_label);
-        assert_asm_contains_ordered(filter_arm, &filter_needles);
-        let context_arm = asm_between_labels(&runtime_asm, context_label, end_label);
-        assert!(
-            context_arm.contains("_resource_type_stream_context"),
-            "the context arm must name the stream-context literal ({target_name}):\n{context_arm}"
         );
         assert!(
             runtime_asm.contains("_resource_type_stream:\n    .ascii \"stream\""),

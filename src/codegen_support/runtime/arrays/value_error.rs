@@ -92,7 +92,12 @@ pub(in crate::codegen_support::runtime) fn emit_throw_static_message_x86_64(
 ) {
     emitter.instruction("push rbp");                                            // preserve caller frame pointer for exception allocation
     emitter.instruction("mov rbp, rsp");                                        // establish aligned helper frame
-    emitter.instruction("sub rsp, 16");                                         // keep the nested heap allocation call 16-byte aligned
+    // This is shared, inlined text reached by a `jmp` from several different frames, so its
+    // entry residue is not fixed. Align explicitly instead of subtracting a constant: a caller
+    // that unwound to its own entry and one that kept a 16-byte frame then both reach the
+    // allocation call on a legal boundary. The path never returns, so the discarded bytes below
+    // the aligned pointer are irrelevant.
+    emitter.instruction("and rsp, -16");                                        // align the nested calls regardless of the caller's frame
     emitter.instruction("mov rax, 56");                                         // request Throwable payload storage (message/code/previous)
     emitter.instruction("call __rt_heap_alloc");                                // allocate the ValueError object payload
     emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))); // stamp the canonical x86_64 heap-kind word (magic + kind 6 throwable)

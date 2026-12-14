@@ -302,7 +302,8 @@ Target:
   --php-version VERSION   8.0 through 8.6 (detected; fallback: 8.5)
 
 Codegen:
-  --heap-size BYTES       Fixed heap size in bytes (default: 134217728)
+  --heap-size BYTES       Fixed heap size in bytes (default: 134217728, php's memory_limit)
+                          `--ini memory_limit=256M` sets it too; this flag wins.
   --null-repr MODE        tagged (default) | sentinel
   --regalloc MODE         linear (default) | stack
   --ir-opt on|off         EIR optimization passes (default: on; --no-ir-opt is an alias for --ir-opt=off)
@@ -312,10 +313,10 @@ Codegen:
   --instrument            Embed the profiling capability, dormant until `elephc monitor`
                           asks. Local/--exact captures report exact wall time,
                           allocations, retained objects, DB queries/wait, outgoing
-                          network operations/wait and calls, rooted at {main}; file
-                          I/O is not measured. A service's
-                          default answer is sampled CPU time. Inlined functions
-                          fold into their caller (as with --counters).
+                          network operations/wait, STREAM operations and calls,
+                          rooted at {main}; file I/O is counted, not timed. A
+                          service's default answer is sampled CPU time. Inlined
+                          functions fold into their caller (as with --counters).
   --instrument=NAMES      Embed it for the named functions only (comma list; trailing
                           `*` matches by prefix; name `{main}` for the top-level root;
                           or use @file with one name per line)
@@ -792,6 +793,16 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         process::exit(0);
     }
 
+    // php's own default `memory_limit`, VERIFIED on 8.5.6: `php -n -r 'echo
+    // ini_get("memory_limit");'` answers `128M` with and without an ini file. elephc reserved
+    // 8 MB, sixteen times less, so a program php runs comfortably died here with `Fatal error:
+    // heap memory exhausted` — php-src's `streams/bug72221.phpt` is one, and it passes verbatim
+    // at this size.
+    //
+    // The arena is a `.comm` symbol, so it lives in BSS: MEASURED, the same program built at 8 MB
+    // and at 128 MB produces a byte-identical 71064-byte binary and the same 1523712-byte peak
+    // RSS. Nothing loops over the arena either — every reader of `_heap_max` compares against it.
+    // The larger default therefore costs address space and nothing else.
     let mut heap_size: usize = 134_217_728; // 128 MB, PHP's default memory_limit
     let mut heap_size_explicit = false;
     let mut gc_stats = false;
@@ -1175,6 +1186,16 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         // and are silent whenever it was unambiguous.
         for note in resolved.notes {
             eprintln!("  note: {note}");
+        }
+    }
+
+    // `memory_limit` is what a php programmer reaches for, and elephc already has php's `-d` in
+    // `--ini`. An explicit `--heap-size` still wins: it is the lower-level knob. The arena
+    // cannot address more than `MAX_HEAP_SIZE` on every supported target, which
+    // `apply_startup_memory_limit` also enforces after the project manifest is merged.
+    if !heap_size_explicit {
+        if let Some(limit) = memory_limit_heap_size(&ini_overrides) {
+            heap_size = limit.min(MAX_HEAP_SIZE);
         }
     }
 
@@ -1787,6 +1808,15 @@ fn parse_emit(value: &str) -> Emit {
     }
 }
 
+/// The arena `memory_limit = -1` selects.
+///
+/// php's `-1` means "no limit", which a FIXED reservation cannot be. The honest answer is the
+/// largest arena elephc reserves, said out loud here rather than silently handing back the
+/// default: a program whose ini says `-1` is asking for room, and giving it 128 MB without a word
+/// would surface later as `heap memory exhausted` with nothing to point at. It is BSS like every
+/// other size, so it is free until touched.
+const UNLIMITED_MEMORY_LIMIT_HEAP: usize = 1024 * 1024 * 1024;
+
 /// Largest heap arena the emitted data layout can address on every supported target.
 ///
 /// The runtime reserves the heap, the concat scratch arena and the object-handle side
@@ -1795,6 +1825,29 @@ fn parse_emit(value: &str) -> Emit {
 /// window and the linker fails with a raw `ADRP out of range` fixup, so the ceiling is
 /// enforced here instead.
 pub(crate) const MAX_HEAP_SIZE: usize = 1 << 30;
+
+/// Reads php's `memory_limit` out of the `--ini` overrides as a heap size.
+///
+/// The quantity parser is php-src's own, suffixes and all (`128M`, `1G`, `0x…`), so
+/// `--ini memory_limit=256M` and `php -d memory_limit=256M` agree on the number. A value below
+/// the allocator's floor is refused the same way `--heap-size` refuses it, because it is the same
+/// mistake said a different way.
+fn memory_limit_heap_size(overrides: &[(String, String)]) -> Option<usize> {
+    let raw = overrides
+        .iter()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("memory_limit"))
+        .map(|(_, value)| value.as_str())?;
+    let (bytes, _) = crate::opcache::directives::parse_ini_quantity(raw);
+    if bytes < 0 {
+        return Some(UNLIMITED_MEMORY_LIMIT_HEAP);
+    }
+    let bytes = bytes as usize;
+    if bytes < 65536 {
+        fail("Invalid memory_limit: must be at least 65536 bytes, or -1");
+    }
+    Some(bytes)
+}
 
 /// Parse a heap size value, returning a value >= 65536 or exit with an error.
 fn parse_heap_size(value: &str) -> usize {

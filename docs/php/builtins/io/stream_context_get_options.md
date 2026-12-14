@@ -6,13 +6,13 @@ description: "Retrieves options for the specified stream context."
 ## stream_context_get_options()
 
 ```php
-function stream_context_get_options(resource $context): array
+function stream_context_get_options(resource $stream_or_context): array
 ```
 
 Retrieves options for the specified stream context.
 
 **Parameters**:
-- `$context` (`resource`)
+- `$stream_or_context` (`resource`)
 
 **Returns**: `array`
 

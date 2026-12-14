@@ -8,6 +8,7 @@
 //! Key details:
 //! - Dynamic include errors are reported early because the compiler needs a closed source graph.
 
+use crate::names::Name;
 use crate::parser::ast::{BinOp, Expr, ExprKind};
 
 use super::state::{resolve_constant_ref, ResolveState};
@@ -36,7 +37,84 @@ pub(super) fn fold_include_path(expr: &Expr, state: &ResolveState) -> Result<Str
                 name.as_str()
             )
         }),
+        // A top-level variable holding a known string (`$file_path = __DIR__;`).
+        ExprKind::Variable(name) => state
+            .string_locals
+            .get(name)
+            .cloned()
+            .ok_or_else(|| include_path_error_message(expr)),
+        ExprKind::FunctionCall { name, args } => {
+            fold_include_path_call(name, args, state)
+                .ok_or_else(|| include_path_error_message(expr))
+        }
         _ => Err(include_path_error_message(expr)),
+    }
+}
+
+/// Folds the two path-building calls php-src's tests put in include paths.
+///
+/// `dirname($path[, $levels])` follows php's rule for a POSIX path, and `sprintf()` is folded only
+/// when its format has nothing but `%s` and `%%` conversions, each `%s` taking the next argument
+/// as a string — `sprintf("%s/../file.inc", __DIR__)`. Anything else is not a constant path.
+fn fold_include_path_call(name: &Name, args: &[Expr], state: &ResolveState) -> Option<String> {
+    // The fold may only stand in for the GLOBAL builtin. `\App\sprintf(...)` or
+    // `App\sprintf(...)` calls a different function, which can return another path or have
+    // side effects; folding it would silently include the wrong file. An unqualified
+    // `sprintf` in a namespace reaches the global builtin only when no namespaced function
+    // shadows it, and the resolver cannot know that here, so a namespaced file must spell the
+    // global name with a leading backslash.
+    let global = name.parts.len() == 1
+        && (name.is_fully_qualified() || state.namespace.as_deref().unwrap_or("").is_empty());
+    if !global {
+        return None;
+    }
+    match name.last_segment()?.to_ascii_lowercase().as_str() {
+        "dirname" => {
+            let path = fold_include_path(args.first()?, state).ok()?;
+            let levels = match args.get(1).map(|arg| &arg.kind) {
+                None => 1,
+                Some(ExprKind::IntLiteral(levels)) if *levels >= 1 => *levels as usize,
+                Some(_) => return None,
+            };
+            if args.len() > 2 {
+                return None;
+            }
+            Some((0..levels).fold(path, |path, _| php_dirname(&path)))
+        }
+        "sprintf" => {
+            let format = fold_include_path(args.first()?, state).ok()?;
+            let mut values = args[1..].iter();
+            let mut out = String::new();
+            let mut chars = format.chars();
+            while let Some(c) = chars.next() {
+                if c != '%' {
+                    out.push(c);
+                    continue;
+                }
+                match chars.next()? {
+                    '%' => out.push('%'),
+                    's' => out.push_str(&fold_include_path(values.next()?, state).ok()?),
+                    _ => return None,
+                }
+            }
+            values.next().is_none().then_some(out)
+        }
+        _ => None,
+    }
+}
+
+/// php's `dirname()` for a POSIX path: drop trailing slashes, then the last component.
+fn php_dirname(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return if path.is_empty() { String::new() } else { "/".to_string() };
+    }
+    match trimmed.rfind('/') {
+        None => ".".to_string(),
+        Some(index) => {
+            let parent = trimmed[..index].trim_end_matches('/');
+            if parent.is_empty() { "/".to_string() } else { parent.to_string() }
+        }
     }
 }
 

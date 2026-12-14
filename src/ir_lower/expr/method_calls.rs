@@ -564,6 +564,13 @@ pub(super) fn lower_method_call(
     let result_staging = prepublish_user_call_result(
         ctx, sig.as_ref(), &return_alias, &result_type, expr.span,
     );
+    // php names `Class::method()` in an argument TypeError, and falls back to the bare method
+    // name when the receiver's class is not singular here.
+    let callee = singular_object_class(&ctx.builder.value_php_type(object.value))
+        .map(|(class_name, _)| {
+            format!("{}::{dispatch_method}", class_name.trim_start_matches('\\'))
+        })
+        .unwrap_or_else(|| dispatch_method.to_string());
     // A nullable receiver (`?C`, as `C::parse()` returns) still names `C` in the scalar
     // parameter guard's `TypeError`, as PHP does.
     let receiver_class =
@@ -591,7 +598,7 @@ pub(super) fn lower_method_call(
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
     ctx.scalar_guards_unrecorded = unrecorded_scalar_guards;
-    let arg_values = lower_args_with_signature(ctx, sig.as_ref(), call_args);
+    let arg_values = lower_args_with_signature_for(ctx, sig.as_ref(), call_args, Some(&callee));
     ctx.scalar_guards_unrecorded = false;
     ctx.call_description = previous_description;
     ctx.call_site_span = previous_call_site;

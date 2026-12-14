@@ -139,17 +139,17 @@ pub fn contract_names() -> impl Iterator<Item = &'static str> {
 /// One ordinary by-value parameter.
 macro_rules! param {
     ($name:literal, $ty:expr) => {
-        ParamSpec { name: $name, ty: $ty, default: None, by_ref: false }
+        ParamSpec { name: $name, ty: $ty, default: None, by_ref: false , writes: None}
     };
     ($name:literal, $ty:expr, $default:expr) => {
-        ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false }
+        ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false , writes: None}
     };
 }
 
 /// One by-reference parameter.
 macro_rules! ref_param {
     ($name:literal, $ty:expr) => {
-        ParamSpec { name: $name, ty: $ty, default: None, by_ref: true }
+        ParamSpec { name: $name, ty: $ty, default: None, by_ref: true , writes: None}
     };
 }
 
@@ -178,6 +178,7 @@ macro_rules! sodium_contract {
             extension: false,
             internal: false,
             requirements: &[],
+            variadic_writes: None,
         }
     };
 }
@@ -207,6 +208,7 @@ macro_rules! sodium_prelude_contract {
             extension: false,
             internal: false,
             requirements: &[],
+            variadic_writes: None,
         }
     };
 }

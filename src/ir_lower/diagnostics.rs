@@ -22,11 +22,15 @@ use crate::span::Span;
 thread_local! {
     /// Refusals recorded while lowering the current program, in emission order.
     static REFUSALS: RefCell<Vec<CompileError>> = const { RefCell::new(Vec::new()) };
+    /// Refusals that no speculative retry may discard: the rejected shape is not a
+    /// representation choice that a later attempt could lower differently.
+    static HARD_REFUSALS: RefCell<Vec<CompileError>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Clears the sink before a lowering run so no earlier run's refusal is reported.
 pub(crate) fn begin_collection() {
     REFUSALS.with(|refusals| refusals.borrow_mut().clear());
+    HARD_REFUSALS.with(|refusals| refusals.borrow_mut().clear());
 }
 
 /// Records one unsupported lowering shape at `span`.
@@ -36,6 +40,20 @@ pub(crate) fn begin_collection() {
 /// error `program::lower` returns before the module is handed to codegen.
 pub(crate) fn refuse(span: Span, message: &str) {
     REFUSALS.with(|refusals| {
+        refusals
+            .borrow_mut()
+            .push(CompileError::new(span, message));
+    });
+}
+
+/// Records a refusal that a speculative retry must not roll back.
+///
+/// Used for shapes that are refused for a reason independent of the representation the retry
+/// picks — a typed pointer/container element bound to a wider `mixed &`, for example. The
+/// ordinary sink is rollback-safe by design; these are not, because the retry may reuse the
+/// already-lowered call and never record them again.
+pub(crate) fn refuse_always(span: Span, message: &str) {
+    HARD_REFUSALS.with(|refusals| {
         refusals
             .borrow_mut()
             .push(CompileError::new(span, message));
@@ -64,6 +82,12 @@ pub(crate) fn rollback_to(mark: usize) {
 
 /// Removes and returns the earliest recorded refusal, if any.
 pub(crate) fn take_first() -> Option<CompileError> {
+    if let Some(error) = HARD_REFUSALS.with(|refusals| {
+        let mut refusals = refusals.borrow_mut();
+        if refusals.is_empty() { None } else { Some(refusals.remove(0)) }
+    }) {
+        return Some(error);
+    }
     REFUSALS.with(|refusals| {
         let mut refusals = refusals.borrow_mut();
         if refusals.is_empty() {

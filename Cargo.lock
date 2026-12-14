@@ -829,6 +829,7 @@ dependencies = [
  "rustls-pemfile",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
  "stacker",
  "syn 2.0.117",
@@ -1131,8 +1132,10 @@ name = "elephc-tls"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "md-5 0.10.6",
  "rustls",
  "rustls-pemfile",
+ "sha1",
  "webpki-roots",
 ]
 

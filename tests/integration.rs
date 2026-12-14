@@ -98,6 +98,8 @@ mod opcache_strict_invalidate_tests;
 mod parser_tests;
 #[path = "php_ext_tests.rs"]
 mod php_ext_tests;
+#[path = "php_oracle_manifest_tests.rs"]
+mod php_oracle_manifest_tests;
 #[path = "php_profile_floor_tests.rs"]
 mod php_profile_floor_tests;
 #[path = "php_profile_independence_tests.rs"]
@@ -138,6 +140,8 @@ mod verify_release_artifact;
 mod web_session_tests;
 #[path = "web_tests.rs"]
 mod web_tests;
+#[path = "x86_helper_abi_tests.rs"]
+mod x86_helper_abi_tests;
 
 /// Returns the runtime-cache directory every test process on this machine shares.
 ///

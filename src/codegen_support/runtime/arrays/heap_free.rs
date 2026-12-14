@@ -662,7 +662,47 @@ fn emit_heap_free_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool, mbstrin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen_support::platform::Target;
+    use crate::codegen_support::platform::{Platform, Target};
+
+    /// `__rt_heap_free` must bound the pointer BEFORE it reads any header from it.
+    ///
+    /// The contract callers rely on is "hand me anything; I ignore what is not mine", and
+    /// `__rt_fputcsv` uses it on every non-string field: `__rt_mixed_cast_string` renders an int,
+    /// a float or a bool into the shared concat arena and returns a pointer into THAT, not into
+    /// the heap. Implementing the contract by reading the candidate's kind word first inverts it
+    /// — the foreign pointer is dereferenced outside the heap in order to decide it is foreign,
+    /// and if those bytes happen to carry the marker the arena is threaded onto the free list.
+    ///
+    /// This is pinned on the emitted assembly because this host runs one architecture, and the
+    /// two halves disagreed: AArch64 bounded first, x86_64 did not.
+    /// The check is scoped against the DEBUG-MODE flag rather than against the header load, and
+    /// that scoping is the whole test. Both halves range-check inside the heap-debug block, so
+    /// "does a range check appear before the first header read" was already true of the broken
+    /// x86_64 form and would have passed with the defect present. What distinguishes them is
+    /// whether the bound is taken UNCONDITIONALLY — before `_heap_debug_enabled` is even read —
+    /// or only when heap-debug happens to be on, which is off in every ordinary run.
+    #[test]
+    fn test_heap_free_bounds_the_pointer_before_reading_its_header() {
+        for arch in [Arch::AArch64, Arch::X86_64] {
+            let mut emitter = Emitter::new(Target::new(Platform::Linux, arch));
+            emit_heap_free(&mut emitter, false, false);
+            let asm = emitter.output();
+            let at = asm
+                .find("__rt_heap_free:")
+                .unwrap_or_else(|| panic!("{arch:?}: the helper must be labelled"));
+            let bounded = asm[at..]
+                .find("_heap_buf")
+                .unwrap_or_else(|| panic!("{arch:?}: the helper must name the heap base"));
+            let debug_gate = asm[at..]
+                .find("_heap_debug_enabled")
+                .unwrap_or_else(|| panic!("{arch:?}: the helper must consult the debug flag"));
+            assert!(
+                bounded < debug_gate,
+                "{arch:?}: the pointer must be bounded before the debug gate, or an ordinary \
+                 run reads the header of a pointer that was never ours"
+            );
+        }
+    }
 
     /// Non-object frees bypass the preserving handle helper through its authoritative side table.
     #[test]

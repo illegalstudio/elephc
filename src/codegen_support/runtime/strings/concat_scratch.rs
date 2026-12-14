@@ -30,6 +30,9 @@ use crate::codegen_support::platform::Arch;
 use crate::codegen_support::sentinels::CONCAT_TEMP_HEAP_KIND;
 use crate::codegen_support::runtime::data::{ALLOC_OVERFLOW_MSG, CONCAT_OVERFLOW_MSG};
 
+/// Bytes of shared scratch storage a result may occupy before it moves to the heap.
+pub(crate) const CONCAT_BUF_CAPACITY: usize = 65536;
+
 /// Bytes a float formatter may write at its destination: `snprintf`'s 48-byte cap plus headroom.
 pub(crate) const FLOAT_WINDOW_BYTES: usize = 64;
 

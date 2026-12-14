@@ -140,7 +140,8 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
         emitter.instruction("call r10");                                        // rax = boxed int-or-float PHP number
         emitter.instruction("sub rsp, 16");                                     // reserve an aligned slot for the number box
         emitter.instruction("mov QWORD PTR [rsp], rax");                        // park the number box across the unbox call
-        emitter.instruction("mov rdi, rax");                                    // pass the boxed number to the unbox helper
+        // __rt_mixed_unbox reads its box from rax, which still holds the cast result; the
+        // old `mov rdi, rax` told the reader the wrong register and tripped the ABI audit.
         emitter.instruction("call __rt_mixed_unbox");                           // rax=tag, rdi=lo, rdx=hi for the cast value
         emitter.instruction("mov QWORD PTR [rbp - 64], rax");                   // store the cast tag into the entry cell
         emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                   // store the cast low payload word into the entry cell

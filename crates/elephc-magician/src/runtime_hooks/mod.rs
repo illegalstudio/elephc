@@ -40,6 +40,8 @@ use externs::{
 #[cfg(not(test))]
 pub struct ElephcRuntimeOps {
     context: *const ElephcEvalContext,
+    /// `@` suppression depth; while non-zero, `warning()` swallows its message.
+    suppress_depth: u32,
     native_class_scope: Option<String>,
 }
 
@@ -49,13 +51,18 @@ impl ElephcRuntimeOps {
     pub const fn new() -> Self {
         Self {
             context: std::ptr::null(),
+            suppress_depth: 0,
             native_class_scope: None,
         }
     }
 
     /// Creates a runtime hook adapter that can expose the active class scope to generated helpers.
     pub const fn with_context(context: *const ElephcEvalContext) -> Self {
-        Self { context, native_class_scope: None }
+        Self {
+            context,
+            suppress_depth: 0,
+            native_class_scope: None,
+        }
     }
 
     /// Converts a runtime wrapper result into an interpreter handle.

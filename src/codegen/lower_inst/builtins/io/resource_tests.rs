@@ -32,7 +32,10 @@ mod resource_release_sentinel_tests {
     fn aarch64_stamps_the_negated_resource_id() {
         let asm = emit_for(Target::new(Platform::MacOS, Arch::AArch64));
         assert!(asm.contains("ldr x9, [sp], #16"), "{asm}");
-        assert!(asm.contains("mov x11, x0"), "{asm}");
+        // The registry fast path of id_of does not preserve volatile scratch, so the box
+        // and the handle are stashed across BOTH helper calls instead of trusted in x9/x11.
+        assert!(asm.contains("stp x9, x0, [sp, #-16]!"), "{asm}");
+        assert!(asm.contains("ldp x9, x11, [sp], #16"), "{asm}");
         assert!(asm.contains("bl __rt_resource_id_of"), "{asm}");
         assert!(asm.contains("neg x10, x0"), "{asm}");
         assert!(asm.contains("str x10, [x9, #8]"), "{asm}");
@@ -43,15 +46,19 @@ mod resource_release_sentinel_tests {
         );
     }
 
-    /// Pins the same stamp on x86_64. The stash slot is released BEFORE the call so the
-    /// helper runs on the frame's own alignment, and `r10`/`r11` carry the handle and the
-    /// box pointer across it — both are pushed and popped by `__rt_resource_id_of`.
+    /// Pins the same stamp on x86_64. The stash slot is released BEFORE the calls so the
+    /// helpers run on the frame's own alignment, and the box pointer plus native handle
+    /// are pushed/popped across them because the registry fast path clobbers caller-saved
+    /// registers.
     #[test]
     fn x86_64_stamps_the_negated_resource_id() {
         let asm = emit_for(Target::new(Platform::Linux, Arch::X86_64));
         assert!(asm.contains("mov r11, QWORD PTR [rsp]"), "{asm}");
         assert!(asm.contains("add rsp, 16"), "{asm}");
-        assert!(asm.contains("mov r10, rax"), "{asm}");
+        assert!(asm.contains("push r11"), "{asm}");
+        assert!(asm.contains("push rax"), "{asm}");
+        assert!(asm.contains("pop r10"), "{asm}");
+        assert!(asm.contains("pop r11"), "{asm}");
         assert!(asm.contains("call __rt_resource_id_of"), "{asm}");
         assert!(asm.contains("neg rax"), "{asm}");
         assert!(asm.contains("mov QWORD PTR [r11 + 8], rax"), "{asm}");

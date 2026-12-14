@@ -212,10 +212,10 @@ pub(crate) fn emit_compress_arm64(
     emitter.instruction("strb w11, [x9]");                                      // record the bzip2 write filter for this descriptor
 
     // -- publish the helper addresses so __rt_fwrite / fclose can call them --
-    abi::emit_symbol_address(emitter, "x11", fwrite_label);
+    abi::emit_local_symbol_address(emitter, "x11", fwrite_label);
     abi::emit_symbol_address(emitter, "x9", "_bz2_fwrite_fn");
     emitter.instruction("str x11, [x9]");                                       // _bz2_fwrite_fn = the compress fwrite helper
-    abi::emit_symbol_address(emitter, "x11", close_label);
+    abi::emit_local_symbol_address(emitter, "x11", close_label);
     abi::emit_symbol_address(emitter, "x9", "_bz2_close_fn");
     emitter.instruction("str x11, [x9]");                                       // _bz2_close_fn = the compress close helper
 

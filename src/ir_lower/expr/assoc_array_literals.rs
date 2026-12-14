@@ -504,8 +504,15 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         }
         ExprKind::ArrayLiteral(items) => Some(array_literal_type_for_ir(ctx, items, array)),
         ExprKind::ArrayLiteralAssoc(pairs) => Some(assoc_array_literal_type_for_ir(ctx, pairs, array)),
-        // Any other receiver that loads a buffer (`make()[0]`, `($b ?? $c)[0]`) is typed from
-        // what its own lowering loads; other receivers keep the previous syntactic answer.
+        // A call result is subscripted directly often enough to matter — `meta()["mode"]`. Without
+        // this arm the caller fell back to `infer_expr_type_syntactic`, whose last resort for an
+        // unknown call is `int`, so a ternary merging that read with `false` typed its temp `int`
+        // and CAST the string element to one: `$c ? false : meta()["mode"]` printed `0`. A call
+        // returning a buffer keeps main's buffer typing.
+        ExprKind::FunctionCall { name, .. } => buffer_receiver_type_for_ir(ctx, array)
+            .or_else(|| Some(call_return_type(ctx, name, &[]))),
+        // Any other receiver that loads a buffer (`($b ?? $c)[0]`) is typed from what its own
+        // lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
     }?;
     if let Some((class_name, _)) = singular_object_class(&array_ty) {

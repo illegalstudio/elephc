@@ -312,11 +312,14 @@ pclose($p);
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Filters on user-wrapper streams (synthetic descriptors) have no per-fd entry yet. PHP
-/// applies them (`closed:ABC[DEF]` then `onClose`); elephc reports `false` instead of
-/// claiming success while dropping the filter, and never leaks a user filter instance.
+/// Verifies filters attached to a USER-WRAPPER stream apply, close in PHP's order, and do not leak.
+///
+/// Synthetic wrapper descriptors once had no per-fd filter entry, so elephc answered `false`
+/// rather than claim success while dropping the filter. The chain now attaches and runs: the
+/// wrapper's `stream_write()` sees the upper-cased payload, the filter's `onClose()` runs BEFORE
+/// the wrapper's `stream_close()` (php invalidates the chains first), and the heap is clean.
 #[test]
-fn test_filters_on_user_wrapper_streams_are_refused_without_leaking() {
+fn test_filters_on_user_wrapper_streams_apply_without_leaking() {
     let output = compile_and_run_with_heap_debug(
         r#"<?php
 class MemW {
@@ -344,13 +347,23 @@ fclose($h);
 "#,
     );
     assert!(output.success, "{:?}\n{}", output.status, output.stderr);
-    assert_eq!(output.stdout, "bool(false)\nbool(false)\nclosed:abc\n");
+    assert_eq!(
+        output.stdout,
+        concat!(
+            "resource(7) of type (stream filter)\n",
+            "resource(8) of type (stream filter)\n",
+            "onClose\n",
+            "closed:ABC\n",
+        ),
+    );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
-/// `fsockopen("tls://...")` publishes its TLS session in the growable `_tls_sessions` table, so a
-/// socket above fd 300 still routes `fwrite()` through elephc-tls: the loopback peer must see
-/// a TLS handshake record (0x16) rather than the plaintext payload.
+/// `fsockopen("tls://...")` drives the TLS handshake through elephc-tls on a descriptor above
+/// fd 300: the loopback peer must see a TLS handshake record (0x16) rather than a plaintext
+/// write. The peer answers with a fatal handshake alert, so php's eager handshake fails and
+/// `fsockopen()` reports `false` — MEASURED on `php -n` 8.5.10 against the same peer:
+/// `bool(false)` after "SSL: Handshake timed out" / "Failed to enable crypto".
 #[test]
 fn test_high_fd_fsockopen_tls_routes_writes_through_the_session() {
     if !ensure_fd_headroom("test_high_fd_fsockopen_tls_routes_writes_through_the_session", NEEDED_FDS) {
@@ -387,15 +400,14 @@ $s = fsockopen("tls://127.0.0.1", __PORT__);
 var_dump(is_resource($s));
 // Never runs: it only makes the program link the elephc-tls bridge.
 if ($argc > 99) { stream_socket_enable_crypto($s, true); }
-@fwrite($s, "plain");
-fclose($s);
+if (is_resource($s)) { @fwrite($s, "plain"); fclose($s); }
 foreach ($pad as $q) { fclose($q); }
 echo "done\n";
 "#
         .replace("__PORT__", &port.to_string())
     );
     let (out, dir) = compile_and_run_in_dir(&source);
-    assert_eq!(out, "bool(true)\ndone\n");
+    assert_eq!(out, "bool(false)\ndone\n");
     let first = rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("loopback peer reported the first byte");

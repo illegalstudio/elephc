@@ -98,25 +98,29 @@ pub(crate) fn elephc_cli_command_with_mbstring_native(dir: &Path) -> Command {
     command
 }
 
-/// Builds a native project for eval-catalog fixtures that also declares the managed GMP package.
+/// Builds a native project for eval-catalog fixtures that declares the managed native packages.
 ///
-/// The eval builtin-catalog probe covers every registry builtin, including `ext/gmp`, so the
-/// compiler requires the project to declare the pinned native package even though the probe
-/// only asks `function_exists()`. Reuse the mbstring/regex fixture project, append the GMP
-/// dependency and lock stanza, and copy the globally materialized artifact into the fixture
-/// cache so the compiler can resolve it without a network or install step.
+/// The eval builtin-catalog probe covers every registry builtin, including `ext/gmp` and
+/// `ext/sodium`, so the compiler requires the project to declare the pinned native packages even
+/// though the probe only asks `function_exists()`. Reuse the mbstring/regex fixture project,
+/// append the GMP and libsodium dependencies and lock stanzas, and copy the globally materialized
+/// artifacts into the fixture cache so the compiler can resolve them without a network or install
+/// step.
 pub(crate) fn elephc_cli_command_with_eval_catalog_native(dir: &Path) -> Command {
     let command = elephc_cli_command_with_mbstring_native(dir);
     let manifest = dir.join("elephc.toml");
     let mut manifest_text = std::fs::read_to_string(&manifest).expect("read eval catalog manifest");
-    manifest_text.push_str("gmp = \"6.3.0\"\n");
-    std::fs::write(&manifest, manifest_text).expect("write eval catalog manifest with gmp");
+    manifest_text.push_str("gmp = \"6.3.0\"\nlibsodium = \"1.0.22\"\n");
+    std::fs::write(&manifest, manifest_text)
+        .expect("write eval catalog manifest with gmp and libsodium");
 
     let lock = dir.join("elephc.lock");
     let lock_text = std::fs::read_to_string(&lock).expect("read eval catalog lock");
     let gmp_lock = include_str!("../../../examples/gmp/elephc.lock");
-    let merged_lock = merge_lock_stanzas(&lock_text, gmp_lock);
-    std::fs::write(&lock, merged_lock).expect("write eval catalog lock with gmp");
+    let sodium_lock = include_str!("../../../examples/sodium/elephc.lock");
+    let merged_lock = merge_lock_stanzas(&merge_lock_stanzas(&lock_text, gmp_lock), sodium_lock);
+    std::fs::write(&lock, merged_lock)
+        .expect("write eval catalog lock with gmp and libsodium");
 
     let fixture_cache = command
         .get_envs()
@@ -133,12 +137,14 @@ pub(crate) fn elephc_cli_command_with_eval_catalog_native(dir: &Path) -> Command
                 .map(|home| PathBuf::from(home).join(".cache/elephc/native"))
         });
     if let Some(global_root) = global_root {
-        let source = global_root.join("artifacts/gmp");
-        if source.is_dir() {
-            let destination = fixture_cache.join("artifacts/gmp");
-            if source != destination {
-                copy_tree(&source, &destination)
-                    .expect("copy managed gmp artifact into fixture cache");
+        for package in ["gmp", "libsodium"] {
+            let source = global_root.join("artifacts").join(package);
+            if source.is_dir() {
+                let destination = fixture_cache.join("artifacts").join(package);
+                if source != destination {
+                    copy_tree(&source, &destination)
+                        .unwrap_or_else(|error| panic!("copy managed {package} artifact into fixture cache: {error}"));
+                }
             }
         }
     }

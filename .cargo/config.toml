@@ -1,18 +1,15 @@
-# Cargo configuration for local builds and test runs.
-
+# Cargo settings that apply to every invocation from this repository.
+#
+# The value here is the same one `.github/workflows/ci.yml` sets for the whole workflow, and for
+# the same reason it gives: deep parser/lowering fixtures overflow Rust's small default worker
+# stack. Without it a LOCAL `cargo test -p elephc --test codegen_tests` does not fail a test — the
+# process ABORTS on `codegen::fibers::scenarios::test_suspended_fiber_recursion_budget_does_not_
+# leak_to_main` with `fatal runtime error: stack overflow` and SIGABRT, so the remaining ~8 000
+# tests report nothing at all and the `test result:` line never appears. The fixture compiles PHP
+# with 128 live locals IN PROCESS; it is the compiler's recursion over that expression tree that
+# runs out of stack, not the program it produces.
+#
+# Setting it here rather than only in CI is what stops a contributor's local run from being a
+# different configuration than the one the gate uses.
 [env]
-# Rust gives a SPAWNED thread 2 MiB of stack, against 8 MiB for a process's main thread.
-# `cargo test` runs every test on a spawned thread, so a test that compiles a deeply nested
-# expression overflows there while the same program compiles fine through the CLI — the
-# compiler walks an expression tree recursively, and a 128-term sum is 128 frames deep.
-#
-# Measured: `test_suspended_fiber_recursion_budget_does_not_leak_to_main` builds exactly that
-# shape and aborted the WHOLE codegen test process with `fatal runtime error: stack
-# overflow`. Because the process aborts, no summary line is printed and every other test's
-# result is lost, so a full local suite could not give a verdict at all. `elephc check` on
-# the same generated file succeeds, which is what identifies this as the thread stack rather
-# than a compiler limit.
-#
-# CI runs nextest, which gives each test its own process and therefore the main thread's 8 MiB,
-# so this only ever mattered locally.
-RUST_MIN_STACK = "16777216"
+RUST_MIN_STACK = "33554432"

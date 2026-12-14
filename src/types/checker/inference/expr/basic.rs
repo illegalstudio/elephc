@@ -29,7 +29,18 @@ impl Checker {
             ExprKind::BoolLiteral(false) => Ok(PhpType::False),
             ExprKind::BoolLiteral(true) => Ok(PhpType::Bool),
             ExprKind::Null => Ok(PhpType::Void),
-            ExprKind::StringLiteral(_) => Ok(PhpType::Str),
+            ExprKind::StringLiteral(value) => {
+                // `file()` only links compression for a literal URL, because a non-literal
+                // path is usually local. A computed `compress.*://` URL still names its
+                // scheme in a literal prefix, so record the same library when the checker
+                // sees that prefix anywhere in the source.
+                if let Some(library) =
+                    crate::builtins::semantics::compression_url_library(value)
+                {
+                    self.require_builtin_library(library);
+                }
+                Ok(PhpType::Str)
+            }
             ExprKind::IntLiteral(_) => Ok(PhpType::Int),
             ExprKind::FloatLiteral(_) => Ok(PhpType::Float),
             // `$GLOBALS` is the program's global symbol table projected as an array. It is

@@ -43,7 +43,11 @@ pub(super) fn lower_while(
         receiver_pin: None,
     });
     ctx.builder.position_at_end(header);
+    // The back edge re-enters the condition, so a store inside it — `while (($s = f()) !== '')`,
+    // the idiomatic read loop — overwrites the previous iteration's value and must release it.
+    ctx.enter_loop_back_edge_expression();
     lower_condition(ctx, condition, body_block, LoopJumpJoins::exit_target(&joins, exit));
+    ctx.leave_loop_back_edge_expression();
 
     retain_loop_body_facts(ctx, &closure_facts);
     ctx.builder.position_at_end(body_block);
@@ -100,7 +104,9 @@ pub(super) fn lower_do_while(
     }
 
     ctx.builder.position_at_end(cond_block);
+    ctx.enter_loop_back_edge_expression();
     lower_condition(ctx, condition, body_block, LoopJumpJoins::exit_target(&joins, exit));
+    ctx.leave_loop_back_edge_expression();
     ctx.loop_stack.pop();
     ctx.pop_loop_carried_missing_strings();
     ctx.clear_static_callable_locals();
@@ -176,9 +182,17 @@ fn lower_for_once(
         iterator_cleanup: None,
         receiver_pin: None,
     });
+    // A `for` tail assigns its target AFTER the body, but the body's back-edge iteration reads
+    // that store. Declare those locals before lowering the body so the read is a slot load, not
+    // a baked `WarnedNull`: `for ($i=0; $i<3; $prev=$i, $i++) { echo $prev; }` printed nothing.
+    predeclare_loop_update_locals(ctx, update);
     ctx.builder.position_at_end(header);
     if let Some(condition) = condition {
+        // The back edge re-enters the condition, so a store inside it — `while (($s = f()) !== '')`,
+        // the idiomatic read loop — overwrites the previous iteration's value and must release it.
+        ctx.enter_loop_back_edge_expression();
         lower_condition(ctx, condition, body_block, exit_target);
+        ctx.leave_loop_back_edge_expression();
     } else {
         let cond = emit_const_bool(ctx, true, None);
         ctx.builder.terminate(Terminator::CondBr {
@@ -200,7 +214,9 @@ fn lower_for_once(
 
     ctx.builder.position_at_end(update_block);
     if let Some(update) = update {
+        ctx.enter_loop_back_edge_expression();
         lower_stmt(ctx, update);
+        ctx.leave_loop_back_edge_expression();
     }
     ctx.loop_stack.pop();
     ctx.pop_loop_carried_missing_strings();
@@ -227,4 +243,61 @@ fn remember_loop_missing_strings(
         ctx, body, condition, update,
     );
     ctx.push_loop_carried_missing_strings(names);
+}
+
+/// Pre-declares plain locals the loop tail assigns before the body is lowered.
+///
+/// Only names the checker already typed are declared; an untyped/void name keeps the ordinary
+/// undefined-read path. The slot is zero-initialized by the frame and the back-edge store fills
+/// it, which is what the second and later iterations read.
+fn predeclare_loop_update_locals(ctx: &mut LoweringContext<'_, '_>, update: Option<&Stmt>) {
+    let Some(update) = update else { return };
+    let mut names = Vec::new();
+    collect_assigned_names_in_stmt(update, &mut names);
+    for name in names {
+        if ctx.has_local_slot(&name) {
+            continue;
+        }
+        let ty = ctx.local_type(&name);
+        if !matches!(ty.codegen_repr(), PhpType::Void | PhpType::Never) {
+            ctx.declare_local(&name, ty);
+        }
+    }
+}
+
+/// Collects plain-variable assignment and increment targets from one statement.
+fn collect_assigned_names_in_stmt(stmt: &Stmt, names: &mut Vec<String>) {
+    match &stmt.kind {
+        StmtKind::ExprStmt(expr) => collect_assigned_names_in_expr(expr, names),
+        StmtKind::Assign { name, value } => {
+            names.push(name.clone());
+            collect_assigned_names_in_expr(value, names);
+        }
+        StmtKind::Synthetic(body) => {
+            for stmt in body {
+                collect_assigned_names_in_stmt(stmt, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collects plain-variable assignment and increment targets from one expression.
+fn collect_assigned_names_in_expr(expr: &Expr, names: &mut Vec<String>) {
+    match &expr.kind {
+        ExprKind::Assignment { target, value, prelude, .. } => {
+            if let ExprKind::Variable(name) = &target.kind {
+                names.push(name.clone());
+            }
+            collect_assigned_names_in_expr(value, names);
+            for stmt in prelude {
+                collect_assigned_names_in_stmt(stmt, names);
+            }
+        }
+        ExprKind::PreIncrement(name)
+        | ExprKind::PostIncrement(name)
+        | ExprKind::PreDecrement(name)
+        | ExprKind::PostDecrement(name) => names.push(name.clone()),
+        _ => {}
+    }
 }

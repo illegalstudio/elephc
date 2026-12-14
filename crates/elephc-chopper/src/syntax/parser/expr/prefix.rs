@@ -211,6 +211,14 @@ pub(super) fn parse_prefix(
             span,
             ExprKind::StringLiteral("/".to_string()),
         ),
+        // MEASURED on `php -n` 8.5.6: `":"`. Fixed for every target elephc emits, exactly like
+        // its neighbour, so it is folded here rather than resolved as a named constant.
+        Token::PathSeparator => parse_simple(
+            tokens,
+            pos,
+            span,
+            ExprKind::StringLiteral(":".to_string()),
+        ),
         Token::DunderLine => {
             let kind = if crate::syntax::parser::runtime_fragment() {
                 ExprKind::MagicConstant(MagicConstant::Line)

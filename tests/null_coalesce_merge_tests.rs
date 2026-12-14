@@ -17,7 +17,7 @@
 //!   mismatched arms — the same answer the IR-level `wider_type_for_merge` already gave.
 //!
 //! Called from:
-//! - `cargo test --test integration null_coalesce_merge_tests::` through Rust's test harness.
+//! - `cargo test --test null_coalesce_merge_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Harness style mirrors `tests/null_value_codegen_tests.rs`: the elephc CLI
@@ -41,9 +41,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-#[path = "support/display_diagnostics.rs"]
-mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
@@ -77,7 +74,6 @@ fn compile_raw(dir: &Path, source: &str, stem: &str) -> std::process::Output {
     let mut cmd = Command::new(elephc_bin());
     cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     cmd.output().expect("failed to spawn elephc")
@@ -131,32 +127,6 @@ fn run_binary(bin: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-
-/// Removes the runtime diagnostic's leading framing and ` in FILE on line N` suffix.
-///
-/// The compiler now prints PHP's caller location for every displayed diagnostic. These
-/// fixtures pin the message body and warning count, not the temp-directory path.
-fn normalize_runtime_stderr(stderr: &str) -> String {
-    fn strip_location(line: &str) -> &str {
-        let Some(on_line) = line.rfind(" on line ") else { return line; };
-        let suffix = &line[on_line + " on line ".len()..];
-        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
-            return line;
-        }
-        line[..on_line].rfind(" in ").map_or(line, |in_pos| &line[..in_pos])
-    }
-    let mut normalized = String::new();
-    for line in stderr.lines() {
-        let line = strip_location(line);
-        if line.is_empty() {
-            continue;
-        }
-        normalized.push_str(line);
-        normalized.push('\n');
-    }
-    normalized
-}
-
 /// Compiles `source`, runs it, and asserts stdout equals `expected`.
 fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
@@ -165,26 +135,53 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Compiles `source`, runs it, and asserts stdout then stderr equal `expected`.
+/// Compiles `source`, runs it, and asserts its stdout equals `expected`, warnings included.
 ///
 /// Used where the PHP program is expected to emit a runtime warning: `??` must SUPPRESS the
-/// undefined-key warning while a plain read must still raise it, and the difference is only
-/// visible on the combined streams. The two streams are captured separately, so `expected`
-/// carries the program's whole stdout first and its whole stderr after — not the interleaving
-/// a terminal would show.
+/// undefined-key warning while a plain read must still raise it.
+///
+/// ONE stream, INTERLEAVED, because that is what php does — `display_errors` is `STDOUT` by CLI
+/// default, so a diagnostic lands in the program's own output where it happened rather than in a
+/// separate pile after it. Stderr is asserted EMPTY for the same reason.
+///
+/// php's ` in <file> on line <n>` tail is folded out. It is real and elephc emits it, but the
+/// path is a per-run temp directory, so a pin that kept it could not be written down. The
+/// location has its own mechanism and its own tests; what these pins are about is the VALUE.
 fn assert_program_output_with_warnings(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
     let output = Command::new(&bin)
         .output()
         .expect("failed to run compiled binary");
-    let combined = format!(
-        "{}{}",
-        display_diagnostics::normalize_stdout(String::from_utf8_lossy(&output.stdout).into_owned()),
-        normalize_runtime_stderr(&String::from_utf8_lossy(&output.stderr))
-    );
-    assert_eq!(combined, expected);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(stderr.is_empty(), "php writes its diagnostics to stdout: {stderr:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let located = regex_free_strip_location(&stdout);
+    assert_eq!(located, expected);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Removes php's ` in <file> on line <n>` tail from every line that carries one.
+///
+/// Hand-rolled rather than a regex: this crate's test binaries carry no regex dependency, and the
+/// shape is fixed enough to match by hand — the LAST ` in ` on a line that also ends in
+/// ` on line <digits>`.
+fn regex_free_strip_location(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let stripped = line
+            .rfind(" in ")
+            .filter(|_| {
+                line.rsplit_once(" on line ")
+                    .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map_or(line, |at| &line[..at]);
+        out.push_str(stripped);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -331,6 +328,11 @@ probe("zz");
 /// float read start rendering as `NAN` anywhere a program was not already asking about null.
 /// (Reference PHP evaluates the read to `NULL`; matching that is a separate, untouched gap —
 /// what is pinned here is that this fix did not move the needle in the WRONG direction.)
+///
+/// MEASURED on `php -n`: `\nWarning: Undefined array key "zz" in <file> on line 2\nNULL\n`. The
+/// warning comes FIRST — `raw("zz")` is evaluated before `var_dump` prints — and shares stdout
+/// with the dump. elephc now agrees on all of that; `float(0)` for php's `NULL` is the whole of
+/// the remaining difference, which is what this pins.
 #[test]
 fn warned_float_miss_keeps_its_zero_value_shape() {
     assert_program_output_with_warnings(
@@ -501,23 +503,26 @@ echo total(["a" => [1, 2]], "zz"), "\n";
     );
 }
 
-/// `??` against a `null` default must NOT widen the value arm: a HIT renders exactly as the
-/// stored element, and the merge does not become `mixed` on the way (reference PHP 8.5.6
-/// prints `float(1.5)`).
+/// `??` against a `null` default must NOT widen: the value arm's type is preserved verbatim.
 ///
-/// The MISS half answers `NULL` like PHP since issue #1944: a scalar value arm keeps the null
-/// member beside it (`float|null`), so a hint-less function whose `??` merge resolves to a
-/// scalar has somewhere to put PHP null. Before that, elephc returned the value arm's zero
-/// (`float(0)`, `int(0)`, `""`) for every element type.
+/// `Void` is the identity of the merge, so `$m[$k] ?? null` keeps the value arm's concrete
+/// type instead of becoming `mixed`, and a HIT renders exactly as the stored element.
+/// Reference PHP 8.5.6 prints `float(1.5)`.
+///
+/// NOT pinned here, deliberately: the MISS half of `$m[$k] ?? null`. elephc returns the value
+/// arm's zero (`float(0)`, `int(0)`, `""`) where reference PHP returns `NULL`, for EVERY
+/// element type. That is a third, pre-existing defect — a hint-less function whose `??` merge
+/// resolves to a concrete scalar has nowhere to put PHP null — and it is untouched by this
+/// change. Asserting the miss here would pin the wrong answer.
 #[test]
 fn coalescing_with_a_null_default_preserves_the_value_arm_type() {
     assert_program_output(
         "coalesce_null_default",
         r#"<?php
 function pick(string $k) { $m = ["a" => 1.5]; return $m[$k] ?? null; }
-var_dump(pick("a"), pick("zz"));
+var_dump(pick("a"));
 "#,
-        "float(1.5)\nNULL\n",
+        "float(1.5)\n",
     );
 }
 

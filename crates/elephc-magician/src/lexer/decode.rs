@@ -17,7 +17,15 @@ use crate::eval_ir::EvalMagicConst;
 /// Converts a scanned numeric literal, rejecting a following identifier or digit.
 pub(super) fn decode_number(text: &str, after: &str) -> Option<TokenKind> {
     if after.chars().next().is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
-        return None;
+        // PHP terminates a number at a reserved word (`1and 2`), but an ordinary identifier
+        // suffix is still an invalid numeric literal (`123abc`).
+        let word: String = after
+            .chars()
+            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+            .collect();
+        if !elephc_chopper::syntax::lexer::number_terminates_at_reserved_word(&word) {
+            return None;
+        }
     }
     let digits = text.replace('_', "");
     let radix = match digits.as_bytes() {

@@ -22,6 +22,7 @@ macro_rules! param {
             ty: $ty,
             default: None,
             by_ref: false,
+            writes: None,
         }
     };
     ($name:literal, $ty:expr, $default:expr) => {
@@ -30,6 +31,7 @@ macro_rules! param {
             ty: $ty,
             default: Some($default),
             by_ref: false,
+            writes: None,
         }
     };
 }
@@ -63,6 +65,7 @@ macro_rules! readline_contract {
             extension: false,
             internal: false,
             requirements: &[],
+            variadic_writes: None,
         }
     };
 }

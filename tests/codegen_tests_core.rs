@@ -34,6 +34,11 @@ mod codegen {
     mod strict_php_source_guards;
     mod lfc;
     mod benchmarks;
+    mod null_receivers;
+    mod undefined_variables;
+    mod nullable_builtin_arguments;
+    mod prelude_injection_parity;
+    mod php_tags;
     mod operators;
     mod string_bitwise;
     mod control_flow;

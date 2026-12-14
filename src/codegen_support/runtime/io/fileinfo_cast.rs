@@ -11,7 +11,7 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;
-use crate::codegen_support::runtime::RESOURCE_ID_TABLE_SLOTS;
+use crate::codegen_support::runtime::resources::layout::{SLOT_STATE_PTR_OFFSET, STREAM_FD_OFFSET};
 use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
@@ -40,30 +40,46 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     abi::emit_store_zero_to_address(emitter, frame, 16);
     abi::emit_store_zero_to_address(emitter, frame, 24);
     abi::emit_store_zero_to_address(emitter, frame, 56);
-    // -- resolve the public resource ID without changing its identity --
-    abi::emit_symbol_address(emitter, a, "_resource_id_vals");
-    abi::emit_symbol_address(emitter, b, "_resource_id_keys");
-    emitter.instruction(if arm { "mov x11, #0" } else { "xor r11d, r11d" });    // begin at resource-ID slot zero
-    emitter.label("__rt_finfo_cast_scan");
-    emitter.instruction(&if arm { format!("cmp x11, #{RESOURCE_ID_TABLE_SLOTS}") } else { format!("cmp r11, {RESOURCE_ID_TABLE_SLOTS}") }); // bound the identity scan
-    emitter.instruction(if arm { "b.hs __rt_finfo_cast_done" } else { "jae __rt_finfo_cast_done" }); // ignore absent resource IDs
-    emitter.instruction(if arm { "ldr x12, [x9, x11, lsl #3]" } else { "mov r8, QWORD PTR [r9 + r11 * 8]" }); // borrow the displayed ID
-    emitter.instruction(if arm { "cmp x12, x0" } else { "cmp r8, rdi" });       // compare with the caller's resource ID
-    emitter.instruction(if arm { "b.eq __rt_finfo_cast_found" } else { "je __rt_finfo_cast_found" }); // resolve the matching payload
-    emitter.instruction(if arm { "add x11, x11, #1" } else { "inc r11" });      // advance to the next identity slot
-    emitter.instruction(if arm { "b __rt_finfo_cast_scan" } else { "jmp __rt_finfo_cast_scan" }); // continue the bounded scan
-    emitter.label("__rt_finfo_cast_found");
-    emitter.instruction(if arm { "ldr x0, [x10, x11, lsl #3]" } else { "mov rdi, QWORD PTR [r10 + r11 * 8]" }); // load the native stream descriptor
+    // -- resolve the public resource ID through the authoritative registry --
+    abi::emit_call_label(emitter, "__rt_resource_lookup_php_id");
+    emitter.instruction(if arm { "cbz x0, __rt_finfo_cast_done" } else { "test rax, rax" }); // ignore absent resource IDs
+    if !arm {
+        emitter.instruction("jz __rt_finfo_cast_done");                         // ignore absent resource IDs
+    }
+    emitter.instruction(if arm { "str x0, [sp, #120]" } else { "mov QWORD PTR [rsp + 120], rax" }); // remember this stream's slot for the self-cast check
+    emitter.instruction(&if arm {
+        format!("ldr x0, [x0, #{}]", SLOT_STATE_PTR_OFFSET)
+    } else {
+        format!("mov rax, QWORD PTR [rax + {}]", SLOT_STATE_PTR_OFFSET)
+    });                                                                         // read the stream state behind the slot
+    emitter.instruction(if arm { "cbz x0, __rt_finfo_cast_done" } else { "test rax, rax" }); // a closed slot owns no wrapper state
+    if !arm {
+        emitter.instruction("jz __rt_finfo_cast_done");                         // a closed slot owns no wrapper state
+    }
+    emitter.instruction(&if arm {
+        format!("ldr x0, [x0, #{}]", STREAM_FD_OFFSET)
+    } else {
+        format!("mov rax, QWORD PTR [rax + {}]", STREAM_FD_OFFSET)
+    });                                                                         // read the native stream descriptor
     abi::emit_store_to_address(emitter, arg, frame, 0);
     abi::emit_load_int_immediate(emitter, a, 0x4000_0000);
-    emitter.instruction(if arm { "sub x9, x0, x9" } else { "sub r9, rdi" });    // isolate the synthetic wrapper slot, reversed on x86
+    emitter.instruction(if arm { "sub x9, x0, x9" } else { "sub r9, rax" });    // isolate the synthetic wrapper slot, reversed on x86
     if !arm {
         emitter.instruction("neg r9");                                          // normalize the x86 subtraction to descriptor minus base
     }
-    emitter.instruction(if arm { "cmp x9, #256" } else { "cmp r9, 256" });      // bound the wrapper handle table
+    if arm {
+        emitter.instruction("mov x12, x9");                                     // preserve the slot across the symbol-address scratch
+    }
+    abi::emit_load_symbol_to_reg(emitter, b, "_user_wrapper_handles_cap", 0);
+    emitter.instruction(if arm { "cmp x12, x10" } else { "cmp r9, r10" });      // bound the growable wrapper handle table
     emitter.instruction(if arm { "b.hs __rt_finfo_cast_done" } else { "jae __rt_finfo_cast_done" }); // ordinary descriptors have no user callback
-    abi::emit_symbol_address(emitter, b, "_user_wrapper_handles");
-    emitter.instruction(if arm { "ldr x0, [x10, x9, lsl #3]" } else { "mov rdi, QWORD PTR [r10 + r9 * 8]" }); // borrow the live wrapper object
+    abi::emit_symbol_address(emitter, b, "_user_wrapper_handles_ptr");
+    emitter.instruction(if arm { "ldr x10, [x10]" } else { "mov r10, QWORD PTR [r10]" }); // the active wrapper-handle table
+    emitter.instruction(if arm { "cbz x10, __rt_finfo_cast_done" } else { "test r10, r10" }); // no wrapper has ever been opened
+    if !arm {
+        emitter.instruction("jz __rt_finfo_cast_done");                         // no wrapper has ever been opened
+    }
+    emitter.instruction(if arm { "ldr x0, [x10, x12, lsl #3]" } else { "mov rdi, QWORD PTR [r10 + r9 * 8]" }); // borrow the live wrapper object
     emitter.instruction(if arm { "cmp x0, #0" } else { "test rdi, rdi" });      // detect a retired wrapper handle
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_done" } else { "jz __rt_finfo_cast_done" }); // ignore closed handles
     // -- resolve the wrapper's typed stream-cast method and return representation --
@@ -144,9 +160,10 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     emitter.instruction(if arm { "cmp x9, #1" } else { "cmp r9, 1" });          // ordinary streams use resource cleanup kind one
     emitter.instruction(if arm { "b.hi __rt_finfo_cast_invalid" } else { "ja __rt_finfo_cast_invalid" }); // reject directory, hash and driver resources
     emitter.label("__rt_finfo_cast_stream");
-    abi::emit_load_from_address(emitter, a, frame, 40);
-    abi::emit_load_from_address(emitter, b, frame, 0);
-    emitter.instruction(if arm { "cmp x9, x10" } else { "cmp r9, r10" });       // a wrapper must not return its own stream
+    abi::emit_load_from_address(emitter, arg, frame, 40);
+    abi::emit_call_label(emitter, "__rt_resource_lookup_any");
+    abi::emit_load_from_address(emitter, b, frame, 120);
+    emitter.instruction(if arm { "cmp x0, x10" } else { "cmp rax, r10" });      // a wrapper must not return its own stream
     emitter.instruction(if arm { "b.ne __rt_finfo_cast_done" } else { "jne __rt_finfo_cast_done" }); // another stream never replaces the identification buffer
     abi::emit_load_int_immediate(emitter, a, 3);
     abi::emit_store_to_address(emitter, a, frame, 56);
@@ -246,6 +263,8 @@ fn emit_result_accessors(emitter: &mut Emitter) {
     emitter.instruction(if arm { "b.eq __rt_finfo_result_string" } else { "je __rt_finfo_result_string" }); // release the transferred string allocation
     emitter.instruction(if arm { "cmp x9, #10" } else { "cmp r9, 10" });        // callable captures require descriptor cleanup
     emitter.instruction(if arm { "b.eq __rt_finfo_result_callable" } else { "je __rt_finfo_result_callable" }); // preserve the callable ownership protocol
+    emitter.instruction(if arm { "cmp x9, #9" } else { "cmp r9, 9" });          // a returned resource owns a registry reference
+    emitter.instruction(if arm { "b.eq __rt_finfo_result_resource" } else { "je __rt_finfo_result_resource" }); // release it without closing the caller's stream
     emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r9, 4" });          // lower tags are non-owning scalars
     emitter.instruction(if arm { "b.lo __rt_finfo_result_done" } else { "jb __rt_finfo_result_done" }); // scalar results carry no transferred heap owner
     emitter.instruction(if arm { "cmp x9, #7" } else { "cmp r9, 7" });          // arrays, objects and Mixed results are refcounted
@@ -260,6 +279,15 @@ fn emit_result_accessors(emitter: &mut Emitter) {
     emitter.label("__rt_finfo_result_callable");
     abi::emit_load_from_address(emitter, ret, frame, 8);
     emitter.instruction(if arm { "bl __rt_callable_descriptor_release" } else { "call __rt_callable_descriptor_release" }); // release captured callable owners through their descriptor
+    emitter.instruction(if arm { "b __rt_finfo_result_done" } else { "jmp __rt_finfo_result_done" }); // finish after callable cleanup
+    emitter.label("__rt_finfo_result_resource");
+    if arm {
+        abi::emit_load_from_address(emitter, "x0", frame, 8);
+        emitter.instruction("bl __rt_resource_release");                        // drop the cast result's registry reference
+    } else {
+        abi::emit_load_from_address(emitter, "rdi", frame, 8);
+        emitter.instruction("call __rt_resource_release");                      // drop the cast result's registry reference
+    }
     emitter.label("__rt_finfo_result_done");
     // -- restore the caller after the complete typed result release --
     if arm {

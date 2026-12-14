@@ -471,7 +471,7 @@ class ContextOwner {
 }
 function install_notification_owner(bool $throws): void {
     $owner = new ContextOwner($throws);
-    stream_context_create([], [
+    stream_context_set_params(stream_context_get_default(), [
         'notification' => static function(int $code) use ($owner): void { $owner->touch(); },
     ]);
 }

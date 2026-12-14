@@ -360,7 +360,8 @@ fn keeps_resource_type_mismatches_in_memory() {
             b.set_entry(entry);
             b.position_at_end(entry);
             let stored = b.emit(Op::ConstI64, vec![], Some(Immediate::I64(4)), IrType::I64,
-                stored_type, Ownership::NonHeap).expect("resource payload has a value");
+                stored_type.clone(), Ownership::for_php_type(&stored_type))
+                .expect("resource payload has a value");
             b.emit_store_local(slot, stored);
             let condition = b.emit_const_bool(true);
             b.terminate(Terminator::CondBr {

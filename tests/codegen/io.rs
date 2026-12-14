@@ -25,6 +25,42 @@ mod files;
 pub(crate) mod streams;
 #[path = "io/csv.rs"]
 mod csv;
+#[path = "io/compress_wrapper.rs"]
+mod compress_wrapper;
+#[path = "io/gz_streams.rs"]
+mod gz_streams;
+#[path = "io/wrapper_read_buffer.rs"]
+mod wrapper_read_buffer;
+#[path = "io/wrapper_without_stream_eof.rs"]
+mod wrapper_without_stream_eof;
+#[path = "io/wrapper_stat_cache.rs"]
+mod wrapper_stat_cache;
+#[path = "io/wrapper_eof_conversation.rs"]
+mod wrapper_eof_conversation;
+#[path = "io/wrapper_chunk_reads.rs"]
+mod wrapper_chunk_reads;
+#[path = "io/read_buffer.rs"]
+mod read_buffer;
+#[path = "io/line_reads.rs"]
+mod line_reads;
+#[path = "io/temp_stream_eof.rs"]
+mod temp_stream_eof;
+#[path = "io/file_url_scheme.rs"]
+mod file_url_scheme;
+#[path = "io/path_failure_warnings.rs"]
+mod path_failure_warnings;
+#[path = "io/copy_dynamic_filter.rs"]
+mod copy_dynamic_filter;
+#[path = "io/null_stream_argument.rs"]
+mod null_stream_argument;
+#[path = "io/resource_id_numbering.rs"]
+mod resource_id_numbering;
+#[path = "io/directory_as_a_file.rs"]
+mod directory_as_a_file;
+#[path = "io/internal_function_refusals.rs"]
+mod internal_function_refusals;
+#[path = "io/zlib_string_functions.rs"]
+mod zlib_string_functions;
 mod stream_callback_owners;
 #[path = "io/filesystem.rs"]
 mod filesystem;

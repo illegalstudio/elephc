@@ -117,7 +117,9 @@ pub fn emit_ob_start(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_decref_any");                                  // release the unused owned name
     abi::emit_symbol_address(emitter, "x0", "_ob_ntc_create_fail");             // load the failed-create notice line
     emitter.instruction(&format!("mov x1, #{}", OB_NTC_CREATE_FAIL.len()));     // notice byte length
-    emitter.instruction("bl __rt_stdout_write");                                // write the notice through the funnel
+    emitter.instruction("mov x2, x1");                                          // diag ABI: length in x2
+    emitter.instruction("mov x1, x0");                                          // diag ABI: pointer in x1
+    emitter.instruction("bl __rt_diag_warning");                                // php routes notices through the diagnostic funnel
     emitter.instruction("mov x0, #0");                                          // report failure
     emitter.instruction("b __rt_ob_start_done");                                // finish
     // -- PHP-shaped capacity: 16384 default, page-aligned chunk+1 otherwise --
@@ -179,7 +181,10 @@ pub fn emit_ob_start(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // no handler stub (default handler)
     emitter.instruction("mov x1, #0");                                          // no handler env word
     emitter.instruction("mov x2, #0");                                          // no chunk size
-    emitter.instruction("mov x3, #112");                                        // PHP_OUTPUT_HANDLER_STDFLAGS
+    emitter.instruction(&format!(
+        "mov x3, #{}",
+        elephc_builtin_contract::php_constants::OUTPUT_HANDLER_STDFLAGS
+    ));                                                                         // PHP_OUTPUT_HANDLER_STDFLAGS, from the table that publishes its name
     abi::emit_symbol_address(emitter, "x4", "_ob_handler_name");                // default display name pointer
     emitter.instruction(&format!("mov x5, #{}", OB_DEFAULT_HANDLER_NAME.len())); // default display name length
     emitter.instruction("b __rt_ob_start_ex");                                  // tail-call the full entry point
@@ -228,7 +233,7 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_decref_any");                                // release the unused owned name
     abi::emit_symbol_address(emitter, "rdi", "_ob_ntc_create_fail");            // load the failed-create notice line
     emitter.instruction(&format!("mov esi, {}", OB_NTC_CREATE_FAIL.len()));     // notice byte length
-    emitter.instruction("call __rt_stdout_write");                              // write the notice through the funnel
+    emitter.instruction("call __rt_diag_warning");                              // php routes notices through the diagnostic funnel
     emitter.instruction("xor eax, eax");                                        // report failure
     emitter.instruction("jmp __rt_ob_start_done_x86");                          // finish
     // -- PHP-shaped capacity: 16384 default, page-aligned chunk+1 otherwise --
@@ -291,7 +296,10 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edi, edi");                                        // no handler stub (default handler)
     emitter.instruction("xor esi, esi");                                        // no handler env word
     emitter.instruction("xor edx, edx");                                        // no chunk size
-    emitter.instruction("mov ecx, 112");                                        // PHP_OUTPUT_HANDLER_STDFLAGS
+    emitter.instruction(&format!(
+        "mov ecx, {}",
+        elephc_builtin_contract::php_constants::OUTPUT_HANDLER_STDFLAGS
+    ));                                                                         // PHP_OUTPUT_HANDLER_STDFLAGS, from the table that publishes its name
     abi::emit_symbol_address(emitter, "r8", "_ob_handler_name");                // default display name pointer
     emitter.instruction(&format!("mov r9, {}", OB_DEFAULT_HANDLER_NAME.len())); // default display name length
     emitter.instruction("jmp __rt_ob_start_ex");                                // tail-call the full entry point
@@ -668,7 +676,9 @@ fn emit_gated_op(
     emitter.label(&fail);
     abi::emit_symbol_address(emitter, "x0", no_buffer_msg.0);                   // load the no-buffer notice line
     emitter.instruction(&format!("mov x1, #{}", no_buffer_msg.1));              // notice byte length
-    emitter.instruction("bl __rt_stdout_write");                                // write the notice through the funnel
+    emitter.instruction("mov x2, x1");                                          // diag ABI: length in x2
+    emitter.instruction("mov x1, x0");                                          // diag ABI: pointer in x1
+    emitter.instruction("bl __rt_diag_warning");                                // php routes notices through the diagnostic funnel
     emitter.instruction("mov x0, #0");                                          // report failure
     emitter.instruction(&format!("b {done}"));                                  // finish
     emitter.label(&gated);
@@ -725,7 +735,7 @@ fn emit_gated_op_x86_64(
     emitter.label(&fail);
     abi::emit_symbol_address(emitter, "rdi", no_buffer_msg.0);                  // load the no-buffer notice line
     emitter.instruction(&format!("mov esi, {}", no_buffer_msg.1));              // notice byte length
-    emitter.instruction("call __rt_stdout_write");                              // write the notice through the funnel
+    emitter.instruction("call __rt_diag_warning");                              // php routes notices through the diagnostic funnel
     emitter.instruction("xor eax, eax");                                        // report failure
     emitter.instruction(&format!("jmp {done}"));                                // finish
     emitter.label(&gated);
@@ -852,7 +862,9 @@ fn emit_get_pop_op(
     if let Some((msg_sym, msg_len)) = no_buffer_msg {
         abi::emit_symbol_address(emitter, "x0", msg_sym);                       // load the no-buffer notice line
         emitter.instruction(&format!("mov x1, #{}", msg_len));                  // notice byte length
-        emitter.instruction("bl __rt_stdout_write");                            // write the notice through the funnel
+        emitter.instruction("mov x2, x1");                                      // diag ABI: length in x2
+        emitter.instruction("mov x1, x0");                                      // diag ABI: pointer in x1
+        emitter.instruction("bl __rt_diag_warning");                            // php routes notices through the diagnostic funnel
     }
     emitter.instruction(&format!("b {none}"));                                  // return the null failure pair
     emitter.label(&gated);
@@ -931,7 +943,7 @@ fn emit_get_pop_op_x86_64(
     if let Some((msg_sym, msg_len)) = no_buffer_msg {
         abi::emit_symbol_address(emitter, "rdi", msg_sym);                      // load the no-buffer notice line
         emitter.instruction(&format!("mov esi, {}", msg_len));                  // notice byte length
-        emitter.instruction("call __rt_stdout_write");                          // write the notice through the funnel
+        emitter.instruction("call __rt_diag_warning");                          // php routes notices through the diagnostic funnel
     }
     emitter.instruction(&format!("jmp {none}"));                                // return the null failure pair
     emitter.label(&gated);
@@ -975,8 +987,10 @@ pub fn emit_ob_get_pop_ops(emitter: &mut Emitter) {
 /// No inputs, no result. Drains top-down so each handler (FINAL phase) sees its
 /// own buffer and its output folds into the parent, matching PHP's shutdown
 /// order. Guarded by `_ob_flushing` against handler-triggered re-entry (e.g. a
-/// handler calling `exit()`). Drained buffers retire their owners through the shared
-/// completion path. Gating flags are ignored: PHP force-flushes at shutdown.
+/// handler calling `exit()`). The acquiring drain releases the guard when it finishes, so a
+/// later request in a `--web` worker can flush its own abandoned buffers; a nested re-entry
+/// leaves the outer drain's guard in place. Drained buffers retire their owners through the
+/// shared completion path. Gating flags are ignored: PHP force-flushes at shutdown.
 pub fn emit_ob_flush_all(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_ob_flush_all_x86_64(emitter);
@@ -990,19 +1004,22 @@ pub fn emit_ob_flush_all(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the flush_all frame pointer
     abi::emit_symbol_address(emitter, "x9", "_ob_flushing");                    // materialize the re-entry guard address
     emitter.instruction("ldr x10, [x9]");                                       // load the re-entry guard
-    emitter.instruction("cbnz x10, __rt_ob_flush_all_done");                    // already draining — nested exits are a no-op
+    emitter.instruction("cbnz x10, __rt_ob_flush_all_busy");                    // already draining — nested exits are a no-op
     emitter.instruction("mov x10, #1");                                         // mark the drain as active
     emitter.instruction("str x10, [x9]");                                       // publish the re-entry guard
     emitter.label("__rt_ob_flush_all_loop");
     abi::emit_symbol_address(emitter, "x9", "_ob_level");                       // materialize the address of the buffer-stack depth
     emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
-    emitter.instruction("cbz x10, __rt_ob_flush_all_done");                     // stack drained — done
+    emitter.instruction("cbz x10, __rt_ob_flush_all_finish");                   // stack drained — release the guard
     emitter.instruction("sub x0, x10, #1");                                     // drain the top slot next
     emitter.instruction(&format!("mov x1, #{}", OB_PHASE_FINAL));               // shutdown handler phase = FINAL
     emitter.instruction("mov x2, #1");                                          // emit the surviving bytes to the parent sink
     emitter.instruction("bl __rt_ob_process_and_write");                        // run the handler and flush the buffer
     emitter.instruction("b __rt_ob_flush_all_loop");                            // continue draining
-    emitter.label("__rt_ob_flush_all_done");
+    emitter.label("__rt_ob_flush_all_finish");
+    abi::emit_symbol_address(emitter, "x9", "_ob_flushing");                    // the guard belongs to this drain
+    emitter.instruction("str xzr, [x9]");                                       // release it so the next request can flush
+    emitter.label("__rt_ob_flush_all_busy");
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore frame pointer and return address
     emitter.instruction("ret");                                                 // return to caller
 }
@@ -1017,19 +1034,22 @@ fn emit_ob_flush_all_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "r9", "_ob_flushing");                    // materialize the re-entry guard address
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the re-entry guard
     emitter.instruction("test r10, r10");                                       // is a drain already running?
-    emitter.instruction("jnz __rt_ob_flush_all_done_x86");                      // already draining — nested exits are a no-op
+    emitter.instruction("jnz __rt_ob_flush_all_busy_x86");                      // already draining — nested exits are a no-op
     emitter.instruction("mov QWORD PTR [r9], 1");                               // publish the re-entry guard
     emitter.label("__rt_ob_flush_all_loop_x86");
     abi::emit_symbol_address(emitter, "r9", "_ob_level");                       // materialize the address of the buffer-stack depth
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the current buffer-stack depth
     emitter.instruction("test r10, r10");                                       // is anything still buffered?
-    emitter.instruction("jz __rt_ob_flush_all_done_x86");                       // stack drained — done
+    emitter.instruction("jz __rt_ob_flush_all_finish_x86");                     // stack drained — release the guard
     emitter.instruction("lea rdi, [r10 - 1]");                                  // drain the top slot next
     emitter.instruction(&format!("mov esi, {}", OB_PHASE_FINAL));               // shutdown handler phase = FINAL
     emitter.instruction("mov edx, 1");                                          // emit the surviving bytes to the parent sink
     emitter.instruction("call __rt_ob_process_and_write");                      // run the handler and flush the buffer
     emitter.instruction("jmp __rt_ob_flush_all_loop_x86");                      // continue draining
-    emitter.label("__rt_ob_flush_all_done_x86");
+    emitter.label("__rt_ob_flush_all_finish_x86");
+    abi::emit_symbol_address(emitter, "r9", "_ob_flushing");                    // the guard belongs to this drain
+    emitter.instruction("mov QWORD PTR [r9], 0");                               // release it so the next request can flush
+    emitter.label("__rt_ob_flush_all_busy_x86");
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to caller
 }
@@ -1106,10 +1126,10 @@ mod tests {
     #[test]
     fn flush_paths_run_handler_and_route_through_stdout_write() {
         let mac = render(Platform::MacOS, Arch::AArch64);
-        assert!(mac.contains("bl __rt_stdout_write"));
+        assert!(mac.contains("bl __rt_diag_warning"));
         assert!(mac.contains("bl __rt_ob_apply_handler"));
         let linux_x86 = render(Platform::Linux, Arch::X86_64);
-        assert!(linux_x86.contains("call __rt_stdout_write"));
+        assert!(linux_x86.contains("call __rt_diag_warning"));
         assert!(linux_x86.contains("call __rt_ob_apply_handler"));
     }
 
@@ -1157,5 +1177,29 @@ mod tests {
         let linux_x86 = render(Platform::Linux, Arch::X86_64);
         assert!(linux_x86.contains("_ob_chunk_sizes"));
         assert!(linux_x86.contains("call __rt_ob_process_and_write"));
+    }
+
+    /// Verifies a completed drain releases `_ob_flushing` while a nested drain leaves it set.
+    ///
+    /// A `--web` application worker flushes its bootstrap buffers once before it serves
+    /// requests. While the guard stayed set, the first request's open buffer was discarded by
+    /// the request reset instead of flushed, and its response came back empty.
+    #[test]
+    fn flush_all_releases_the_reentry_guard() {
+        let arm = render(Platform::MacOS, Arch::AArch64);
+        let finish = arm.find("__rt_ob_flush_all_finish:").unwrap();
+        let busy = arm.find("__rt_ob_flush_all_busy:").unwrap();
+        let release = &arm[finish..busy];
+        assert!(release.contains("_ob_flushing"), "{release}");
+        assert!(release.contains("str xzr, [x9]"), "{release}");
+        assert!(arm.contains("cbnz x10, __rt_ob_flush_all_busy"), "{arm}");
+
+        let x86 = render(Platform::Linux, Arch::X86_64);
+        let finish = x86.find("__rt_ob_flush_all_finish_x86:").unwrap();
+        let busy = x86.find("__rt_ob_flush_all_busy_x86:").unwrap();
+        let release = &x86[finish..busy];
+        assert!(release.contains("_ob_flushing"), "{release}");
+        assert!(release.contains("mov QWORD PTR [r9], 0"), "{release}");
+        assert!(x86.contains("jnz __rt_ob_flush_all_busy_x86"), "{x86}");
     }
 }

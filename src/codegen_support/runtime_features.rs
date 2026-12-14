@@ -52,6 +52,16 @@ pub struct RuntimeFeatures {
     /// True when output conversion or startup validation requires the managed PCRE2 MIME provider.
     pub mbstring_mime: bool,
     pub phar_archive: bool,
+    /// True when the program links the `elephc_phar` bridge and lowering may publish its
+    /// function pointers. Distinct from `phar_archive`: a dynamic `unlink($path)` or
+    /// `file_put_contents($path)` can reach a `phar://` URL, so the bridge is linked, but the
+    /// PHAR archive helper runtime (and its libz/libbz2 compression dependencies) is only
+    /// needed when the program actually uses Phar/PharData.
+    pub phar_bridge: bool,
+    /// True when the program links the system zlib/bzip2 libraries for a `compress.*://`
+    /// URL. The dynamic compress read route is emitted only when a decompressor is actually
+    /// available; `phar_archive` also implies this because its helper runtime links both.
+    pub compress_wrappers: bool,
     /// True when codegen can emit the runtime callable dispatcher (descriptor
     /// invoker) that builds per-builtin wrappers referencing `elephc_crypto`.
     pub descriptor_invoker: bool,
@@ -179,6 +189,8 @@ impl RuntimeFeatures {
             | ((self.pgsql_legacy_resources as u64) << 21)
             | ((self.ffi as u64) << 22)
             | ((self.mb_case as u64) << 23)
+            | ((self.phar_bridge as u64) << 24)
+            | ((self.compress_wrappers as u64) << 25)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -189,6 +201,8 @@ impl RuntimeFeatures {
             mbregex: false,
             mbstring_mime: false,
             phar_archive: false,
+            phar_bridge: false,
+            compress_wrappers: false,
             sodium: false,
             descriptor_invoker: false,
             eval_bridge: false,
@@ -220,6 +234,8 @@ impl RuntimeFeatures {
             mbregex: true,
             mbstring_mime: true,
             phar_archive: true,
+            phar_bridge: true,
+            compress_wrappers: true,
             sodium: true,
             descriptor_invoker: true,
             eval_bridge: true,
@@ -284,8 +300,12 @@ pub fn link_requirements_for_runtime_features(features: RuntimeFeatures) -> Vec<
         requirements.push(LinkRequirement::NativePackage("pcre2"));
     }
     if features.mbregex { requirements.push(LinkRequirement::NativePackage("oniguruma")); }
-    if features.phar_archive {
+    if features.phar_bridge || features.phar_archive {
         requirements.push(LinkRequirement::Bridge("elephc_phar"));
+    }
+    if features.compress_wrappers || features.phar_archive {
+        // `compress.zlib://`/`compress.bzip2://` reads and the archive helper runtime both
+        // decompress entries with the system zlib/bzip2.
         requirements.push(LinkRequirement::SystemLibrary("z".to_string()));
         requirements.push(LinkRequirement::SystemLibrary("bz2".to_string()));
     }

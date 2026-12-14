@@ -163,6 +163,19 @@ fn emit_startup_check(emitter: &mut Emitter, startup: Option<&str>, failed: &str
     }
 }
 
+/// Emits the runtime initialization every library entry point needs before PHP code runs.
+///
+/// `__rt_mark_standard_streams_once` tags fds 0-2 as php:// streams, and
+/// `__rt_resource_registry_init` seeds the registry's three persistent standard-stream slots.
+/// A process entry performs both from `main`, but a library host may reach an export without
+/// calling `elephc_init()`, so every wrapper (and `elephc_init` itself) must run them: without
+/// the registry seed, `STDIN` is an opaque handle no lookup can resolve and `fread(STDIN, …)`
+/// throws php's "must be an open stream resource" TypeError.
+pub(crate) fn emit_library_runtime_init(emitter: &mut Emitter) {
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
+    abi::emit_call_label(emitter, "__rt_resource_registry_init");
+}
+
 /// Builds a deterministic local-label suffix from a public PHP export name.
 fn label_suffix(name: &str) -> String {
     name.chars()

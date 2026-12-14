@@ -65,6 +65,8 @@ fn discover_stmt(
     state: &mut ResolveState,
     output: &mut DiscoveryOutput,
 ) -> Result<(), CompileError> {
+    // The same string-local tracking the resolving walk does, so the paths it folds agree.
+    crate::resolver::engine::track_string_locals(stmt, state);
     match &stmt.kind {
         StmtKind::Include { path, once, required } => {
             discover_include(
@@ -285,7 +287,7 @@ fn discover_stmt(
                 base_dir,
                 loaded_paths,
                 include_chain,
-                state,
+                &state.for_function_body(),
                 output,
             )?;
         }

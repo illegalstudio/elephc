@@ -107,9 +107,10 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #88]");                                  // clear the first-field flag
     emitter.instruction("cmp x19, x20");                                        // is the record blank?
     emitter.instruction("b.ne __rt_csv_parse_dispatch");                        // parse a real first field
-    emitter.instruction("mov x9, #0");                                          // a blank record is one empty field
-    emit_push_field_aarch64(emitter);
-    emitter.instruction("b __rt_csv_parse_finish");                             // the blank record is complete
+    emitter.instruction("mov x0, x28");                                         // the result array built above is unused
+    emitter.instruction("bl __rt_decref_array");                                // release it together with its buffer
+    emitter.instruction("mov x28, #0");                                         // `php_fgetcsv()` answers NULL for a blank record
+    emitter.instruction("b __rt_csv_parse_finish");                             // let the epilogue release the scratch
 
     // -- choose the enclosed or the plain field path --
     emitter.label("__rt_csv_parse_dispatch");
@@ -138,6 +139,7 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_heap_free_safe");                              // release it when it is owned heap storage (scratch is skipped)
     emitter.instruction("str xzr, [sp, #96]");                                  // it is no longer owned
     emitter.instruction("mov x0, x27");                                         // stream mode reads the next line
+    emitter.instruction("mov x1, #0");                                          // a continuation line is never length-bounded
     emitter.instruction("bl __rt_fgets");                                       // x1 = line ptr, x2 = line len
     emitter.instruction("cbz x2, __rt_csv_parse_seek");                         // EOF keeps the unterminated field
     emitter.instruction("stp x1, x2, [sp, #96]");                               // keep the continuation line
@@ -425,9 +427,10 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 96], 0");                         // clear the first-field flag
     emitter.instruction("cmp r12, r13");                                        // is the record blank?
     emitter.instruction("jne __rt_csv_parse_dispatch_x86");                     // parse a real first field
-    emitter.instruction("xor edx, edx");                                        // a blank record is one empty field
-    emit_push_field_x86_64(emitter);
-    emitter.instruction("jmp __rt_csv_parse_finish_x86");                       // the blank record is complete
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // the result array built above is unused
+    emitter.instruction("call __rt_decref_array");                              // release it together with its buffer
+    emitter.instruction("mov QWORD PTR [rbp - 80], 0");                         // `php_fgetcsv()` answers NULL for a blank record
+    emitter.instruction("jmp __rt_csv_parse_finish_x86");                       // let the epilogue release the scratch
 
     // -- choose the enclosed or the plain field path --
     emitter.label("__rt_csv_parse_dispatch_x86");
@@ -459,6 +462,7 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_heap_free_safe");                            // release it when it is owned heap storage (scratch is skipped)
     emitter.instruction("mov QWORD PTR [rbp - 104], 0");                        // it is no longer owned
     emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // reload the stream fd
+    emitter.instruction("xor esi, esi");                                        // a continuation line is never length-bounded
     emitter.instruction("call __rt_fgets");                                     // rax = line ptr, rdx = line len
     emitter.instruction("test rdx, rdx");                                       // did the stream reach EOF?
     emitter.instruction("jz __rt_csv_parse_seek_x86");                          // EOF keeps the unterminated field

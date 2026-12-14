@@ -1478,6 +1478,24 @@
     },
     {
       "aot": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "prelude",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
+      "module": "standard",
+      "name": "Directory",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
         "kind": "checker-injected",
         "supported": true
       },
@@ -5214,12 +5232,12 @@
         "kind": "interpreter",
         "supported": true
       },
-      "extension": true,
+      "extension": false,
       "internal": false,
       "module": "standard",
       "name": "ARRAY_FILTER_USE_VALUE",
       "route": "predefined",
-      "since": null,
+      "since": "8.6",
       "value": 0
     },
     {
@@ -34225,7 +34243,7 @@
       "module": "core",
       "name": "STDERR",
       "route": "predefined",
-      "since": "8.3",
+      "since": null,
       "value": {
         "fd": 2,
         "resource": "stream"
@@ -34246,7 +34264,7 @@
       "module": "core",
       "name": "STDIN",
       "route": "predefined",
-      "since": "8.3",
+      "since": null,
       "value": {
         "fd": 0,
         "resource": "stream"
@@ -34267,7 +34285,7 @@
       "module": "core",
       "name": "STDOUT",
       "route": "predefined",
-      "since": "8.3",
+      "since": null,
       "value": {
         "fd": 1,
         "resource": "stream"

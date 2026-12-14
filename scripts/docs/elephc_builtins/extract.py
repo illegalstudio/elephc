@@ -558,6 +558,10 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
+    # The zlib surface is `Area::Io` for the handle functions and `Area::String` for
+    # gzencode/gzdecode, so its module key has to win over both areas: every one of
+    # them is declared by the single gz prelude.
+    "zlib": ("gz_prelude.rs", "zlib", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
         "curl_prelude.rs",
@@ -720,6 +724,13 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "locale_prelude.rs",
         "locale",
         "crates/elephc-builtin-contract/src/catalog_locale.rs",
+    ),
+    # `dir()` is `Area::Io` (ext/standard), but it is declared by its own injected
+    # prelude rather than the fileinfo surface that owns that area.
+    "dir": (
+        "dir_prelude.rs",
+        "dir",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
     # `md5_file` and `sha1_file` are `Area::Io` (ext/standard) but are declared by the
     # hash prelude, next to the functions they share their file reading with.

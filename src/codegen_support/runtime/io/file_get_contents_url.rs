@@ -17,16 +17,15 @@
 //!   returning so the boxed PHP string owns its payload.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Emits `__rt_file_get_contents_maybe_url`.
 ///
 /// Inputs use elephc's string ABI (`x1`/`x2` on AArch64, `rax`/`rdx` on
 /// x86_64). The helper returns the same pointer/length ABI, with a null pointer
 /// indicating PHP `false`.
-pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bool) {
+pub fn emit_file_get_contents_url(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_file_get_contents_url_linux_x86_64(emitter, user_stream_wrapper);
+        emit_file_get_contents_url_linux_x86_64(emitter);
         return;
     }
 
@@ -168,6 +167,7 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("cmp x0, #0");                                          // did the URL open fail?
     emitter.instruction("b.lt __rt_fgc_url_http_fail");                         // failed open returns PHP false
     emitter.instruction("str x0, [sp, #56]");                                   // save response-body fd
+    emitter.instruction("mov x1, #0");                                          // no state-owned chunk size: let the reader use its default
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the response fd into concat buffer
     emitter.instruction("stp x1, x2, [sp, #64]");                               // preserve response ptr/len across close
     emitter.instruction("ldr x0, [sp, #56]");                                   // reload response-body fd
@@ -320,6 +320,7 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("cmp x0, #0");                                          // did the URL open fail?
     emitter.instruction("b.lt __rt_fgc_url_https_fail");                        // failed open returns PHP false
     emitter.instruction("str x0, [sp, #72]");                                   // save response-body fd
+    emitter.instruction("mov x1, #0");                                          // no state-owned chunk size: let the reader use its default
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the response fd into concat buffer
     emitter.instruction("stp x1, x2, [sp, #80]");                               // preserve response ptr/len across close
     emitter.instruction("ldr x0, [sp, #72]");                                   // reload response-body fd
@@ -515,19 +516,20 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("cmp x0, #0");                                          // did the FTP open fail?
     emitter.instruction("b.lt __rt_fgc_url_ftp_fail");                          // failed open returns PHP false
     emitter.instruction("str x0, [sp, #56]");                                   // save FTP data fd
+    emitter.instruction("mov x1, #0");                                          // no state-owned chunk size: let the reader use its default
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the FTP data fd into concat buffer
     emitter.instruction("stp x1, x2, [sp, #64]");                               // preserve response ptr/len across close
     emitter.instruction("ldr x0, [sp, #56]");                                   // reload FTP data fd
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // TLS session attached to this data fd?
+    abi::emit_symbol_address(emitter, "x9", "_ftp_tls_data");
+    emitter.instruction("ldr x10, [x9]");                                       // TLS session attached to the data connection?
     emitter.instruction("cbz x10, __rt_fgc_url_ftp_close_plain");               // plain FTP data fd: close directly
     emitter.instruction("mov x0, x10");                                         // TLS handle as close helper argument
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_close_fn");
     emitter.instruction("ldr x9, [x9]");                                        // load elephc_tls_close entry pointer
     emitter.instruction("blr x9");                                              // send close_notify and drop the TLS session
     emitter.instruction("ldr x0, [sp, #56]");                                   // reload FTP data fd after TLS close
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x9", "x10");
-    emitter.instruction("str xzr, [x9]");                                       // clear the TLS session slot for descriptor reuse
+    abi::emit_symbol_address(emitter, "x9", "_ftp_tls_data");
+    emitter.instruction("str xzr, [x9]");                                       // the data connection is done with its session
     emitter.label("__rt_fgc_url_ftp_close_plain");
     emitter.syscall(6);                                                         // close the data connection
     emitter.instruction("ldp x1, x2, [sp, #64]");                               // restore response ptr/len
@@ -545,30 +547,11 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("add sp, sp, #96");                                     // release helper frame
     emitter.instruction("ret");                                                 // return failure
     emitter.label("__rt_fgc_url_plain");
-    if !user_stream_wrapper {
-        emitter.instruction("b __rt_file_get_contents_maybe_phar");             // no user wrappers can be registered: use the phar/filesystem reader
-    } else {
-        emitter.instruction("sub sp, sp, #32");                                 // preserve the path and caller return address across the wrapper probe
-        emitter.instruction("stp x1, x2, [sp, #0]");                            // save path pointer and length
-        emitter.instruction("str x30, [sp, #16]");                              // save the caller return address across the probe call
-        emitter.instruction("mov x0, x1");                                      // path pointer for the registered-wrapper probe
-        emitter.instruction("mov x1, x2");                                      // path length for the registered-wrapper probe
-        emitter.instruction("bl __rt_path_is_wrapper");                         // does the scheme match a userspace wrapper?
-        emitter.instruction("cbnz x0, __rt_fgc_url_user_wrapper");              // wrapper URLs read through stream_open
-        emitter.instruction("ldp x1, x2, [sp, #0]");                            // restore the path pointer and length
-        emitter.instruction("ldr x30, [sp, #16]");                              // restore the caller return address
-        emitter.instruction("add sp, sp, #32");                                 // release the probe scratch
-        emitter.instruction("b __rt_file_get_contents_maybe_phar");             // fallback to phar:// runtime reader or filesystem path
-        emitter.label("__rt_fgc_url_user_wrapper");
-        emitter.instruction("ldp x1, x2, [sp, #0]");                            // restore the path pointer and length
-        emitter.instruction("ldr x30, [sp, #16]");                              // restore the caller return address
-        emitter.instruction("add sp, sp, #32");                                 // release the probe scratch
-        emitter.instruction("b __rt_file_get_contents_wrapper");                // read through stream_open/stream_read
-    }
+    emitter.instruction("b __rt_file_get_contents_maybe_phar");                 // fallback to phar:// runtime reader or filesystem path
 }
 
 /// Emits the x86_64 variant of `__rt_file_get_contents_maybe_url`.
-fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
+fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: file_get_contents_maybe_url ---");
     emitter.label_global("__rt_file_get_contents_maybe_url");
@@ -695,6 +678,7 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("jl __rt_fgc_url_http_fail_x86");                       // failed open returns PHP false
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save response-body fd
     emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
+    emitter.instruction("xor esi, esi");                                        // no state-owned chunk size: let the reader use its default
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the response fd into concat buffer
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save response ptr across close
     emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save response length across close
@@ -839,6 +823,7 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("jl __rt_fgc_url_https_fail_x86");                      // failed open returns PHP false
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save response-body fd
     emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
+    emitter.instruction("xor esi, esi");                                        // no state-owned chunk size: let the reader use its default
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the response fd into concat buffer
     emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // save response ptr across close
     emitter.instruction("mov QWORD PTR [rbp - 96], rdx");                       // save response length across close
@@ -1011,20 +996,21 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("jl __rt_fgc_url_ftp_fail_x86");                        // failed open returns PHP false
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save FTP data fd
     emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
+    emitter.instruction("xor esi, esi");                                        // no state-owned chunk size: let the reader use its default
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the FTP data fd into concat buffer
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save response ptr across close
     emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save response length across close
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // reload FTP data fd
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // TLS session attached to this data fd?
+    abi::emit_symbol_address(emitter, "r9", "_ftp_tls_data");                   // data-connection session slot
+    emitter.instruction("mov r10, QWORD PTR [r9]");                             // TLS session attached to the data connection?
     emitter.instruction("test r10, r10");                                       // is the data fd plain?
     emitter.instruction("je __rt_fgc_url_ftp_close_plain_x86");                 // plain FTP data fd: close directly
     emitter.instruction("mov rdi, r10");                                        // TLS handle as close helper argument
     abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_tls_close_fn", 0);     // elephc_tls_close entry pointer
     emitter.instruction("call r9");                                             // send close_notify and drop the TLS session
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // reload FTP data fd after TLS close
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "rdi", "r9", "r10");
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear the TLS session slot for descriptor reuse
+    abi::emit_symbol_address(emitter, "r9", "_ftp_tls_data");                   // data-connection session slot
+    emitter.instruction("mov QWORD PTR [r9], 0");                               // the data connection is done with its session
     emitter.label("__rt_fgc_url_ftp_close_plain_x86");
     emitter.instruction("call close");                                          // close the data connection
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // restore response ptr
@@ -1042,25 +1028,5 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return failure
     emitter.label("__rt_fgc_url_plain_x86");
-    if !user_stream_wrapper {
-        emitter.instruction("jmp __rt_file_get_contents_maybe_phar");           // no user wrappers can be registered: use the phar/filesystem reader
-    } else {
-        emitter.instruction("sub rsp, 24");                                     // preserve the path across the wrapper probe and keep calls aligned
-        emitter.instruction("mov QWORD PTR [rsp + 0], rax");                    // save path pointer
-        emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                    // save path length
-        emitter.instruction("mov rdi, rax");                                    // path pointer for the registered-wrapper probe
-        emitter.instruction("mov rsi, rdx");                                    // path length for the registered-wrapper probe
-        emitter.instruction("call __rt_path_is_wrapper");                       // does the scheme match a userspace wrapper?
-        emitter.instruction("test rax, rax");                                   // wrapper scheme matched?
-        emitter.instruction("jnz __rt_fgc_url_user_wrapper_x86");               // wrapper URLs read through stream_open
-        emitter.instruction("mov rax, QWORD PTR [rsp + 0]");                    // restore the path pointer for the filesystem reader
-        emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                    // restore the path length for the filesystem reader
-        emitter.instruction("add rsp, 24");                                     // release the probe scratch
-        emitter.instruction("jmp __rt_file_get_contents_maybe_phar");           // fallback to phar:// runtime reader or filesystem path
-        emitter.label("__rt_fgc_url_user_wrapper_x86");
-        emitter.instruction("mov rax, QWORD PTR [rsp + 0]");                    // restore the path pointer for the wrapper reader
-        emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                    // restore the path length for the wrapper reader
-        emitter.instruction("add rsp, 24");                                     // release the probe scratch
-        emitter.instruction("jmp __rt_file_get_contents_wrapper");              // read through stream_open/stream_read
-    }
+    emitter.instruction("jmp __rt_file_get_contents_maybe_phar");               // fallback to phar:// runtime reader or filesystem path
 }

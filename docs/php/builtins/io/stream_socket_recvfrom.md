@@ -6,7 +6,7 @@ description: "Receives data from a socket, connected or not."
 ## stream_socket_recvfrom()
 
 ```php
-function stream_socket_recvfrom(resource $socket, int $length, int $flags = 0, string &$address = ''): mixed
+function stream_socket_recvfrom(resource $socket, int $length, int $flags = 0, string &$address = null): mixed
 ```
 
 Receives data from a socket, connected or not.
@@ -15,7 +15,7 @@ Receives data from a socket, connected or not.
 - `$socket` (`resource`)
 - `$length` (`int`)
 - `$flags` (`int`), default `0`, optional
-- `$address` (`string`), passed by reference, default `''`, optional
+- `$address` (`string`), passed by reference, default `null`, optional
 
 **Returns**: `mixed`
 

@@ -36,6 +36,12 @@ mod type_annotations;
 mod nullable_array_merge;
 #[path = "types/narrowing.rs"]
 mod narrowing;
+#[path = "types/static_property_hash.rs"]
+mod static_property_hash;
+#[path = "types/property_element_unset.rs"]
+mod property_element_unset;
+#[path = "types/reassign_across_kinds.rs"]
+mod reassign_across_kinds;
 mod nullable_fallback_flow;
 #[path = "types/assignment_narrowing.rs"]
 mod assignment_narrowing;

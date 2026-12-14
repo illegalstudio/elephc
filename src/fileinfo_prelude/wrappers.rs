@@ -330,7 +330,9 @@ pub(super) fn filter_method() -> MethodBuilder {
     }
     let mut work = vec![s_expr(e_call("fwrite", vec![e_var("_stream"), e_var("data")])),
         s_expr(e_call("rewind", vec![e_var("_stream")]))];
-    work.extend(attach);
+    let mut attach_call = vec![s_expr(e_call("_rt_filter_attach_quiet_enter", vec![]))];
+    attach_call.extend(attach);
+    work.push(s_try(attach_call, vec![], Some(vec![s_expr(e_call("_rt_filter_attach_quiet_leave", vec![]))])));
     work.push(s_if(eq(e_var("_attached"), e_bool(false)), vec![
         super::build::warning(e_binop(e_binop(e_var("_function"), BinOp::Concat,
             e_str("(): Unable to locate filter \"")), BinOp::Concat, e_binop(e_var("name"), BinOp::Concat, e_str("\"")))),

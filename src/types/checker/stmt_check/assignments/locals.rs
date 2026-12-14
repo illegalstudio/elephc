@@ -1202,7 +1202,11 @@ fn resolve_class_name<'a>(checker: &'a Checker, class_name: &str) -> Option<&'a 
 /// A COMPATIBLE merge between two different numeric types may re-bind as well, silently and
 /// for storage alone: see [`splits_numeric_binding`]. `value` is the assigned expression,
 /// which that decision inspects.
-fn merge_local_assignment_type(
+///
+/// `pub(crate)` rather than private: the builtin argument pass binds a write-only by-reference
+/// argument through here, so that a variable already holding an incompatible type reports this
+/// error rather than having the runtime write an int into, say, a string slot.
+pub(crate) fn merge_local_assignment_type(
     checker: &mut Checker,
     name: &str,
     ty: &PhpType,
@@ -1686,6 +1690,12 @@ pub(super) fn check_const_decl(
 /// Infers the right-hand side and accepts concrete arrays or boxed PHP array values.
 /// Indexed arrays propagate their element type; keyed and dynamically boxed values bind as
 /// `Mixed`. Statically non-array types and unresolved nullable unions remain errors.
+///
+/// A `mixed` right-hand side is accepted, because refusing it rejects programs php runs.
+/// `TypeSpec` has no array form, so every builtin that answers an ARRAY declares `mixed` —
+/// `[$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);`, out of php's own
+/// manual, was refused outright. What the value turns out to be is php's question to answer at
+/// run time, exactly as it is for `[$a] = $untypedParameter`.
 pub(super) fn check_list_unpack(
     checker: &mut Checker,
     vars: &[String],

@@ -320,9 +320,15 @@ pub(super) fn hash_signed_phars_reject_pubkey_sidecar_downgrade() {
             extract_url_bytes(url.as_bytes()).is_none(),
             "{extension}: entry extraction must reject the downgraded signature"
         );
+        // The METADATA reader backs `Phar::getSignature()`, which php answers from the
+        // object's current signature — MEASURED on `php -n` 8.5.10: after
+        // setSignatureAlgorithm(Phar::SHA256) on an archive whose `.pubkey` sidecar exists,
+        // getSignature() still reports SHA-256:64. The trust gate is OPENING the archive,
+        // which the two assertions above already pin; metadata reporting must not double as
+        // one, or the same object could not describe the signature it just wrote.
         assert!(
-            read_signature_info(path_bytes.as_bytes()).is_none(),
-            "{extension}: signature metadata must reject the downgraded signature"
+            read_signature_info(path_bytes.as_bytes()).is_some(),
+            "{extension}: getSignature metadata must still describe the stored digest"
         );
         let message = archive_validation_error(path_bytes.as_bytes(), false)
             .expect("downgrade rejection message");

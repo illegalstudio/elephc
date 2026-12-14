@@ -184,28 +184,30 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
         // class is only known at run time needs the runtime-name form to carry that mode.
         let receiver_expr = object;
         let needs_probe = property_probe_needs_runtime_name_form(ctx, receiver_expr);
+        // The RECEIVER continues the chain `??` probes, so a name that was never assigned
+        // raises nothing there. The READ is inside the probe too: a null receiver answers
+        // null in silence, where the same read outside one raises
+        // `Attempt to read property "p" on null`. `$x->p ?? "d"` answers `"d"` and says
+        // nothing at all — MEASURED on `php -n` 8.5.6.
+        ctx.enter_probe_spine();
         let object = match &receiver_expr.kind {
             ExprKind::ArrayAccess { array, index } => {
-                let receiver = lower_array_access_with_missing_warning(ctx, array, index, object, false);
+                let receiver = lower_array_access_with_missing_warning(ctx, array, index, receiver_expr, false);
                 refine_member_receiver(ctx, receiver, receiver_expr)
             }
             _ => lower_member_receiver(ctx, receiver_expr, value),
         };
-        if native_property_method_for_value(ctx, object.value, property,
+        let read = if native_property_method_for_value(ctx, object.value, property,
             elephc_builtin_contract::ObjectProperty::Probe).is_some()
         {
-            return lower_property_probe_from_value(ctx, object, property, value);
-        }
-        if property_can_be_uninitialized(ctx, object.value, property)
-            || union_hook_probe_class(ctx, object.value, property).is_some() {
-            return lower_initialized_property_value(ctx, object, property, value);
-        }
-        if needs_probe {
-            return lower_property_probe_from_value(ctx, object, property, value);
-        }
-        // A class with neither a declared slot nor a dynamic hash can never hold the name:
-        // `??` answers its default without reading and without an Undefined-property warning.
-        if matches!(
+            lower_property_probe_from_value(ctx, object, property, value)
+        } else if property_can_be_uninitialized(ctx, object.value, property)
+            || union_hook_probe_class(ctx, object.value, property).is_some()
+        {
+            lower_initialized_property_value(ctx, object, property, value)
+        } else if needs_probe {
+            lower_property_probe_from_value(ctx, object, property, value)
+        } else if matches!(
             super::native_isset::property_isset_action(ctx, receiver_expr, property, value),
             Some(super::native_isset::IssetPropertyAction::AlwaysFalse)
         ) && super::lazy_isset::property_existence_magic_class(
@@ -216,9 +218,14 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
         )
         .is_none()
         {
-            return lower_boxed_null(ctx, value);
-        }
-        return lower_property_get_from_value(ctx, object, property, Op::PropGet, value);
+            // A class with neither a declared slot nor a dynamic hash can never hold the name:
+            // `??` answers its default without reading and without an Undefined-property warning.
+            lower_boxed_null(ctx, value)
+        } else {
+            lower_property_get_from_value(ctx, object, property, Op::PropGet, value)
+        };
+        ctx.leave_probe_spine();
+        return read;
     }
     if let ExprKind::DynamicPropertyAccess { object, property } = &value.kind {
         return lower_dynamic_property_fetch(ctx, object, property, PropertyFetchMode::Probe, value);
@@ -231,7 +238,9 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
             return lower_initialized_static_property_value(ctx, receiver, property, value);
         }
     }
-    lower_expr(ctx, value)
+    // The LEFT side of `??` is a probe, so a name that was never assigned raises nothing there.
+    // The right side is not, and keeps the ordinary read: `$x ?? $y` warns about `$y` alone.
+    lower_null_probe_chain(ctx, value)
 }
 
 /// Returns the materialized result type for a null-coalesce merge.

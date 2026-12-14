@@ -248,11 +248,11 @@ fn test_error_nullable_typed_local_rejects_invalid_reassignment() {
     );
 }
 
-/// Tests that `require` with a variable as the path produces a
-/// "compile-time-constant string" error.
+/// Tests that `require` with a variable holding a RUN-TIME value produces a
+/// "compile-time-constant string" error. A variable holding a constant string folds.
 #[test]
 fn test_include_path_with_variable_errors() {
-    let err = resolver_error("<?php $path = 'x'; require $path;");
+    let err = resolver_error("<?php $path = getenv('P'); require $path;");
     assert!(
         err.message.contains("compile-time-constant string"),
         "message did not mention compile-time-constant: {}",

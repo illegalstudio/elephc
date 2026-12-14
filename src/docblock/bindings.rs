@@ -73,8 +73,10 @@ pub(super) fn collect(source: &str) -> HashMap<(u32, u32), DocBlock> {
 /// Converts the lexer's character coordinates to a byte offset in the original source.
 fn source_offset(lines: &[(usize, usize, Option<Vec<usize>>)], line: u32, col: u32) -> usize {
     let (offset, len, columns) = &lines[line as usize - 1];
-    offset + columns.as_ref().map_or(col as usize - 1, |columns| {
-        columns.get(col as usize - 1).copied().unwrap_or(*len)
+    // A lexer column can count from an earlier line (a string's interpolation parts keep the
+    // opening quote's column), so it is clamped to the line rather than trusted to fit.
+    offset + columns.as_ref().map_or((col as usize).saturating_sub(1).min(*len), |columns| {
+        columns.get((col as usize).saturating_sub(1)).copied().unwrap_or(*len)
     })
 }
 

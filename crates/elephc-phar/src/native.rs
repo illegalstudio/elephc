@@ -279,7 +279,7 @@ pub(super) fn set_file_metadata_bytes(
 /// Reads per-file metadata addressed by a `phar://archive/entry` URL, splitting it
 /// into archive path and entry name before delegating to [`get_file_metadata_bytes`].
 pub(super) fn get_file_metadata_url(url: &[u8]) -> Option<Vec<u8>> {
-    let rest = url.strip_prefix(b"phar://")?;
+    let rest = crate::archive_api::strip_url_scheme(url, b"phar://")?;
     let (archive_path, entry) = split_archive_entry(rest)?;
     get_file_metadata_bytes(archive_path, entry)
 }
@@ -287,7 +287,7 @@ pub(super) fn get_file_metadata_url(url: &[u8]) -> Option<Vec<u8>> {
 /// Writes per-file metadata addressed by a `phar://archive/entry` URL, splitting it
 /// into archive path and entry name before delegating to [`set_file_metadata_bytes`].
 pub(super) fn set_file_metadata_url(url: &[u8], metadata: &[u8]) -> Option<()> {
-    let rest = url.strip_prefix(b"phar://")?;
+    let rest = crate::archive_api::strip_url_scheme(url, b"phar://")?;
     let (archive_path, entry) = split_archive_entry(rest)?;
     set_file_metadata_bytes(archive_path, entry, metadata)
 }

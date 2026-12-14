@@ -11,7 +11,7 @@
 
 use super::*;
 use elephc_builtin_contract::RuntimeBuiltinId;
-use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use crate::codegen_support::try_handlers::TRY_HANDLER_NATIVE_RECORD_SIZE;
 
 /// Stable runtime IDs and helper suffixes for the native heap metric family.
 pub(super) const OPERATIONS: &[(RuntimeBuiltinId, &str)] = &[
@@ -102,7 +102,7 @@ fn query_body(emitter: &mut Emitter, peak: bool) {
     let result = abi::int_result_reg(emitter);
     let output = if arm { "x10" } else { "r10" };
     // -- recover inputs retained by the shared protected callback frame --
-    abi::emit_load_temporary_stack_slot(emitter, argument, TRY_HANDLER_SLOT_SIZE);
+    abi::emit_load_temporary_stack_slot(emitter, argument, TRY_HANDLER_NATIVE_RECORD_SIZE);
     if arm {
         emitter.instruction(&format!("cbz x0, {prefix}_sample"));               // an omitted flag already materializes raw false
     } else {
@@ -123,7 +123,7 @@ fn query_body(emitter: &mut Emitter, peak: bool) {
         emitter.instruction(&format!("jne {prefix}_unsupported"));              // return without crossing Rust with a native throw
     }
     emitter.label(&format!("{prefix}_convert"));
-    abi::emit_load_temporary_stack_slot(emitter, argument, TRY_HANDLER_SLOT_SIZE);
+    abi::emit_load_temporary_stack_slot(emitter, argument, TRY_HANDLER_NATIVE_RECORD_SIZE);
     emitter.bl_c("__elephc_eval_value_truthy");
     if !arm {
         emitter.instruction("mov rdi, rax");                                    // pass the converted flag through the SysV argument register
@@ -135,7 +135,7 @@ fn query_body(emitter: &mut Emitter, peak: bool) {
         emitter.instruction("mov rdi, rax");                                    // preserve the sampled count before allocating the return box
     }
     emitter.bl_c("__elephc_eval_value_int");
-    abi::emit_load_temporary_stack_slot(emitter, output, TRY_HANDLER_SLOT_SIZE + 8);
+    abi::emit_load_temporary_stack_slot(emitter, output, TRY_HANDLER_NATIVE_RECORD_SIZE + 8);
     if arm {
         emitter.instruction("str x0, [x10]");                                   // transfer exactly one owned result into the C caller's output slot
     } else {

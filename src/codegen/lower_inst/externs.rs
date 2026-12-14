@@ -95,7 +95,16 @@ pub(super) fn lower_extern_call(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let assignments =
         abi::build_outgoing_arg_assignments_for_target(ctx.emitter.target, &c_param_types, 0);
     let overflow_bytes = abi::materialize_outgoing_c_abi_args(ctx.emitter, &assignments);
-    let symbol = ctx.emitter.target.extern_symbol(extern_c_symbol(&decl.name));
+    let c_name = extern_c_symbol(&decl.name);
+    // A `_rt_*` extern names an INTERNAL runtime label, not a C symbol: the runtime emits
+    // `__rt_*` on every target. Darwin's leading underscore supplied the second one, but ELF
+    // added nothing, so the prelude's `_rt_*` calls went undefined on Linux. Spell the label
+    // out for both targets and leave ordinary C symbols to `extern_symbol`.
+    let symbol = if c_name.starts_with("_rt_") {
+        format!("_{c_name}")
+    } else {
+        ctx.emitter.target.extern_symbol(c_name)
+    };
     abi::emit_call_label(ctx.emitter, &symbol);
     abi::emit_release_temporary_stack(ctx.emitter, overflow_bytes);
     normalize_extern_return(ctx, &decl.return_php_type, decl.return_abi)?;

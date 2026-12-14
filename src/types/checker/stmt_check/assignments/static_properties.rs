@@ -254,8 +254,12 @@ pub(super) fn check_static_property_array_assign(
         super::arrays::validate_buffer_element_write(elem_ty, &idx_ty, &val_ty, span)?;
         return Ok(());
     }
-    // A boxed `int|float` index has no element-write lowering (`array_set index PHP type
-    // Mixed`), so the shared key rule refuses it here with the clearer message.
+    // A STRING key is as valid as an integer one, and this is where the static path had its own
+    // narrower answer: `public static array $store = []` refused `self::$store[$k] = $v` outright
+    // — `Array index must be integer` — while the INSTANCE property one line away accepted it and
+    // promoted the property to hash storage. MEASURED, php runs both. A boxed `int|float` index
+    // stays out, as in the property path: it has no element-write lowering (`array_set index PHP
+    // type Mixed`), so the shared key rule refuses it here with the clearer message.
     if !super::properties::is_php_array_key_type(&normalized_idx_ty) {
         return Err(CompileError::new(span, "Array index must be integer"));
     }
@@ -300,7 +304,15 @@ pub(super) fn check_static_property_array_assign(
         }
     };
 
-    if !target.property_has_declared_type {
+    // A DECLARED `array` still has to record that it now holds a hash, or the lowering keeps
+    // storing a list and the write lands nowhere the read can find it. Same guard the instance
+    // path uses, so a declared `array<int>` is not quietly widened by a string key.
+    if !target.property_has_declared_type
+        || super::properties::declared_generic_array_can_use_assoc_storage(
+            &target.prop_ty,
+            &updated_prop_ty,
+        )
+    {
         update_static_property_type(
             checker,
             property,

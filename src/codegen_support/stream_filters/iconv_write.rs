@@ -251,10 +251,10 @@ fn emit_arm64<F>(
     fd_tables::emit_fd_slot_grow_address(emitter, FdTable::WriteFilters, "x1", "x9");
     emitter.instruction("mov w10, #12");                                        // write-filter id 12 = convert.iconv write
     emitter.instruction("strb w10, [x9]");                                      // record the iconv write filter for this descriptor
-    abi::emit_symbol_address(emitter, "x10", fwrite_label);
+    abi::emit_local_symbol_address(emitter, "x10", fwrite_label);
     abi::emit_symbol_address(emitter, "x9", "_iconv_fwrite_fn");
     emitter.instruction("str x10, [x9]");                                       // _iconv_fwrite_fn = the iconv write helper
-    abi::emit_symbol_address(emitter, "x10", close_label);
+    abi::emit_local_symbol_address(emitter, "x10", close_label);
     abi::emit_symbol_address(emitter, "x9", "_iconv_close_fn");
     emitter.instruction("str x10, [x9]");                                       // _iconv_close_fn = the iconv close helper
     emitter.label(&skip_store);

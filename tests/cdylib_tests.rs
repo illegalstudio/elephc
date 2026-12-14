@@ -2077,25 +2077,32 @@ function roundtrip(string $input): string {
 /// must not be used to exercise the cdylib fatal boundary.
 #[test]
 fn test_cdylib_export_rejects_reachable_fatal_terminator() {
+    // A `never` function's implicit return throws a catchable TypeError now, and an
+    // unmatched `match` throws UnhandledMatchError, so the boundary can return both as
+    // STATUS_PHP_EXCEPTION. A dynamic named spread that overwrites a later named argument
+    // still lowers to a hard EIR fatal, which the export safety scan must reject.
     let stderr = compile_cdylib_failure(
         "elephc_cdylib_fatal_terminator",
         r#"<?php
-function never_returns(int $input): never {
-    $value = match ($input) {
-        1 => 1,
-    };
-    echo $value;
+function target(int $a = 1): int {
+    return $a;
+}
+
+function call_target(string $input): int {
+    $args = $input === "" ? ["a" => 2] : [];
+    return target(...$args, a: 3);
 }
 
 #[Export]
 function roundtrip(string $input): string {
-    never_returns(0);
+    call_target($input);
+    return $input;
 }
 "#,
     );
     assert!(
         stderr.contains("fatal terminator")
-            && stderr.contains("roundtrip -> never_returns"),
+            && stderr.contains("roundtrip -> call_target"),
         "expected the fatal terminator and complete call path, got:\n{stderr}"
     );
 }

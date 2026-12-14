@@ -454,7 +454,7 @@ impl Checker {
                     storage_arg.kind,
                     ExprKind::ArrayAccess { .. } | ExprKind::PropertyAccess { .. }
                 )
-                && (self.is_by_ref_argument_lvalue(storage_arg, env)?
+                && (self.is_by_ref_argument_lvalue(storage_arg, env, false)?
                     || self.is_addressable_direct_property_place(storage_arg, env)?)
             {
                 return Ok(());

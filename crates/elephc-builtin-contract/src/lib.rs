@@ -56,6 +56,8 @@ mod core_functions;
 mod core_constants;
 mod core_attributes;
 mod eval_profile;
+pub mod glob_flags;
+pub mod php_constants;
 mod id;
 mod internal_final;
 mod module;

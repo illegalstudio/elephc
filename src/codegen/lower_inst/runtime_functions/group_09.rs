@@ -83,6 +83,9 @@ pub(super) fn lower(
         RuntimeFnId::CtypeSpace => Some({
             crate::codegen::lower_inst::builtins::ctype::lower_ctype_space(ctx, inst)
         }),
+        RuntimeFnId::ExpectArrayArg => Some({
+            crate::codegen::lower_inst::builtins::lower_expect_array_arg(ctx, inst)
+        }),
         RuntimeFnId::CtypeUpper => Some({
             crate::codegen::lower_inst::builtins::ctype::lower_ctype_upper(ctx, inst)
         }),

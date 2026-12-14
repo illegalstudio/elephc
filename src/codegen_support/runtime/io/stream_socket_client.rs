@@ -9,7 +9,9 @@
 //! - Opens a TCP connection: `socket` + `connect` on the parsed
 //!   `[tcp://]A.B.C.D:port` address; returns the descriptor or -1.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch, platform::Platform};
+use crate::codegen_support::{emit::Emitter, platform::Arch, platform::Platform};
+
+use super::socket_errno;
 
 /// stream_socket_client: open a connected TCP socket to an IPv4 address.
 /// Input:  x0 = address string pointer, x1 = address string length
@@ -24,6 +26,10 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stream_socket_client ---");
     emitter.label_global("__rt_stream_socket_client");
+    // Clear the stash before dispatching: the unix:// / udg:// / IPv6 helpers below are reached
+    // by a tail call and never record an error number, so without this a failure on one of those
+    // paths would report whatever the PREVIOUS socket call left behind.
+    socket_errno::emit_reset_socket_error_state(emitter);
 
     // -- bracketed-host detection: any '[' in the address routes us to the
     //    IPv6 helper. RFC 3986 hosts cannot contain '[', so this safely
@@ -141,7 +147,10 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
 
     emitter.instruction("bl __rt_inet_addr_parse");                             // x0 = packed IPv4 or -1, x1 = port
     emitter.instruction("cmp x0, #0");                                          // did the address fail to parse?
-    emitter.instruction("b.lt __rt_stream_socket_client_lookup_failed");        // retain a resolver failure separately from native socket errors
+    emitter.instruction("b.ge __rt_stream_socket_client_addr_ok");              // the address parsed: continue
+    socket_errno::emit_clear_socket_errno(emitter);                             // no syscall failed, so PHP reports error code 0
+    emitter.instruction("b __rt_stream_socket_client_fail");                    // bail out on a bad address
+    emitter.label("__rt_stream_socket_client_addr_ok");
     emitter.instruction("str x0, [sp, #16]");                                   // save the packed address
     emitter.instruction("str x1, [sp, #24]");                                   // save the port
 
@@ -155,7 +164,7 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
         emitter.instruction("cmp x0, #0");                                      // Linux: a negative descriptor means failure
     }
     emitter.instruction(&plat.branch_on_syscall_success("__rt_stream_socket_client_sock_ok")); // continue when socket succeeded
-    super::fileinfo_streams::capture_socket_error(emitter);
+    socket_errno::emit_capture_socket_errno(emitter, "x0");                     // record why socket() failed
     emitter.instruction("b __rt_stream_socket_client_fail");                    // socket() failed
     emitter.label("__rt_stream_socket_client_sock_ok");
     emitter.instruction("str x0, [sp, #32]");                                   // save the socket descriptor
@@ -195,6 +204,7 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
         emitter.instruction("cmp x0, #0");                                      // Linux: a negative result means failure
     }
     emitter.instruction(&plat.branch_on_syscall_success("__rt_stream_socket_client_ok")); // continue when connect succeeded
+    socket_errno::emit_capture_socket_errno(emitter, "x0");                     // record why connect() failed, before close() overwrites x0
     emitter.instruction("b __rt_stream_socket_client_fail_close");              // connect() failed
 
     emitter.label("__rt_stream_socket_client_ok");
@@ -206,7 +216,6 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the connected socket
 
     emitter.label("__rt_stream_socket_client_fail_close");
-    super::fileinfo_streams::capture_socket_error(emitter);
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the socket descriptor
     emitter.syscall(6);
 
@@ -215,9 +224,6 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the frame
     emitter.instruction("ret");                                                 // return the failure result
-    emitter.label("__rt_stream_socket_client_lookup_failed");
-    abi::emit_store_imm_to_symbol(emitter, "_stream_error_code", 0, -1);
-    emitter.instruction("b __rt_stream_socket_client_fail");                    // return false with the captured resolver cause
 }
 
 /// Emits the Linux x86_64 stream runtime helper for stream socket client.
@@ -225,6 +231,10 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: stream_socket_client ---");
     emitter.label_global("__rt_stream_socket_client");
+    // Clear the stash before dispatching: the unix:// / udg:// / IPv6 helpers below are reached
+    // by a tail call and never record an error number, so without this a failure on one of those
+    // paths would report whatever the PREVIOUS socket call left behind.
+    socket_errno::emit_reset_socket_error_state(emitter);
 
     // -- bracketed-host detection: any '[' in the address routes us to the
     //    IPv6 helper. RFC 3986 hosts cannot contain '[', so this safely
@@ -342,7 +352,10 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("call __rt_inet_addr_parse");                           // rax = packed IPv4 or -1, rdx = port
     emitter.instruction("test rax, rax");                                       // did the address fail to parse?
-    emitter.instruction("js __rt_stream_socket_client_lookup_failed_x86");      // retain resolver failures separately from socket errors
+    emitter.instruction("jns __rt_stream_socket_client_addr_ok_x86");           // the address parsed: continue
+    socket_errno::emit_clear_socket_errno(emitter);                             // no syscall failed, so PHP reports error code 0
+    emitter.instruction("jmp __rt_stream_socket_client_fail_x86");              // bail out on a bad address
+    emitter.label("__rt_stream_socket_client_addr_ok_x86");
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the packed address
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the port
 
@@ -353,7 +366,10 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov eax, 41");                                         // Linux x86_64 syscall 41 = socket
     emitter.instruction("syscall");                                             // create the socket
     emitter.instruction("test rax, rax");                                       // did socket() fail?
-    emitter.instruction("js __rt_stream_socket_client_syscall_failed_x86");     // preserve the failed socket syscall's native errno
+    emitter.instruction("jns __rt_stream_socket_client_sock_ok_x86");           // continue when socket succeeded
+    socket_errno::emit_capture_socket_errno(emitter, "rax");                    // record why socket() failed
+    emitter.instruction("jmp __rt_stream_socket_client_fail_x86");              // socket() failed
+    emitter.label("__rt_stream_socket_client_sock_ok_x86");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the socket descriptor
     emitter.instruction("mov rdi, rax");                                        // pass fd to the bindto helper
     emitter.instruction("call __rt_apply_socket_bindto");                       // honor socket.bindto before connect (best-effort)
@@ -383,7 +399,10 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov eax, 42");                                         // Linux x86_64 syscall 42 = connect
     emitter.instruction("syscall");                                             // connect the socket
     emitter.instruction("test rax, rax");                                       // did connect() fail?
-    emitter.instruction("js __rt_stream_socket_client_fail_close_x86");         // connect() failed
+    emitter.instruction("jns __rt_stream_socket_client_connect_ok_x86");        // continue when connect succeeded
+    socket_errno::emit_capture_socket_errno(emitter, "rax");                    // record why connect() failed, before close() overwrites rax
+    emitter.instruction("jmp __rt_stream_socket_client_fail_close_x86");        // connect() failed
+    emitter.label("__rt_stream_socket_client_connect_ok_x86");
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // fd into the options helper's first arg
     emitter.instruction("call __rt_apply_socket_client_opts");                  // apply tcp_nodelay etc. (best-effort)
@@ -393,7 +412,6 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the connected socket
 
     emitter.label("__rt_stream_socket_client_fail_close_x86");
-    super::fileinfo_streams::capture_socket_error(emitter);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the socket descriptor
     emitter.instruction("mov eax, 3");                                          // Linux x86_64 syscall 3 = close
     emitter.instruction("syscall");                                             // close the failed socket
@@ -403,10 +421,4 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 64");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
-    emitter.label("__rt_stream_socket_client_syscall_failed_x86");
-    super::fileinfo_streams::capture_socket_error(emitter);
-    emitter.instruction("jmp __rt_stream_socket_client_fail_x86");              // return false with the captured socket cause
-    emitter.label("__rt_stream_socket_client_lookup_failed_x86");
-    abi::emit_store_imm_to_symbol(emitter, "_stream_error_code", 0, -1);
-    emitter.instruction("jmp __rt_stream_socket_client_fail_x86");              // return false with the captured resolver cause
 }

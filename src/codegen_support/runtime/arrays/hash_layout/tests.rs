@@ -83,6 +83,10 @@ fn native_hash_owned_growth_preserves_identity_and_entries() {
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore caller linkage
     }
     emitter.instruction("ret");                                                 // return the borrowed matching entry
+    // The line a runtime helper's own diagnostic is attributed to; the fixture raises none.
+    emitter.raw(".data");
+    emitter.raw(".globl _rt_internal_call_line\n_rt_internal_call_line:\n    .quad 0");
+    emitter.raw(".text");
     emitter.raw(&crate::codegen_support::data_section::comm_directive("_exc_value", 8, target));
     if target.platform == Platform::Linux { emitter.raw(".section .note.GNU-stack,\"\",@progbits"); }
     std::fs::write(directory.join("hash.s"), emitter.output()).unwrap();

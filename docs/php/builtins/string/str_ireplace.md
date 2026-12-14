@@ -6,7 +6,7 @@ description: "Case-insensitive version of str_replace()."
 ## str_ireplace()
 
 ```php
-function str_ireplace(string $search, string $replace, string $subject, int $count = null): string
+function str_ireplace(string $search, string $replace, string $subject, int &$count = null): string
 ```
 
 Case-insensitive version of str_replace().
@@ -15,7 +15,7 @@ Case-insensitive version of str_replace().
 - `$search` (`string`)
 - `$replace` (`string`)
 - `$subject` (`string`)
-- `$count` (`int`), default `null`, optional
+- `$count` (`int`), passed by reference, default `null`, optional
 
 **Returns**: `string`
 

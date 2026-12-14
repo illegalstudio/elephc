@@ -37,7 +37,7 @@ description: "Compiler internals for fread(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function fread(resource $stream, int $length): string
+function fread(resource $stream, int $length): mixed
 ```
 
 ## What the type checker enforces

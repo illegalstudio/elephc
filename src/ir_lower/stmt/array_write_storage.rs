@@ -88,6 +88,11 @@ pub(super) fn empty_auto_vivified_container(
     } else {
         crate::ir::RuntimeCallTarget::AutoVivifyArray
     };
+    // `$a[1] = 1` on an undefined name defines the array without PHP's undefined-read
+    // diagnostic. The slot still holds its unbound word, so read it under the same quiet
+    // guard the null-probe paths use instead of letting the auto-vivifier's own probe warn.
+    let receiver = Expr::new(ExprKind::Variable(name.into()), span);
+    ctx.begin_quiet_undefined_reads(&receiver);
     if ctx.local_type(name).codegen_repr() == PhpType::Void {
         // A killed binding has no container slot yet (an abandoned `unset()` removes it).
         // Create one at the container's own type so this load and the loop's back-edge read
@@ -96,6 +101,7 @@ pub(super) fn empty_auto_vivified_container(
             ctx.declare_local(name, ty.clone());
         }
         let loaded = ctx.load_local_mutation_as(name, ty.clone(), Some(span));
+        ctx.end_quiet_undefined_reads();
         return ctx.emit_value(
             Op::RuntimeCall,
             vec![loaded.value],
@@ -106,6 +112,7 @@ pub(super) fn empty_auto_vivified_container(
         );
     }
     let loaded = ctx.load_local(name, Some(span));
+    ctx.end_quiet_undefined_reads();
     ctx.emit_value(
         Op::RuntimeCall,
         vec![loaded.value],
@@ -179,6 +186,11 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     } else if ctx.is_ref_bound_local(array) {
         ctx.load_local_for_mutation(array, Some(span))
     } else {
+        // php appends to a null container by vivifying an array first — MEASURED, `$u[] = 5;
+        // $u[] = 7;` on an undefined name builds `[5, 7]` and warns nothing. See
+        // `vivify_undefined_container`; known container types take the runtime
+        // auto-vivification above, which defers its store until after the value has run.
+        super::array_write_core::vivify_undefined_container(ctx, array, span);
         load_array_local_for_write(ctx, array, span)
     };
     let array_ty = ctx.builder.value_php_type(array_value.value);
