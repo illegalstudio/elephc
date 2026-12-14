@@ -62,6 +62,8 @@ pub(super) fn lower(
         return None;
     }
     let (evaluated, types, boxed) = evaluate_arguments_first(ctx, args, &eligible);
+    let owners = staged_owner_slots(ctx, &evaluated, args, eligible.first().map(|(_, sig)| sig));
+    order_staged_owners(ctx, &owners, expr.span);
     let mut candidates = eligible.iter()
         .filter(|(_, sig)| constructor_needs_binding(sig, &evaluated, &types, &boxed))
         .map(|(class, _)| class.clone())
@@ -80,7 +82,7 @@ pub(super) fn lower(
     if guard_result {
         guard_descriptor_container(ctx, result, expr.span);
     }
-    release_evaluated_arguments(ctx, &evaluated, args, expr.span);
+    release_staged_owners(ctx, &owners, expr.span);
     if guard_result {
         ctx.unguard_call_argument(result.value, expr.span);
     }
@@ -222,19 +224,49 @@ fn literal_type(expr: &Expr) -> Option<PhpType> {
     })
 }
 
-/// Retires the owners `evaluate_arguments_first` published, newest first, once the construction
-/// returned: PHP frees a call's argument values then, so a destructor must not see them live
-/// until the caller's frame ends. `evaluated` and `args` are the staged and the source lists.
-fn release_evaluated_arguments(ctx: &mut LoweringContext<'_, '_>, evaluated: &[Expr], args: &[Expr], span: Span) {
-    for (staged, source) in evaluated.iter().zip(args).rev() {
+/// The slots of the refcounted arguments `evaluate_arguments_first` staged, in the order PHP
+/// frees them: the constructor's parameter order, which named arguments can make differ from the
+/// source order. `signature` is that of the first constructor the call can bind, so constructors
+/// that declare the same names in another order still free them in this one's order.
+fn staged_owner_slots(
+    ctx: &LoweringContext<'_, '_>, evaluated: &[Expr], args: &[Expr], signature: Option<&FunctionSig>,
+) -> Vec<crate::ir::LocalSlotId> {
+    let mut slots = evaluated.iter().zip(args).enumerate().filter_map(|(index, (staged, source))| {
         if staged == source {
-            continue;
+            return None;
         }
-        let ExprKind::Variable(name) = &argument_value(staged).kind else { continue; };
+        let ExprKind::Variable(name) = &argument_value(staged).kind else { return None; };
         if !Ownership::php_type_needs_lifetime_tracking(&ctx.local_type(name)) {
-            continue;
+            return None;
         }
-        let Some(slot) = ctx.local_slots.get(name).copied() else { continue; };
-        retire_owned_call_operand(ctx, slot, span);
+        let param = signature.and_then(|sig| param_index(sig, index, source)).unwrap_or(usize::MAX);
+        Some(((param, index), ctx.local_slots.get(name).copied()?))
+    }).collect::<Vec<_>>();
+    slots.sort_by_key(|(order, _)| *order);
+    slots.into_iter().map(|(_, slot)| slot).collect()
+}
+
+/// Republishes the staged owners so that the first one PHP frees is on top of the owner stack:
+/// unwinding then frees them in that order, and the ones still waiting stay protected when an
+/// earlier destructor throws.
+fn order_staged_owners(ctx: &mut LoweringContext<'_, '_>, owners: &[crate::ir::LocalSlotId], span: Span) {
+    if owners.len() < 2 {
+        return;
+    }
+    // A pop removes the newest record whichever slot it names.
+    for slot in owners {
+        unregister_owned_call_operand(ctx, *slot, span);
+    }
+    for slot in owners.iter().rev() {
+        register_owned_call_operand(ctx, *slot, span);
+    }
+}
+
+/// Retires the owners `order_staged_owners` published, once the construction returned: PHP frees
+/// a call's argument values then, so a destructor must not see them live until the caller's
+/// frame ends.
+fn release_staged_owners(ctx: &mut LoweringContext<'_, '_>, owners: &[crate::ir::LocalSlotId], span: Span) {
+    for slot in owners {
+        retire_owned_call_operand(ctx, *slot, span);
     }
 }

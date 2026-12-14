@@ -380,3 +380,27 @@ echo A::make(7)->r, " ", json_encode(B::make(7)->r), " ", C::make(7)->r, "\n";
     );
     assert_eq!(out, "y {\"text\":\"y\"} o/y\n");
 }
+
+/// Staged arguments are released in parameter order, as PHP does: after the construction, while
+/// unwinding from the constructor, and when the destructor of an earlier one throws.
+#[test]
+fn test_dynamic_new_scalar_binding_releases_its_arguments_in_parameter_order() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class D {
+    function __construct(public string $n, public bool $t = false) {}
+    function __destruct() { echo "~{$this->n} "; if ($this->t) throw new Exception("d{$this->n}"); }
+}
+class Q { function __construct(public int $n, $a, $b) {} }
+class R { function __construct(public int $n, $a, $b) { throw new Exception("r"); } }
+function f(string $c, bool $t) { try { $q = new $c("5", new D("A", $t), new D("B")); echo $q->n, " "; } catch (Exception $e) { echo $e->getMessage(), " "; } echo "after\n"; }
+function n(string $c, bool $t) { try { $q = new $c(b: new D("B"), a: new D("A", $t), n: "5"); echo $q->n, " "; } catch (Exception $e) { echo $e->getMessage(), " "; } echo "after\n"; }
+function r(string $c) { try { new $c("5", new D("A"), new D("B")); } catch (Exception) { echo "r "; } echo "after\n"; }
+f("Q", false); f("Q", true); n("Q", false); n("Q", true); r("R");
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    let (plain, throwing) = ("~A ~B 5 after\n", "~A ~B dA after\n");
+    assert_eq!(output.stdout, [plain, throwing, plain, throwing, "~A ~B r after\n"].concat());
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
