@@ -53,6 +53,14 @@ pub(super) fn parse_function_decl(
             "Expected function name",
         ));
     }
+    // php-src compiles every `assert()` call specially, so it refuses the declaration in any
+    // namespace (a compile error, which token-only validation does not see).
+    if !validation_only() && name.eq_ignore_ascii_case("assert") {
+        return Err(CompileError::new(
+            span,
+            "Defining a custom assert() function is not allowed, as the function has special semantics",
+        ));
+    }
     *pos += 1;
 
     let _type_scope = crate::syntax::parser::runtime_templates::TypeScope::enter();

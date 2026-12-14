@@ -808,13 +808,56 @@ pub(super) fn parse_function_call_or_callable(
             return Err(CompileError::new(span, "syntax error, unexpected token \"unset\""));
         }
         let syntax = if construct.is_some() { ArgumentSyntax::Expression } else { ArgumentSyntax::Call };
-        let args = parse_args_in(tokens, pos, span, syntax)?;
+        let args_start = *pos;
+        let mut args = parse_args_in(tokens, pos, span, syntax)?;
         if let Some(construct) = construct {
             validate_language_construct(construct, &args, tokens, *pos, span)?;
+        }
+        if is_assert_call(&name) && !validation_only() {
+            add_assert_message(&mut args, &tokens[args_start..*pos], span)?;
         }
         let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
         Ok(Expr::new(ExprKind::FunctionCall { name, args }, span))
     }
+}
+
+/// Returns whether a call names PHP's `assert()`: `assert` or `\\assert`, in any case.
+///
+/// php-src compiles these specially in every namespace, since no function of that name can be
+/// declared; a qualified `Ns\\assert` is an ordinary call.
+fn is_assert_call(name: &Name) -> bool {
+    name.kind != crate::syntax::names::NameKind::Qualified
+        && name.parts.len() == 1
+        && name.parts[0].eq_ignore_ascii_case("assert")
+}
+
+/// Gives a one-argument `assert()` call php-src's generated description, `assert(<argument>)`.
+///
+/// Like `zend_compile_assert()`, the description is the argument printed back from the AST,
+/// added positionally, or as `description:` when the argument was named. A lone spread cannot
+/// take a positional argument after it, so it is php-src's compile error. `tokens` are the
+/// argument tokens, which keep the written spelling of the constants the lexer folded.
+fn add_assert_message(args: &mut Vec<Expr>, tokens: &[SpannedToken], span: Span) -> Result<(), CompileError> {
+    if args.len() != 1 {
+        return Ok(());
+    }
+    let message = crate::syntax::parser::ast::assert_message(&args[0], tokens);
+    let message_span = args[0].span;
+    let description = match &args[0].kind {
+        ExprKind::Spread(_) => {
+            return Err(CompileError::new(span, "Cannot use positional argument after argument unpacking"));
+        }
+        ExprKind::NamedArg { .. } => Expr::new(
+            ExprKind::NamedArg {
+                name: "description".to_string(),
+                value: Box::new(Expr::new(ExprKind::StringLiteral(message), message_span)),
+            },
+            message_span,
+        ),
+        _ => Expr::new(ExprKind::StringLiteral(message), message_span),
+    };
+    args.push(description);
+    Ok(())
 }
 
 /// Parses the statement-only `unset(...)` construct after its opening parenthesis.
