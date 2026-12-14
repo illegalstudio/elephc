@@ -2871,6 +2871,12 @@ fn direct_closure_return_type(
     ))
 }
 
+/// Joins the types of two alternative arms of a directly returned closure expression: equal
+/// types stay, any disagreement is the boxed `mixed` every arm can be stored in.
+fn join_closure_return_arms(left: PhpType, right: PhpType) -> PhpType {
+    if left == right { left } else { PhpType::Mixed }
+}
+
 /// Returns a direct closure return expression type, consulting capture and parameter
 /// metadata first. A bare `return $x` where `$x` is a parameter must adopt the parameter's
 /// declared type (e.g. `mixed`) rather than falling back to the syntactic integer default,
@@ -2894,6 +2900,40 @@ fn direct_closure_return_expr_type(
     // paths share one boxed result, so that box is what the body returns.
     if let Some(storage) = crate::ir_lower::expr::nullsafe_chain_result_storage_type(expr) {
         return storage;
+    }
+    // The checker types these wrappers from what they wrap, so this re-derivation must look
+    // through them too: `fn() => @filesize($p)` fell to the syntactic fallback, which knows
+    // `filesize` only as `int`, and lost the `false` of the checked `int|false`.
+    match &expr.kind {
+        ExprKind::ErrorSuppress(inner) | ExprKind::Clone(inner) => {
+            return direct_closure_return_expr_type(inner, captures, params, ctx);
+        }
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            return join_closure_return_arms(
+                direct_closure_return_expr_type(then_expr, captures, params, ctx),
+                direct_closure_return_expr_type(else_expr, captures, params, ctx),
+            );
+        }
+        ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+            return join_closure_return_arms(
+                direct_closure_return_expr_type(value, captures, params, ctx),
+                direct_closure_return_expr_type(default, captures, params, ctx),
+            );
+        }
+        ExprKind::Match { arms, default, .. } => {
+            let mut joined: Option<PhpType> = None;
+            for arm in arms.iter().map(|(_, arm)| arm).chain(default.as_deref()) {
+                let arm_ty = direct_closure_return_expr_type(arm, captures, params, ctx);
+                joined = Some(match joined {
+                    Some(previous) => join_closure_return_arms(previous, arm_ty),
+                    None => arm_ty,
+                });
+            }
+            if let Some(joined) = joined {
+                return joined;
+            }
+        }
+        _ => {}
     }
     if let ExprKind::FunctionCall { name, .. } = &expr.kind {
         if let Some(ty) = ctx.builtin_call_types.get(&expr.span) {

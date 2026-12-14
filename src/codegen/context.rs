@@ -102,7 +102,18 @@ pub(crate) struct FunctionContext<'a> {
     pub(super) unwinding_cleanup: bool,
     pub(super) backtrace_activation: bool,
     pub(super) backtrace_enabled: bool,
+    /// Source line last published as the diagnostic site by an allocating non-call instruction of
+    /// the current basic block, while nothing that could run PHP code has executed since. A repeat
+    /// publication of the same line is skipped; `None` means no such site is known to be live.
+    pub(super) alloc_site_line: Option<u32>,
     pub(super) epilogue_emitted: bool,
+    /// Set once a `--web` handler epilogue defined the shutdown resume label; the epilogue is
+    /// emitted at every return point, and the cleanup after the shutdown call is identical in
+    /// each copy, so the first copy is the resume target for the exit landing.
+    pub(super) web_shutdown_resume_defined: bool,
+    /// Same single-definition rule for the label after the epilogue's main-local cleanup (where an
+    /// `exit()` raised by a destructor resumes).
+    pub(super) web_cleanup_resume_defined: bool,
     /// `--instrument` id assigned to this function in its prologue, consumed by
     /// its epilogue's `elephc_instr_exit(id)`. `None` outside `--instrument`.
     pub(super) instr_id: Option<usize>,
@@ -267,7 +278,10 @@ impl<'a> FunctionContext<'a> {
             unwinding_cleanup: false,
             backtrace_activation: layout.backtrace_activation,
             backtrace_enabled: module_runtime.backtrace,
+            alloc_site_line: None,
             epilogue_emitted: false,
+            web_shutdown_resume_defined: false,
+            web_cleanup_resume_defined: false,
             instr_id: None,
             is_main,
             web: false,

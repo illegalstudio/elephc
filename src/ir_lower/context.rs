@@ -5351,9 +5351,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns the specialized signature inferred for a callable parameter in this scope.
+    ///
+    /// A record the checker degraded because the callbacks that reach the parameter disagree
+    /// (or can come from callers it cannot see) answers `None`, exactly like a parameter that
+    /// never had one: the invocation then takes the dynamic path.
     pub(crate) fn callable_param_signature(&self, name: &str) -> Option<&FunctionSig> {
         self.callable_param_sigs
             .get(&(self.owner_name.clone(), name.to_string()))
+            .filter(|sig| !sig.is_opaque_callable())
     }
 
     /// Invalidates one local's callable association after a known mutation.
@@ -6228,6 +6233,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         span: Option<Span>,
     ) -> LoweredValue {
         let owns_input = self.value_is_owning_temporary(input);
+        // A first-class callable is an owned Closure object held as an `I64` pointer, so `truthy`
+        // would hand it back as its own condition and nothing could release it after the
+        // branch. A Closure is always truthy: materialize that constant and release the
+        // temporary (and the receiver it captured) here.
+        if owns_input
+            && self
+                .builder
+                .value_defining_instruction(input.value)
+                .is_some_and(|inst| inst.op == Op::FirstClassCallableNew)
+        {
+            let result = super::expr::emit_bool_literal(self, true, span);
+            crate::ir_lower::ownership::release_if_owned(self, input, span);
+            return result;
+        }
         let result = self.truthy(input, span);
         // Only release when a distinct boolean was produced; the `I64` fast path
         // in `truthy` returns `input` itself (and non-heap values never own).
@@ -6255,6 +6274,31 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             .unwrap_or_else(|| {
                 crate::php_version::PhpVersion::default().error_reporting_mask()
             })
+    }
+
+    /// Reads the profile-resolved `PHP_VERSION_ID` literal installed during compiler prescan.
+    fn php_version_id(&self) -> i64 {
+        self.constants
+            .get("PHP_VERSION_ID")
+            .and_then(|(value, _)| match value {
+                ExprKind::IntLiteral(id) => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| i64::from(crate::php_version::PhpVersion::default().version_id()))
+    }
+
+    /// Reads the literal text of a `ConstStr` operand from the module data pool.
+    fn string_literal(&self, value: ValueId) -> Option<String> {
+        let inst = self.builder.value_defining_instruction(value)?;
+        let (Op::ConstStr, Some(Immediate::Data(data))) = (inst.op, inst.immediate.as_ref()) else {
+            return None;
+        };
+        self.data.strings.get(data.as_raw() as usize).cloned()
+    }
+
+    /// Records that a forwarded string value owns nothing of its own.
+    fn mark_value_borrowed(&mut self, value: ValueId) {
+        self.builder.set_value_ownership(value, Ownership::Borrowed);
     }
 
     /// Loads each PHP-visible parameter through its current name binding.

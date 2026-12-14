@@ -270,6 +270,24 @@ impl Checker {
                         );
                     }
                 }
+                // A parameter the site leaves out takes its default, which writes the promoted
+                // property like an argument would (`new P` over `public $p = 4`).
+                for i in normalized_args.len()..effective_sig.params.len() {
+                    if !param_to_prop.get(i).is_some_and(|mapped| mapped.is_some()) {
+                        continue;
+                    }
+                    let Some(default) = effective_sig.defaults.get(i).and_then(Option::as_ref) else {
+                        continue;
+                    };
+                    let default_ty = self.infer_type(default, env).unwrap_or(PhpType::Mixed);
+                    let param_has_declared_type = declared_flags.get(i).copied().unwrap_or(false);
+                    self.propagate_constructor_arg_type(
+                        class_name.as_str(),
+                        i,
+                        &default_ty,
+                        param_has_declared_type,
+                    );
+                }
                 return Ok(PhpType::Object(class_name));
             } else if !args.is_empty() {
                 return Err(CompileError::new(

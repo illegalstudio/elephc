@@ -33,15 +33,12 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("stp x29, x30, [sp, #32]");                     // save frame pointer and return address
             emitter.instruction("add x29, sp, #32");                            // set the frame pointer
             emitter.instruction("str x1, [sp, #24]");                           // save the associative-keys flag across the libc/runtime calls
-            emitter.instruction("cmn x0, #1");                                  // timestamp == -1 (current-time sentinel)?
-            emitter.instruction("b.ne __rt_localtime_have");                    // explicit timestamp supplied → use it
-            emitter.instruction("mov x0, #0");                                  // NULL argument to time()
-            emitter.bl_c("time");                                               // time(NULL) → x0 = current Unix timestamp
             emitter.label("__rt_localtime_have");
-            emitter.instruction("str x0, [sp, #0]");                            // save the resolved timestamp
+            emitter.instruction("str x0, [sp, #0]");                            // save the timestamp; the lowering resolves "now"
             emitter.instruction("bl __rt_tz_init_utc");                         // default the timezone to UTC on first use (PHP-compatible) unless already set
-            emitter.instruction("add x0, sp, #0");                              // x0 = &timestamp for localtime()
-            emitter.bl_c("localtime");                                          // localtime(&ts) → x0 = struct tm
+            emitter.instruction("ldr x0, [sp, #0]");                            // x0 = timestamp
+            emitter.instruction("mov x1, #0");                                  // local time, not UTC
+            emitter.instruction("bl __rt_tm_fill");                             // x0 = broken-down time that never fails for a 64-bit timestamp
             emitter.instruction("str x0, [sp, #8]");                            // save the struct tm pointer
             emitter.instruction("mov x0, #16");                                 // capacity 16 (>= 9 entries, avoids a realloc)
             emitter.instruction("mov x1, #7");                                  // value type = mixed
@@ -133,8 +130,8 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("bl __rt_hash_set");                            // insert the tm_mon entry
             emitter.instruction("str x0, [sp, #16]");                           // save the (possibly reallocated) hash table
             emitter.instruction("ldr x9, [sp, #8]");                            // reload struct tm pointer for tm_year
-            emitter.instruction("ldr w3, [x9, #20]");                           // load the raw tm_year field
-            emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
+            emitter.instruction("ldr x3, [x9, #56]");                           // load the full 64-bit Gregorian year
+            emitter.instruction("sub x3, x3, #1900");                           // PHP reports tm_year as years since 1900 without int truncation
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
             emitter.instruction("mov x5, #0");                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
@@ -210,15 +207,12 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
             emitter.instruction("sub rsp, 48");                                 // reserve the local slots (16-aligned)
             emitter.instruction("mov QWORD PTR [rbp - 32], rsi");               // save the associative-keys flag (2nd argument)
-            emitter.instruction("cmp rax, -1");                                 // timestamp == -1 (current-time sentinel)?
-            emitter.instruction("jne __rt_localtime_have_x86");                 // explicit timestamp supplied → use it
-            emitter.instruction("xor edi, edi");                                // NULL argument to time()
-            emitter.instruction("call time");                                   // time(NULL) → rax = current Unix timestamp
             emitter.label("__rt_localtime_have_x86");
-            emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // save the resolved timestamp
+            emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // save the timestamp; the lowering resolves "now"
             emitter.instruction("call __rt_tz_init_utc");                       // default the timezone to UTC on first use (PHP-compatible) unless already set
-            emitter.instruction("lea rdi, [rbp - 8]");                          // rdi = &timestamp for localtime()
-            emitter.instruction("call localtime");                              // localtime(&ts) → rax = struct tm
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // rdi = timestamp
+            emitter.instruction("xor esi, esi");                                // local time, not UTC
+            emitter.instruction("call __rt_tm_fill");                           // rax = broken-down time that never fails for a 64-bit timestamp
             emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // save the struct tm pointer
             emitter.instruction("mov rdi, 16");                                 // capacity 16 (>= 9 entries, avoids a realloc)
             emitter.instruction("mov rsi, 7");                                  // value type = mixed
@@ -310,7 +304,8 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("call __rt_hash_set");                          // insert the tm_mon entry
             emitter.instruction("mov QWORD PTR [rbp - 24], rax");               // save the (possibly reallocated) hash table
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_year
-            emitter.instruction("movsxd rcx, DWORD PTR [r10 + 20]");            // load and sign-extend the raw tm_year field
+            emitter.instruction("mov rcx, QWORD PTR [r10 + 56]");               // load the full 64-bit Gregorian year
+            emitter.instruction("sub rcx, 1900");                               // PHP reports tm_year as years since 1900 without int truncation
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
             emitter.instruction("mov r9, 0");                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag

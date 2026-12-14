@@ -55,6 +55,7 @@ The produced binary accepts these arguments at runtime:
 | `--trusted-proxy LIST` | No | — | Comma-separated IPv4/IPv6 addresses, CIDRs, or `unix` allowed to supply `Forwarded` / `X-Forwarded-*`; repeatable. Without it, forwarded headers do not change `$_SERVER`. |
 | `--workers N` | No | CPU count | Number of worker processes to prefork. Minimum 1. |
 | `--max-body-size N` | No | `8388608` (8 MiB) | Max request body in bytes. A request whose body exceeds the cap gets `413 Payload Too Large` and the PHP handler never runs. `0` removes the cap in `worker` only: `pool` and `request` hand the body to a separate handler process over the broker protocol, which refuses anything above its own 64 MiB frame limit with the same `413`. |
+| `--max-file-uploads N` | No | `20` | Non-empty file parts accepted per `multipart/form-data` request, PHP's `max_file_uploads`; later parts are skipped without being written. `0` accepts none. See [`$_FILES`](#request-input). |
 | `--max-requests N` | No | `0` (never) | Recycle each worker after N completed requests. It stops accepting, drains active HTTP connections, and exits after isolated handlers/brokers are reaped; the master then respawns it. |
 | `--access-log` | No | off | Log one line per request to stderr (`<ip> "<method> <path>" <status> <ms>`). |
 | `--max-execution-time N` | No | `0` (none) | In `worker`, terminate and respawn the worker. In `pool`/`request`, terminate only the timed-out handler process. |
@@ -98,19 +99,87 @@ every request and readable inside any function scope (no `global` needed):
   `CONTENT_LENGTH` when present, plus `REMOTE_ADDR`, `REMOTE_PORT`, `SERVER_ADDR`,
   `SERVER_PORT`, `SERVER_NAME`, `SERVER_PROTOCOL`, `REQUEST_TIME`, `REQUEST_SCHEME`,
   `GATEWAY_INTERFACE`, and `SERVER_SOFTWARE`.
-- **`$_GET`** — the query string parsed into a string-keyed array, percent-decoded.
+- **`$_GET`** — the query string, parsed by the same engine as `parse_str()` and with
+  PHP's rules (`php -S` 8.5 was the reference): `a[b]=1` is `$_GET['a']['b']`, `c[]=2&c[]=3`
+  is the list `[2, 3]`, a `.` or space in a name becomes `_`, leading spaces are dropped,
+  a name that starts with `[` or is empty is ignored, and a scalar and an array under the
+  same name replace each other in order. Fields split on `&` only (`arg_separator.input`).
+  See [input limits](#input-limits) for what is bounded.
 - **`$_POST`** — an `application/x-www-form-urlencoded` request body parsed the
-  same way; a `multipart/form-data` body also fills `$_POST` from its text fields.
+  same way; a `multipart/form-data` body also fills `$_POST` from its text fields, with
+  the same rules (`name="a[b]"` nests, a repeated name keeps its last value).
   Other content types leave `$_POST` empty — read the raw body via `php://input`.
 - **`$_FILES`** — `multipart/form-data` file uploads, each as
-  `['name' => …, 'type' => …, 'tmp_name' => …, 'error' => 0, 'size' => …]`. The
-  upload is written to a temp file at `tmp_name`; read it with
-  `file_get_contents()`, or move it with `rename()` after validating the upload.
-  `move_uploaded_file()` and `is_uploaded_file()` are currently unavailable.
-- **`$_COOKIE`** — the `Cookie` request header parsed into a string-keyed array
-  (values percent-decoded).
-- **`$_REQUEST`** — `$_GET` overlaid with `$_POST` (POST wins on key collision),
-  matching PHP's default `request_order = "GP"`.
+  `['name' => …, 'full_path' => …, 'type' => …, 'tmp_name' => …, 'error' => 0, 'size' => …]`,
+  with PHP's rules (`php -S` 8.5 was the reference):
+  - `name` is the basename of the client's file name, split on both `/` and `\`, so
+    `../../tmp/evil.php` and `C:\dir\evil.php` both give `evil.php`; `full_path` keeps the
+    name as sent (cut at a NUL byte). `type` is the part's `Content-Type` up to its first
+    `;`, and is `''` when the entry is an error.
+  - `name="f[]"` and `name="f[a][b]"` build PHP's nested shape
+    (`$_FILES['f']['name'][0]`, `$_FILES['f']['name']['a']['b']`). A form name PHP does not
+    register (`e[f`, `[g]`, `h[i]j`, `u]v`) is dropped.
+  - A file input submitted empty (`filename=""`) is `error` 4 with empty `name`, `full_path`,
+    `type`, `tmp_name` and `size` 0. A part larger than the last `MAX_FILE_SIZE` form field
+    before it (case-insensitive, read like `atol`; `0` means no limit) is `error` 2 with its
+    names kept, no `tmp_name` and `size` 0, and is never written to disk.
+  - At most `--max-file-uploads` parts with a non-empty file name are accepted per request
+    (default 20, PHP's `max_file_uploads`; `0` accepts none). The parts after the limit get no
+    `$_FILES` entry, are never written, and the request logs one
+    `PHP Warning:  PHP Request Startup: Maximum number of allowable file uploads has been exceeded`
+    line on stderr. Empty file inputs do not count. Every part, empty ones included, counts
+    against PHP's `max_multipart_body_parts` (1000 + the upload limit): the parts after it are
+    ignored with a warning, so a body of 100,000 empty parts costs the same as one of 1,020.
+    A part header block over 16 KiB is ignored.
+  - Each accepted upload is written to a private (`0600`) temp file at `tmp_name`, before PHP
+    code runs. Read it with `file_get_contents()`, or keep it with `rename()` / `copy()` after
+    validating the upload. Every temp file still at its `tmp_name` is deleted when the request
+    ends — normal end, `exit`, an uncaught exception — and before the worker takes the next
+    request; a file you renamed away is untouched. A handler killed by `--max-execution-time`
+    or a crash cannot clean up and leaves its files in the temp directory, as `php` does when
+    it is killed.
+  - `move_uploaded_file()` and `is_uploaded_file()` are currently unavailable.
+  - The `$_FILES` registration of one form name goes through the `parse_str()` engine, whose
+    `max_input_vars` limit of 1000 variables is six per entry: the first 166 entries of the
+    same name (`f[]`) are registered, where PHP registers up to its 1,020-part limit.
+    Different form names are independent.
+- **`$_COOKIE`** — the `Cookie` request header, with PHP's cookie syntax: fields split on
+  `;` only and leading white space is dropped, the name is taken as sent (no `+` or `%XX`
+  decoding) and goes through the same `a[b]` / `c[]` / name-mangling rules as `$_GET`, the
+  value is `rawurldecode`d (`+` stays a plus) and is not trimmed, and a plain cookie
+  (`a=2`) is ignored when the name is already set, so the first of `a=1; a=2` wins. A
+  cookie with brackets (`a[b]=1; a[b]=2`) keeps the last value, as in PHP.
+- **`$_REQUEST`** — `$_GET` overlaid with `$_POST`, matching PHP's default
+  `request_order = "GP"` (cookies are not part of it). The overlay is recursive, as in
+  PHP: with `?a[b]=1&a[c]=2` and a body `a[b]=3`, `$_REQUEST['a']` is `['b' => 3, 'c' => 2]`.
+
+<a id="input-limits"></a>
+#### Input limits
+
+`$_GET`, `$_POST` and `$_COOKIE` are bounded before any array is built, so a hostile request
+costs a fixed amount, not an amount proportional to its size (a 7 MB body of 700,000 keys is
+read as far as the limit and no further):
+
+- `max_input_vars` (default 1000, PHP's) is the number of fields read per superglobal,
+  counted on the raw fields (a repeated name counts each time, an empty name counts too).
+  The fields after the limit are ignored and the request logs one
+  `PHP Warning:  PHP Request Startup: Input variables exceeded 1000. To increase the limit change max_input_vars in php.ini. in Unknown on line 0`
+  line on stderr per superglobal. The multipart part bound (`max_input_vars` plus
+  `--max-file-uploads`) follows it.
+- `max_input_nesting_level` (default 64, PHP's) is the number of bracket pairs a name may
+  carry (`a[x]…[x]` with 64 pairs is kept, 65 drops the variable and any earlier value of
+  that name from the same superglobal). PHP only warns about it when `display_errors` is
+  off.
+
+Both are php.ini directives, so they are set at compile time like every other ini
+directive of a build, with `--ini max_input_vars=5000` and `--ini max_input_nesting_level=32`
+(the value takes PHP's quantity syntax, `5K` included), and `ini_get()` reports them. There
+is no runtime flag for them.
+
+Not like PHP: a urlencoded `$_POST` of more than `max_input_vars` fields keeps exactly
+`max_input_vars`, where PHP 8.5 keeps one more (`max_input_vars` + 1 — its POST reader checks
+the count after storing the field). `ini_get('request_order')` and `ini_get('variables_order')`
+answer `false`, where PHP answers `''` and `'EGPCS'`.
 - **`$_ENV`** - the process environment. The compiler omits the environment
   copy when the program cannot observe it. Direct access, global-table access,
   variable-table inspection, and eval retain a fresh copy for every request.
@@ -187,6 +256,36 @@ if (!isset($_GET['id'])) {
 defaults to `text/html`; elephc-web sets nothing unless you call `header()`).
 
 See `examples/web-response/` for a runnable demo.
+
+### `exit()` and `die()`
+
+`exit` / `die` ends the **request**, never the worker, in all three modes (default worker,
+`pool`, `request`). The response is what the script had produced: the status and headers
+already set (`header('Location: /x'); exit;` answers `302` with that header),
+the body printed so far plus a string status (`exit("gone")`), and nothing for an integer
+status (`exit(3)` prints nothing and the response is still `200`: a web response has no
+process status). Open output buffers are flushed, the session is saved, upload temp files are
+removed, and the worker serves the next request from the same process (a loop of requests that
+each call `exit` never changes the worker's pid).
+
+The unwind skips every `catch` and `finally` between the `exit` and the request, as php does:
+`try { exit("x"); } finally { echo "f"; }` prints `x` only. Destructors of objects the unwind
+abandons run, and so do those of the objects still alive at the end of the request.
+
+Open output buffers are flushed at the end of every request, an `exit` or not, after the
+destructors have run, so `ob_start(); echo "x";` sends `x`. An `exit` raised while the request is
+ending (inside a destructor, or an output callback running at that point) also ends only the
+request: php stops running further destructors there, and so does the unwind.
+
+An `exit` inside `eval()` code takes the same path.
+
+What is different from php:
+
+- `register_shutdown_function()` does not exist in elephc, so no shutdown function runs after an
+  `exit` (or at the end of any request). `session_register_shutdown()` is the only shutdown
+  registration available.
+- An `exit` raised where no request handler is active (the `opcache.preload` script, which runs
+  once in the master before serving) ends the process, as in a CLI program.
 
 ## A fuller example
 

@@ -57,27 +57,21 @@ pub(in crate::interpreter) fn eval_hash_pbkdf2_result(
             values,
         );
     }
-    // The compiled bridge refuses a derived key past `MAX_OUTPUT` instead of attempting
-    // the allocation; the same ceiling applies here.
-    let derived = usize::try_from(length)
-        .ok()
-        .filter(|length| *length <= elephc_crypto::MAX_OUTPUT)
-        .and_then(|length| {
-            elephc_crypto::kdf::pbkdf2(
-                name,
-                &password,
-                &salt,
-                iterations.unsigned_abs(),
-                length,
-                binary,
-            )
-        });
+    // The derivation charges its output against `memory_limit` itself, so an enormous
+    // length ends in PHP's memory fatal exactly as in the compiled path; a refusal that
+    // returns (a library boundary) leaves no key.
+    let derived = usize::try_from(length).ok().and_then(|length| {
+        elephc_crypto::kdf::pbkdf2(
+            name,
+            &password,
+            &salt,
+            iterations.unsigned_abs(),
+            length,
+            binary,
+        )
+    });
     match derived {
         Some(bytes) => values.string_bytes_value(&bytes),
-        None => eval_throw_builtin_value_error(
-            "hash_pbkdf2(): Argument #5 ($length) is too large",
-            context,
-            values,
-        ),
+        None => values.bool_value(false),
     }
 }

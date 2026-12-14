@@ -30,6 +30,11 @@ mod session;
 mod tls;
 mod transfer;
 
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols a
+// directory listing charges through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
+
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../../tests/codegen/support/ftp_server.rs"]

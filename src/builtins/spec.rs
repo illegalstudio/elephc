@@ -179,6 +179,44 @@ mod macro_tests {
 mod tests {
     use super::*;
 
+    /// Every NUL-byte path argument the neutral contract declares names a real `string`
+    /// parameter, is listed in argument order, and any legacy report points at a real parameter
+    /// too, so the `ValueError` text built from the contract can never be malformed.
+    #[test]
+    fn path_arguments_name_string_parameters_in_order() {
+        let mut declared = 0;
+        for spec in inventory::iter::<BuiltinSpec> {
+            let mut previous = None;
+            for argument in spec.path_arguments() {
+                declared += 1;
+                let param = spec.params.get(argument.index).unwrap_or_else(|| {
+                    panic!("{}: path argument {} has no parameter", spec.name, argument.index)
+                });
+                assert_eq!(
+                    param.ty,
+                    TypeSpec::Str,
+                    "{}: path argument ${} must be a string parameter",
+                    spec.name,
+                    param.name
+                );
+                assert!(
+                    previous.is_none_or(|before| before < argument.index),
+                    "{}: path arguments must be listed in argument order",
+                    spec.name
+                );
+                previous = Some(argument.index);
+                if let Some((_, reported)) = argument.legacy_report {
+                    assert!(
+                        spec.params.get(reported).is_some(),
+                        "{}: legacy report names a missing parameter",
+                        spec.name
+                    );
+                }
+            }
+        }
+        assert!(declared >= 60, "the filesystem and process builtins declare path arguments");
+    }
+
     /// Verifies a const BuiltinSpec can be built and read (const-friendly shape).
     #[test]
     fn const_spec_is_constructible() {

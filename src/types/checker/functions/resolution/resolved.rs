@@ -69,6 +69,7 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        let record_events_at_entry = self.callable_param_record_events;
         let effective_arg_count = args
             .iter()
             .filter(|a| !matches!(a.kind, ExprKind::Spread(_)))
@@ -387,6 +388,14 @@ impl Checker {
                 }
             }
             param_idx += 1;
+        }
+        // Binding an argument can change a callable parameter's merged record, which walks the
+        // callee again; the result type is then the one that walk inferred, not the one the
+        // signature read at entry carried.
+        if self.callable_param_record_events != record_events_at_entry {
+            if let Some(fresh) = self.functions.get(name) {
+                return Ok(fresh.return_type.clone());
+            }
         }
         Ok(sig.return_type.clone())
     }

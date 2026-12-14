@@ -9,10 +9,7 @@
 //! - Deep free helpers recursively release owned child storage and must match the heap kind/tag layout exactly.
 
 use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::runtime::exceptions::deep_cleanup::Scope;
 use crate::codegen_support::platform::Arch;
-
-const CLEANUP: Scope = Scope { arm: 16, x86: 48 };
 
 /// Emits `__rt_array_free_deep` and `__rt_array_free_deep_done` helpers.
 ///
@@ -130,7 +127,6 @@ pub fn emit_array_free_deep(emitter: &mut Emitter) {
     emitter.label("__rt_array_free_deep_struct");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload array pointer
     emitter.instruction("bl __rt_heap_free");                                   // free array struct
-    CLEANUP.finish(emitter);
 
     // -- restore frame --
     super::deep_cleanup::finish(emitter, "__rt_array_free_deep_return");

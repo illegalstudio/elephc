@@ -415,6 +415,7 @@ class ZipArchive implements \Countable {
         }
     }
     public function open(string $filename, int $flags = 0): int|bool {
+        if (strpos($filename, "\0") !== false) { throw new \ValueError('ZipArchive::open(): Argument #1 ($filename) must not contain any null bytes'); }
         if ($filename === '') { throw new \ValueError('ZipArchive::open(): Argument #1 ($filename) must not be empty'); }
         if (!$this->__elephc_check_open_basedir($filename, 'ZipArchive::open')) { return false; }
         if ($this->__elephc_handle !== 0 && !$this->close()) { return false; }
@@ -511,6 +512,7 @@ class ZipArchive implements \Countable {
         return $index >= 0;
     }
     public function addFile(string $filepath, string $entryname = '', int $start = 0, int $length = self::LENGTH_TO_END, int $flags = self::FL_OVERWRITE): bool {
+        if (strpos($filepath, "\0") !== false) { throw new \ValueError('ZipArchive::addFile(): Argument #1 ($filepath) must not contain any null bytes'); }
         if ($filepath === '') { throw new \ValueError('ZipArchive::addFile(): Argument #1 ($filepath) must not be empty'); }
         $handle = $this->__elephc_require_mutable();
         if (!$this->__elephc_check_open_basedir($filepath, 'ZipArchive::addFile')) { return false; }
@@ -528,6 +530,7 @@ class ZipArchive implements \Countable {
         return $index >= 0;
     }
     public function replaceFile(string $filepath, int $index, int $start = 0, int $length = self::LENGTH_TO_END, int $flags = 0): bool {
+        if (strpos($filepath, "\0") !== false) { throw new \ValueError('ZipArchive::replaceFile(): Argument #1 ($filepath) must not contain any null bytes'); }
         if ($filepath === '') { throw new \ValueError('ZipArchive::replaceFile(): Argument #1 ($filepath) must not be empty'); }
         $handle = $this->__elephc_require_mutable();
         if (!$this->__elephc_check_open_basedir($filepath, 'ZipArchive::replaceFile')) { return false; }
@@ -819,6 +822,7 @@ class ZipArchive implements \Countable {
         return $ok === 1;
     }
     public function extractTo(string $pathto, array|string|null $files = null): bool {
+        if (strpos($pathto, "\0") !== false) { throw new \ValueError('ZipArchive::extractTo(): Argument #1 ($pathto) must not contain any null bytes'); }
         $handle = $this->__elephc_require_open();
         if (!$this->__elephc_check_open_basedir($pathto, 'ZipArchive::extractTo')) { return false; }
         $scheme_separator = strpos($pathto, '://');
@@ -991,6 +995,7 @@ class ZipArchive implements \Countable {
         return $added;
     }
     public function addGlob(string $pattern, int $flags = 0, mixed $options = []): array|false {
+        if (strpos($pattern, "\0") !== false) { throw new \ValueError('ZipArchive::addGlob(): Argument #1 ($pattern) must not contain any null bytes'); }
         $this->__elephc_require_mutable();
         $brace_expansion = ($flags & GLOB_BRACE) !== 0;
         if (!$this->__elephc_check_open_basedir($pattern, 'ZipArchive::addGlob')) { return false; }
@@ -1293,6 +1298,7 @@ final class __ElephcZipStreamWrapper {
 stream_wrapper_register('zip', '__ElephcZipStreamWrapper');
 function zip_open(string $filename) {
     __elephc_builtin_deprecated(PHP_VERSION_ID >= 80400 ? 'Function zip_open() is deprecated since 8.0, use ZipArchive::open() instead' : 'Function zip_open() is deprecated');
+    if (strpos($filename, "\0") !== false) { throw new \ValueError('zip_open(): Argument #1 ($filename) must not contain any null bytes'); }
     if ($filename === '') { throw new \ValueError('zip_open(): Argument #1 ($filename) must not be empty'); }
     // php-src's procedural zip_open() calls libzip directly with flags 0, unlike
     // ZipArchive::open(), which promotes a zero-byte file to ZIP_TRUNCATE. Opening

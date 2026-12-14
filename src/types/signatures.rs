@@ -77,7 +77,74 @@ pub struct FunctionSig {
     pub is_generator: bool,
 }
 
+/// Variadic name carried by the placeholder signature of a callable parameter whose
+/// callbacks disagree (see [`FunctionSig::opaque_callable`]).
+const OPAQUE_CALLABLE_MARKER: &str = "\0opaque-callable";
+
 impl FunctionSig {
+    /// Builds the placeholder recorded for a callable parameter that can receive callbacks of
+    /// different shapes, or callbacks the compiler cannot see.
+    ///
+    /// The entry keeps the parameter's callable ABI contract (its key stays present) but
+    /// promises nothing about the callback: a reader must treat it as "no signature", which is
+    /// what an invocation through a fully dynamic callable already does (boxed `mixed` result,
+    /// untyped argument container). Readers go through [`Self::is_opaque_callable`].
+    pub fn opaque_callable() -> Self {
+        Self {
+            params: Vec::new(),
+            param_type_exprs: Vec::new(),
+            param_attributes: Vec::new(),
+            defaults: Vec::new(),
+            return_type: PhpType::Mixed,
+            declared_return: false,
+            by_ref_return: false,
+            ref_params: Vec::new(),
+            declared_params: Vec::new(),
+            variadic: Some(OPAQUE_CALLABLE_MARKER.to_string()),
+            deprecation: None,
+            is_generator: false,
+        }
+    }
+
+    /// Returns whether this is the [`Self::opaque_callable`] placeholder.
+    pub fn is_opaque_callable(&self) -> bool {
+        self.variadic.as_deref() == Some(OPAQUE_CALLABLE_MARKER)
+    }
+
+    /// Returns whether two callback signatures describe the same invocation contract, so a
+    /// callable parameter that receives both can keep one typed signature.
+    ///
+    /// What a reader of the parameter's record trusts is compared: arity and parameter types,
+    /// by-reference flags, declared flags, which parameters have a default, whether there is a
+    /// variadic, the result type and by-reference/generator returns.
+    ///
+    /// Parameter names and default expressions are not compared. The descriptor invoker binds
+    /// a named argument at run time against the real callee's names (the record only selects
+    /// by-reference slots by position), and a default is filled by the callee itself. The
+    /// checker's named-argument validation of `$f(x: 1)` reads the names of the first callback
+    /// recorded, which only matters for a call PHP would reject at run time for another
+    /// callback anyway.
+    pub fn same_callback_contract(&self, other: &Self) -> bool {
+        self.params.len() == other.params.len()
+            && self
+                .params
+                .iter()
+                .zip(&other.params)
+                .all(|((_, left), (_, right))| left == right)
+            && self.ref_params == other.ref_params
+            && self.declared_params == other.declared_params
+            && self.defaults.len() == other.defaults.len()
+            && self
+                .defaults
+                .iter()
+                .zip(&other.defaults)
+                .all(|(left, right)| left.is_some() == right.is_some())
+            && self.variadic.is_some() == other.variadic.is_some()
+            && self.return_type == other.return_type
+            && self.by_ref_return == other.by_ref_return
+            && self.is_generator == other.is_generator
+    }
+
     /// Returns whether the CALLEE's frame owns a reference to by-value parameter `index`.
     ///
     /// By-value arrays, hashes, and Mixed cells are rebound to owning shadow slots by
