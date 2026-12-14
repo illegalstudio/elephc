@@ -2526,3 +2526,28 @@ echo $n, " ", get_class($objects[1]), "\n";
     assert_eq!(output.stdout, "1290 B\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
+
+/// `new static(...)` with a runtime-typed argument only constructs the lexical class and its
+/// descendants: an unrelated constructor that cannot take the call's arguments (`string` for
+/// `?int`) must not be compiled into the dispatch.
+#[test]
+fn test_guarded_static_new_ignores_unrelated_constructors() {
+    let out = compile_and_run(
+        r#"<?php
+class Tok {
+    public function __construct(public int $id, public string $text) {}
+    public static function make(mixed $id, mixed $text): static { $t = (string)$text; return new static($id, $t); }
+}
+class Sub extends Tok {}
+class Other { public function __construct(public string $a, public ?int $b = null) {} }
+function box(string $json): mixed { return json_decode($json); }
+$o = new Other("o", 4);
+$t = Tok::make(box("5"), box("\"x\""));
+echo get_class($t), $t->id, $t->text, $o->b, " ";
+$s = Sub::make(box("6"), box("\"y\""));
+echo get_class($s), $s->id, $s->text, " ";
+try { Sub::make(box("null"), "z"); } catch (TypeError $e) { echo substr($e->getMessage(), 0, 74), "\n"; }
+"#,
+    );
+    assert_eq!(out, "Tok5x4 Sub6y Tok::__construct(): Argument #1 ($id) must be of type int, null given, cal\n");
+}
