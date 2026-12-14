@@ -134,3 +134,35 @@ echo implode(',', array_keys($acc)), "\n";
     assert_eq!(output.stdout, "b,c,a\nB,C,A\na,b,c A,x,C\na,b,5\n", "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A `+=` accumulator whose other operand is an owned `max()` result keeps its integer fast path,
+/// and a caught `TypeError` from an array winner still releases that pinned operand.
+#[test]
+fn test_mixed_accumulator_keeps_its_fast_path_beside_a_pinned_operand() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function val(int $i): mixed { return $i % 3 === 0 ? [$i] : $i; }
+function sum(int $n): array {
+    $s = 0; $caught = 0;
+    for ($i = 0; $i < $n; $i++) {
+        try { $s += max(val($i), val($i + 1)); } catch (TypeError $e) { $caught++; }
+    }
+    return [$s, $caught];
+}
+function plain(mixed $a, mixed $b, int $n): mixed {
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) { $s += max($a, $b); }
+    return $s;
+}
+function overflow(int $n): mixed {
+    $s = PHP_INT_MAX - 5;
+    for ($i = 0; $i < $n; $i++) { $s += max($i, 1); }
+    return $s;
+}
+echo json_encode(sum(30)), " ", plain(3, 2, 100), " ", plain(1.5, 2.5, 4), " ", plain("4", 2, 3), " ", overflow(5), "\n";
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "[155,20] 300 10 12 9.2233720368548E+18\n", "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
