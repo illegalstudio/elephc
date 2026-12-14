@@ -729,3 +729,32 @@ bool(false)
 "##
     );
 }
+
+/// Verifies a callback an error handler installs while the `assert.callback` deprecation runs
+/// is released when the outer `ini_set()` stores its own value, under the heap debugger. The
+/// value left matches PHP 8.5.12; php-src loses track of the handler's callback instead.
+#[test]
+fn test_core_assert_callback_installed_by_the_deprecation_handler_is_released() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool {
+    $tag = "h" . strlen($message);
+    @assert_options(ASSERT_CALLBACK, function () use ($tag) { echo $tag, "\n"; });
+    return true;
+});
+for ($i = 0; $i < 3; $i++) {
+    ini_set("assert.callback", "cb" . $i);
+}
+restore_error_handler();
+var_dump(@assert_options(ASSERT_CALLBACK), ini_get("assert.callback"));
+@ini_set("assert.callback", "");
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"string(3) "cb2"
+string(3) "cb2"
+"##
+    );
+}

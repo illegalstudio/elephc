@@ -533,6 +533,14 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.bri(Cond::Eq, t0, 0, "texts");
     a.note("-- the deprecation comes between dropping the old callback and storing the new one --");
     deprecate(&mut a, "callback");
+    a.note("-- the error handler may have installed a callback meanwhile: the new one replaces it --");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.bri(Cond::Eq, ret, 0, "callback_replaced");
+    a.call("__rt_decref_mixed");
+    a.label("callback_replaced");
     let [kind, low, high] = a.boxed;
     a.load(high, S_TEXT_LEN);
     a.load(low, S_TEXT);
