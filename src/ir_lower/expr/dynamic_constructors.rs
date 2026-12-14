@@ -32,7 +32,7 @@ pub(super) fn lower_new_dynamic_planned_dispatch(
         return None;
     }
 
-    Some(lower_new_dynamic_planned_value(ctx, name_value, &candidates, args, expr, false))
+    Some(lower_new_dynamic_planned_value(ctx, name_value, &candidates, args, expr, false, None))
 }
 
 /// Dispatches a retained runtime class name without consuming it on nonmatching branches.
@@ -40,6 +40,11 @@ pub(super) fn lower_new_dynamic_planned_dispatch(
 /// With `unrecorded_guards`, each selected arm checks its declared scalar parameters from the
 /// argument values' types (`GuardSource::Unrecorded`): the checker records no argument sites
 /// for a dynamic constructor, whose signature it does not know.
+///
+/// `static_family` names the lexical class of a `new static(...)`: the classes no branch matches
+/// then keep the late-bound opcode, which only constructs that class and its descendants. The
+/// generic opcode would also bind the arguments to the constructors of unrelated classes, which
+/// may not accept them (`string` into a `?int` pair).
 pub(super) fn lower_new_dynamic_planned_value(
     ctx: &mut LoweringContext<'_, '_>,
     name_value: LoweredValue,
@@ -47,6 +52,7 @@ pub(super) fn lower_new_dynamic_planned_value(
     args: &[Expr],
     expr: &Expr,
     unrecorded_guards: bool,
+    static_family: Option<&str>,
 ) -> LoweredValue {
     let name_type = match ctx.builder.value_php_type(name_value.value).codegen_repr() {
         PhpType::Str => PhpType::Str,
@@ -121,7 +127,10 @@ pub(super) fn lower_new_dynamic_planned_value(
     }
 
     let name_value = ctx.load_local(&name_temp, Some(expr.span));
-    let fallback = super::object_construction::lower_new_dynamic_generic(ctx, name_value, args, expr);
+    let fallback = match static_family {
+        Some(family) => super::scoped_values::lower_late_static_new(ctx, name_value, family, args, expr),
+        None => super::object_construction::lower_new_dynamic_generic(ctx, name_value, args, expr),
+    };
     store_value_into_temp(ctx, &result_temp, PhpType::Mixed, fallback, expr.span);
     let mut joined_initialized = ctx.initialized_slots_snapshot();
     for arm in initialized_exits {

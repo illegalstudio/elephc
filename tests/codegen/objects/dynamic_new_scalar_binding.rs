@@ -302,3 +302,62 @@ echo isset($r) ? "set" : "unset", "\n";
         output.stderr
     );
 }
+
+/// An `array` argument read from a property is staged in a hidden temporary that keeps its own
+/// reference: checking it against the constructor must not release the property's array.
+#[test]
+fn test_dynamic_new_scalar_binding_keeps_an_array_read_from_a_property() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+final class R {
+    public function __construct(public readonly int $a, public readonly array $arr = [], public readonly ?string $s = null) {}
+    function with(int $a): static { return new static($a, $this->arr, $this->s); }
+}
+class H {
+    public array $arr = [];
+    public ?string $s = "q";
+    function go(string $c) { return new $c(3, $this->arr, $this->s); }
+}
+function run(int $n): void {
+    $r = new R($n, [$n, 2], "z");
+    for ($i = 0; $i < 3; $i++) { $q = $r->with(10); echo $q->a + count($q->arr), $q->s, " "; }
+    unset($q);
+    $other = [7, 8, 9];
+    echo implode(",", $r->arr), " ", count($other), "\n";
+    $h = new H;
+    $h->arr = [$n, 5];
+    $o = $h->go("R");
+    unset($o);
+    $other = [4, 5, 6];
+    echo implode(",", $h->arr), " ", count($other), "\n";
+}
+run(1);
+"#,
+    );
+    assert!(output.success, "program failed: {}", output.stderr);
+    assert_eq!(output.stdout, "12z 12z 12z 1,2 3\n1,5 3\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
+
+/// `new static(...)` only constructs the lexical class and its descendants: an unrelated
+/// constructor that cannot take the call's arguments (`string` for `?int`) must not be compiled
+/// into the dispatch.
+#[test]
+fn test_static_new_scalar_binding_ignores_unrelated_constructors() {
+    let out = compile_and_run(
+        r#"<?php
+class Tok {
+    public function __construct(public int $id, public string $text) {}
+    public static function make(mixed $id, mixed $text): static { $t = (string)$text; return new static($id, $t); }
+}
+class Sub extends Tok {}
+class Other { public function __construct(public string $a, public ?int $b = null) {} }
+$o = new Other("o", 4);
+$t = Tok::make(json_decode("5"), json_decode("\"x\""));
+echo get_class($t), $t->id, $t->text, $o->b, " ";
+$s = Sub::make(json_decode("6"), json_decode("\"y\""));
+echo get_class($s), $s->id, $s->text, "\n";
+"#,
+    );
+    assert_eq!(out, "Tok5x4 Sub6y\n");
+}

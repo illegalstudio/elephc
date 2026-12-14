@@ -74,7 +74,7 @@ pub(super) fn lower(
         }
         candidates.sort();
     }
-    let result = lower_new_dynamic_planned_value(ctx, name_value, &candidates, &evaluated, expr, true);
+    let result = lower_new_dynamic_planned_value(ctx, name_value, &candidates, &evaluated, expr, true, family);
     // Releasing a staged argument can run a throwing destructor: root the new object first.
     let guard_result = ctx.value_is_owning_temporary(result) && !ctx.has_call_argument_guard(result.value);
     if guard_result {

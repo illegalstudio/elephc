@@ -709,7 +709,7 @@ pub(super) fn lower_planned_collector_new(
     }
     let candidates = dynamic_new_planned_candidate_classes(ctx, args, true);
     if candidates.is_empty() { return None; }
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, false);
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, false, None);
     Some(unbox_late_static_object(ctx, mixed, fallback, expr.span))
 }
 
