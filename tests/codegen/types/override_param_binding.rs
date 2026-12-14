@@ -318,3 +318,38 @@ echo A::go("q"), " ", B::go("q"), " ", C::go(5), " ", C::go(null), "\n";
     );
     assert_eq!(out, "o'Aiq'1 O'Aiq'2 o'Ciinteger'1 o'CiNULL'1\n");
 }
+
+/// An argument of a call that throws is released while unwinding, before the caller's `catch`
+/// runs, for an instance call and a late-static one, and whichever argument or callee throws.
+#[test]
+fn test_caught_override_call_releases_its_arguments_before_the_catch() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class D { function __construct(public string $n) {} function __destruct() { echo "~{$this->n} "; } }
+function boom(): string { throw new Exception("boom"); }
+class A {
+    function m(string $x, object $d): void { throw new Exception("a"); }
+    function k(object $d, string $x): void {}
+    static function s(string $x, object $d): void { throw new Exception("sa"); }
+    static function go(mixed $v) { try { static::s($v, new D("s")); } catch (Exception) { echo "caught "; } echo "after\n"; }
+}
+class B extends A {
+    function m(mixed $x, object $d): void { throw new Exception("b"); }
+    function k(object $d, mixed $x): void {}
+    static function s(mixed $x, object $d): void { throw new Exception("sb"); }
+}
+function f(A $o, mixed $v) {
+    for ($i = 0; $i < 2; $i++) { try { $o->m($v, new D("t$i")); } catch (Exception) { echo "caught "; } }
+    try { $o->k(new D("k"), boom()); } catch (Exception) { echo "caught "; }
+    $o->k(new D("n"), "x");
+    echo "after\n";
+}
+f(new A, "x"); f(new B, "x"); f(new B, null); A::go("x"); B::go(null);
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    let instance = "~t0 caught ~t1 caught ~k caught ~n after\n";
+    let late_static = "~s caught after\n";
+    assert_eq!(output.stdout, format!("{instance}{instance}{instance}{late_static}{late_static}"));
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}

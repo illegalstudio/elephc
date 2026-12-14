@@ -211,8 +211,9 @@ pub(super) fn can_evaluate_arguments_first(named: &FunctionSig, args: &[Expr]) -
 /// Evaluates each non-literal argument, in source order, into a synthetic local and returns the
 /// argument list reading those locals (with the original spans, so recorded scalar checks still
 /// apply). The locals follow user-assignment ownership (`declare_synthetic_php_local`): each arm
-/// reads them as borrowed variables, exactly like `$t = <arg>; $o->m($t)`, and an overwrite or
-/// the function's exit releases them.
+/// reads them as borrowed variables, exactly like `$t = <arg>; $o->m($t)`. Each one is also
+/// published as an owner of the call, so a later argument or a callee that throws frees it while
+/// unwinding, before a `catch` of this function runs, as PHP does.
 pub(super) fn evaluate_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) -> Vec<Expr> {
     let mut evaluated = Vec::with_capacity(args.len());
     for arg in args {
@@ -223,10 +224,18 @@ pub(super) fn evaluate_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: 
         let value = lower_expr(ctx, arg);
         let ty = ctx.builder.value_php_type(value.value);
         let name = ctx.declare_synthetic_php_local(ty.clone());
-        store_value_into_temp(ctx, &name, ty, value, arg.span);
+        store_value_into_temp(ctx, &name, ty.clone(), value, arg.span);
+        if staged_argument_needs_owner(&ty) {
+            register_owned_call_operand(ctx, ctx.local_slots[&name], arg.span);
+        }
         evaluated.push(Expr::new(ExprKind::Variable(name), arg.span));
     }
     evaluated
+}
+
+/// Whether a staged argument of type `ty` owns a reference that unwinding has to release.
+fn staged_argument_needs_owner(ty: &PhpType) -> bool {
+    Ownership::php_type_needs_lifetime_tracking(ty) && !matches!(ty.codegen_repr(), PhpType::Buffer(_))
 }
 
 /// Releases the locals `evaluate_arguments_first` staged, once the call has returned: PHP frees
@@ -235,10 +244,18 @@ pub(super) fn evaluate_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: 
 pub(super) fn release_evaluated_arguments(
     ctx: &mut LoweringContext<'_, '_>, evaluated: &[Expr], args: &[Expr], span: Span,
 ) {
-    for (staged, source) in evaluated.iter().zip(args) {
-        if std::ptr::eq(staged, source) || staged == source { continue; }
-        let ExprKind::Variable(name) = &staged.kind else { continue; };
-        let Some(slot) = ctx.local_slots.get(name).copied() else { continue; };
+    let slots = evaluated.iter().zip(args).filter_map(|(staged, source)| {
+        if std::ptr::eq(staged, source) || staged == source { return None; }
+        let ExprKind::Variable(name) = &staged.kind else { return None; };
+        ctx.local_slots.get(name).copied()
+    }).collect::<Vec<_>>();
+    // The owner records are a stack; PHP then frees the values first to last.
+    for slot in slots.iter().rev() {
+        if staged_argument_needs_owner(&ctx.builder.local_php_type(*slot)) {
+            unregister_owned_call_operand(ctx, *slot, span);
+        }
+    }
+    for slot in slots {
         ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
             Op::ReleaseLocalSlot.default_effects(), Some(span));
         ctx.emit_void(Op::ZeroLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
