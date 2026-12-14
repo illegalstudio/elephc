@@ -423,6 +423,19 @@ pub(crate) fn startup_memory_limit_value(value: &str) -> Option<usize> {
     startup_memory_limit_quantity(value).0
 }
 
+/// Returns the `include_path` a compiled program starts with: the last `--ini` /
+/// `elephc.toml` value, or `.` when none is configured or the last one is empty, which
+/// php-src's `OnUpdateStringUnempty` refuses so the built-in default stays.
+pub(crate) fn startup_include_path() -> String {
+    ini_overrides()
+        .into_iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("include_path"))
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| ".".to_string())
+}
+
 /// Returns the last compile-time `memory_limit` override in bytes, if one was supplied.
 pub(crate) fn memory_limit_bytes() -> Option<usize> {
     INI_OVERRIDES.with(|entries| {

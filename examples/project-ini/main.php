@@ -13,8 +13,9 @@
 //
 // Reference PHP prints the same with the values passed as -d flags (or in its php.ini):
 //
-//   php -d mbstring.language=Japanese -d opcache.enable_cli=1 \
-//       -d opcache.memory_consumption=64 examples/project-ini/main.php
+//   php -n -d mbstring.language=Japanese -d opcache.enable_cli=1 \
+//       -d opcache.memory_consumption=64 -d include_path=.:/usr/share/php \
+//       examples/project-ini/main.php
 
 /** Prints one setting, its name padded so the values line up. */
 function show(string $name, string $value): void
@@ -25,3 +26,17 @@ function show(string $name, string $value): void
 show('mbstring.language', (string) mb_language());
 show('opcache.enable_cli', var_export(ini_get('opcache.enable_cli'), true));
 show('opcache.memory_consumption', (string) ini_get('opcache.memory_consumption'));
+show('include_path', get_include_path());
+show('get_cfg_var(include_path)', var_export(get_cfg_var('include_path'), true));
+show('php_ini_loaded_file()', var_export(php_ini_loaded_file(), true));
+
+// include_path is the one directive here a script moves at runtime; ini_restore() puts the
+// compiled value back.
+$previous = set_include_path(get_include_path() . PATH_SEPARATOR . 'lib');
+show('set_include_path() returned', $previous);
+show('include_path now', (string) ini_get('include_path'));
+ini_restore('include_path');
+show('after ini_restore()', get_include_path());
+
+// ini_parse_quantity() reads the shorthand byte counts INI values use.
+show('memory_limit in bytes', (string) ini_parse_quantity((string) ini_get('memory_limit')));

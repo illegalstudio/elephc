@@ -59,7 +59,7 @@ pub use compilation_context::{
     set_autoload_rule_count, set_compile_profile, set_compile_target, set_ini_overrides,
     set_linked_extensions, set_opcache_api_restricted, set_opcache_manifest_len,
 };
-pub(crate) use compilation_context::startup_memory_limit_value;
+pub(crate) use compilation_context::{startup_include_path, startup_memory_limit_value};
 pub(crate) use declaration_order::{
     declared_class_names, declared_interface_names, declared_trait_names,
 };

@@ -10,9 +10,15 @@ sidebar:
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
 | [`error_log()`](./web/error_log.md) | `(string $message, int $message_type = 0, ?string $destination = null, ?string $additional_headers = null): bool` | `bool` | ✓ | - |
+| [`get_cfg_var()`](./web/get_cfg_var.md) | `(string $option): string|array|false` | `string|array|false` | ✓ | ✓ |
+| [`get_include_path()`](./web/get_include_path.md) | `(): string|false` | `string|false` | ✓ | ✓ |
+| [`ini_alter()`](./web/ini_alter.md) | `(string $option, string|int|float|bool|null $value): string|false` | `string|false` | ✓ | - |
 | [`ini_get()`](./web/ini_get.md) | `(string $option): mixed` | `mixed` | ✓ | - |
 | [`ini_get_all()`](./web/ini_get_all.md) | `(?string $extension = null, bool $details = true): array|false` | `array|false` | ✓ | - |
+| [`ini_parse_quantity()`](./web/ini_parse_quantity.md) | `(string $shorthand): int` | `int` | ✓ | ✓ |
 | [`ini_set()`](./web/ini_set.md) | `(string $option, string|int|float|bool|null $value): string|false` | `string|false` | ✓ | - |
+| [`php_ini_loaded_file()`](./web/php_ini_loaded_file.md) | `(): string|false` | `string|false` | ✓ | ✓ |
+| [`php_ini_scanned_files()`](./web/php_ini_scanned_files.md) | `(): string|false` | `string|false` | ✓ | ✓ |
 | [`session_abort()`](./web/session_abort.md) | `(): bool` | `bool` | ✓ | - |
 | [`session_cache_expire()`](./web/session_cache_expire.md) | `(?int $value = null): mixed` | `mixed` | ✓ | - |
 | [`session_cache_limiter()`](./web/session_cache_limiter.md) | `(?string $value = null): mixed` | `mixed` | ✓ | - |
@@ -36,5 +42,6 @@ sidebar:
 | [`session_status()`](./web/session_status.md) | `(): int` | `int` | ✓ | - |
 | [`session_unset()`](./web/session_unset.md) | `(): bool` | `bool` | ✓ | - |
 | [`session_write_close()`](./web/session_write_close.md) | `(): bool` | `bool` | ✓ | - |
+| [`set_include_path()`](./web/set_include_path.md) | `(string $include_path): string|false` | `string|false` | ✓ | ✓ |
 | [`setcookie()`](./web/setcookie.md) | `(mixed $name, mixed $value = '', mixed $expires = 0, mixed $path = '', mixed $domain = '', mixed $secure = false, mixed $httponly = false): mixed` | `mixed` | ✓ | - |
 | [`setrawcookie()`](./web/setrawcookie.md) | `(mixed $name, mixed $value = '', mixed $expires = 0, mixed $path = '', mixed $domain = '', mixed $secure = false, mixed $httponly = false): mixed` | `mixed` | ✓ | - |
