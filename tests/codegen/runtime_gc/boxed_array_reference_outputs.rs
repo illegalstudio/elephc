@@ -310,3 +310,40 @@ unset($items, $snapshot);
 fn test_mixed_reference_receivers_survive_reentrant_key_diagnostics_no_ir_opt() {
     without_ir_opt(test_mixed_reference_receivers_survive_reentrant_key_diagnostics);
 }
+
+/// A later argument's exception releases a detached element before entering a same-frame catch.
+#[test]
+fn test_mixed_element_reference_retires_before_later_argument_catch() {
+    let source = r#"<?php
+class DetachedElement {
+    public function __destruct() { echo "released|"; }
+}
+function makeReferenceItems(): mixed {
+    return [new DetachedElement()];
+}
+function replaceItemsAndThrow(mixed &$items): int {
+    $items = [];
+    echo "throw|";
+    throw new RuntimeException("later argument");
+}
+function takeReferenceArgument(mixed &$value, int $_later): void {
+    $value = null;
+    echo "called|";
+}
+function catchReferenceArgumentFailure(mixed &$items, mixed $key): void {
+    try {
+        takeReferenceArgument($items[$key], replaceItemsAndThrow($items));
+    } catch (RuntimeException $_error) {
+        echo "caught|";
+    }
+    echo "still in frame|";
+}
+$items = makeReferenceItems();
+catchReferenceArgumentFailure($items, 0);
+echo "done";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "throw|released|caught|still in frame|done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
