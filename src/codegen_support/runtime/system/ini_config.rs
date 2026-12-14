@@ -105,6 +105,10 @@ const Q_FILL: usize = 120;
 const Q_INDEX: usize = 128;
 const Q_ESC_END: usize = 136;
 const Q_LAST: usize = 144;
+// The `Invalid "<directive>" setting. ` text an ini directive's parse puts before the
+// diagnostic, or a zero pointer for `ini_parse_quantity()` itself.
+const Q_SETTING: usize = 152;
+const Q_SETTING_LEN: usize = 160;
 // The 64-byte frame buffer of escaped bytes, between the last slot and the frame footer.
 const Q_BUF: usize = 224;
 const Q_BUF_SIZE: usize = 64;
@@ -124,7 +128,7 @@ const KIND_RANGE: i64 = 6;
 /// Emits every helper of this module.
 pub fn emit_ini_config(emitter: &mut Emitter) {
     assert!(IP_FRAME - 16 >= IP_COPY && CFG_FRAME - 16 >= CFG_INDEX);
-    assert!(Q_BUF - Q_BUF_SIZE >= Q_LAST && Q_FRAME - 16 >= Q_BUF);
+    assert!(Q_BUF - Q_BUF_SIZE >= Q_SETTING_LEN && Q_FRAME - 16 >= Q_BUF);
     emit_get_include_path(emitter);
     emit_set_include_path(emitter);
     emit_include_path_release(emitter);
@@ -338,16 +342,27 @@ fn store_const(a: &mut Asm<'_>, scratch: &str, value: i64, slot: usize) {
     a.store(scratch, slot);
 }
 
-/// Emits `__rt_ini_parse_quantity(value, value_len)`, which returns the parsed integer.
+/// Emits `__rt_ini_parse_quantity(value, value_len)`, which returns the parsed integer, and
+/// `__rt_ini_parse_quantity_setting(value, value_len, setting, setting_len)`, the parse of an ini
+/// directive's value: its diagnostic starts with the `setting` text, as
+/// `zend_ini_parse_quantity_warn()` prefixes `Invalid "<directive>" setting. `.
 fn emit_parse_quantity(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ini_parse_quantity ---");
-    emitter.label_global("__rt_ini_parse_quantity");
+    emitter.label_global("__rt_ini_parse_quantity_setting");
     abi::emit_frame_prologue(emitter, Q_FRAME);
     let mut a = Asm::new(emitter, "__rt_ini_parse_quantity");
     let [t0, t1, t2, t3, t4, t5] = a.t;
     let ret = a.ret;
     let (first, second) = (a.arg(0), a.arg(1));
+    let (setting, setting_len) = (a.arg(2), a.arg(3));
+    a.store(setting, Q_SETTING);
+    a.store(setting_len, Q_SETTING_LEN);
+    a.jmp("parse");
+    a.e.label_global("__rt_ini_parse_quantity");
+    abi::emit_frame_prologue(a.e, Q_FRAME);
+    store_const(&mut a, t0, 0, Q_SETTING);
+    a.label("parse");
     a.store(first, Q_PTR);
     a.store(second, Q_LEN);
     for slot in [Q_NEG, Q_ACC, Q_OVERFLOW, Q_KIND, Q_RANGE] {
@@ -751,6 +766,13 @@ fn emit_quantity_warning(a: &mut Asm<'_>) {
     a.label("message");
     store_const(a, t0, 0, Q_FILL);
     send_symbol(a, "_rt_warning_prefix", "Warning: ".len());
+    a.load(t0, Q_SETTING);
+    a.bri(Cond::Eq, t0, 0, "setting_sent");
+    let [pointer, length] = a.message;
+    a.load(length, Q_SETTING_LEN);
+    a.load(pointer, Q_SETTING);
+    a.call("__rt_diag_warning_fragment");
+    a.label("setting_sent");
     a.load(t0, Q_KIND);
     a.bri(Cond::Ne, t0, KIND_PREFIX, "quantity_message");
     send_text(a, "_ini_q_prefix");

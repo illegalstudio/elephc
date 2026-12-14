@@ -1,0 +1,943 @@
+//! Purpose:
+//! Emits the runtime half of PHP's assertions: `assert()`, `assert_options()`, the live
+//! `zend.assertions` and `assert.*` directives behind `ini_get()` / `ini_set()` /
+//! `ini_restore()`, and their reset at request start and end.
+//!
+//! Called from:
+//! - `crate::codegen_support::runtime::emitters::emit_runtime()` through
+//!   `crate::codegen_support::runtime::system`.
+//! - The lowering of the assertion builtins (`crate::codegen::lower_inst::builtins::assert`).
+//! - The main and web handler prologues and epilogues, the web request reset and the
+//!   application lifecycle (`__rt_assert_reset`).
+//!
+//! Key details:
+//! - The directives are indexed as `ASSERT_DIRECTIVES` lists them: `zend.assertions`, then
+//!   `assert.active`, `assert.bail`, `assert.warning`, `assert.callback`, `assert.exception`.
+//!   `_assert_values` holds the value each one parses to (the callback's word stays 0),
+//!   `_assert_texts` an owned copy of each text once the program changed it (a zero pointer
+//!   means "never modified", which is what `ini_restore()` checks), and `_assert_callback` the
+//!   callback `assert_options()` or `ini_set()` installed, as an owned `Mixed` cell.
+//! - The startup values and texts come from `--ini` / `elephc.toml` and live in the program's
+//!   data (`_assert_startup_values`, `_assert_startup_texts`), because this runtime object is
+//!   shared between programs; `__rt_assert_reset` installs them.
+//! - php-src's handlers set the value first and then raise their deprecation, and the text
+//!   changes after the handler succeeded. The helpers follow that order and own nothing while
+//!   a diagnostic runs, so an error handler that throws leaks nothing; the text then stays the
+//!   previous one, where php-src would have stored the new one.
+//! - `assert()` follows php-src's `PHP_FUNCTION(assert)`: nothing happens while
+//!   `zend.assertions` is not above 0 or `assert.active` is off; a Throwable description is
+//!   thrown as it is; `assert.exception` throws `AssertionError` (code 1, the description as
+//!   its message, cut at a NUL byte like php's C string), uncatchable under `assert.bail`;
+//!   otherwise `assert.warning` warns and `assert.bail` ends the program with status 0. The
+//!   callback `assert.callback` names is not invoked yet.
+
+use crate::codegen_support::data_section::comm_directive;
+use crate::codegen_support::runtime::portable::{Asm, Cond};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch, ASSERT_DIRECTIVES};
+
+use super::ini_config::{branch_if_space, branch_unless_digit};
+
+/// The defaults of `_assert_values`, which `__rt_assert_reset` replaces with the program's
+/// startup values before any PHP code runs.
+const DEFAULT_VALUES: [i64; 6] = [1, 1, 0, 1, 0, 1];
+
+/// The fixed pieces of the assertion diagnostics.
+pub(crate) const ASSERT_TEXTS: [(&str, &str); 8] = [
+    ("_assert_function", "assert(): "),
+    ("_assert_default_description", "Assertion"),
+    ("_assert_failed", " failed\n"),
+    ("_assert_ini_set", "ini_set(): "),
+    ("_assert_ini_restore", "ini_restore(): "),
+    ("_assert_deprecated", " INI setting is deprecated\n"),
+    ("_assert_setting", "Invalid \"zend.assertions\" setting. "),
+    ("_assert_php_ini_only", "zend.assertions may be completely enabled or disabled only in php.ini\n"),
+];
+
+/// The `ValueError` message of an unknown `assert_options()` option.
+const OPTIONS_ERROR: (&str, &str) =
+    ("_assert_options_error", "assert_options(): Argument #1 ($option) must be an ASSERT_* constant");
+
+/// Directive indexes of `_assert_values` and `_assert_texts`.
+const ZEND_ASSERTIONS: i64 = 0;
+const ACTIVE: usize = 1;
+const BAIL: i64 = 2;
+const WARNING: usize = 3;
+const CALLBACK: i64 = 4;
+const EXCEPTION: usize = 5;
+
+/// `__rt_ini_assert_set` modes, multiplied by 8 and added to the directive index (`ini_set()`
+/// is mode 0, the plain index).
+const MODE_RESTORE: i64 = 1;
+const MODE_OPTIONS: i64 = 2;
+
+/// Runtime value tags of `Mixed` cells.
+const TAG_INT: i64 = 0;
+const TAG_STRING: i64 = 1;
+const TAG_BOOL: i64 = 3;
+const TAG_OBJECT: i64 = 6;
+const TAG_NULL: i64 = 8;
+
+/// php's `E_ERROR`, the code of an `AssertionError`.
+const ASSERTION_ERROR_CODE: i64 = 1;
+
+/// Appends the data directives of this module.
+pub(crate) fn emit_assertions_data(out: &mut String, target: crate::codegen_support::platform::Target) {
+    out.push_str(".p2align 3\n.globl _assert_values\n_assert_values:\n");
+    for value in DEFAULT_VALUES {
+        out.push_str(&format!("    .quad {value}\n"));
+    }
+    out.push_str(&comm_directive("_assert_texts", 16 * ASSERT_DIRECTIVES.len(), target));
+    out.push_str(&comm_directive("_assert_callback", 8, target));
+    out.push_str(".p2align 3\n.globl _assert_names\n_assert_names:\n");
+    for (index, name) in ASSERT_DIRECTIVES.iter().enumerate() {
+        out.push_str(&format!("    .quad _assert_name_{index}\n    .quad {}\n", name.len()));
+    }
+    for (index, name) in ASSERT_DIRECTIVES.iter().enumerate() {
+        out.push_str(&format!("_assert_name_{index}:\n    .ascii \"{name}\"\n"));
+    }
+    for (symbol, value) in ASSERT_TEXTS.iter().chain([&OPTIONS_ERROR]) {
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
+    }
+    out.push_str(".p2align 3\n");
+}
+
+/// Returns the byte length of the text stored at `symbol`.
+fn text_len(symbol: &str) -> usize {
+    ASSERT_TEXTS
+        .iter()
+        .chain([&OPTIONS_ERROR])
+        .find(|(name, _)| *name == symbol)
+        .map(|(_, value)| value.len())
+        .expect("known assertion text")
+}
+
+// Frame of `__rt_assert`.
+const A_TRUTH: usize = 8;
+const A_KIND: usize = 16;
+const A_FIRST: usize = 24;
+const A_SECOND: usize = 32;
+const A_MESSAGE: usize = 40;
+const A_MESSAGE_LEN: usize = 48;
+const A_MESSAGE_OWNED: usize = 56;
+const A_DESCRIBED: usize = 64;
+const A_THROWABLE: usize = 72;
+const A_CELL: usize = 80;
+const A_TAG: usize = 88;
+const A_PAYLOAD: usize = 96;
+const A_FRAME: usize = 112;
+
+// Frame of `__rt_assert_options`.
+const O_OPTION: usize = 8;
+const O_GIVEN: usize = 16;
+const O_CELL: usize = 24;
+const O_DIRECTIVE: usize = 32;
+const O_OLD: usize = 40;
+const O_RESULT: usize = 48;
+const O_TAG: usize = 56;
+const O_TEXT: usize = 64;
+const O_TEXT_LEN: usize = 72;
+const O_FRAME: usize = 96;
+
+// Frame of `__rt_ini_assert_set`.
+const S_DIRECTIVE: usize = 8;
+const S_MODE: usize = 16;
+const S_TEXT: usize = 24;
+const S_TEXT_LEN: usize = 32;
+const S_VALUE: usize = 40;
+const S_NULL: usize = 48;
+const S_OLD: usize = 56;
+const S_OLD_LEN: usize = 64;
+const S_RESULT: usize = 72;
+const S_NEGATIVE: usize = 80;
+const S_FRAME: usize = 96;
+
+// Frame of `__rt_ini_assert_get` and `__rt_assert_reset`.
+const G_DIRECTIVE: usize = 8;
+const G_FRAME: usize = 32;
+
+/// Emits every helper of this module.
+pub fn emit_assertions(emitter: &mut Emitter) {
+    assert!(A_FRAME - 16 >= A_PAYLOAD);
+    assert!(O_FRAME - 16 >= O_TEXT_LEN);
+    assert!(S_FRAME - 16 >= S_NEGATIVE);
+    assert!(G_FRAME - 16 >= G_DIRECTIVE);
+    emit_reset(emitter);
+    emit_ini_get(emitter);
+    emit_ini_set(emitter);
+    emit_assert(emitter);
+    emit_assert_options(emitter);
+}
+
+/// Loads into `dst` the address of the `stride`-byte entry `index_slot` names in the table at
+/// `symbol`; `scratch` is clobbered.
+fn entry_address(a: &mut Asm<'_>, dst: &str, scratch: &str, symbol: &str, index_slot: usize, stride_bits: u32) {
+    a.symbol(dst, symbol);
+    a.load(scratch, index_slot);
+    a.shl(scratch, stride_bits);
+    a.add(dst, scratch);
+}
+
+/// Boxes a constant tag with zero payload words into a fresh `Mixed` cell in `ret`.
+fn box_constant(a: &mut Asm<'_>, tag: i64, payload: i64) {
+    let [kind, low, high] = a.boxed;
+    a.li(kind, tag);
+    a.li(low, payload);
+    a.li(high, 0);
+    a.call("__rt_mixed_from_value");
+}
+
+/// Sends `count` bytes at the data symbol `symbol` as a diagnostic fragment.
+fn send_symbol(a: &mut Asm<'_>, symbol: &str, count: usize) {
+    let [pointer, length] = a.message;
+    a.symbol(pointer, symbol);
+    a.li(length, count as i64);
+    a.call("__rt_diag_warning_fragment");
+}
+
+/// Finishes a diagnostic with this module's text `symbol`, which ends with its newline.
+fn raise_with(a: &mut Asm<'_>, symbol: &str) {
+    let [pointer, length] = a.message;
+    a.symbol(pointer, symbol);
+    a.li(length, text_len(symbol) as i64);
+    a.call("__rt_diag_warning");
+}
+
+/// Emits `__rt_assert_reset`: frees the texts and the callback the program installed and puts
+/// the startup values back. The prologues call it before any PHP code, the exit path, the end
+/// of a web request and the next request's reset after the shutdown functions.
+fn emit_reset(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: assertion directives reset ---");
+    emitter.label_global("__rt_assert_reset");
+    abi::emit_frame_prologue(emitter, G_FRAME);
+    let mut a = Asm::new(emitter, "__rt_assert_reset");
+    let [t0, t1, t2, ..] = a.t;
+    let ret = a.ret;
+    for index in 0..ASSERT_DIRECTIVES.len() {
+        a.symbol(t1, "_assert_texts");
+        a.load_word(ret, t1, 16 * index);
+        a.li(t0, 0);
+        a.store_word(t0, t1, 16 * index);
+        a.store_word(t0, t1, 16 * index + 8);
+        a.call("__rt_heap_free_safe");
+    }
+    a.note("-- RSHUTDOWN drops the callback --");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.bri(Cond::Eq, ret, 0, "values");
+    a.call("__rt_decref_mixed");
+    a.label("values");
+    a.symbol(t1, "_assert_startup_values");
+    a.symbol(t2, "_assert_values");
+    for index in 0..ASSERT_DIRECTIVES.len() {
+        a.load_word(t0, t1, 8 * index);
+        a.store_word(t0, t2, 8 * index);
+    }
+    abi::emit_frame_restore(a.e, G_FRAME);
+    abi::emit_return(a.e);
+}
+
+/// Loads the directive's current text into the text registers, or its startup text when the
+/// program has not changed it; a zero pointer means the directive has no value.
+fn load_current_text(a: &mut Asm<'_>, directive_slot: usize, prefix: &str) {
+    let [t0, t1, t2, ..] = a.t;
+    let [pointer, length] = a.text;
+    let startup = format!("{prefix}_startup");
+    let loaded = format!("{prefix}_loaded");
+    entry_address(a, t1, t2, "_assert_texts", directive_slot, 4);
+    a.load_word(t0, t1, 0);
+    a.branch_const(Cond::Eq, t0, 0, &startup);
+    a.load_word(length, t1, 8);
+    a.mov(pointer, t0);
+    abi::emit_jump(a.e, &loaded);
+    a.bind(&startup);
+    entry_address(a, t1, t2, "_assert_startup_texts", directive_slot, 4);
+    a.load_word(t0, t1, 0);
+    a.load_word(length, t1, 8);
+    a.mov(pointer, t0);
+    a.bind(&loaded);
+}
+
+/// Boxes the text in the text registers as a fresh `Mixed` string, or null for a zero pointer.
+fn box_text(a: &mut Asm<'_>, prefix: &str) {
+    let [pointer, length] = a.text;
+    let [kind, low, high] = a.boxed;
+    let null = format!("{prefix}_box_null");
+    let boxed = format!("{prefix}_boxed");
+    a.branch_const(Cond::Eq, pointer, 0, &null);
+    // The text and box registers overlap differently on each target: move the length first,
+    // the pointer second, through a temporary that neither set uses.
+    let [t0, ..] = a.t;
+    a.mov(t0, pointer);
+    a.mov(high, length);
+    a.mov(low, t0);
+    a.li(kind, TAG_STRING);
+    a.call("__rt_mixed_from_value");
+    abi::emit_jump(a.e, &boxed);
+    a.bind(&null);
+    box_constant(a, TAG_NULL, 0);
+    a.bind(&boxed);
+}
+
+/// Emits `__rt_ini_assert_get(directive)`: a fresh `Mixed` string with the directive's text,
+/// or null for an `assert.callback` nothing configured.
+fn emit_ini_get(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: assertion directive read ---");
+    emitter.label_global("__rt_ini_assert_get");
+    abi::emit_frame_prologue(emitter, G_FRAME);
+    let mut a = Asm::new(emitter, "__rt_ini_assert_get");
+    let directive = a.arg(0);
+    a.store(directive, G_DIRECTIVE);
+    load_current_text(&mut a, G_DIRECTIVE, "__rt_ini_assert_get");
+    box_text(&mut a, "__rt_ini_assert_get");
+    abi::emit_frame_restore(a.e, G_FRAME);
+    abi::emit_return(a.e);
+}
+
+/// Parses the text in `S_TEXT` / `S_TEXT_LEN` as php's `zend_ini_parse_bool()` and stores 0 or
+/// 1 in `S_VALUE`: `true`, `yes` and `on` in any case, else whether glibc's `atoi()` is
+/// nonzero, which is `strtol()` truncated to an `int`.
+fn parse_bool(a: &mut Asm<'_>) {
+    let [t0, t1, t2, t3, t4, t5] = a.t;
+    a.load(t0, S_TEXT);
+    a.load(t1, S_TEXT_LEN);
+    for word in ["true", "yes", "on"] {
+        let next = a.fresh("bool_word");
+        a.branch_const(Cond::Ne, t1, word.len() as i64, &next);
+        for (index, letter) in word.bytes().enumerate() {
+            let matched = a.fresh("bool_letter");
+            a.li(t2, index as i64);
+            a.ldrb(t3, t0, t2);
+            a.branch_const(Cond::Eq, t3, i64::from(letter), &matched);
+            a.branch_const(Cond::Ne, t3, i64::from(letter.to_ascii_uppercase()), &next);
+            a.bind(&matched);
+        }
+        a.li(t5, 1);
+        a.jmp("bool_done");
+        a.bind(&next);
+    }
+    a.note("-- atoi(): spaces, a sign, then decimal digits --");
+    a.li(t2, 0);
+    a.label("bool_space");
+    a.br(Cond::Hs, t2, t1, "bool_zero");
+    a.ldrb(t3, t0, t2);
+    let next_space = a.local("bool_next_space");
+    branch_if_space(a, t3, t4, &next_space);
+    a.jmp("bool_sign");
+    a.label("bool_next_space");
+    a.addi(t2, 1);
+    a.jmp("bool_space");
+    a.label("bool_sign");
+    a.li(t4, 0);
+    a.store(t4, S_NEGATIVE);
+    a.bri(Cond::Eq, t3, 43, "bool_skip_sign");
+    a.bri(Cond::Ne, t3, 45, "bool_digits");
+    a.li(t4, 1);
+    a.store(t4, S_NEGATIVE);
+    a.label("bool_skip_sign");
+    a.addi(t2, 1);
+    a.label("bool_digits");
+    a.li(t5, 0);
+    a.label("bool_digit");
+    a.br(Cond::Hs, t2, t1, "bool_number");
+    a.ldrb(t3, t0, t2);
+    let number = a.local("bool_number");
+    branch_unless_digit(a, t3, t4, &number);
+    a.addi(t2, 1);
+    a.subi(t3, 48);
+    a.note("-- strtol() saturates once acc * 10 + digit leaves the long range --");
+    a.li(t4, i64::MAX / 10);
+    a.br(Cond::Hi, t5, t4, "bool_saturated");
+    a.br(Cond::Lo, t5, t4, "bool_accumulate");
+    a.bri(Cond::Gt, t3, i64::MAX % 10, "bool_saturated");
+    a.label("bool_accumulate");
+    a.mov(t4, t5);
+    a.shl(t4, 3);
+    a.shl(t5, 1);
+    a.add(t5, t4);
+    a.add(t5, t3);
+    a.jmp("bool_digit");
+    a.label("bool_saturated");
+    a.note("-- LONG_MAX keeps nonzero low bits as an int, LONG_MIN does not --");
+    a.load(t4, S_NEGATIVE);
+    a.bri(Cond::Ne, t4, 0, "bool_zero");
+    a.li(t5, 1);
+    a.jmp("bool_done");
+    a.label("bool_number");
+    a.note("-- the int keeps the low 32 bits, and negating them keeps them nonzero --");
+    a.shl(t5, 32);
+    a.bri(Cond::Eq, t5, 0, "bool_zero");
+    a.li(t5, 1);
+    a.jmp("bool_done");
+    a.label("bool_zero");
+    a.li(t5, 0);
+    a.label("bool_done");
+    a.store(t5, S_VALUE);
+}
+
+/// Emits `__rt_ini_assert_set(code, text, text_len)`: changes one directive the way php-src's
+/// `zend_alter_ini_entry_ex()` and `zend_restore_ini_entry()` do and answers the previous text
+/// as a fresh `Mixed` string (null for a directive without one), null for the restore of an
+/// unmodified directive, or false when the handler refuses the value.
+///
+/// `code` is the directive index plus 8 times the mode: 0 is `ini_set()`, 1 is
+/// `ini_restore()`, which ignores the text and goes back to the startup one, and 2 is
+/// `assert_options()`, whose stage raises no deprecation.
+fn emit_ini_set(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: assertion directive write ---");
+    emitter.label_global("__rt_ini_assert_set");
+    abi::emit_frame_prologue(emitter, S_FRAME);
+    let mut a = Asm::new(emitter, "__rt_ini_assert_set");
+    let [t0, t1, t2, ..] = a.t;
+    let (code, text, text_len_reg) = (a.arg(0), a.arg(1), a.arg(2));
+    a.store(text, S_TEXT);
+    a.store(text_len_reg, S_TEXT_LEN);
+    a.mov(t0, code);
+    a.mov(t1, t0);
+    a.shr(t1, 3);
+    a.store(t1, S_MODE);
+    a.keep_low(t0, 3);
+    a.store(t0, S_DIRECTIVE);
+    a.li(t0, 0);
+    a.store(t0, S_NULL);
+
+    a.load(t0, S_MODE);
+    a.bri(Cond::Ne, t0, MODE_RESTORE, "value");
+    a.note("-- ini_restore() only acts on a modified directive, with its startup text --");
+    entry_address(&mut a, t1, t2, "_assert_texts", S_DIRECTIVE, 4);
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Ne, t0, 0, "restore");
+    box_constant(&mut a, TAG_NULL, 0);
+    a.jmp("done");
+    a.label("restore");
+    entry_address(&mut a, t1, t2, "_assert_startup_texts", S_DIRECTIVE, 4);
+    a.load_word(t0, t1, 0);
+    a.store(t0, S_TEXT);
+    a.load_word(t0, t1, 8);
+    a.store(t0, S_TEXT_LEN);
+    a.load(t0, S_TEXT);
+    a.bri(Cond::Ne, t0, 0, "value");
+    a.li(t0, 1);
+    a.store(t0, S_NULL);
+
+    a.label("value");
+    a.load(t0, S_DIRECTIVE);
+    a.bri(Cond::Eq, t0, ZEND_ASSERTIONS, "assertions");
+    a.bri(Cond::Eq, t0, CALLBACK, "callback");
+    a.note("-- the switches: php's handlers set the value, then deprecate turning them off --");
+    parse_bool(&mut a);
+    entry_address(&mut a, t1, t2, "_assert_values", S_DIRECTIVE, 3);
+    a.load(t0, S_VALUE);
+    a.store_word(t0, t1, 0);
+    a.load(t1, S_DIRECTIVE);
+    a.bri(Cond::Eq, t1, BAIL, "bail_value");
+    a.bri(Cond::Eq, t0, 0, "deprecated");
+    a.jmp("texts");
+    a.label("bail_value");
+    a.bri(Cond::Ne, t0, 0, "deprecated");
+    a.jmp("texts");
+
+    a.label("assertions");
+    a.note("-- OnUpdateAssertions(): a quantity, refused when it crosses below 0 --");
+    let (value, value_len, setting, setting_len) = (a.arg(0), a.arg(1), a.arg(2), a.arg(3));
+    a.load(value, S_TEXT);
+    a.load(value_len, S_TEXT_LEN);
+    a.symbol(setting, "_assert_setting");
+    a.li(setting_len, text_len("_assert_setting") as i64);
+    a.call("__rt_ini_parse_quantity_setting");
+    let ret = a.ret;
+    a.store(ret, S_VALUE);
+    a.symbol(t1, "_assert_values");
+    a.load_word(t0, t1, 0);
+    a.load(t2, S_VALUE);
+    a.br(Cond::Eq, t0, t2, "texts");
+    a.bri(Cond::Lt, t0, 0, "refused");
+    a.bri(Cond::Lt, t2, 0, "refused");
+    a.store_word(t2, t1, 0);
+    a.jmp("texts");
+    a.label("refused");
+    send_symbol(&mut a, "_rt_warning_prefix", "Warning: ".len());
+    raise_with(&mut a, "_assert_php_ini_only");
+    box_constant(&mut a, TAG_BOOL, 0);
+    a.jmp("done");
+
+    a.label("callback");
+    a.note("-- OnChangeCallback() at run time: the callback restarts from the new text --");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.bri(Cond::Eq, ret, 0, "callback_dropped");
+    a.call("__rt_decref_mixed");
+    a.label("callback_dropped");
+    a.load(t0, S_NULL);
+    a.bri(Cond::Ne, t0, 0, "texts");
+    a.load(t0, S_TEXT_LEN);
+    a.bri(Cond::Eq, t0, 0, "texts");
+    let [kind, low, high] = a.boxed;
+    a.load(high, S_TEXT_LEN);
+    a.load(low, S_TEXT);
+    a.li(kind, TAG_STRING);
+    a.call("__rt_mixed_from_value");
+    a.symbol(t1, "_assert_callback");
+    a.store_word(ret, t1, 0);
+
+    a.label("deprecated");
+    a.load(t0, S_MODE);
+    a.bri(Cond::Eq, t0, MODE_OPTIONS, "texts");
+    send_symbol(&mut a, "_rt_deprecated_prefix", "Deprecated: ".len());
+    a.load(t0, S_MODE);
+    a.bri(Cond::Eq, t0, MODE_RESTORE, "deprecated_restore");
+    send_symbol(&mut a, "_assert_ini_set", text_len("_assert_ini_set"));
+    a.jmp("deprecated_name");
+    a.label("deprecated_restore");
+    send_symbol(&mut a, "_assert_ini_restore", text_len("_assert_ini_restore"));
+    a.label("deprecated_name");
+    let [pointer, length] = a.message;
+    entry_address(&mut a, t1, t2, "_assert_names", S_DIRECTIVE, 4);
+    a.load_word(length, t1, 8);
+    a.load_word(pointer, t1, 0);
+    a.call("__rt_diag_warning_fragment");
+    raise_with(&mut a, "_assert_deprecated");
+
+    a.label("texts");
+    a.note("-- the handler succeeded: the text changes hands and the caller gets the old one --");
+    entry_address(&mut a, t1, t2, "_assert_texts", S_DIRECTIVE, 4);
+    a.load_word(t0, t1, 0);
+    a.store(t0, S_OLD);
+    a.load_word(t0, t1, 8);
+    a.store(t0, S_OLD_LEN);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.store_word(t0, t1, 8);
+    a.load(t0, S_MODE);
+    a.bri(Cond::Eq, t0, MODE_RESTORE, "answer");
+    let [pointer, length] = a.text;
+    a.load(pointer, S_TEXT);
+    a.load(length, S_TEXT_LEN);
+    a.call("__rt_str_persist");
+    a.mov(t0, pointer);
+    entry_address(&mut a, t1, t2, "_assert_texts", S_DIRECTIVE, 4);
+    a.store_word(t0, t1, 0);
+    a.store_word(length, t1, 8);
+
+    a.label("answer");
+    a.load(t0, S_OLD);
+    a.bri(Cond::Eq, t0, 0, "answer_startup");
+    a.load(pointer, S_OLD);
+    a.load(length, S_OLD_LEN);
+    box_text(&mut a, "__rt_ini_assert_set_old");
+    a.store(ret, S_RESULT);
+    a.load(ret, S_OLD);
+    a.call("__rt_heap_free_safe");
+    a.load(ret, S_RESULT);
+    a.jmp("done");
+    a.label("answer_startup");
+    entry_address(&mut a, t1, t2, "_assert_startup_texts", S_DIRECTIVE, 4);
+    a.load_word(t0, t1, 0);
+    a.load_word(length, t1, 8);
+    a.mov(pointer, t0);
+    box_text(&mut a, "__rt_ini_assert_set_startup");
+
+    a.label("done");
+    abi::emit_frame_restore(a.e, S_FRAME);
+    abi::emit_return(a.e);
+}
+
+/// Releases what `__rt_assert` owns: a converted description and an owned description cell.
+/// Safe to run more than once.
+fn release_description(a: &mut Asm<'_>) {
+    let [t0, ..] = a.t;
+    let ret = a.ret;
+    let kept = a.fresh("message_kept");
+    let cell_kept = a.fresh("cell_kept");
+    a.load(t0, A_MESSAGE_OWNED);
+    a.branch_const(Cond::Eq, t0, 0, &kept);
+    a.load(ret, A_MESSAGE);
+    a.call("__rt_heap_free_safe");
+    a.li(t0, 0);
+    a.store(t0, A_MESSAGE_OWNED);
+    a.bind(&kept);
+    a.load(ret, A_CELL);
+    a.branch_const(Cond::Eq, ret, 0, &cell_kept);
+    a.call("__rt_decref_mixed");
+    a.li(t0, 0);
+    a.store(t0, A_CELL);
+    a.bind(&cell_kept);
+}
+
+/// Allocates a Throwable payload of the class whose id `class_symbol` holds (`fallback`'s when
+/// that one is unregistered), with the message `message_slot` / `message_len_slot` names, the
+/// code `code` and the call site's line, and publishes it as `_exc_value`. The payload is left
+/// in `t[2]`.
+fn build_throwable(
+    a: &mut Asm<'_>,
+    class_symbol: &str,
+    fallback: &str,
+    message: (usize, usize),
+    code: i64,
+    payload_slot: usize,
+) {
+    let [t0, t1, t2, ..] = a.t;
+    let ret = a.ret;
+    a.li(ret, 56);
+    a.call("__rt_heap_alloc");
+    match a.e.target.arch {
+        Arch::AArch64 => {
+            a.e.instruction("mov x9, #6");                                      // heap kind 6 = object instance
+            a.e.instruction("str x9, [x0, #-8]");                               // stamp the allocation as a runtime object
+        }
+        Arch::X86_64 => {
+            a.e.instruction(&format!(
+                "mov r10, 0x{:x}",
+                crate::codegen_support::sentinels::x86_64_heap_kind_word(6)
+            ));                                                                 // the canonical x86_64 heap-kind word for an object
+            a.e.instruction("mov QWORD PTR [rax - 8], r10");                    // stamp the allocation as a runtime object
+        }
+    }
+    a.call("__rt_object_handle_acquire");
+    a.store(ret, payload_slot);
+    let known = a.fresh("class_known");
+    a.symbol(t1, class_symbol);
+    a.load_word(t0, t1, 0);
+    a.branch_const(Cond::Ne, t0, -1, &known);
+    a.symbol(t1, fallback);
+    a.load_word(t0, t1, 0);
+    a.bind(&known);
+    a.load(t2, payload_slot);
+    a.store_word(t0, t2, 0);
+    a.load(t0, message.0);
+    a.store_word(t0, t2, 8);
+    a.load(t0, message.1);
+    a.store_word(t0, t2, 16);
+    a.li(t0, code);
+    a.store_word(t0, t2, 24);
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(a.e, t2);
+    a.li(t0, 0);
+    a.store_word(t0, t2, 40);
+    a.symbol(t1, "_exc_value");
+    a.store_word(t2, t1, 0);
+}
+
+/// Leaves the helper's frame and enters the unwinder with `_exc_value`.
+fn throw_current(a: &mut Asm<'_>, frame: usize) {
+    abi::emit_frame_restore(a.e, frame);
+    abi::emit_jump(a.e, "__rt_throw_current");
+}
+
+/// Emits `__rt_assert(truth, kind, first, second)`, php-src's `assert()` after the assertion
+/// was evaluated: `truth` is its PHP truthiness and the description is `kind` 0 (none), 1 (a
+/// borrowed string in `first` / `second`), 3 (a borrowed `Mixed` cell in `first`) or 4 (an
+/// owned cell, released here). Answers 1 or 0, unless it throws or ends the program.
+fn emit_assert(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: assert ---");
+    emitter.label_global("__rt_assert");
+    abi::emit_frame_prologue(emitter, A_FRAME);
+    let mut a = Asm::new(emitter, "__rt_assert");
+    let [t0, t1, t2, t3, t4, _] = a.t;
+    let ret = a.ret;
+    for (index, slot) in [A_TRUTH, A_KIND, A_FIRST, A_SECOND].into_iter().enumerate() {
+        let argument = a.arg(index);
+        a.store(argument, slot);
+    }
+    a.li(t0, 0);
+    for slot in [A_MESSAGE_OWNED, A_DESCRIBED, A_THROWABLE, A_CELL] {
+        a.store(t0, slot);
+    }
+    a.load(t0, A_KIND);
+    a.bri(Cond::Ne, t0, 4, "inactive_check");
+    a.load(t0, A_FIRST);
+    a.store(t0, A_CELL);
+    a.label("inactive_check");
+    a.note("-- php answers true before parsing the parameters while assertions are off --");
+    a.symbol(t1, "_assert_values");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Le, t0, 0, "passed");
+    a.load_word(t0, t1, 8 * ACTIVE);
+    a.bri(Cond::Eq, t0, 0, "passed");
+
+    a.note("-- the description: a string, a Throwable, or a value converted to a string --");
+    a.load(t0, A_KIND);
+    a.bri(Cond::Eq, t0, 0, "described");
+    a.bri(Cond::Ne, t0, 1, "cell");
+    a.load(t0, A_FIRST);
+    a.store(t0, A_MESSAGE);
+    a.load(t0, A_SECOND);
+    a.store(t0, A_MESSAGE_LEN);
+    a.li(t0, 1);
+    a.store(t0, A_DESCRIBED);
+    a.jmp("described");
+    a.label("cell");
+    a.load(ret, A_FIRST);
+    a.call("__rt_mixed_unbox");
+    let [tag, low, _] = a.unboxed;
+    a.store(low, A_PAYLOAD);
+    a.store(tag, A_TAG);
+    a.bri(Cond::Eq, tag, TAG_NULL, "described");
+    a.bri(Cond::Ne, tag, TAG_OBJECT, "convert");
+    let (cell, interface, is_interface) = (a.arg(0), a.arg(1), a.arg(2));
+    a.load(cell, A_FIRST);
+    a.symbol(interface, "_throwable_interface_id");
+    a.load_word(interface, interface, 0);
+    a.li(is_interface, 1);
+    a.call("__rt_mixed_instanceof");
+    a.bri(Cond::Eq, ret, 0, "convert");
+    a.load(t0, A_PAYLOAD);
+    a.store(t0, A_THROWABLE);
+    a.jmp("described");
+    a.label("convert");
+    a.load(ret, A_FIRST);
+    a.call("__rt_mixed_cast_string");
+    let [pointer, length] = a.text;
+    a.store(pointer, A_MESSAGE);
+    a.store(length, A_MESSAGE_LEN);
+    a.load(t0, A_TAG);
+    a.bri(Cond::Eq, t0, TAG_STRING, "converted");
+    a.bri(Cond::Eq, t0, TAG_OBJECT, "converted");
+    a.note("-- the other conversions answer scratch storage: keep a copy --");
+    a.load(pointer, A_MESSAGE);
+    a.load(length, A_MESSAGE_LEN);
+    a.call("__rt_str_persist");
+    a.store(pointer, A_MESSAGE);
+    a.store(length, A_MESSAGE_LEN);
+    a.label("converted");
+    a.li(t0, 1);
+    a.store(t0, A_MESSAGE_OWNED);
+    a.store(t0, A_DESCRIBED);
+
+    a.label("described");
+    a.note("-- php prints the description as a C string: a NUL byte ends it --");
+    a.load(t0, A_DESCRIBED);
+    a.bri(Cond::Eq, t0, 0, "truth");
+    a.load(t1, A_MESSAGE);
+    a.load(t2, A_MESSAGE_LEN);
+    a.li(t3, 0);
+    a.label("nul_scan");
+    a.br(Cond::Hs, t3, t2, "truth");
+    a.ldrb(t4, t1, t3);
+    a.bri(Cond::Eq, t4, 0, "nul_found");
+    a.addi(t3, 1);
+    a.jmp("nul_scan");
+    a.label("nul_found");
+    a.store(t3, A_MESSAGE_LEN);
+
+    a.label("truth");
+    a.load(t0, A_TRUTH);
+    a.bri(Cond::Ne, t0, 0, "passed");
+    a.load(t0, A_THROWABLE);
+    a.bri(Cond::Eq, t0, 0, "failed_plain");
+    a.note("-- a Throwable description is thrown as it is --");
+    a.mov(ret, t0);
+    a.call("__rt_incref");
+    release_description(&mut a);
+    a.load(t0, A_THROWABLE);
+    a.symbol(t1, "_exc_value");
+    a.store_word(t0, t1, 0);
+    throw_current(&mut a, A_FRAME);
+
+    a.label("failed_plain");
+    a.symbol(t1, "_assert_values");
+    a.load_word(t0, t1, 8 * EXCEPTION);
+    a.bri(Cond::Eq, t0, 0, "warning");
+    a.note("-- assert.exception: the AssertionError takes the description as its message --");
+    a.load(t0, A_DESCRIBED);
+    a.bri(Cond::Ne, t0, 0, "message_given");
+    a.symbol(t0, "_assert_function");
+    a.store(t0, A_MESSAGE);
+    a.li(t0, 0);
+    a.store(t0, A_MESSAGE_LEN);
+    a.jmp("message_ready");
+    a.label("message_given");
+    a.load(t0, A_MESSAGE_OWNED);
+    a.bri(Cond::Ne, t0, 0, "message_taken");
+    a.load(pointer, A_MESSAGE);
+    a.load(length, A_MESSAGE_LEN);
+    a.call("__rt_str_persist");
+    a.store(pointer, A_MESSAGE);
+    a.store(length, A_MESSAGE_LEN);
+    a.label("message_taken");
+    a.li(t0, 0);
+    a.store(t0, A_MESSAGE_OWNED);
+    a.label("message_ready");
+    release_description(&mut a);
+    build_throwable(
+        &mut a,
+        "_assertion_error_class_id",
+        "_spl_error_class_id",
+        (A_MESSAGE, A_MESSAGE_LEN),
+        ASSERTION_ERROR_CODE,
+        A_PAYLOAD,
+    );
+    a.symbol(t1, "_assert_values");
+    a.load_word(t0, t1, 8 * BAIL as usize);
+    a.bri(Cond::Eq, t0, 0, "throw");
+    a.note("-- assert.bail: the AssertionError is reported as uncaught right away --");
+    a.call("__rt_report_uncaught_exception");
+    a.label("throw");
+    throw_current(&mut a, A_FRAME);
+
+    a.label("warning");
+    a.load_word(t0, t1, 8 * WARNING);
+    a.bri(Cond::Eq, t0, 0, "bail");
+    a.note("-- assert.warning: the fragments are copied, so the description goes before the dispatch --");
+    send_symbol(&mut a, "_rt_warning_prefix", "Warning: ".len());
+    send_symbol(&mut a, "_assert_function", text_len("_assert_function"));
+    a.load(t0, A_DESCRIBED);
+    a.bri(Cond::Ne, t0, 0, "warning_description");
+    send_symbol(&mut a, "_assert_default_description", text_len("_assert_default_description"));
+    a.jmp("warning_raise");
+    a.label("warning_description");
+    let [message, message_len] = a.message;
+    a.load(message_len, A_MESSAGE_LEN);
+    a.load(message, A_MESSAGE);
+    a.call("__rt_diag_warning_fragment");
+    a.label("warning_raise");
+    release_description(&mut a);
+    raise_with(&mut a, "_assert_failed");
+
+    a.label("bail");
+    release_description(&mut a);
+    a.symbol(t1, "_assert_values");
+    a.load_word(t0, t1, 8 * BAIL as usize);
+    a.bri(Cond::Eq, t0, 0, "failed");
+    a.note("-- assert.bail without an exception: zend_throw_unwind_exit() --");
+    abi::emit_exit(a.e, 0);
+    a.label("failed");
+    a.li(ret, 0);
+    a.jmp("done");
+
+    a.label("passed");
+    release_description(&mut a);
+    a.li(ret, 1);
+    a.label("done");
+    abi::emit_frame_restore(a.e, A_FRAME);
+    abi::emit_return(a.e);
+}
+
+/// Emits `__rt_assert_options(option, given, cell)`: php-src's `assert_options()`. `given`
+/// tells whether `$value` was passed; its value then arrives as an owned `Mixed` cell, which
+/// becomes the callback or is released here. Answers a fresh `Mixed` cell.
+fn emit_assert_options(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: assert_options ---");
+    emitter.label_global("__rt_assert_options");
+    abi::emit_frame_prologue(emitter, O_FRAME);
+    let mut a = Asm::new(emitter, "__rt_assert_options");
+    let [t0, t1, t2, ..] = a.t;
+    let ret = a.ret;
+    for (index, slot) in [O_OPTION, O_GIVEN, O_CELL].into_iter().enumerate() {
+        let argument = a.arg(index);
+        a.store(argument, slot);
+    }
+    a.load(t0, O_OPTION);
+    a.note("-- ASSERT_ACTIVE 1, ASSERT_BAIL 3, ASSERT_WARNING 4 and ASSERT_EXCEPTION 5 --");
+    for (option, directive) in [(1, ACTIVE as i64), (3, BAIL), (4, WARNING as i64), (5, EXCEPTION as i64)] {
+        let next = a.fresh("option");
+        a.branch_const(Cond::Ne, t0, option, &next);
+        a.li(t1, directive);
+        a.store(t1, O_DIRECTIVE);
+        a.jmp("switch");
+        a.bind(&next);
+    }
+    a.bri(Cond::Eq, t0, 2, "callback");
+    a.note("-- zend_argument_value_error(1, ...) --");
+    a.load(ret, O_CELL);
+    a.bri(Cond::Eq, ret, 0, "invalid");
+    a.call("__rt_decref_mixed");
+    a.label("invalid");
+    a.symbol(t0, OPTIONS_ERROR.0);
+    a.store(t0, O_TEXT);
+    a.li(t0, text_len(OPTIONS_ERROR.0) as i64);
+    a.store(t0, O_TEXT_LEN);
+    build_throwable(&mut a, "_spl_value_error_class_id", "_spl_error_class_id", (O_TEXT, O_TEXT_LEN), 0, O_RESULT);
+    throw_current(&mut a, O_FRAME);
+
+    a.label("switch");
+    entry_address(&mut a, t1, t2, "_assert_values", O_DIRECTIVE, 3);
+    a.load_word(t0, t1, 0);
+    a.store(t0, O_OLD);
+    a.load(t0, O_GIVEN);
+    a.bri(Cond::Eq, t0, 0, "answer");
+    a.note("-- zval_try_get_string(), then zend_alter_ini_entry_ex() at the assert_options() stage --");
+    a.load(ret, O_CELL);
+    a.call("__rt_mixed_unbox");
+    let [tag, ..] = a.unboxed;
+    a.store(tag, O_TAG);
+    a.load(ret, O_CELL);
+    a.call("__rt_mixed_cast_string");
+    let [pointer, length] = a.text;
+    a.store(pointer, O_TEXT);
+    a.store(length, O_TEXT_LEN);
+    let (code, text, text_length) = (a.arg(0), a.arg(1), a.arg(2));
+    a.load(text, O_TEXT);
+    a.load(text_length, O_TEXT_LEN);
+    a.load(code, O_DIRECTIVE);
+    a.addi(code, (8 * MODE_OPTIONS) as u32);
+    a.call("__rt_ini_assert_set");
+    a.call("__rt_decref_mixed");
+    a.load(t0, O_TAG);
+    a.bri(Cond::Eq, t0, TAG_STRING, "free_text");
+    a.bri(Cond::Ne, t0, TAG_OBJECT, "release_value");
+    a.label("free_text");
+    a.load(ret, O_TEXT);
+    a.call("__rt_heap_free_safe");
+    a.label("release_value");
+    a.load(ret, O_CELL);
+    a.call("__rt_decref_mixed");
+    a.label("answer");
+    let [kind, low, high] = a.boxed;
+    a.load(low, O_OLD);
+    a.li(kind, TAG_INT);
+    a.li(high, 0);
+    a.call("__rt_mixed_from_value");
+    a.jmp("done");
+
+    a.label("callback");
+    a.note("-- the callback in use, else the startup assert.callback, else null --");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Eq, t0, 0, "callback_startup");
+    a.store(t0, O_RESULT);
+    a.mov(ret, t0);
+    a.call("__rt_incref");
+    a.jmp("callback_set");
+    a.label("callback_startup");
+    a.symbol(t1, "_assert_startup_texts");
+    a.load_word(t0, t1, 16 * CALLBACK as usize);
+    a.load_word(length, t1, 16 * CALLBACK as usize + 8);
+    a.mov(pointer, t0);
+    box_text(&mut a, "__rt_assert_options_startup");
+    a.store(ret, O_RESULT);
+    a.label("callback_set");
+    a.load(t0, O_GIVEN);
+    a.bri(Cond::Eq, t0, 0, "callback_done");
+    a.note("-- a given value replaces the callback; null forgets it --");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(t0, t1, 0);
+    a.store(t0, O_OLD);
+    a.load(ret, O_CELL);
+    a.call("__rt_mixed_unbox");
+    a.load(t0, O_CELL);
+    a.bri(Cond::Ne, tag, TAG_NULL, "callback_store");
+    a.load(ret, O_CELL);
+    a.call("__rt_decref_mixed");
+    a.li(t0, 0);
+    a.label("callback_store");
+    a.symbol(t1, "_assert_callback");
+    a.store_word(t0, t1, 0);
+    a.load(ret, O_OLD);
+    a.bri(Cond::Eq, ret, 0, "callback_done");
+    a.call("__rt_decref_mixed");
+    a.label("callback_done");
+    a.load(ret, O_RESULT);
+
+    a.label("done");
+    abi::emit_frame_restore(a.e, O_FRAME);
+    abi::emit_return(a.e);
+}

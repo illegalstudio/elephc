@@ -91,6 +91,21 @@ pub(super) fn lower(
         RuntimeFnId::ElephcIniTimeLimitSet => Some({
             crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_set(ctx, inst)
         }),
+        RuntimeFnId::Assert => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert(ctx, inst)
+        }),
+        RuntimeFnId::AssertOptions => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert_options(ctx, inst)
+        }),
+        RuntimeFnId::ElephcAssertionsEnabled => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assertions_enabled(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertGet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertSet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_set(ctx, inst)
+        }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),

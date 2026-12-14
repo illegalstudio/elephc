@@ -498,6 +498,8 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     emit_instr_init(ctx);
     emit_display_errors_configuration(ctx);
     emit_time_limit_configuration(ctx);
+    // The assertion directives start at the program's startup values (`--ini`, `elephc.toml`).
+    abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     emit_opcache_configuration(ctx);
     if ctx.heap_debug {
         ctx.emitter.comment("enable heap debug flag");
@@ -865,6 +867,7 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // `max_execution_time` handler disarms the timer there, after the shutdown functions.
     abi::emit_call_label(ctx.emitter, "__rt_include_path_release");
     abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
+    abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     // php-src frees the last error at request shutdown (`php_free_request_globals`).
     abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
     // The exact root brackets every PHP callback that shutdown can invoke:
@@ -1109,6 +1112,7 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     }
     emit_display_errors_configuration(ctx);
     emit_time_limit_configuration(ctx);
+    abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     emit_opcache_configuration(ctx);
     emit_opcache_restart_boundary(ctx);
     if ctx.module.required_runtime_features.eval_bridge {
@@ -1517,6 +1521,8 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // own threads must not count against the next request's limit.
     if !ctx.module.web_application {
         abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
+        // RSHUTDOWN drops the assertion callback and the request's directive changes.
+        abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     }
     // The Intl bridge keeps a default locale and a last-error text per worker thread; clear
     // them so `Locale::setDefault()` or an Intl error of this request cannot reach the next.

@@ -27,12 +27,14 @@ sidebar:
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
 | `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
-| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, `include_path` and `max_execution_time`, see below |
+| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value: a no-op except for `memory_limit`, `include_path`, `max_execution_time`, `zend.assertions` and the `assert.*` directives, see below |
 | `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
 | `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
+| `assert()` | `assert(mixed $assertion, Throwable\|string\|null $description = null): bool` | Check an assertion while `zend.assertions` is above 0: `true` when it holds; otherwise a Throwable description is thrown as it is, and the call throws `AssertionError` (the description, or the source of the assertion), warns `assert(): … failed` and returns `false`, or ends the program, as `assert.exception`, `assert.warning` and `assert.bail` say. See the assertion directives below |
+| `assert_options()` | `assert_options(int $option, mixed $value = null): mixed` | Deprecated since PHP 8.3. Read an `ASSERT_*` directive as an int (the callback as itself) and, with `$value`, store the new value as the directive's text, without the `ini_set()` deprecation. Any other option throws `ValueError` |
 | `get_cfg_var()` | `get_cfg_var(string $option): string\|array\|false` | The configured value of a directive as `--ini` / `elephc.toml` gave it (the last one for a repeated name), or `false`. Outside `--web` it also answers the entries the PHP CLI configures itself (`display_errors` `1`, `html_errors` `0`, `implicit_flush` `1`, `output_buffering` `0`, `max_execution_time` `0`, `max_input_time` `-1`), which `--ini` overrides. Array entries (`name[]=value`) are not modeled and read as `false` |
 | `php_ini_loaded_file()` | `php_ini_loaded_file(): string\|false` | `false`: a compiled program loads no php.ini |
 | `php_ini_scanned_files()` | `php_ini_scanned_files(): string\|false` | `false`: no additional .ini directory is scanned |
@@ -305,6 +307,33 @@ The differences from php-src:
   response. A request lifecycle arms the startup limit for each request, counts only the time
   that request runs, and returns the directive to its startup value when the request ends; an
   application lifecycle starts every request at the startup value.
+
+`zend.assertions` and the deprecated `assert.active`, `assert.bail`, `assert.warning`,
+`assert.exception` and `assert.callback` are runtime-mutable too, through `ini_set()`,
+`ini_alter()`, `ini_restore()` and `assert_options()`, and `ini_get_all()` reports them in the
+Core and standard rows with access `7`. As in php-src the switches keep the text they were
+given and read it as `zend_ini_parse_bool()` does (`on`, `yes`, `true`, otherwise the
+integer prefix), `zend.assertions` is parsed as a quantity, and `ini_set()` raises php-src's
+`ini_set(): assert.X INI setting is deprecated` after storing a value that turns a switch away
+from its default or sets a callback. `zend.assertions` cannot cross 0 at run time: php-src's
+warning `zend.assertions may be completely enabled or disabled only in php.ini` and `false`.
+A startup value from `--ini zend.assertions=-1` compiles every `assert()` call away, its
+arguments included, as php does for a php.ini value; `0` keeps the calls but skips them and
+their arguments. A `--web` request starts from the startup values.
+The differences from php-src:
+
+- the deprecations of startup values (`--ini assert.exception=0`) are printed by the compiler,
+  not by the program at startup;
+- the stack trace of an uncaught `AssertionError` has no `#0 … assert(…)` frame;
+- `ini_get_all('standard')` lists only the `assert.*` directives;
+- `ini_alter()` names `ini_set()` in its deprecation, and a deprecation that an error handler
+  turns into an exception still leaves the new value stored;
+- a description given to `assert()` through `call_user_func()`, a variable function or
+  `eval()` is evaluated even while `zend.assertions` is 0; a non-`Stringable` object
+  description becomes the empty string instead of a `TypeError`, and a strict-types scalar
+  description is converted;
+- `assert.callback` and `assert_options(ASSERT_CALLBACK)` store the callback but `assert()`
+  does not call it yet.
 
 ### Availability
 

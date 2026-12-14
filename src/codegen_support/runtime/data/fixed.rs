@@ -528,6 +528,8 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the live max_execution_time, the timer selection and the timeout fatal error texts --
     crate::codegen_support::runtime::system::emit_time_limit_data(&mut out, target);
+    // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
+    crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
     // -- the register_shutdown_function() queue and the runner slot the exit paths call --
     for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));

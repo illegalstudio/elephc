@@ -1,0 +1,567 @@
+//! Purpose:
+//! End-to-end tests for PHP's assertions: `assert()`, `assert_options()` and the
+//! `zend.assertions` / `assert.*` directives behind the ini wrappers.
+//!
+//! Called from:
+//! - `cargo test --test codegen_tests_core test_core_assert_`.
+//!
+//! Key details:
+//! - Expected output was taken from PHP 8.5.12 (`php -n`, with `-d` for the startup values the
+//!   `--ini` fixtures bake). The fixtures print diagnostics through an error handler, so no path
+//!   appears in them. PHP's startup deprecations (`PHP Startup: assert.exception INI setting is
+//!   deprecated`) are printed by the compiler and are not part of the program's output.
+//! - An AssertionError raised by `assert()` has no `#0 assert(...)` frame in its trace, where
+//!   PHP 8.5 lists the internal call; the uncaught report is checked around it.
+
+use crate::support::*;
+
+/// Verifies `assert()` and the `zend.assertions` / `assert.*` arms of `ini_get()`, `ini_set()` and
+/// `ini_restore()` against PHP 8.5.12: the generated `assert(<expression>)` description, the
+/// AssertionError code and line, a Throwable description thrown as it is, the warning under
+/// `assert.exception=0`, the run-time `zend.assertions=0` skip and the refusal to cross below 0,
+/// and the deprecations php-src's handlers raise.
+#[test]
+fn test_core_assert_failures_follow_php_order() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+var_dump(assert(true), assert(1));
+try { assert(1 + 1 === 3); } catch (AssertionError $e) { echo get_class($e), "|", $e->getMessage(), "|", $e->getCode(), "|", $e->getLine(), "\n"; }
+try { assert(false, "custom message"); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { assert(false, new RuntimeException("thrown as is")); } catch (RuntimeException $e) { echo get_class($e), "|", $e->getMessage(), "\n"; }
+var_dump(ini_set("assert.exception", "0"), assert(false), assert(0 > 1, "desc"));
+var_dump(ini_set("assert.warning", 0), assert(false));
+var_dump(ini_set("zend.assertions", "0"), assert(false));
+var_dump(ini_set("zend.assertions", "-1"), ini_get("zend.assertions"));
+var_dump(ini_restore("zend.assertions"), ini_restore("assert.warning"), ini_get("assert.warning"), ini_get("zend.assertions"));
+var_dump(ini_set("assert.active", "off"), assert(false), ini_get("assert.active"));
+ini_restore("assert.active");
+var_dump(ini_set("assert.bail", "1"), ini_restore("assert.bail"), ini_get("assert.bail"));
+var_dump(ini_get("assert.callback"), ini_set("assert.callback", "first"), ini_set("assert.callback", ""), ini_get("assert.callback"));
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"bool(true)
+bool(true)
+AssertionError|assert(1 + 1 === 3)|1|4
+custom message
+RuntimeException|thrown as is
+8192|ini_set(): assert.exception INI setting is deprecated
+2|assert(): assert(false) failed
+2|assert(): desc failed
+string(1) "1"
+bool(false)
+bool(false)
+8192|ini_set(): assert.warning INI setting is deprecated
+string(1) "1"
+bool(false)
+string(1) "1"
+bool(true)
+2|zend.assertions may be completely enabled or disabled only in php.ini
+bool(false)
+string(1) "0"
+NULL
+NULL
+string(1) "1"
+string(1) "1"
+8192|ini_set(): assert.active INI setting is deprecated
+string(1) "1"
+bool(true)
+string(3) "off"
+8192|ini_set(): assert.bail INI setting is deprecated
+string(1) "0"
+NULL
+string(1) "0"
+8192|ini_set(): assert.callback INI setting is deprecated
+string(0) ""
+string(0) ""
+string(5) "first"
+string(0) ""
+"##
+    );
+}
+
+/// Verifies `assert_options()` against PHP 8.5.12: the old switch value as an int, the value
+/// stored as the directive's text without the ini deprecation, the callback (null forgets it,
+/// `ini_set()` replaces it), the ValueError of an unknown option and a dynamic call that omits
+/// `$value`.
+#[test]
+fn test_core_assert_options_reads_and_moves_the_directives() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+var_dump(assert_options(ASSERT_ACTIVE), assert_options(ASSERT_WARNING, 0), ini_get("assert.warning"));
+var_dump(assert_options(ASSERT_WARNING, "yes"), ini_get("assert.warning"), assert_options(ASSERT_WARNING));
+var_dump(assert_options(ASSERT_EXCEPTION, 2.5), ini_get("assert.exception"));
+var_dump(assert_options(ASSERT_BAIL), assert_options(ASSERT_CALLBACK));
+var_dump(assert_options(ASSERT_CALLBACK, "my_cb"), assert_options(ASSERT_CALLBACK), ini_get("assert.callback"));
+var_dump(assert_options(ASSERT_CALLBACK, null), assert_options(ASSERT_CALLBACK));
+ini_set("assert.callback", "from_ini");
+var_dump(assert_options(ASSERT_CALLBACK));
+try { assert_options(99); } catch (ValueError $e) { echo get_class($e), "|", $e->getMessage(), "\n"; }
+var_dump(call_user_func("assert_options", ASSERT_WARNING), ini_get("assert.warning"));
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"8192|Constant ASSERT_ACTIVE is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+int(1)
+int(1)
+string(1) "0"
+8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+int(0)
+string(3) "yes"
+int(1)
+8192|Constant ASSERT_EXCEPTION is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+int(1)
+string(3) "2.5"
+8192|Constant ASSERT_BAIL is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+int(0)
+NULL
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+NULL
+string(5) "my_cb"
+string(0) ""
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+string(5) "my_cb"
+NULL
+8192|ini_set(): assert.callback INI setting is deprecated
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+string(8) "from_ini"
+8192|Function assert_options() is deprecated since 8.3
+ValueError|assert_options(): Argument #1 ($option) must be an ASSERT_* constant
+8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+int(1)
+string(3) "yes"
+"##
+    );
+}
+
+/// Verifies the description conversions of PHP 8.5.12: a Stringable object, an int, a float, a
+/// NUL byte that ends php's C string, an omitted or null description, and the dynamic call forms,
+/// which get no generated description.
+#[test]
+fn test_core_assert_descriptions_convert_like_php() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+class Label { public function __toString(): string { return "from __toString"; } }
+assert_options(ASSERT_EXCEPTION, 0);
+var_dump(assert(false, new Label()), assert(0, 42), assert(false, 1.5), assert(false, "cut\0here"));
+$none = null;
+var_dump(assert(false, $none), assert(true, new Label()));
+$text = "dyn" . strlen("abc");
+var_dump(assert(false, $text));
+var_dump(call_user_func("assert", false), call_user_func("assert", false, "via call_user_func"), call_user_func("assert", 1));
+$f = "assert";
+var_dump($f(0, "variable callable"));
+assert_options(ASSERT_EXCEPTION, 1);
+try { call_user_func("assert", false, "dynamic throw"); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { assert(false, $none); } catch (AssertionError $e) { var_dump($e->getMessage()); }
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"8192|Constant ASSERT_EXCEPTION is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+2|assert(): from __toString failed
+2|assert(): 42 failed
+2|assert(): 1.5 failed
+2|assert(): cut failed
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+2|assert(): Assertion failed
+bool(false)
+bool(true)
+2|assert(): dyn3 failed
+bool(false)
+2|assert(): Assertion failed
+2|assert(): via call_user_func failed
+bool(false)
+bool(false)
+bool(true)
+2|assert(): variable callable failed
+bool(false)
+8192|Constant ASSERT_EXCEPTION is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+dynamic throw
+string(0) ""
+"##
+    );
+}
+
+/// Verifies an unqualified call in a namespace falls back to the global `assert()`, a strict
+/// `assert_options()` refuses a string option, and `eval()` code reaches the same runtime, as in
+/// PHP 8.5.12.
+#[test]
+fn test_core_assert_namespaced_strict_and_eval_calls() {
+    let out = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+namespace App;
+function check(int $n): bool { return assert($n > 0, "n must be positive"); }
+var_dump(check(1));
+try { check(-1); } catch (\AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { \assert(false); } catch (\AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { @assert_options("1"); } catch (\TypeError $e) { echo get_class($e), "|", $e->getMessage(), "\n"; }
+eval('try { assert(false); } catch (AssertionError $e) { echo "eval|", $e->getMessage(), "\n"; }');
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"bool(true)
+n must be positive
+assert(false)
+TypeError|assert_options(): Argument #1 ($option) must be of type int, string given
+eval|assert(false)
+"##
+    );
+}
+
+/// Verifies the switches parse as `zend_ini_parse_bool()` (`on`, `yes`, `true`, else glibc's
+/// `atoi()` truncated to an int) and `zend.assertions` as a quantity with its setting-prefixed
+/// warning, as in PHP 8.5.12.
+#[test]
+fn test_core_assert_directive_values_parse_like_php_src() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+foreach (["on", "ON", "yes", "True", "tru", " 1", "+0", "-3", "0x1", "4294967296", "99999999999999999999", "-99999999999999999999", "", "00", "1e3"] as $v) {
+    ini_set("assert.warning", "1");
+    @ini_set("assert.warning", $v);
+    echo json_encode($v), "|", ini_get("assert.warning"), "|", @assert_options(ASSERT_WARNING), "\n";
+}
+foreach (["1k", "abc", " 2 ", "0x10"] as $v) {
+    var_dump(ini_set("zend.assertions", $v), ini_get("zend.assertions"));
+    ini_set("zend.assertions", "1");
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##""on"|on|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+"ON"|ON|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+"yes"|yes|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+"True"|True|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+8192|ini_set(): assert.warning INI setting is deprecated
+"tru"|tru|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+0
+" 1"| 1|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+8192|ini_set(): assert.warning INI setting is deprecated
+"+0"|+0|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+0
+"-3"|-3|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+8192|ini_set(): assert.warning INI setting is deprecated
+"0x1"|0x1|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+0
+8192|ini_set(): assert.warning INI setting is deprecated
+"4294967296"|4294967296|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+0
+"99999999999999999999"|99999999999999999999|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+8192|ini_set(): assert.warning INI setting is deprecated
+"-99999999999999999999"|-99999999999999999999|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+0
+8192|ini_set(): assert.warning INI setting is deprecated
+""||8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+0
+8192|ini_set(): assert.warning INI setting is deprecated
+"00"|00|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+0
+"1e3"|1e3|8192|Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+1
+string(1) "1"
+string(2) "1k"
+2|Invalid "zend.assertions" setting. Invalid quantity "abc": no valid leading digits, interpreting as "0" for backwards compatibility
+string(1) "1"
+string(3) "abc"
+string(1) "1"
+string(3) " 2 "
+string(1) "1"
+string(4) "0x10"
+"##
+    );
+}
+
+/// Verifies a startup `zend.assertions=0` skips the call and its arguments, the startup values
+/// of `--ini` reach `ini_get()`, `ini_get_all()` and `assert_options()`, and a change to `-1` is
+/// refused, as PHP 8.5.12 does with `-d`.
+#[test]
+fn test_core_assert_startup_zero_skips_the_arguments() {
+    let out = compile_and_run_capture_with_ini(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function side(): bool { echo "evaluated\n"; return false; }
+var_dump(ini_get("zend.assertions"), ini_get("assert.exception"), ini_get("assert.callback"));
+var_dump(assert(side()));
+$all = ini_get_all();
+var_dump($all["zend.assertions"], $all["assert.callback"], $all["assert.exception"]);
+var_dump(ini_get_all("core", false)["zend.assertions"], array_keys(array_filter(ini_get_all("standard", false), fn ($key) => str_starts_with($key, "assert."), ARRAY_FILTER_USE_KEY)));
+var_dump(assert_options(ASSERT_CALLBACK), ini_set("zend.assertions", "1"), ini_get("zend.assertions"));
+var_dump(ini_set("zend.assertions", "-1"));
+"##,
+        &[("zend.assertions".to_string(), "0".to_string()), ("assert.exception".to_string(), "0".to_string()), ("assert.callback".to_string(), "cb".to_string())],
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"string(1) "0"
+string(1) "0"
+string(2) "cb"
+bool(true)
+array(3) {
+  ["global_value"]=>
+  string(1) "0"
+  ["local_value"]=>
+  string(1) "0"
+  ["access"]=>
+  int(7)
+}
+array(3) {
+  ["global_value"]=>
+  string(2) "cb"
+  ["local_value"]=>
+  string(2) "cb"
+  ["access"]=>
+  int(7)
+}
+array(3) {
+  ["global_value"]=>
+  string(1) "0"
+  ["local_value"]=>
+  string(1) "0"
+  ["access"]=>
+  int(7)
+}
+string(1) "0"
+array(5) {
+  [0]=>
+  string(13) "assert.active"
+  [1]=>
+  string(11) "assert.bail"
+  [2]=>
+  string(15) "assert.callback"
+  [3]=>
+  string(16) "assert.exception"
+  [4]=>
+  string(14) "assert.warning"
+}
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+string(2) "cb"
+string(1) "0"
+string(1) "1"
+2|zend.assertions may be completely enabled or disabled only in php.ini
+bool(false)
+"##
+    );
+}
+
+/// Verifies a startup `zend.assertions=-1` compiles every call away and refuses to enable
+/// assertions at run time, as PHP 8.5.12 does with `-d zend.assertions=-1`.
+#[test]
+fn test_core_assert_startup_negative_compiles_the_calls_away() {
+    let out = compile_and_run_capture_with_ini(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+function side(): bool { echo "evaluated\n"; return false; }
+var_dump(ini_get("zend.assertions"), ini_get("assert.exception"), ini_get("assert.callback"));
+var_dump(assert(side()));
+$all = ini_get_all();
+var_dump($all["zend.assertions"], $all["assert.callback"], $all["assert.exception"]);
+var_dump(ini_get_all("core", false)["zend.assertions"], array_keys(array_filter(ini_get_all("standard", false), fn ($key) => str_starts_with($key, "assert."), ARRAY_FILTER_USE_KEY)));
+var_dump(assert_options(ASSERT_CALLBACK), ini_set("zend.assertions", "1"), ini_get("zend.assertions"));
+var_dump(ini_set("zend.assertions", "-1"));
+"##,
+        &[("zend.assertions".to_string(), "-1".to_string())],
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"string(2) "-1"
+string(1) "1"
+string(0) ""
+bool(true)
+array(3) {
+  ["global_value"]=>
+  string(2) "-1"
+  ["local_value"]=>
+  string(2) "-1"
+  ["access"]=>
+  int(7)
+}
+array(3) {
+  ["global_value"]=>
+  NULL
+  ["local_value"]=>
+  NULL
+  ["access"]=>
+  int(7)
+}
+array(3) {
+  ["global_value"]=>
+  string(1) "1"
+  ["local_value"]=>
+  string(1) "1"
+  ["access"]=>
+  int(7)
+}
+string(2) "-1"
+array(5) {
+  [0]=>
+  string(13) "assert.active"
+  [1]=>
+  string(11) "assert.bail"
+  [2]=>
+  string(15) "assert.callback"
+  [3]=>
+  string(16) "assert.exception"
+  [4]=>
+  string(14) "assert.warning"
+}
+8192|Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated
+8192|Function assert_options() is deprecated since 8.3
+2|zend.assertions may be completely enabled or disabled only in php.ini
+NULL
+bool(false)
+string(2) "-1"
+string(2) "-1"
+"##
+    );
+}
+
+/// Verifies `assert.bail` without `assert.exception` warns, then ends the program with status 0
+/// after the shutdown functions, as PHP 8.5.12's `zend_throw_unwind_exit()` does.
+#[test]
+fn test_core_assert_bail_exits_after_the_shutdown_functions() {
+    let out = compile_and_run_capture(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+register_shutdown_function(function (): void { echo "shutdown ran\n"; });
+ini_set("assert.exception", "0");
+ini_set("assert.bail", "1");
+echo "before\n";
+assert(1 === 2);
+echo "unreachable\n";
+"##,
+    );
+    assert_eq!(
+        out.stdout,
+        r##"8192|ini_set(): assert.exception INI setting is deprecated
+8192|ini_set(): assert.bail INI setting is deprecated
+before
+2|assert(): assert(1 === 2) failed
+shutdown ran
+"##
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", out.stderr);
+}
+
+/// Verifies `assert.bail` with `assert.exception` reports the AssertionError as uncaught, skips
+/// the `catch`, runs the shutdown functions and exits with 255, as PHP 8.5.12 does. The raw
+/// capture keeps php's display copy of the report on stdout.
+#[test]
+fn test_core_assert_bail_with_exception_is_uncatchable() {
+    let out = compile_and_run_capture_raw(
+        r##"<?php
+register_shutdown_function(function (): void { echo "shutdown ran\n"; });
+@ini_set("assert.bail", "1");
+try {
+    assert(false, "bail with exception");
+} catch (AssertionError $e) {
+    echo "caught\n";
+}
+echo "unreachable\n";
+"##,
+    );
+    assert!(
+        out.stdout.starts_with("\nFatal error: Uncaught AssertionError: bail with exception in "),
+        "stdout: {}\nstderr: {}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(out.stdout.ends_with("shutdown ran\n"), "{}", out.stdout);
+    assert!(!out.stdout.contains("caught\n") && !out.stdout.contains("unreachable"), "{}", out.stdout);
+    assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
+}
+
+/// Verifies the runtime owns and releases every description, converted message, thrown
+/// Throwable and callback cell exactly once, under the heap debugger.
+#[test]
+fn test_core_assert_releases_descriptions_and_callbacks() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class Label { public function __toString(): string { return "label" . strlen("ab"); } }
+for ($i = 0; $i < 3; $i++) {
+    try { assert($i > 5, "n" . $i); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+    try { assert(false, new Label()); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+    try { assert(false, new LogicException("t" . $i)); } catch (LogicException $e) { echo $e->getMessage(), "\n"; }
+    $d = $i % 2 ? null : "x" . $i;
+    try { assert(false, $d); } catch (AssertionError $e) { echo "[", $e->getMessage(), "]\n"; }
+    var_dump(assert(true, new Label()));
+}
+@assert_options(ASSERT_EXCEPTION, 0);
+@assert_options(ASSERT_WARNING, 0);
+for ($i = 0; $i < 2; $i++) {
+    var_dump(assert(false, "w" . $i), assert(false, 3.5), assert(false, new Label()));
+}
+@assert_options(ASSERT_CALLBACK, function () {});
+@assert_options(ASSERT_CALLBACK, "s" . strlen("a"));
+var_dump(@assert_options(ASSERT_CALLBACK));
+@ini_set("assert.callback", "cb" . strlen("a"));
+@assert_options(ASSERT_WARNING, "1" . "");
+var_dump(@assert_options(ASSERT_WARNING), ini_get("assert.warning"));
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    let rounds: String = (0..3)
+        .map(|i| {
+            let described = if i % 2 == 1 { String::new() } else { format!("x{i}") };
+            format!("n{i}\nlabel2\nt{i}\n[{described}]\nbool(true)\n")
+        })
+        .collect();
+    let quiet = "bool(false)\nbool(false)\nbool(false)\n".repeat(2);
+    assert_eq!(out.stdout, format!("{rounds}{quiet}string(2) \"s1\"\nint(1)\nstring(1) \"1\"\n"));
+}

@@ -222,7 +222,13 @@ fn run_php_ext(command: php_ext::cli::PhpExtCommand) {
 /// elephc's source of the value is a command-line flag, which the compiler's own stderr voice
 /// already implies. Nothing is emitted when there are no `--ini` overrides, so the default
 /// compile path is byte-identical on stderr.
+///
+/// The assertion directives come first, as in php: the engine registers `zend.assertions` and
+/// ext/standard the `assert.*` directives before OPcache starts.
 pub(crate) fn emit_ini_override_warnings(config: &cli::CliConfig) {
+    for line in crate::codegen_support::assertion_startup_diagnostics(&config.ini_overrides) {
+        eprintln!("{line}");
+    }
     for warning in opcache::directives::ini_override_warnings(
         config.php_version.version_id(),
         &config.ini_overrides,

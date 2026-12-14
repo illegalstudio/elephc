@@ -13,6 +13,10 @@
 //! - `max_execution_time` is the native directive behind `set_time_limit()`, read through
 //!   `__elephc_ini_time_limit_get` and moved, with its CPU timer, through
 //!   `__elephc_ini_time_limit_set`.
+//! - `zend.assertions` and the `assert.*` directives are native too: read through
+//!   `__elephc_ini_assert_get` and moved through `__elephc_ini_assert_set`, which runs php-src's
+//!   handlers (bool parsing, deprecations, the `zend.assertions` refusal). They join
+//!   `ini_get_all()` under Core (`zend.assertions`) and `standard` (`assert.*`).
 //!   For the memory limit, `ini_get()` answers the raw configured
 //!   string from a hidden static store and `ini_set()` moves both that string and the live
 //!   allocator ceiling (`_heap_limit`) through `__elephc_set_memory_limit`.
@@ -125,6 +129,15 @@ pub(crate) fn directive(operation: u32) -> Stmt {
                 e_binop(e_var("option"), BinOp::StrictEq, e_str("max_execution_time")),
                 time_limit_directive(operation),
             ),
+            (
+                crate::opcache_prelude::build::or_chain(
+                    crate::codegen_support::ASSERT_DIRECTIVES
+                        .iter()
+                        .map(|name| e_binop(e_var("option"), BinOp::StrictEq, e_str(name)))
+                        .collect(),
+                ),
+                assertion_directive(operation),
+            ),
             (condition, body),
         ],
         None,
@@ -175,6 +188,92 @@ fn time_limit_directive(operation: u32) -> Vec<Stmt> {
         ],
         _ => unreachable!("single-directive INI operation"),
     }
+}
+
+/// Returns `$option`'s index in `ASSERT_DIRECTIVES`, for an option known to be one of them.
+fn assertion_index() -> Expr {
+    crate::codegen_support::ASSERT_DIRECTIVES
+        .iter()
+        .enumerate()
+        .rev()
+        .skip(1)
+        .fold(e_int(crate::codegen_support::ASSERT_DIRECTIVES.len() as i64 - 1), |rest, (index, name)| {
+            e_ternary(e_binop(e_var("option"), BinOp::StrictEq, e_str(name)), e_int(index as i64), rest)
+        })
+}
+
+/// Routes `zend.assertions` and the `assert.*` directives to their native store.
+///
+/// `ini_get()` answers an unset `assert.callback` as `""`, as php-src's `zend_ini_get_value()`
+/// does; `ini_set()` answers false when `OnUpdateAssertions` refuses the value. `ini_restore()`
+/// passes the index plus 8, which the runtime ignores for a directive the program never changed.
+fn assertion_directive(operation: u32) -> Vec<Stmt> {
+    match operation {
+        INI_GET => vec![s_return(e_cast(
+            CastType::String,
+            e_call("__elephc_ini_assert_get", vec![assertion_index()]),
+        ))],
+        INI_SET => vec![
+            s_assign(
+                "__elephc_assert_previous",
+                e_call(
+                    "__elephc_ini_assert_set",
+                    vec![assertion_index(), e_cast(CastType::String, e_var("value"))],
+                ),
+            ),
+            s_if(
+                e_binop(e_var("__elephc_assert_previous"), BinOp::StrictEq, e_bool(false)),
+                vec![s_return(e_bool(false))],
+                vec![],
+                None,
+            ),
+            s_return(e_cast(CastType::String, e_var("__elephc_assert_previous"))),
+        ],
+        INI_RESTORE => vec![
+            s_expr(e_call(
+                "__elephc_ini_assert_set",
+                vec![e_binop(assertion_index(), BinOp::Add, e_int(8)), e_str("")],
+            )),
+            s_return_void(),
+        ],
+        _ => unreachable!("single-directive INI operation"),
+    }
+}
+
+/// Assigns the `ini_get_all()` rows of the assertion directives `indexes` into `result`: the
+/// startup text as the global value, the live one as the local value, `PHP_INI_ALL` access.
+fn assertion_rows(result: &str, details: bool, indexes: &[usize]) -> Vec<Stmt> {
+    let startup = crate::codegen_support::startup_assertion_texts();
+    indexes
+        .iter()
+        .map(|&index| {
+            let local = e_call("__elephc_ini_assert_get", vec![e_int(index as i64)]);
+            let row = if details {
+                e_array_assoc(vec![
+                    (e_str("global_value"), startup[index].as_deref().map_or_else(e_null, e_str)),
+                    (e_str("local_value"), local),
+                    (e_str("access"), e_int(7)),
+                ])
+            } else {
+                local
+            };
+            s_array_assign(result, e_str(crate::codegen_support::ASSERT_DIRECTIVES[index]), row)
+        })
+        .collect()
+}
+
+/// The `assert.*` directives, which php-src registers under the `standard` module.
+const STANDARD_ASSERTION_INDEXES: [usize; 5] = [1, 2, 3, 4, 5];
+
+/// Answers `ini_get_all('standard')`: the `assert.*` rows, sorted by name.
+fn standard_all(details: bool) -> Vec<Stmt> {
+    let suffix = if details { "details" } else { "plain" };
+    let result = format!("__elephc_standard_all_{suffix}");
+    let mut body = vec![s_assign(&result, e_array(vec![]))];
+    body.extend(assertion_rows(&result, details, &STANDARD_ASSERTION_INDEXES));
+    body.push(s_expr(e_call("ksort", vec![e_var(&result)])));
+    body.push(s_return(e_var(&result)));
+    body
 }
 
 /// Routes the Core directive to the same severity mask used by diagnostics and error_reporting().
@@ -686,6 +785,15 @@ pub(crate) fn all_declaration(web: bool) -> Stmt {
         (false, true) => "__elephc_opcache_ini_all_details", (false, false) => "__elephc_opcache_ini_all_plain",
     }, if web { vec![e_var("extension")] } else { vec![] });
     let mut body = all_prefix();
+    body.push(s_if(
+        e_binop(e_var("extension"), BinOp::StrictEq, e_str("standard")),
+        vec![s_if(e_var("details"), standard_all(true), vec![], None)]
+            .into_iter()
+            .chain(standard_all(false))
+            .collect(),
+        vec![],
+        None,
+    ));
     let message = e_binop(e_binop(e_str("ini_get_all(): Extension \""), BinOp::Concat,
         e_var("extension")), BinOp::Concat, e_str("\" cannot be found"));
     let warning = if web { e_call("__elephc_web_trigger_error", vec![message, e_const("E_WARNING")]) }
@@ -759,7 +867,17 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
             s_array_assign(&result, e_str("memory_limit"), memory_limit_row),
             s_array_assign(&result, e_str("include_path"), include_path_row),
             s_array_assign(&result, e_str("max_execution_time"), time_limit_row),
-        ],
+        ]
+        .into_iter()
+        .chain(assertion_rows(&result, details, &[0]))
+        .collect(),
+        vec![],
+        None,
+    ));
+    // The `assert.*` directives belong to `standard`, which only the unfiltered list includes.
+    body.push(s_if(
+        e_binop(e_var("extension"), BinOp::StrictEq, e_null()),
+        assertion_rows(&result, details, &STANDARD_ASSERTION_INDEXES),
         vec![],
         None,
     ));
