@@ -821,14 +821,45 @@ pub(super) fn parse_function_call_or_callable(
     }
 }
 
-/// Returns whether a call names PHP's `assert()`: `assert` or `\\assert`, in any case.
+/// Returns whether a call is PHP's `assert()`, in any case, as `zend_compile_call()` decides.
 ///
-/// php-src compiles these specially in every namespace, since no function of that name can be
-/// declared; a qualified `Ns\\assert` is an ordinary call.
+/// `\\assert` is, and so is an unqualified call that a `use function` import gives the name
+/// `assert` (`use function assert as check;`). Without an import, an unqualified `assert` is,
+/// in every namespace: php-src compiles it specially even where it resolves at run time, since
+/// no function of that name can be declared. An import that gives the alias `assert` to
+/// another function wins over it, and a qualified `Ns\\assert` is an ordinary call.
 fn is_assert_call(name: &Name) -> bool {
-    name.kind != crate::syntax::names::NameKind::Qualified
-        && name.parts.len() == 1
-        && name.parts[0].eq_ignore_ascii_case("assert")
+    use crate::syntax::names::NameKind;
+    let [part] = name.parts.as_slice() else {
+        return false;
+    };
+    match name.kind {
+        NameKind::Qualified => false,
+        NameKind::FullyQualified => part.eq_ignore_ascii_case("assert"),
+        NameKind::Unqualified => match crate::syntax::parser::imported_function(part) {
+            Some(imported) => imported == "assert",
+            None => part.eq_ignore_ascii_case("assert"),
+        },
+    }
+}
+
+/// Returns whether the last of a call's `args` is the description [`add_assert_message`]
+/// generated: it carries the span of the argument it was printed from, which no written
+/// argument can share.
+pub(crate) fn has_generated_assert_message(args: &[Expr]) -> bool {
+    match args {
+        [argument, description] => {
+            description.span == argument.span
+                && match &description.kind {
+                    ExprKind::StringLiteral(_) => true,
+                    ExprKind::NamedArg { name, value } => {
+                        name == "description" && matches!(value.kind, ExprKind::StringLiteral(_))
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 /// Gives a one-argument `assert()` call php-src's generated description, `assert(<argument>)`.
@@ -836,7 +867,10 @@ fn is_assert_call(name: &Name) -> bool {
 /// Like `zend_compile_assert()`, the description is the argument printed back from the AST,
 /// added positionally, or as `description:` when the argument was named. A lone spread cannot
 /// take a positional argument after it, so it is php-src's compile error. `tokens` are the
-/// argument tokens, which keep the written spelling of the constants the lexer folded.
+/// argument tokens, which keep the written spelling of the constants the lexer folded. The
+/// description takes the argument's span, which marks it as generated (see
+/// [`has_generated_assert_message`]): php-src compiles an outer `assert()` before the ones in
+/// its argument, so the outer description prints them without theirs.
 fn add_assert_message(args: &mut Vec<Expr>, tokens: &[SpannedToken], span: Span) -> Result<(), CompileError> {
     if args.len() != 1 {
         return Ok(());

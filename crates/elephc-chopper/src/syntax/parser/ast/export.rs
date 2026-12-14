@@ -770,7 +770,14 @@ impl Printer {
             }
             _ => {
                 self.name_at(name, expr.span);
-                self.args(args, indent);
+                // php-src prints an inner `assert()` before compiling it, without the
+                // description the parser has already given it.
+                let written = if crate::syntax::parser::expr::has_generated_assert_message(args) {
+                    &args[..1]
+                } else {
+                    args
+                };
+                self.args(written, indent);
             }
         }
     }

@@ -7,15 +7,18 @@
 //!
 //! Key details:
 //! - The parser gives a one-argument call php-src's generated description,
-//!   `assert(<argument>)`, and `crate::assertions` guards every direct call with
-//!   `zend.assertions`: `-1` compiles it to `true`, and at run time a value of `0` skips the
-//!   call and its arguments.
+//!   `assert(<argument>)` (also through a `use function assert as alias;` import, never for an
+//!   import that names another function `assert`), and `crate::assertions` guards every direct
+//!   call with `zend.assertions`: `-1` compiles it to `true`, and at run time a value of `0`
+//!   skips the call and its arguments.
 //! - `__rt_assert` follows php-src's order: with `assert.active` off it answers `true` before
-//!   reading the description; a truthy assertion answers `true`; a Throwable description is
-//!   thrown; otherwise `assert.exception` throws `AssertionError` (code 1, uncaught under
-//!   `assert.bail`), or `assert.warning` warns, and `assert.bail` ends the program.
-//! - The checker hook refuses an array description, which php's `Throwable|string|null`
-//!   parameter throws `TypeError` for.
+//!   reading the description; the description then binds like php's `Throwable|string|null`
+//!   parameter, by the caller's `strict_types`; a truthy assertion answers `true`; a Throwable
+//!   description is thrown; otherwise `assert.exception` throws `AssertionError` (code 1,
+//!   uncaught under `assert.bail`), or `assert.warning` warns, and `assert.bail` ends the
+//!   program.
+//! - The checker hook refuses a description it knows is an array at compile time; the runtime
+//!   throws php's `TypeError` for the other refused values.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;

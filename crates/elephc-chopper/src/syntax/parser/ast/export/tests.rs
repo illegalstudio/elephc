@@ -263,3 +263,59 @@ fn custom_assert_function_is_refused() {
         "Defining a custom assert() function is not allowed, as the function has special semantics"
     );
 }
+
+/// Returns the argument counts of the top-level expression-statement calls of `source`, looking
+/// inside a braced namespace.
+fn call_arg_counts(source: &str) -> Vec<usize> {
+    let tokens = crate::syntax::lexer::tokenize(source).expect("tokenize");
+    let program = crate::syntax::parser::parse(&tokens).expect("parse");
+    program
+        .iter()
+        .flat_map(|stmt| match &stmt.kind {
+            StmtKind::NamespaceBlock { body, .. } => body.clone(),
+            _ => vec![stmt.clone()],
+        })
+        .filter_map(|stmt| match stmt.kind {
+            StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { args, .. }, .. }) => Some(args.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Verifies `use function` imports decide which unqualified calls are `assert()`, as php-src
+/// does: an alias of `assert` gets the description, an alias `assert` of another function does
+/// not, and every namespace declaration starts with no imports.
+#[test]
+fn function_imports_decide_which_calls_are_assert() {
+    let counts = call_arg_counts(
+        "<?php\nnamespace A;\nuse function strlen as assert;\nassert('abc');\n\
+         namespace B;\nassert($x);\nuse function \\assert as check, Other\\assert as other;\ncheck($x);\nother($x);\n",
+    );
+    assert_eq!(counts, vec![1, 2, 2, 1]);
+    let counts = call_arg_counts(
+        "<?php\nnamespace A {\nuse function strlen as assert;\nassert('abc');\n}\nnamespace B {\nassert($x);\n}\n",
+    );
+    assert_eq!(counts, vec![1, 2]);
+}
+
+/// Verifies an aliased call gets php-src's `assert(...)` description, whatever its written name.
+#[test]
+fn aliased_assert_is_described_as_assert() {
+    let tokens = crate::syntax::lexer::tokenize("<?php\nuse function assert as check;\ncheck(1 > 2);\n").expect("tokenize");
+    let program = crate::syntax::parser::parse(&tokens).expect("parse");
+    let StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { args, .. }, .. }) = &program[1].kind else {
+        panic!("expected the check() call");
+    };
+    assert!(matches!(&args[1].kind, ExprKind::StringLiteral(m) if m == "assert(1 > 2)"));
+}
+
+/// Verifies an `assert()` in another's argument prints without its own generated description,
+/// since php-src compiles the outer call first.
+#[test]
+fn nested_assert_prints_without_its_description() {
+    assert_eq!(description("!assert(true)"), "assert(!assert(true))");
+    assert_eq!(description("assert(false, 'inner') && true"), "assert(assert(false, 'inner') && true)");
+    let args = assert_call_args("assertion: !assert(assertion: true)");
+    assert!(matches!(&args[1].kind, ExprKind::NamedArg { value, .. }
+        if matches!(&value.kind, ExprKind::StringLiteral(m) if m == "assert(assertion: !assert(assertion: true))")));
+}
