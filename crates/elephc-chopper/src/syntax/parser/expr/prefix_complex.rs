@@ -843,14 +843,16 @@ fn is_assert_call(name: &Name) -> bool {
     }
 }
 
-/// Returns whether the last of a call's `args` can be the description [`add_assert_message`]
-/// generated: a string, named `description` or positional, with the span of the argument it
-/// was printed from. The exporter confirms it by its text, since the tokens of an interpolated
-/// `{...}` part share one span and two written arguments there can share it too.
-pub(crate) fn has_generated_assert_message(args: &[Expr]) -> bool {
+/// Returns whether the call `name(args)` is an `assert()` whose last argument is the description
+/// [`add_assert_message`] generated: a string, named `description` or positional, carrying a
+/// synthetic span. The lexer never hands one out, so no written argument has it; a source span
+/// would not do, since the tokens of an interpolated `{...}` part share one.
+pub(crate) fn has_generated_assert_message(name: &Name, args: &[Expr]) -> bool {
     match args {
-        [argument, description] => {
-            description.span == argument.span
+        [_, description] => {
+            !description.span.is_from_source()
+                && description.span.identifies_a_node()
+                && is_assert_call(name)
                 && match &description.kind {
                     ExprKind::StringLiteral(_) => true,
                     ExprKind::NamedArg { name, value } => {
@@ -869,7 +871,7 @@ pub(crate) fn has_generated_assert_message(args: &[Expr]) -> bool {
 /// added positionally, or as `description:` when the argument was named. A lone spread cannot
 /// take a positional argument after it, so it is php-src's compile error. `tokens` are the
 /// argument tokens, which keep the written spelling of the constants the lexer folded. The
-/// description takes the argument's span, which with its text marks it as generated (see
+/// description takes a synthetic span, which marks it as generated (see
 /// [`has_generated_assert_message`]): php-src compiles an outer `assert()` before the ones in
 /// its argument, so the outer description prints them without theirs.
 fn add_assert_message(args: &mut Vec<Expr>, tokens: &[SpannedToken], span: Span) -> Result<(), CompileError> {
@@ -877,7 +879,7 @@ fn add_assert_message(args: &mut Vec<Expr>, tokens: &[SpannedToken], span: Span)
         return Ok(());
     }
     let message = crate::syntax::parser::ast::assert_message(&args[0], tokens);
-    let message_span = args[0].span;
+    let message_span = Span::synthetic();
     let description = match &args[0].kind {
         ExprKind::Spread(_) => {
             return Err(CompileError::new(span, "Cannot use positional argument after argument unpacking"));

@@ -329,3 +329,16 @@ fn interpolated_call_keeps_its_arguments() {
         "assert(\"a{$o->label(f(1, 'x'))}b\" === 'z')"
     );
 }
+
+/// Verifies deeply nested assertions are described in linear time: each level prints its argument
+/// once, so 200 levels finish at once and the outer description omits every inner one.
+#[test]
+fn deeply_nested_asserts_are_described_once() {
+    let mut expression = String::from("true");
+    for _ in 0..200 {
+        expression = format!("assert({expression})");
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(description(&expression), format!("assert({expression})"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+}
