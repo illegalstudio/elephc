@@ -184,6 +184,43 @@ static mut RESPONSE_STATUS: u16 = 200;
 /// Response headers for the current request, as (name, value) pairs in send order.
 static mut RESPONSE_HEADERS: Vec<(String, String)> = Vec::new();
 
+/// Set from the moment a handler calls `exit()`/`die()` until the request's catch-all lands:
+/// the runtime's throw helper reads it to send the unwind past every user `catch` and
+/// `finally` (php does not run them on exit), and the catch-all reads it to tell the end of
+/// the request from an uncaught exception.
+static mut REQUEST_EXITING: bool = false;
+
+/// Marks the current request as exiting. Called by the compiled `exit()`/`die()` sequence just
+/// before it raises the unwind; the status is php's process status, which a web response does
+/// not carry, so it is ignored.
+///
+/// Returns 1 when the request unwinds, 0 when the caller must end the process instead: a
+/// process the handler forked (`pcntl_fork()`) is not the one serving the request, and its
+/// `exit()` ends that child exactly as in php, rather than returning it into the serve loop.
+#[no_mangle]
+pub extern "C" fn elephc_web_exit_begin(_status: i64) -> i64 {
+    // SAFETY: single-threaded per worker; reached only through raw pointers.
+    unsafe {
+        let owner = *core::ptr::addr_of!(REQUEST_PID);
+        if owner != 0 && owner != libc::getpid() {
+            return 0;
+        }
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), true);
+    }
+    1
+}
+
+/// The process serving the current request, recorded when the request starts; 0 before any.
+static mut REQUEST_PID: libc::pid_t = 0;
+
+/// Returns 1 while an `exit()` is unwinding the request, 0 otherwise; the throw helper's
+/// target selection reads it on every throw of a `--web` binary.
+#[no_mangle]
+pub extern "C" fn elephc_web_exit_pending() -> i64 {
+    // SAFETY: single-threaded per worker; read through a raw pointer.
+    unsafe { i64::from(*core::ptr::addr_of!(REQUEST_EXITING)) }
+}
+
 /// Converts an uncaught web-handler exception into a pre-commit 500 or marks a
 /// committed response incomplete so the worker closes it without an end frame.
 ///
@@ -191,6 +228,12 @@ static mut RESPONSE_HEADERS: Vec<(String, String)> = Vec::new();
 /// Called only by a process executing one web handler at a time.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_handle_uncaught_exception() {
+    // An `exit()` unwinds through the same catch-all: it is the request ending, not a
+    // failure, so the status and headers the script set stand and the response is sent as is.
+    if *core::ptr::addr_of!(REQUEST_EXITING) {
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
+        return;
+    }
     if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), true);
     } else {
@@ -312,6 +355,8 @@ pub fn reset_response() {
         core::ptr::write(core::ptr::addr_of_mut!(LATE_HEADER_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(LATE_STATUS_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_PID), libc::getpid());
     }
 }
 
@@ -521,10 +566,9 @@ pub(crate) fn set_request(
         core::ptr::write(core::ptr::addr_of_mut!(REQ_HTTPS), meta.https);
         core::ptr::write(core::ptr::addr_of_mut!(REQ_TIME), now);
         // Invalidate the lazily-parsed multipart cache: it belongs to the prior request.
-        drop(core::ptr::replace(
-            core::ptr::addr_of_mut!(MULTIPART_CACHE),
-            None,
-        ));
+        // Its spooled upload files go with it, in case the previous request never
+        // reached `release_uploads` (a worker that was reused after an abnormal end).
+        release_uploads();
     }
 }
 
@@ -707,98 +751,105 @@ pub unsafe extern "C" fn elephc_web_env_value(i: i64) -> *const c_char {
     }
 }
 
-/// Lazily-parsed `multipart/form-data` parts for the current request, as
-/// (name, filename, content_type, content). Invalidated each request in `set_request`.
-#[allow(clippy::type_complexity)]
-static mut MULTIPART_CACHE: Option<Vec<(CString, CString, CString, Vec<u8>)>> = None;
+/// The interpreted `multipart/form-data` body of the current request: its form fields, the
+/// `$_FILES` registration query and the spooled temporary files. Built lazily on the first
+/// getter call and dropped (with its files removed) by [`release_uploads`].
+static mut UPLOADS: Option<crate::uploads::Processed> = None;
 
-/// Returns the parsed multipart parts, parsing the request body on first use.
-/// Empty unless the request is `multipart/form-data`. Single-threaded per worker.
-unsafe fn multipart_parts() -> &'static [(CString, CString, CString, Vec<u8>)] {
-    let slot = core::ptr::addr_of_mut!(MULTIPART_CACHE);
+/// Returns the interpreted multipart body, parsing it and spooling its accepted files on
+/// first use. Empty unless the request is `multipart/form-data`. Single-threaded per worker.
+unsafe fn uploads() -> &'static crate::uploads::Processed {
+    let slot = core::ptr::addr_of_mut!(UPLOADS);
     if (*slot).is_none() {
         let content_type = (*core::ptr::addr_of!(REQ_HEADERS))
             .iter()
             .find(|(n, _)| n.to_bytes().eq_ignore_ascii_case(b"content-type"))
             .map(|(_, v)| v.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let body = (*core::ptr::addr_of!(REQ_BODY)).clone();
-        let cstr = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
-        let cached: Vec<(CString, CString, CString, Vec<u8>)> =
-            crate::multipart::parse(&body, &content_type)
-                .into_iter()
-                .map(|p| {
-                    (
-                        cstr(&p.name),
-                        cstr(p.filename.as_deref().unwrap_or("")),
-                        cstr(&p.content_type),
-                        p.content,
-                    )
-                })
-                .collect();
-        core::ptr::write(slot, Some(cached));
+        let body = &*core::ptr::addr_of!(REQ_BODY);
+        let processed = crate::uploads::process(
+            body,
+            &content_type,
+            crate::uploads::max_file_uploads(),
+            &mut crate::uploads::spool_to_temp_file,
+        );
+        for warning in &processed.warnings {
+            eprintln!("PHP Warning:  {warning} in Unknown on line 0");
+        }
+        core::ptr::write(slot, Some(processed));
     }
-    (*slot).as_deref().unwrap_or(&[])
-}
-
-/// Returns the number of `multipart/form-data` parts in the current request.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_count() -> i64 {
-    multipart_parts().len() as i64
-}
-
-/// Returns the `name` of multipart part `i`, or empty when out of range.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_name(i: i64) -> *const c_char {
-    static EMPTY: [c_char; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((n, _, _, _)) => n.as_ptr(),
-        None => EMPTY.as_ptr(),
+    match &*slot {
+        Some(processed) => processed,
+        None => unreachable!("the upload cache was just filled"),
     }
 }
 
-/// Returns the `filename` of multipart part `i` (empty for non-file fields / out of range).
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_filename(i: i64) -> *const c_char {
-    static EMPTY: [c_char; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, f, _, _)) => f.as_ptr(),
-        None => EMPTY.as_ptr(),
+/// Removes the temporary files spooled for the current request and drops its multipart
+/// cache. Called when the handler returns and again when the next request is installed;
+/// idempotent, and a no-op for a request that carried no upload.
+pub(crate) fn release_uploads() {
+    // SAFETY: request statics are touched by one handler at a time in every owning process.
+    unsafe {
+        if let Some(processed) = core::ptr::replace(core::ptr::addr_of_mut!(UPLOADS), None) {
+            crate::uploads::remove_files(&processed.spooled);
+        }
     }
 }
 
-/// Returns the `Content-Type` of multipart part `i`, or empty when out of range.
+/// Process-exit hook of a `--web` binary: `exit()` ends the process without returning to the
+/// bridge, so the compiled exit sequence calls this first to remove the request's spooled
+/// upload files. The status is ignored.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_type(i: i64) -> *const c_char {
-    static EMPTY: [c_char; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, _, t, _)) => t.as_ptr(),
-        None => EMPTY.as_ptr(),
-    }
+pub extern "C" fn elephc_web_exit_hook(_status: i64) {
+    release_uploads();
 }
 
-/// Returns a pointer to the raw content bytes of multipart part `i` (binary-safe).
+/// Returns the non-file `multipart/form-data` fields of the current request as one
+/// url-encoded query (empty when there are none). Parsing it with `parse_str` yields `$_POST`
+/// with php's array, nesting and `max_input_vars` rules.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_value_ptr(i: i64) -> *const u8 {
-    static EMPTY: [u8; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, _, _, c)) => c.as_ptr(),
-        None => EMPTY.as_ptr(),
-    }
+pub unsafe extern "C" fn elephc_web_multipart_query() -> *const c_char {
+    uploads().field_query.as_ptr()
 }
 
-/// Returns the content length in bytes of multipart part `i`, or 0 when out of range.
+/// Returns the request's whole `$_FILES` array as a JSON object (empty text when no file was
+/// registered). The prelude `json_decode`s it with the associative flag, which restores php's
+/// integer keys and integer `error` / `size` leaves.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_value_len(i: i64) -> i64 {
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, _, _, c)) => c.len() as i64,
-        None => 0,
-    }
+pub unsafe extern "C" fn elephc_web_files_json() -> *const c_char {
+    uploads().files_json.as_ptr()
+}
+
+/// Returns how many objects deep the document of [`elephc_web_files_json`] nests, the `depth`
+/// the prelude must give `json_decode` so a tree accepted under `max_input_nesting_level` is
+/// never refused by the public default depth of 512.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_files_depth() -> i64 {
+    uploads().files_depth
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An exit in flight is not an uncaught exception: the catch-all keeps the status the script
+    /// set, clears the flag, and a later real failure is a 500 again.
+    #[test]
+    fn exit_keeps_the_status_and_a_later_failure_is_a_500() {
+        reset_response();
+        assert_eq!(elephc_web_exit_pending(), 0);
+        unsafe {
+            elephc_web_set_status(404);
+            elephc_web_exit_begin(3);
+            assert_eq!(elephc_web_exit_pending(), 1);
+            elephc_web_handle_uncaught_exception();
+            assert_eq!(elephc_web_exit_pending(), 0);
+            assert_eq!(take_status(), 404);
+            elephc_web_handle_uncaught_exception();
+            assert_eq!(take_status(), 500);
+        }
+        reset_response();
+    }
 
     /// Verifies set_request round-trips through the C-ABI getters.
     #[test]

@@ -226,8 +226,36 @@ conservatively links `elephc-tls`, `elephc-phar`, zlib, and libbz2.
 `https://`, `ftps://`, and `stream_socket_enable_crypto()` use `elephc-tls`
 (rustls, the `ring` crypto provider, and Mozilla webpki roots). TLS contexts can
 override trust with `ssl.cafile` or `ssl.capath`, set `ssl.peer_name`, or relax
-verification with `ssl.verify_peer = "0"`, `ssl.allow_self_signed`, or
-`ssl.verify_peer_name = "0"`. Client certificates are supported when both
+verification with `ssl.verify_peer`, `ssl.verify_peer_name`, and
+`ssl.allow_self_signed`. As in php, each option relaxes **only its own check**:
+
+| Option (php default) | Effect when it asks for the relaxation | Everything else stays enforced |
+|---|---|---|
+| `verify_peer` (true) | `false` skips the certificate chain check, expiry included | the host-name check |
+| `verify_peer_name` (true) | `false` skips the host-name check | the chain check |
+| `allow_self_signed` (false) | `true` accepts a depth-zero self-signed leaf the trust store does not know | its validity window, the host-name check (unless `verify_peer_name` is false), and the handshake signature |
+
+Option values follow php's boolean conversion (`false`, `0`, `"0"`, `""`, `null`
+are false); presence alone relaxes nothing. A value of an unsupported type
+(array, object) is ignored and keeps the strict default. `ssl.peer_name`
+replaces the name the host-name check (and SNI) uses. `ssl.cafile` and
+`ssl.capath` replace the built-in trust anchors and combine with the relaxation
+options like any other: with a `cafile`, `verify_peer_name = false` still skips
+only the name check (internal CA, access by IP), `verify_peer = false` skips the
+chain check and never reads the file, and `allow_self_signed` still accepts a
+depth-zero self-signed leaf. An unloadable `cafile`/`capath` fails the connection
+while the chain check is on. Only the `https://` wrapper
+(`file_get_contents`) reads these options; `stream_socket_enable_crypto()` and
+`ftps://` always verify strictly against the bundled roots and do not consult
+`verify_peer`, `verify_peer_name`, or `allow_self_signed`. Known differences from
+php: the host name is matched against subject alternative names, with php's
+legacy commonName fallback granted only to a certificate that lists no SAN
+dNSName/iPAddress at all (php also accepts a matching CN next to unrelated SAN
+names; elephc stays strict there), and `allow_self_signed` compares the issuer
+and subject names byte-for-byte rather than through OpenSSL's canonical
+comparison. A `cafile` that is the self-signed server certificate itself is
+accepted as a trust anchor, like php. Client
+certificates are supported when both
 `ssl.local_cert` and `ssl.local_pk` point at readable PEM files; encrypted keys
 and `ssl.passphrase` are not supported. `ssl.ciphers` and
 `ssl.security_level` are accepted as context options for source compatibility

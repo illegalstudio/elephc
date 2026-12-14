@@ -85,7 +85,7 @@ fn built_in_recipe(package: &str, revision: u32) -> Option<BuiltInRecipe> {
         ("xz", 1) => Some(BuiltInRecipe::Xz),
         ("libpq", 2) => Some(BuiltInRecipe::Libpq),
         ("libzip", 1) => Some(BuiltInRecipe::Libzip),
-        ("icu", 49) => Some(BuiltInRecipe::Icu),
+        ("icu", 51) => Some(BuiltInRecipe::Icu),
         _ => None,
     }
 }

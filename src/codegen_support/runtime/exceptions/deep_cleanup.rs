@@ -23,14 +23,14 @@ impl Scope {
                 emitter.instruction(&format!("str xzr, [sp, #{}]", self.arm));  // initialize this frame's pending-exception flag
                 abi::emit_load_symbol_to_reg(emitter, "x10", "_gc_release_suppressed", 0);
                 emitter.instruction(&format!("str x10, [sp, #{}]", self.arm + 8)); // retain the enclosing collector suppression state
-                emitter.instruction("mov x10, #1");                             // prevent collection of partially destroyed containers
+                emitter.instruction("orr x10, x10, #1");                        // prevent collection of partially destroyed containers, keeping the enclosing deferred-release bits
                 abi::emit_store_reg_to_symbol(emitter, "x10", "_gc_release_suppressed", 0);
             },
             Arch::X86_64 => {
                 emitter.instruction(&format!("mov QWORD PTR [rbp - {}], 0", self.x86)); // start this frame with no newly escaping exception
                 abi::emit_load_symbol_to_reg(emitter, "r10", "_gc_release_suppressed", 0);
                 emitter.instruction(&format!("mov QWORD PTR [rbp - {}], r10", self.x86 - 8)); // retain nested cleanup's incoming suppression state
-                emitter.instruction("mov r10, 1");                              // suspend collector runs while child ownership is incomplete
+                emitter.instruction("or r10, 1");                               // suspend collector runs while child ownership is incomplete, keeping the enclosing deferred-release bits
                 abi::emit_store_reg_to_symbol(emitter, "r10", "_gc_release_suppressed", 0);
             },
         }

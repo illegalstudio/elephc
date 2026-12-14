@@ -463,6 +463,49 @@ eval($source);
     assert_eq!(out, "secret:0:42");
 }
 
+/// A literal `eval()` plus `var_export` links: the Mixed `__debugInfo` ladder names the
+/// source adapter of `SensitiveParameterValue`, which must be emitted even though the
+/// class is not runtime-referenced in this program.
+#[test]
+fn test_core_classes_var_export_with_literal_eval_links() {
+    let out = compile_and_run(r#"<?php
+$a = ['', '0'];
+foreach ($a as $s) { echo var_export(empty($s), true), ' '; }
+var_dump(eval('return 1;'));
+"#);
+    assert_eq!(out, "true true int(1)\n");
+}
+
+/// Dumping an actual `SensitiveParameterValue` beside a literal `eval()` matches PHP's
+/// empty `var_export` / `print_r` / `var_dump` renderings.
+#[test]
+fn test_core_classes_sensitive_value_dump_forms_with_literal_eval() {
+    let out = compile_and_run(r#"<?php
+$w = new SensitiveParameterValue('secret');
+var_export($w); echo "\n";
+print_r($w); echo "\n";
+var_dump($w);
+$a = ['', '0'];
+foreach ($a as $s) { echo var_export(empty($s), true), ' '; }
+var_dump(eval('return 1;'));
+"#);
+    assert_eq!(
+        out,
+        "\\SensitiveParameterValue::__set_state(array(\n))\nSensitiveParameterValue Object\n(\n)\n\nobject(SensitiveParameterValue)#1 (0) {\n}\ntrue true int(1)\n"
+    );
+}
+
+/// The same `var_export` / `print_r` program without any `eval()` still links and runs.
+#[test]
+fn test_core_classes_var_export_print_r_without_eval_links() {
+    let out = compile_and_run(r#"<?php
+$a = ['', '0'];
+foreach ($a as $s) { echo var_export(empty($s), true), ' '; }
+print_r([1, 'x' => 2]);
+"#);
+    assert_eq!(out, "true true Array\n(\n    [0] => 1\n    [x] => 2\n)\n");
+}
+
 
 /// Closures retain their callable identity through weak wrappers without becoming owned keys.
 #[test]

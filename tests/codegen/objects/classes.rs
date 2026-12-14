@@ -1463,23 +1463,33 @@ var_dump(Grade::A == Grade::A, Grade::A == Grade::B);
     );
 }
 
-/// Verifies a cyclic object graph does not make `==` recurse until the stack dies.
+/// Verifies a cyclic object graph makes `==` raise PHP's catchable nesting `Error` instead
+/// of recursing until the stack dies or answering "not equal".
 ///
-/// PHP raises `Nesting level too deep - recursive dependency?`; elephc's walker caps
-/// its depth and reports "not equal" instead (documented in `docs/php/classes.md`).
-/// The regression this pins is that the program terminates normally.
+/// Expected output is real `php` 8.5 output. An instance still equals itself without any
+/// property walk, and the comparison is usable again after the error.
 #[test]
-fn test_object_loose_equality_survives_recursive_dependency() {
+fn test_object_loose_equality_reports_recursive_dependency() {
     let out = compile_and_run(
         r#"<?php
 class Node { public ?Node $self = null; public int $v = 1; }
 $a = new Node(); $a->self = $a;
 $b = new Node(); $b->self = $b;
-var_dump($a == $b);
+var_dump($a == $a);
+try {
+    var_dump($a == $b);
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+$c = new Node(); $d = new Node();
+var_dump($c == $d);
 echo "survived";
 "#,
     );
-    assert_eq!(out, "bool(false)\nsurvived");
+    assert_eq!(
+        out,
+        "bool(true)\nError: Nesting level too deep - recursive dependency?\nbool(true)\nsurvived"
+    );
 }
 
 

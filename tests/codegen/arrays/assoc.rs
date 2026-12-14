@@ -1408,3 +1408,100 @@ echo f(5), "|", g("s"), "\n";
     );
     assert_eq!(out, "{\"a\":\"x\",\"k\":5}|{\"a\":1,\"0\":\"s\"}\n");
 }
+
+/// Verifies a write finds its key past a tombstone instead of inserting a duplicate.
+///
+/// Regression: the hash insert claimed the first tombstone on the probe path, so once an unset
+/// left one ahead of a live key, writing that key stored it a second time. `count()` then saw
+/// both copies and `array_keys()` listed the key twice. The keys are driven by an LCG so the
+/// unsets land between live keys' home slots; the expected answer is php's.
+#[test]
+fn test_hash_write_after_unset_updates_the_key_past_a_tombstone() {
+    let out = compile_and_run(
+        r#"<?php
+$seed = 12345;
+$strs = [];
+for ($round = 0; $round < 800; $round++) {
+    $seed = ($seed * 1103515245 + 12345) % 2147483648;
+    $slot = $seed % 97;
+    if (intdiv($seed, 97) % 7 < 2) {
+        $strs[$slot] = str_repeat('a', intdiv($seed, 679) % 700 * 2);
+    } else {
+        unset($strs[$slot]);
+    }
+}
+ksort($strs);
+echo count($strs), ":", implode(",", array_keys($strs));
+"#,
+    );
+    assert_eq!(
+        out,
+        "32:2,3,5,7,10,12,19,20,25,26,27,32,35,39,41,48,49,50,52,54,56,57,58,61,63,65,74,75,83,86,91,92"
+    );
+}
+
+/// Verifies string-key churn neither duplicates keys nor resurrects unset entries.
+///
+/// Regression: a write that met a tombstone before its live key inserted a second copy, so
+/// `count()` and iteration saw too many entries and `unset()` of a key left the stale copy
+/// visible to `isset()`. The expected output is php's.
+#[test]
+fn test_hash_string_key_churn_has_no_duplicates_or_resurrected_keys() {
+    let out = compile_and_run(
+        r#"<?php
+$n=5000; $a=[]; $x=12345;
+for($i=0;$i<$n;$i++){ $x=($x*1103515245+12345)%2147483648; $k="k".($x%97); $op=intdiv($x,97)%3; if($op===0){ unset($a[$k]); } else { $a[$k]=$i; } }
+echo count($a),"\n"; $c=0; foreach($a as $k=>$v){ $c++; } echo $c,"\n";
+$d=0; for($j=0;$j<97;$j++){ if(isset($a["k".$j])){ $d++; unset($a["k".$j]); } }
+$r=0; for($j=0;$j<97;$j++){ if(isset($a["k".$j])){ $r++; } } echo $d,":",count($a),":resurrected=",$r,"\n";
+"#,
+    );
+    assert_eq!(out, "64\n64\n64:0:resurrected=0\n");
+}
+
+/// Verifies a queue-shaped churn (append at the tail, unset at the head) stays linear.
+///
+/// Regression guard for tombstone saturation: with a steady live count the table never grows,
+/// so without compaction every miss walks the whole table of tombstones and a million
+/// operations take many seconds instead of a fraction of one. The expected output is php's.
+#[test]
+fn test_hash_queue_churn_compacts_tombstones() {
+    let out = compile_and_run(
+        r#"<?php
+$q = []; $h = 0;
+for ($i = 0; $i < 1000000; $i++) { $q[$i] = $i; if ($i >= 100) { unset($q[$h]); $h++; } }
+echo count($q), "\n";
+"#,
+    );
+    assert_eq!(out, "100\n");
+}
+
+/// Verifies string-key cache churn keeps php's count and insertion order across compactions.
+///
+/// About two thousand keys stay live while 300000 LCG-driven inserts and deletes leave
+/// tombstones everywhere; the checksum walks the entries in insertion order, so a compaction
+/// that lost or reordered an entry changes it. The expected output is php's.
+#[test]
+fn test_hash_string_key_cache_churn_keeps_count_and_order() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [];
+$x = 1;
+for ($i = 0; $i < 300000; $i++) {
+    $x = ($x * 1103515245 + 12345) % 2147483648;
+    $k = "key" . ($x % 4000);
+    if (($x >> 8) & 1) {
+        unset($a[$k]);
+    } else {
+        $a[$k] = $i;
+    }
+}
+$s = 0;
+foreach ($a as $k => $v) {
+    $s = ($s * 31 + $v + strlen($k)) % 1000003;
+}
+echo count($a), ":", $s, "\n";
+"#,
+    );
+    assert_eq!(out, "2024:439085\n");
+}

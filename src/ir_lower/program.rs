@@ -123,6 +123,7 @@ fn lower_on_compiler_stack(
     );
     let mut module = Module::new(target);
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
+    module.checker_hydrates_objects = check_result.program_names_unserialize;
     module.source_path = source_path.map(crate::source::canonical_source_path);
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
     // Paths are canonicalized exactly like `_script_source_file` and `__FILE__`: the CLI may

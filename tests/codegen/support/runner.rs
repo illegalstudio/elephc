@@ -2317,6 +2317,14 @@ pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (Stri
             } else {
                 end = stdout.len();
             }
+        } else if stdout[start..].starts_with("Fatal error: Allowed memory size of ") {
+            // The memory-exhausted fatal is one report as well: the message line, `Stack trace:`
+            // and every frame up to the closing `#<n> {main}` line belong on the diagnostic stream.
+            if let Some(relative) = stdout[start..].find(" {main}\n") {
+                end = start + relative + " {main}\n".len();
+            } else {
+                end = stdout.len();
+            }
         } else if stdout[start..].starts_with("Fatal error: Uncaught ") {
             // An uncaught fatal is one report too: the message line, the trace, and the
             // closing `thrown in` line all belong on the diagnostic stream.

@@ -210,49 +210,55 @@ fn decl_extern_elephc_web_env_value() -> Stmt {
         .build()
 }
 
-/// `elephc_web_multipart_count` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_count() -> Stmt {
-    extern_fn("elephc_web_multipart_count", "elephc_web")
-        .returns(CType::Int)
-        .build()
-}
-
-/// `elephc_web_multipart_name` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_name() -> Stmt {
-    extern_fn("elephc_web_multipart_name", "elephc_web")
-        .param("i", CType::Int)
+/// `elephc_web_multipart_query` — the plain multipart form fields as one url-encoded query.
+fn decl_extern_elephc_web_multipart_query() -> Stmt {
+    extern_fn("elephc_web_multipart_query", "elephc_web")
         .returns(CType::Str)
         .build()
 }
 
-/// `elephc_web_multipart_filename` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_filename() -> Stmt {
-    extern_fn("elephc_web_multipart_filename", "elephc_web")
-        .param("i", CType::Int)
+/// `elephc_web_input_limits` — hands the ini's `max_input_vars` text to the bridge.
+fn decl_extern_elephc_web_input_limits() -> Stmt {
+    extern_fn("elephc_web_input_limits", "elephc_web")
+        .param("raw_max_vars", CType::Str)
+        .returns(CType::Void)
+        .build()
+}
+
+/// `elephc_web_cookie_query` — the `Cookie` header as the url-encoded query for `$_COOKIE`.
+fn decl_extern_elephc_web_cookie_query() -> Stmt {
+    extern_fn("elephc_web_cookie_query", "elephc_web")
+        .param("header", CType::Str)
         .returns(CType::Str)
         .build()
 }
 
-/// `elephc_web_multipart_type` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_type() -> Stmt {
-    extern_fn("elephc_web_multipart_type", "elephc_web")
-        .param("i", CType::Int)
+/// `elephc_web_input_exceeded` — logs php's warning for the limit the query engine reported.
+fn decl_extern_elephc_web_input_exceeded() -> Stmt {
+    extern_fn("elephc_web_input_exceeded", "elephc_web")
+        .param("limit_plus_one", CType::Int)
+        .returns(CType::Void)
+        .build()
+}
+
+/// `elephc_web_input_nesting` — hands the ini's `max_input_nesting_level` text to the bridge.
+fn decl_extern_elephc_web_input_nesting() -> Stmt {
+    extern_fn("elephc_web_input_nesting", "elephc_web")
+        .param("raw_nesting", CType::Str)
+        .returns(CType::Void)
+        .build()
+}
+
+/// `elephc_web_files_json` — the request's whole `$_FILES` array as JSON (empty when none).
+fn decl_extern_elephc_web_files_json() -> Stmt {
+    extern_fn("elephc_web_files_json", "elephc_web")
         .returns(CType::Str)
         .build()
 }
 
-/// `elephc_web_multipart_value_ptr` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_value_ptr() -> Stmt {
-    extern_fn("elephc_web_multipart_value_ptr", "elephc_web")
-        .param("i", CType::Int)
-        .returns(CType::Ptr)
-        .build()
-}
-
-/// `elephc_web_multipart_value_len` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_value_len() -> Stmt {
-    extern_fn("elephc_web_multipart_value_len", "elephc_web")
-        .param("i", CType::Int)
+/// `elephc_web_files_depth` — how many objects deep the `$_FILES` JSON nests.
+fn decl_extern_elephc_web_files_depth() -> Stmt {
+    extern_fn("elephc_web_files_depth", "elephc_web")
         .returns(CType::Int)
         .build()
 }
@@ -1057,34 +1063,29 @@ fn decl_stmt_bootstrap_20() -> Stmt {
 fn decl_stmt_bootstrap_21() -> Stmt {
     s_if(
         e_binop(e_var("__elephc_qs"), BinOp::StrictNotEq, e_str("")),
+        // The `parse_str` engine owns php's rules for names (`a[b]`, `c[]`, mangling), the
+        // nesting limit and `max_input_vars`; it stops reading after the limit, so an
+        // oversized query costs a bounded amount.
         vec![
-            s_assign("__elephc_pairs", e_call("explode", vec![e_str("&"), e_var("__elephc_qs")])),
-            s_foreach(e_var("__elephc_pairs"), None, "__elephc_pair", vec![
-                s_assign("__elephc_eq", e_call("strpos", vec![e_var("__elephc_pair"), e_str("=")])),
-                s_if(
-                    e_binop(e_var("__elephc_eq"), BinOp::StrictEq, e_bool(false)),
-                    vec![
-                        s_if(
-                            e_binop(e_var("__elephc_pair"), BinOp::StrictNotEq, e_str("")),
-                            vec![
-                                s_array_assign("_GET", e_call("rawurldecode", vec![e_var("__elephc_pair")]), e_str("")),
-                            ],
-                            vec![],
-                            None,
-                        ),
-                    ],
-                    vec![],
-                    Some(vec![
-                    s_assign("__elephc_gk", e_call("rawurldecode", vec![e_call("substr", vec![e_var("__elephc_pair"), e_int(0), e_var("__elephc_eq")])])),
-                    s_assign("__elephc_gv", e_call("rawurldecode", vec![e_call("substr", vec![e_var("__elephc_pair"), e_binop(e_var("__elephc_eq"), BinOp::Add, e_int(1))])])),
-                    s_array_assign("_GET", e_var("__elephc_gk"), e_var("__elephc_gv")),
-                ]),
-                ),
-            ]),
+            s_assign("__elephc_gp", e_array(vec![])),
+            s_expr(e_call("elephc_web_input_exceeded", vec![e_call("__elephc_parse_str", vec![e_var("__elephc_qs"), e_var("__elephc_gp")])])),
+            s_assign("_GET", e_var("__elephc_gp")),
         ],
         vec![],
         None,
     )
+}
+
+/// `bootstrap input limits` — hands php's `max_input_vars` ini value to the bridge, which
+/// bounds the multipart part count and the `$_COOKIE` scan with it, before any input is read.
+fn decl_stmt_input_limits() -> Stmt {
+    s_expr(e_call("elephc_web_input_limits", vec![e_cast(CastType::String, e_call("ini_get", vec![e_str("max_input_vars")]))]))
+}
+
+/// `bootstrap input nesting` — hands php's `max_input_nesting_level` to the bridge, which
+/// applies it when it registers the `$_FILES` names.
+fn decl_stmt_input_nesting() -> Stmt {
+    s_expr(e_call("elephc_web_input_nesting", vec![e_cast(CastType::String, e_call("ini_get", vec![e_str("max_input_nesting_level")]))]))
 }
 
 /// `bootstrap 22` — transcribed from the PHP form.
@@ -1114,30 +1115,20 @@ fn decl_stmt_bootstrap_24() -> Stmt {
             ),
             s_if(
                 e_binop(e_var("__elephc_body"), BinOp::StrictNotEq, e_str("")),
+                // Same engine as `$_GET`. A raw NUL byte is escaped first: php keeps it in a
+                // value and cuts a name at it, while the engine reads its input as a C string.
                 vec![
-                    s_assign("__elephc_ppairs", e_call("explode", vec![e_str("&"), e_var("__elephc_body")])),
-                    s_foreach(e_var("__elephc_ppairs"), None, "__elephc_ppair", vec![
-                        s_assign("__elephc_peq", e_call("strpos", vec![e_var("__elephc_ppair"), e_str("=")])),
-                        s_if(
-                            e_binop(e_var("__elephc_peq"), BinOp::StrictEq, e_bool(false)),
-                            vec![
-                                s_if(
-                                    e_binop(e_var("__elephc_ppair"), BinOp::StrictNotEq, e_str("")),
-                                    vec![
-                                        s_array_assign("_POST", e_call("rawurldecode", vec![e_var("__elephc_ppair")]), e_str("")),
-                                    ],
-                                    vec![],
-                                    None,
-                                ),
-                            ],
-                            vec![],
-                            Some(vec![
-                            s_assign("__elephc_pk", e_call("rawurldecode", vec![e_call("substr", vec![e_var("__elephc_ppair"), e_int(0), e_var("__elephc_peq")])])),
-                            s_assign("__elephc_pv", e_call("rawurldecode", vec![e_call("substr", vec![e_var("__elephc_ppair"), e_binop(e_var("__elephc_peq"), BinOp::Add, e_int(1))])])),
-                            s_array_assign("_POST", e_var("__elephc_pk"), e_var("__elephc_pv")),
-                        ]),
-                        ),
-                    ]),
+                    s_if(
+                        e_binop(e_call("strpos", vec![e_var("__elephc_body"), e_str("\0")]), BinOp::StrictNotEq, e_bool(false)),
+                        vec![
+                            s_assign("__elephc_body", e_call("str_replace", vec![e_str("\0"), e_str("%00"), e_var("__elephc_body")])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_assign("__elephc_pp", e_array(vec![])),
+                    s_expr(e_call("elephc_web_input_exceeded", vec![e_call("__elephc_parse_str", vec![e_var("__elephc_body"), e_var("__elephc_pp")])])),
+                    s_assign("_POST", e_var("__elephc_pp")),
                 ],
                 vec![],
                 None,
@@ -1158,40 +1149,38 @@ fn decl_stmt_bootstrap_26() -> Stmt {
     s_if(
         e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("MULTIPART/FORM-DATA")]), BinOp::StrictNotEq, e_bool(false)),
         vec![
-            s_assign("__elephc_mpc", e_call("elephc_web_multipart_count", vec![])),
-            s_for(Some(s_assign("__elephc_mpi", e_int(0))), Some(e_binop(e_var("__elephc_mpi"), BinOp::Lt, e_var("__elephc_mpc"))), Some(s_expr(e_post_inc("__elephc_mpi"))), vec![
-                s_assign("__elephc_mpn", e_call("elephc_web_multipart_name", vec![e_var("__elephc_mpi")])),
-                s_assign("__elephc_mpf", e_call("elephc_web_multipart_filename", vec![e_var("__elephc_mpi")])),
-                s_assign("__elephc_mpv_len", e_call("elephc_web_multipart_value_len", vec![e_var("__elephc_mpi")])),
-                s_assign("__elephc_mpv", e_str("")),
-                s_if(
-                    e_binop(e_var("__elephc_mpv_len"), BinOp::Gt, e_int(0)),
-                    vec![
-                        s_assign("__elephc_mpv", e_call("__elephc_ptr_read_string", vec![e_call("elephc_web_multipart_value_ptr", vec![e_var("__elephc_mpi")]), e_var("__elephc_mpv_len")])),
-                    ],
-                    vec![],
-                    None,
-                ),
-                s_if(
-                    e_binop(e_var("__elephc_mpf"), BinOp::StrictEq, e_str("")),
-                    vec![
-                        s_array_assign("_POST", e_var("__elephc_mpn"), e_var("__elephc_mpv")),
-                    ],
-                    vec![],
-                    Some(vec![
-                    s_assign("__elephc_mptmp", e_call("tempnam", vec![e_call("sys_get_temp_dir", vec![]), e_str("elephc_up")])),
-                    s_if(
-                        e_binop(e_var("__elephc_mptmp"), BinOp::StrictNotEq, e_bool(false)),
-                        vec![
-                            s_expr(e_call("file_put_contents", vec![e_var("__elephc_mptmp"), e_var("__elephc_mpv")])),
-                            s_array_assign("_FILES", e_var("__elephc_mpn"), e_array_assoc(vec![(e_str("name"), e_var("__elephc_mpf")), (e_str("type"), e_call("elephc_web_multipart_type", vec![e_var("__elephc_mpi")])), (e_str("tmp_name"), e_var("__elephc_mptmp")), (e_str("error"), e_int(0)), (e_str("size"), e_call("strlen", vec![e_var("__elephc_mpv")]))])),
-                        ],
-                        vec![],
-                        None,
-                    ),
-                ]),
-                ),
-            ]),
+            // The bridge has already split the body: the plain form fields arrive as one
+            // url-encoded query, read by the same engine as `$_GET` and the urlencoded body,
+            // so `a[b]`, `c[]`, name mangling and the limits behave the same.
+            s_assign("__elephc_mpq", e_call("elephc_web_multipart_query", vec![])),
+            s_if(
+                e_binop(e_var("__elephc_mpq"), BinOp::StrictNotEq, e_str("")),
+                vec![
+                    s_assign("__elephc_pp", e_array(vec![])),
+                    s_expr(e_call("elephc_web_input_exceeded", vec![e_call("__elephc_parse_str", vec![e_var("__elephc_mpq"), e_var("__elephc_pp")])])),
+                    s_assign("_POST", e_var("__elephc_pp")),
+                ],
+                vec![],
+                None,
+            ),
+            // The bridge builds `$_FILES` itself (php's registration rules, nesting limit
+            // included) and hands it over as JSON: php does not count the attributes it
+            // generates for an upload against `max_input_vars`, and the `parse_str` engine
+            // would. `json_decode(…, true)` restores php's integer keys and integer leaves.
+            s_assign("__elephc_mpj", e_call("elephc_web_files_json", vec![])),
+            s_if(
+                e_binop(e_var("__elephc_mpj"), BinOp::StrictNotEq, e_str("")),
+                vec![
+                    // The depth is the document's own: a name accepted under a raised
+                    // `max_input_nesting_level` nests deeper than json_decode's default 512.
+                    s_assign("__elephc_mpf", e_call("json_decode", vec![e_var("__elephc_mpj"), e_bool(true), e_call("elephc_web_files_depth", vec![])])),
+                    s_foreach(e_var("__elephc_mpf"), Some("__elephc_mpk"), "__elephc_mpe", vec![
+                        s_array_assign("_FILES", e_var("__elephc_mpk"), e_var("__elephc_mpe")),
+                    ]),
+                ],
+                vec![],
+                None,
+            ),
         ],
         vec![],
         None,
@@ -1212,28 +1201,13 @@ fn decl_stmt_bootstrap_28() -> Stmt {
 fn decl_stmt_bootstrap_29() -> Stmt {
     s_if(
         e_binop(e_var("__elephc_ck"), BinOp::StrictNotEq, e_str("")),
+        // The bridge reads the header with php's cookie syntax (first plain cookie wins,
+        // `rawurldecode`d values, at most `max_input_vars` of them) and hands back a query
+        // the `parse_str` engine turns into `$_COOKIE`.
         vec![
-            s_assign("__elephc_cpairs", e_call("explode", vec![e_str(";"), e_var("__elephc_ck")])),
-            s_foreach(e_var("__elephc_cpairs"), None, "__elephc_cpair", vec![
-                s_assign("__elephc_ceq", e_call("strpos", vec![e_var("__elephc_cpair"), e_str("=")])),
-                s_if(
-                    e_binop(e_var("__elephc_ceq"), BinOp::StrictNotEq, e_bool(false)),
-                    vec![
-                        s_assign("__elephc_cknm", e_call("trim", vec![e_call("substr", vec![e_var("__elephc_cpair"), e_int(0), e_var("__elephc_ceq")])])),
-                        s_assign("__elephc_cv", e_call("rawurldecode", vec![e_call("trim", vec![e_call("substr", vec![e_var("__elephc_cpair"), e_binop(e_var("__elephc_ceq"), BinOp::Add, e_int(1))])])])),
-                        s_if(
-                            e_binop(e_var("__elephc_cknm"), BinOp::StrictNotEq, e_str("")),
-                            vec![
-                                s_array_assign("_COOKIE", e_var("__elephc_cknm"), e_var("__elephc_cv")),
-                            ],
-                            vec![],
-                            None,
-                        ),
-                    ],
-                    vec![],
-                    None,
-                ),
-            ]),
+            s_assign("__elephc_cp", e_array(vec![])),
+            s_expr(e_call("__elephc_parse_str", vec![e_call("elephc_web_cookie_query", vec![e_var("__elephc_ck")]), e_var("__elephc_cp")])),
+            s_assign("_COOKIE", e_var("__elephc_cp")),
         ],
         vec![],
         None,
@@ -1253,9 +1227,42 @@ fn decl_stmt_bootstrap_31(populate_request: bool) -> Stmt {
     if !populate_request {
         return s_expr(e_int(0));
     }
-    s_foreach(e_var("_GET"), Some("__elephc_rqk"), "__elephc_rqv", vec![
-        s_array_assign("_REQUEST", e_var("__elephc_rqk"), e_var("__elephc_rqv")),
-    ])
+    // php merges the sources of `$_REQUEST` recursively: a nested array from `$_POST` is laid
+    // over the same array from `$_GET` key by key, not swapped in whole.
+    s_assign("_REQUEST", e_call("__elephc_request_merge", vec![e_var("_REQUEST"), e_var("_GET")]))
+}
+
+/// `__elephc_request_merge` — lays `$over` on `$base` the way php builds `$_REQUEST`: a key
+/// present in both as arrays merges recursively, any other key takes the `$over` value.
+fn decl_fn_elephc_request_merge() -> Stmt {
+    function("__elephc_request_merge")
+        .param("base", t_mixed())
+        .param("over", t_mixed())
+        .returns(t_mixed())
+        .body(vec![
+            s_foreach(e_var("over"), Some("k"), "v", vec![
+                s_if(
+                    e_binop(
+                        e_call("is_array", vec![e_var("v")]),
+                        BinOp::And,
+                        e_binop(
+                            e_call("isset", vec![e_index(e_var("base"), e_var("k"))]),
+                            BinOp::And,
+                            e_call("is_array", vec![e_index(e_var("base"), e_var("k"))]),
+                        ),
+                    ),
+                    vec![
+                        s_array_assign("base", e_var("k"), e_call("__elephc_request_merge", vec![e_index(e_var("base"), e_var("k")), e_var("v")])),
+                    ],
+                    vec![],
+                    Some(vec![
+                        s_array_assign("base", e_var("k"), e_var("v")),
+                    ]),
+                ),
+            ]),
+            s_return(e_var("base")),
+        ])
+        .build()
 }
 
 /// `bootstrap 32` — transcribed from the PHP form.
@@ -1263,9 +1270,7 @@ fn decl_stmt_bootstrap_32(populate_request: bool) -> Stmt {
     if !populate_request {
         return s_expr(e_int(0));
     }
-    s_foreach(e_var("_POST"), Some("__elephc_rqk"), "__elephc_rqv", vec![
-        s_array_assign("_REQUEST", e_var("__elephc_rqk"), e_var("__elephc_rqv")),
-    ])
+    s_assign("_REQUEST", e_call("__elephc_request_merge", vec![e_var("_REQUEST"), e_var("_POST")]))
 }
 
 /// `bootstrap 33` — transcribed from the PHP form.
@@ -5466,12 +5471,13 @@ pub(crate) fn web_declarations_with_environment(
             decl_extern_elephc_web_env_count(),
             decl_extern_elephc_web_env_name(),
             decl_extern_elephc_web_env_value(),
-            decl_extern_elephc_web_multipart_count(),
-            decl_extern_elephc_web_multipart_name(),
-            decl_extern_elephc_web_multipart_filename(),
-            decl_extern_elephc_web_multipart_type(),
-            decl_extern_elephc_web_multipart_value_ptr(),
-            decl_extern_elephc_web_multipart_value_len(),
+            decl_extern_elephc_web_multipart_query(),
+            decl_extern_elephc_web_input_limits(),
+            decl_extern_elephc_web_cookie_query(),
+            decl_extern_elephc_web_input_exceeded(),
+            decl_extern_elephc_web_input_nesting(),
+            decl_extern_elephc_web_files_json(),
+        decl_extern_elephc_web_files_depth(),
             decl_extern_elephc_web_session_reset(),
             decl_extern_elephc_web_session_get_name(),
             decl_extern_elephc_web_session_set_name(),
@@ -5575,6 +5581,8 @@ pub(crate) fn web_declarations_with_environment(
             decl_stmt_bootstrap_17(),
             decl_stmt_bootstrap_18(),
             decl_stmt_bootstrap_45(),
+            decl_stmt_input_limits(),
+            decl_stmt_input_nesting(),
             decl_stmt_bootstrap_19(),
             decl_stmt_bootstrap_20(),
             decl_stmt_bootstrap_21(),
@@ -5646,6 +5654,7 @@ pub(crate) fn web_declarations_with_environment(
             decl_fn_elephc_is_session_ini(),
             decl_fn_ini_restore(),
             decl_fn_elephc_ini_get_raw(),
+            decl_fn_elephc_request_merge(),
         ]);
 
         // The shared `opcache.*` INI helpers (`__elephc_opcache_ini_string` / `_access` / `_keys`

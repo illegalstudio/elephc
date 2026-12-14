@@ -31,8 +31,10 @@ pub(crate) use user::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;
 pub(crate) const HEAP_FATAL_PREFIX: &str = "Fatal error: Allowed memory size of ";
 /// Separates the limit from the requested allocation size.
 pub(crate) const HEAP_FATAL_MIDDLE: &str = " bytes exhausted (tried to allocate ";
-/// Closes the diagnostic. elephc does not track a source line at allocation time; the `%s`/`%d`
-/// wildcards in php-src's EXPECTF accept this stable location spelling.
+/// Closes the byte count of the full report (`__rt_memory_fatal_report`); the location follows.
+pub(crate) const HEAP_FATAL_CLOSE: &str = " bytes)";
+/// Closes the MINIMAL diagnostic written to stderr when the full report cannot run (the
+/// allocator was re-entered while reporting): no location is known there.
 pub(crate) const HEAP_FATAL_SUFFIX: &str = " bytes) in Unknown on line 0\n";
 
 /// Optional native stream closer installed only by an application worker after its startup reset.
@@ -133,6 +135,12 @@ pub(crate) const STACK_OVERFLOW_MSG: &str =
 /// per-call-site context inside `__rt_array_new`, so it reports the shared cause.
 pub(crate) const ARRAY_ALLOC_SIZE_MSG: &str =
     "Fatal error: requested array size exceeds the maximum allowed array size\n";
+/// Catchable Error message when `==` or `===` nests deeper than the native stack allows.
+pub(crate) const COMPARE_STACK_ERROR_MSG: &str =
+    "Maximum call stack size reached during comparison";
+/// Catchable Error message when `==` re-enters an object it is already comparing.
+pub(crate) const COMPARE_CYCLE_ERROR_MSG: &str =
+    "Nesting level too deep - recursive dependency?";
 /// Catchable Error message when PHP_INT_MAX is already occupied during array append.
 pub(crate) const HASH_APPEND_ERROR_MSG: &str =
     "Cannot add element to the array as the next element is already occupied";
@@ -264,6 +272,9 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "DirectoryIterator",
     "Fiber",
     "FilesystemIterator",
+    "FFI",
+    "FFI\\CData",
+    "FFI\\CType",
     "FTP\\Connection",
     "GdImage",
     "finfo",
@@ -304,6 +315,38 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "tidy",
     "tidyNode",
     "XMLParser",
+];
+/// The `ext/intl` classes PHP refuses to serialize or unserialize (all flagged
+/// `ZEND_ACC_NOT_SERIALIZABLE`; measured on PHP 8.5 by unserializing every class of the
+/// extension), spelled as PHP declares them.
+///
+/// They are not in [`NOT_SERIALIZABLE_BUILTIN_CLASSES`] because the builtin class catalogue does
+/// not list the injected Intl classes, and that list is asserted to be catalogued. They follow the
+/// same rules: refused only when elephc declares the class (`ClassInfo::is_internal`) or when no
+/// class answers to the wire name, and every subclass is listed too. Each of them wraps a native
+/// ICU handle held in a process-global bridge registry, so hydrating one from a payload would
+/// bind an object to somebody else's formatter. `Normalizer`, `Locale`, `IntlChar` and
+/// `IntlException` hold no handle and stay serializable, like PHP. A test in `src/intl/mod.rs`
+/// pins that every synthetic Intl class owning a handle is listed here.
+pub(crate) const NOT_SERIALIZABLE_INTL_CLASSES: &[&str] = &[
+    "Collator",
+    "IntlBreakIterator",
+    "IntlCalendar",
+    "IntlCodePointBreakIterator",
+    "IntlDateFormatter",
+    "IntlDatePatternGenerator",
+    "IntlGregorianCalendar",
+    "IntlIterator",
+    "IntlListFormatter",
+    "IntlPartsIterator",
+    "IntlRuleBasedBreakIterator",
+    "IntlTimeZone",
+    "MessageFormatter",
+    "NumberFormatter",
+    "ResourceBundle",
+    "Spoofchecker",
+    "Transliterator",
+    "UConverter",
 ];
 /// Prefix for PHP's catchable Error when a name and its positional alias both arrive.
 ///

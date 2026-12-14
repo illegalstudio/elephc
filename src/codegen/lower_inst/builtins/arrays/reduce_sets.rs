@@ -248,20 +248,34 @@ pub(crate) fn lower_array_intersect(
     )
 }
 
-/// Lowers `array_diff_key()` for two associative arrays by filtering first-operand keys.
+/// Lowers `array_diff_key()`, converting an indexed operand to a hash keyed `0..n-1` so an indexed
+/// first argument keeps its surviving keys.
 pub(crate) fn lower_array_diff_key(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_array_key_set_op(ctx, inst, "array_diff_key", "__rt_array_diff_key")
+    super::misc_dispatch::lower_two_hash_arg_builtin(
+        ctx,
+        inst,
+        "array_diff_key",
+        "__rt_array_diff_key",
+        None,
+    )
 }
 
-/// Lowers `array_intersect_key()` for two associative arrays by keeping shared first-operand keys.
+/// Lowers `array_intersect_key()`, converting an indexed operand to a hash keyed `0..n-1` so an
+/// indexed first argument keeps its surviving keys.
 pub(crate) fn lower_array_intersect_key(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_array_key_set_op(ctx, inst, "array_intersect_key", "__rt_array_intersect_key")
+    super::misc_dispatch::lower_two_hash_arg_builtin(
+        ctx,
+        inst,
+        "array_intersect_key",
+        "__rt_array_intersect_key",
+        None,
+    )
 }
 
 /// Lowers `array_slice()` for indexed arrays with pointer-sized payload slots.

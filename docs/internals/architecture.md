@@ -687,6 +687,7 @@ crates/
 ├── elephc-intl/               `ext/intl` bridge over the managed ICU package and its C++ shim
 ├── elephc-magician/           Embedded PHP interpreter, EvalIR bytecode and tree-walk execution, native bridge, and REPL input
 ├── elephc-mbstring/           Shared mbstring engine and native bridge with managed Oniguruma-backed mbregex
+├── elephc-memory-contract/    Charges bridge allocations against the program's memory_limit
 ├── elephc-monitoring-contract/ Typed monitoring policy shared by the compiler and every bridge
 ├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider
 ├── elephc-password/           Core `password_*` bcrypt provider

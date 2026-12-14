@@ -4883,6 +4883,7 @@ fn test_file_get_contents_over_https_local_server() {
     let out = compile_and_run(&format!(
         r#"<?php
 stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer", "0");
+stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer_name", "0");
 echo "[" . file_get_contents("https://127.0.0.1:{port}/page.txt") . "]";
 "#
     ));
@@ -4897,6 +4898,7 @@ fn test_file_get_contents_dynamic_https_local_server() {
     let out = compile_and_run(&format!(
         r#"<?php
 stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer", "0");
+stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer_name", "0");
 $url = "https://127.0.0.1:{port}/page.txt";
 echo "[" . file_get_contents($url) . "]";
 "#

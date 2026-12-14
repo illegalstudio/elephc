@@ -172,6 +172,7 @@ fn spl_array_iterator_methods() -> Vec<ClassMethod> {
         method_with_body("getArrayCopy", Vec::new(), Some(array_type()), array_copy_body()),
     ];
     methods.extend(array_write_fetch_methods());
+    methods.extend(array_serialization_methods(true));
     methods
 }
 
@@ -222,7 +223,107 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
         method_with_body("getArrayCopy", Vec::new(), Some(array_type()), array_copy_body()),
     ];
     methods.extend(array_write_fetch_methods());
+    methods.extend(array_serialization_methods(false));
     methods
+}
+
+/// Builds PHP's `__serialize()` / `__unserialize()` pair for `ArrayObject` and `ArrayIterator`.
+///
+/// The wire shape is PHP's `[flags, storage, members, iteratorClass]`. `__unserialize()` mirrors
+/// `spl_array.c`: a missing or mistyped flags/members member (or a non-string iterator class)
+/// throws `UnexpectedValueException`, a storage member that is neither an array nor an object
+/// throws `InvalidArgumentException`. It initializes every storage property itself because an
+/// unserialized object never runs the constructor, so no payload can leave an object whose
+/// typed storage is still uninitialized. Subclass members are not restored.
+fn array_serialization_methods(iterator: bool) -> Vec<ClassMethod> {
+    vec![
+        method_with_body(
+            "__serialize",
+            Vec::new(),
+            Some(array_type()),
+            return_body(expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
+                property_access(this_expr(), "flags"),
+                method_call(this_expr(), "getArrayCopy", Vec::new()),
+                empty_array_expr(),
+                null_expr(),
+            ]))),
+        ),
+        method_with_body(
+            "__unserialize",
+            vec![param("data", array_type())],
+            Some(TypeExpr::Void),
+            array_unserialize_body(iterator),
+        ),
+    ]
+}
+
+/// Builds the validating `__unserialize()` body shared by `ArrayObject` and `ArrayIterator`.
+fn array_unserialize_body(iterator: bool) -> Vec<Stmt> {
+    let missing = |index: i64| {
+        not_expr(function_call("array_key_exists", vec![int_expr(index), var_expr("data")]))
+    };
+    let ill_typed = binary_expr(
+        binary_expr(
+            binary_expr(missing(0), BinOp::Or, missing(1)),
+            BinOp::Or,
+            binary_expr(missing(2), BinOp::Or, not_expr(function_call("is_int", vec![array_access(var_expr("data"), int_expr(0))]))),
+        ),
+        BinOp::Or,
+        binary_expr(
+            not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(2))])),
+            BinOp::Or,
+            binary_expr(
+                function_call("array_key_exists", vec![int_expr(3), var_expr("data")]),
+                BinOp::And,
+                binary_expr(
+                    binary_expr(array_access(var_expr("data"), int_expr(3)), BinOp::StrictNotEq, null_expr()),
+                    BinOp::And,
+                    not_expr(function_call("is_string", vec![array_access(var_expr("data"), int_expr(3))])),
+                ),
+            ),
+        ),
+    );
+    let mut body = vec![
+        if_stmt(
+            ill_typed,
+            vec![throw_stmt(new_object_expr(
+                "UnexpectedValueException",
+                vec![string_expr("Incomplete or ill-typed serialization data")],
+            ))],
+            None,
+        ),
+        // The storage member stays an untyped (boxed) value: the decoder hands arrays over as
+        // hashes, which an `array`-typed local would reinterpret as a packed list.
+        assign_stmt("source", array_access(var_expr("data"), int_expr(1))),
+        if_stmt(
+            not_expr(function_call("is_array", vec![var_expr("source")])),
+            vec![if_stmt(
+                function_call("is_object", vec![var_expr("source")]),
+                vec![assign_stmt("source", function_call("get_object_vars", vec![var_expr("source")]))],
+                Some(vec![throw_stmt(new_object_expr(
+                    "InvalidArgumentException",
+                    vec![string_expr("Passed variable is not an array or object")],
+                ))]),
+            )],
+            None,
+        ),
+        property_assign_stmt(this_expr(), "keys", empty_array_expr()),
+        property_assign_stmt(this_expr(), "values", empty_array_expr()),
+        foreach_stmt(
+            var_expr("source"),
+            Some("key"),
+            "value",
+            vec![
+                property_array_push_stmt(this_expr(), "keys", var_expr("key")),
+                property_array_push_stmt(this_expr(), "values", var_expr("value")),
+            ],
+        ),
+        property_assign_stmt(this_expr(), "flags", array_access(var_expr("data"), int_expr(0))),
+    ];
+    if iterator {
+        body.push(property_assign_stmt(this_expr(), "position", int_expr(0)));
+    }
+    body
 }
 
 /// Declares private storage selectors whose EIR returns an attached cell without PHP references.

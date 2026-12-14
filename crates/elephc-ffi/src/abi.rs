@@ -21,6 +21,7 @@ use crate::call::{ArgValue, CallBuilder, RESULT_VOID};
 use crate::context::{
     self, cdata, cdata_type, set_error, set_result_string, type_clone, ERROR_EXCEPTION,
 };
+use crate::handles::{self, HandleKind};
 use crate::memory;
 use crate::place::{self, Place};
 use crate::types::{TypeId, TypeKind};
@@ -57,9 +58,17 @@ fn type_handle(id: TypeId) -> usize {
     id + 1
 }
 
-/// Converts a CType handle back to an arena id.
+/// Converts a CType handle back to an arena id, or `None` when it names no live type.
+///
+/// Type handles are biased arena indexes, so a forged one is checked against the arena size
+/// (a type, once pushed, lives for the process). Must not be called while the store is locked.
 fn from_type_handle(handle: usize) -> Option<TypeId> {
-    handle.checked_sub(1)
+    let id = handle.checked_sub(1)?;
+    if id >= context::type_count() {
+        set_error(ERROR_EXCEPTION, "Invalid FFI\\CType");
+        return None;
+    }
+    Some(id)
 }
 
 /// Stores bytes in the thread-local result buffer and returns its pointer.
@@ -1733,7 +1742,7 @@ pub extern "C" fn elephc_ffi_call_begin(context_handle: usize, name: *const c_ch
             }
             return 0;
         };
-        Box::into_raw(builder) as usize
+        register_call(builder)
     })
 }
 
@@ -1741,14 +1750,28 @@ pub extern "C" fn elephc_ffi_call_begin(context_handle: usize, name: *const c_ch
 #[no_mangle]
 pub extern "C" fn elephc_ffi_call_begin_cdata(value: usize) -> usize {
     guard(0, || match CallBuilder::new_cdata(value) {
-        Some(builder) => Box::into_raw(builder) as usize,
+        Some(builder) => register_call(builder),
         None => 0,
     })
 }
 
-/// Returns the boxed call builder behind one handle, or `None` when stale.
+/// Moves a call builder into a registered heap box and returns its handle.
+fn register_call(builder: Box<CallBuilder>) -> usize {
+    let handle = Box::into_raw(builder) as usize;
+    handles::register(HandleKind::Call, handle);
+    handle
+}
+
+/// Returns the boxed call builder behind one handle, or `None` when forged or stale.
+///
+/// A non-zero handle that is not a live registered call builder is never dereferenced: it
+/// records an FFI exception and yields `None`.
 fn call_mut(handle: usize) -> Option<&'static mut CallBuilder> {
     if handle == 0 {
+        return None;
+    }
+    if !handles::is_live(HandleKind::Call, handle) {
+        set_error(ERROR_EXCEPTION, "Invalid FFI call handle");
         return None;
     }
     Some(unsafe { &mut *(handle as *mut CallBuilder) })
@@ -1912,7 +1935,8 @@ pub extern "C" fn elephc_ffi_call_result_string_len(handle: usize) -> usize {
 #[no_mangle]
 pub extern "C" fn elephc_ffi_call_release(handle: usize) {
     guard((), || {
-        if handle != 0 {
+        // Only a registered call builder is freed; a forged or repeated release is ignored.
+        if handles::forget(HandleKind::Call, handle) {
             unsafe {
                 drop(Box::from_raw(handle as *mut CallBuilder));
             }

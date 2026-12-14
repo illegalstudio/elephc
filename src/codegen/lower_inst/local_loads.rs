@@ -113,15 +113,27 @@ fn lower_reference_read(ctx: &mut FunctionContext<'_>, inst: &Instruction, owned
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_ref_cell missing result value"))?;
     let result_ty = ctx.value_php_type(result)?;
+    emit_reference_read(ctx, slot, &result_ty, owned)?;
+    ctx.store_result_value(result)
+}
+
+/// Materializes a reference slot's current payload into the result register.
+///
+/// The slot may be a raw box, an attached reference cell, or switch representation at run time;
+/// each shape reads through its canonical-reference-aware path. The caller publishes the value.
+/// A receiver reload after argument evaluation shares this reader so it observes the same
+/// payload the original `load_ref_cell` did, rather than a raw first-word load of the cell.
+pub(super) fn emit_reference_read(
+    ctx: &mut FunctionContext<'_>, slot: LocalSlotId, result_ty: &PhpType, owned: bool,
+) -> Result<()> {
     if ctx.local_ref_cell_representation_is_definite(slot) {
-        load_reference_value(ctx, slot, &result_ty, owned)?;
-        return ctx.store_result_value(result);
+        return load_reference_value(ctx, slot, result_ty, owned);
     }
     if !ctx.local_ref_cell_representation_is_dynamic(slot) {
         let source_ty = ctx.load_raw_local_to_result(slot)?;
-        coerce_borrowed_ref_cell_local(ctx, &source_ty, &result_ty)?;
+        coerce_borrowed_ref_cell_local(ctx, &source_ty, result_ty)?;
         clone_raw_mixed_read(ctx, &source_ty, owned);
-        return ctx.store_result_value(result);
+        return Ok(());
     }
     let state_offset = ctx.ref_cell_state_offset(slot).ok_or_else(|| {
         CodegenIrError::invalid_module(format!(
@@ -147,13 +159,13 @@ fn lower_reference_read(ctx: &mut FunctionContext<'_>, inst: &Instruction, owned
         }
     }
     let source_ty = ctx.load_raw_local_to_result(slot)?;
-    coerce_borrowed_ref_cell_local(ctx, &source_ty, &result_ty)?;
+    coerce_borrowed_ref_cell_local(ctx, &source_ty, result_ty)?;
     clone_raw_mixed_read(ctx, &source_ty, owned);
     ctx.emit_branch(&done);
     ctx.emitter.label(&ref_cell);
-    load_reference_value(ctx, slot, &result_ty, owned)?;
+    load_reference_value(ctx, slot, result_ty, owned)?;
     ctx.emitter.label(&done);
-    ctx.store_result_value(result)
+    Ok(())
 }
 
 /// Concrete-to-Mixed boxing already owns its box; raw Mixed storage needs a detached copy.

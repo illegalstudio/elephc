@@ -18,7 +18,15 @@ pub mod abi;
 pub mod binary;
 pub mod call;
 pub mod callback;
+mod charge;
 pub mod context;
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols
+// CData allocations charge through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
+#[cfg(test)]
+mod handle_tests;
+pub mod handles;
 pub mod long_double;
 pub mod memory;
 pub mod parser;

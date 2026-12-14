@@ -31,10 +31,15 @@ pub(super) fn normalize(checker: &mut Checker, program: &Program) {
         class.defaults.iter().chain(&class.static_defaults).flatten()
             .any(|default| unresolved_constant(default, checker, &globals, &HashSet::new()).is_some())
     });
-    let mut defines = DefineFacts::default();
-    if needs_defines {
-        collect_defines(program, &mut defines);
-    }
+    // The same walk answers whether the program can build objects from data (see
+    // `DefineFacts::can_hydrate`), which every program needs decided; the define facts are only
+    // published when a default asked for them, as before.
+    let mut scanned = DefineFacts::default();
+    collect_defines(program, &mut scanned);
+    let scanned_names_unserialize = scanned.can_hydrate;
+    let can_hydrate = scanned.can_hydrate || scanned.contains_eval;
+    let program_calls_eval = scanned.contains_eval;
+    let defines = if needs_defines { scanned } else { DefineFacts::default() };
     // The lowering pass runs on the optimized AST, which may have removed an unused function
     // holding the only `eval()`. Publish the pre-optimization fact so schema deferral and EIR
     // lowering always agree on whether an initializer constant needs the eval-aware lookup.
@@ -68,6 +73,13 @@ pub(super) fn normalize(checker: &mut Checker, program: &Program) {
                 class.properties[index].1 = crate::types::PhpType::Mixed;
             }
         }
+    }
+    checker.program_names_unserialize = scanned_names_unserialize;
+    if can_hydrate {
+        widen_untyped_properties_for_hydration(checker);
+    }
+    if program_calls_eval {
+        widen_untyped_static_properties_for_eval(checker);
     }
     let mut updates = Vec::new();
     for (name, class) in &checker.classes {
@@ -192,6 +204,89 @@ struct DefineFacts {
     names: HashSet<String>,
     /// Whether any body calls `eval()`, which can define a constant after schema creation.
     contains_eval: bool,
+    /// Whether the program reaches the runtime unserializer, or a prelude that calls it: a call
+    /// to `unserialize`, the name `unserialize` spelled as a string (a callable such as
+    /// `array_map('unserialize', …)` or `call_user_func`) or as a first-class callable, or the
+    /// session decoder the web prelude injects. See [`widen_untyped_properties_for_hydration`].
+    can_hydrate: bool,
+}
+
+/// Types every untyped instance property of every user class as boxed `Mixed`.
+///
+/// `unserialize()` names the class in its payload and stores each value it parses into the
+/// property of that name, whatever the checker inferred from the writes it can see: the
+/// slot of `public $d = 5` is an int slot, and a payload that holds a string, an array or an
+/// object left its address in that slot (and a crafted integer was followed as a pointer when
+/// the slot was an array or string). A type fact has to hold for every writer, so once the
+/// program can hydrate objects, an untyped property has a writer of unknown type and gets the
+/// representation of `public mixed $d`, which can hold any value php can store there.
+///
+/// Declared properties keep their type (hydration checks them and throws php's `TypeError`),
+/// reference slots keep their cell, static properties are not written by hydration, and classes
+/// the compiler declares itself (and their slots) keep their layout. A null-only slot becomes
+/// Mixed too (a boxed null): the null-only descriptor tag stays for programs that cannot
+/// hydrate.
+fn widen_untyped_properties_for_hydration(checker: &mut Checker) {
+    checker.program_can_hydrate_objects = true;
+    let mut widen = Vec::new();
+    for (class_name, class) in &checker.classes {
+        if class.is_internal {
+            continue;
+        }
+        for index in 0..class.properties.len() {
+            let (property, ty) = &class.properties[index];
+            if *ty == crate::types::PhpType::Mixed
+                || class.property_slot_is_declared(index, property)
+                || class.property_slot_is_reference(index, property)
+            {
+                continue;
+            }
+            let declared_internally = class
+                .property_declaring_classes
+                .get(property)
+                .and_then(|declaring| checker.classes.get(declaring))
+                .is_some_and(|declaring| declaring.is_internal);
+            if !declared_internally {
+                widen.push((class_name.clone(), index));
+            }
+        }
+    }
+    for (class_name, index) in widen {
+        if let Some(class) = checker.classes.get_mut(&class_name) {
+            class.properties[index].1 = crate::types::PhpType::Mixed;
+        }
+    }
+}
+
+/// Types every untyped static property of every user class as boxed `Mixed` when the program
+/// calls `eval()`.
+///
+/// Evaluated code can assign any value to a compiled static property (`A::$s = null` over
+/// `public static $s = 8`), and an int slot stores that null as `0`. Like instance properties
+/// under hydration, the slot has a writer of unknown type, so it gets the representation of
+/// `public static mixed $s`. Declared static properties keep their type and its checks.
+fn widen_untyped_static_properties_for_eval(checker: &mut Checker) {
+    let internal: HashSet<String> = checker
+        .classes
+        .iter()
+        .filter(|(_, class)| class.is_internal)
+        .map(|(name, _)| name.clone())
+        .collect();
+    for (class_name, class) in checker.classes.iter_mut() {
+        if internal.contains(class_name) {
+            continue;
+        }
+        for (property, ty) in class.static_properties.iter_mut() {
+            let declaring = class.static_property_declaring_classes.get(property);
+            if *ty == crate::types::PhpType::Mixed
+                || class.declared_static_properties.contains(property)
+                || declaring.is_some_and(|declaring| internal.contains(declaring))
+            {
+                continue;
+            }
+            *ty = crate::types::PhpType::Mixed;
+        }
+    }
 }
 
 /// Collects literal `define("NAME", …)` names and whether the program calls `eval()`.
@@ -276,11 +371,15 @@ fn collect_defines_stmt(statement: &Stmt, defines: &mut DefineFacts) {
             }
         }
         Include { path, .. } => collect_defines_expr(path, defines),
-        FunctionDecl { body, .. } => {
+        FunctionDecl { name, body, .. } => {
             // Compiler-injected prelude functions are `SourceMode::Internal`; none defines a
             // user constant, and walking the full eval catalog is measurable at compile time.
+            // The web prelude's session decoder is the one internal body that matters here: it
+            // calls `unserialize()` on `$_SESSION` data for every class the data names.
             if statement.source_mode != crate::source::SourceMode::Internal {
                 body.iter().for_each(|stmt| collect_defines_stmt(stmt, defines));
+            } else if name == "__elephc_session_decode" {
+                defines.can_hydrate = true;
             }
         }
         IncludeOnceGuard { body, .. } | Synthetic(body) | NamespaceBlock { body, .. } => {
@@ -295,8 +394,18 @@ fn collect_defines_stmt(statement: &Stmt, defines: &mut DefineFacts) {
                 body.iter().for_each(|stmt| collect_defines_stmt(stmt, defines));
             }
         }
-        ClassDecl { methods, .. } | EnumDecl { methods, .. }
-        | TraitDecl { methods, .. } | InterfaceDecl { methods, .. } => {
+        ClassDecl { name, methods, .. } => {
+            if statement.source_mode != crate::source::SourceMode::Internal {
+                for method in methods {
+                    method.body.iter().for_each(|stmt| collect_defines_stmt(stmt, defines));
+                }
+            } else if matches!(name.as_str(), "PDOStatement" | "mysqli_result") {
+                // `fetchObject()`, `FETCH_CLASS` and `fetch_object()` write database column values
+                // into the properties of a class the program names, by property name.
+                defines.can_hydrate = true;
+            }
+        }
+        EnumDecl { methods, .. } | TraitDecl { methods, .. } | InterfaceDecl { methods, .. } => {
             if statement.source_mode != crate::source::SourceMode::Internal {
                 for method in methods {
                     method.body.iter().for_each(|stmt| collect_defines_stmt(stmt, defines));
@@ -332,6 +441,8 @@ fn collect_defines_stmt(statement: &Stmt, defines: &mut DefineFacts) {
 
 /// Records a literal `define("NAME", …)` call found anywhere in one expression tree.
 fn collect_defines_expr(expr: &Expr, defines: &mut DefineFacts) {
+    // The spellings of `unserialize` come from the one predicate the reachability scan shares.
+    defines.can_hydrate |= crate::types::hydration::expr_names_unserialize(expr);
     match &expr.kind {
         ExprKind::FunctionCall { name, args } => {
             let key = crate::names::php_symbol_key(name.as_str().trim_start_matches('\\'));
@@ -377,6 +488,7 @@ fn collect_defines_expr(expr: &Expr, defines: &mut DefineFacts) {
             collect_defines_expr(left, defines);
             collect_defines_expr(right, defines);
         }
+        ExprKind::Reference(inner) => collect_defines_expr(inner, defines),
         ExprKind::InstanceOf { value, target } => {
             collect_defines_expr(value, defines);
             if let crate::parser::ast::InstanceOfTarget::Expr(target) = target {

@@ -209,8 +209,8 @@ AES-128/192/256, and traditional PKWARE (ZipCrypto). `setEncryptionName()` /
   `..` and absolute entry names into the destination; php-src's own path helper can
   write outside the destination for a `..` entry, so the bridge is deliberately stricter.
 - Zip warnings and deprecations use the engine's `E_WARNING`/`E_DEPRECATED` levels, so
-  `set_error_handler()`, `error_reporting()`, and `error_get_last()` observe the same
-  values as php-src. The procedural `zip_*` deprecation follows the profile: PHP 8.0–8.3
+  `set_error_handler()` and `error_reporting()` observe the same values as php-src
+  (`error_get_last()` is not implemented yet, see GitHub issue #2745). The procedural `zip_*` deprecation follows the profile: PHP 8.0–8.3
   print the short `Function zip_open() is deprecated` text, while PHP 8.4+ adds the
   `since 8.0` and replacement suffix. The synthetic wrapper metadata tables and
   wrapper-backed readers are emitted only for programs that can register or reach a

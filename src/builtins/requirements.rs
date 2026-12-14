@@ -7,6 +7,8 @@
 //! Key details:
 //! - Resolvers inspect normalized source expressions without mutating checker state.
 //! - Platform-specific libraries remain tagged until the checker applies the target policy.
+//! - The file resolvers treat a path literal holding a NUL byte like a dynamic path
+//!   (`first_path_kind`): its EIR operand is the NUL-byte guard, not a plain `ConstStr`.
 
 use crate::parser::ast::{Expr, ExprKind};
 
@@ -47,11 +49,25 @@ pub enum BuiltinRequirements {
     Shared(RequirementsFn),
 }
 
+/// Returns the first argument's expression kind, or `None` for a literal holding a NUL byte.
+///
+/// A path literal with a NUL byte is refused at run time (php's null-byte rule), and its EIR
+/// operand is the refusing guard rather than a plain `ConstStr`, so backend lowering takes the
+/// run-time-dispatch route. The resolvers must therefore request the libraries of a dynamic
+/// path, never the narrower set of a local literal.
+fn first_path_kind<'a>(input: &BuiltinRequirementInput<'a>) -> Option<&'a ExprKind> {
+    input
+        .args
+        .first()
+        .map(|arg| &arg.kind)
+        .filter(|kind| !matches!(kind, ExprKind::StringLiteral(text) if text.contains('\0')))
+}
+
 /// Resolves libraries needed by `file_get_contents()` from its filename expression.
 pub fn file_get_contents_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
-    match input.args.first().map(|arg| &arg.kind) {
+    match first_path_kind(input) {
         Some(ExprKind::StringLiteral(url))
             if url.starts_with("https://") || url.starts_with("ftps://") =>
         {
@@ -71,7 +87,7 @@ pub fn file_get_contents_requirements(
 pub fn file_put_contents_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
-    match input.args.first().map(|arg| &arg.kind) {
+    match first_path_kind(input) {
         Some(ExprKind::StringLiteral(url)) if url.starts_with("phar://") => vec![
             BuiltinRequirement::Bridge("elephc_phar"),
             BuiltinRequirement::Bridge("elephc_crypto"),
@@ -100,7 +116,7 @@ pub fn fsockopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<Builti
 
 /// Resolves transport, compression, and PHAR libraries needed by `fopen()`.
 pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
-    let Some(ExprKind::StringLiteral(filename)) = input.args.first().map(|arg| &arg.kind) else {
+    let Some(ExprKind::StringLiteral(filename)) = first_path_kind(input) else {
         return vec![
             BuiltinRequirement::Bridge("elephc_phar"),
             BuiltinRequirement::SystemLibrary("z"),
@@ -131,7 +147,7 @@ pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinReq
 
 /// Resolves the PHAR bridge needed by `unlink()` from its filename expression.
 pub fn unlink_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
-    match input.args.first().map(|arg| &arg.kind) {
+    match first_path_kind(input) {
         Some(ExprKind::StringLiteral(filename)) if filename.starts_with("phar://") => {
             vec![BuiltinRequirement::Bridge("elephc_phar")]
         }
@@ -340,6 +356,30 @@ mod tests {
             fsockopen_requirements(&input(&dynamic)),
             vec![BuiltinRequirement::Bridge("elephc_tls")]
         );
+    }
+
+    /// A path literal holding a NUL byte is refused at run time, so every file resolver must
+    /// request what a dynamic path needs: its operand is the refusing guard, not a plain literal.
+    #[test]
+    fn nul_byte_path_literal_resolves_like_a_dynamic_path() {
+        let nul_literal = [Expr::new(
+            ExprKind::StringLiteral("local.txt\0.png".to_string()),
+            Span::dummy(),
+        )];
+        let dynamic = [Expr::new(
+            ExprKind::Variable("path".to_string()),
+            Span::dummy(),
+        )];
+        assert_eq!(
+            file_get_contents_requirements(&input(&nul_literal)),
+            file_get_contents_requirements(&input(&dynamic))
+        );
+        assert_eq!(
+            file_put_contents_requirements(&input(&nul_literal)),
+            file_put_contents_requirements(&input(&dynamic))
+        );
+        assert_eq!(fopen_requirements(&input(&nul_literal)), fopen_requirements(&input(&dynamic)));
+        assert_eq!(unlink_requirements(&input(&nul_literal)), unlink_requirements(&input(&dynamic)));
     }
 
     /// Verifies PHAR writes and known stream filters select their exact bridge libraries.

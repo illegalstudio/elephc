@@ -101,17 +101,7 @@ pub(in crate::codegen) fn runtime_referenced_class_names(module: &Module) -> Has
 /// entries through dense class-id metadata, so its indirect runtime dispatch
 /// requires every declared class to remain represented in those tables.
 pub(in crate::codegen) fn module_uses_unserialize(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .flat_map(|function| function.instructions.iter())
-        .any(|inst| typed_builtin_target(inst) == Some(crate::ir::RuntimeFnId::Unserialize))
+    module.can_hydrate_objects()
 }
 
 /// Returns enums whose singletons static property defaults materialize outside EIR.

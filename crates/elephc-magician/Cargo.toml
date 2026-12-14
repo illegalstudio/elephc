@@ -37,6 +37,9 @@ elephc-process-context = { path = "../elephc-process-context" }
 elephc-generics = { path = "../elephc-generics" }
 elephc-builtin-contract = { path = "../elephc-builtin-contract" }
 elephc-crypto = { path = "../elephc-crypto" }
+# `elephc-crypto` charges key-derivation outputs through this crate; its host symbols come
+# from the compiled runtime, or from `test_host!` in this crate's own test binary.
+elephc-memory-contract = { path = "../elephc-memory-contract" }
 elephc-iconv = { path = "../elephc-iconv" }
 elephc-phar = { path = "../elephc-phar" }
 elephc-pcntl = { path = "../elephc-pcntl" }

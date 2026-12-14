@@ -777,7 +777,10 @@ pub(super) fn refined_untyped_property_assignment_type(
                 Some(PhpType::Mixed)
             }
         }
-        PhpType::Int if current != val_ty => Some(val_ty.clone()),
+        // An `Int` slot holds its default (`public $d = 5`), which is a writer like any other:
+        // a write of another type widens the slot to `Mixed` below instead of rebinding it, or the
+        // default would be read back as the new type (`null` for a null write, a string pointer
+        // for a string write). The default stays observable and every writer's value fits.
         _ => {
             if is_empty_array_placeholder(current)
                 && matches!(val_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
@@ -803,6 +806,14 @@ pub(super) fn refined_untyped_property_assignment_type(
             }
             if definitely_initialized && *val_ty == PhpType::Int && !already_refined_in_pass {
                 return None;
+            }
+            // A `buffer<T>`, pointer word or object has no usable boxed `Mixed` form for the typed
+            // reads that follow (`$this->box->items[0]->x`): the `public $box = 0;` placeholder
+            // idiom keeps its historical rebind to the pointer-shaped slot.
+            if *current == PhpType::Int
+                && matches!(val_ty, PhpType::Buffer(_) | PhpType::Pointer(_) | PhpType::Object(_))
+            {
+                return Some(val_ty.clone());
             }
             (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
         }
@@ -846,6 +857,24 @@ fn refine_object_property_type(
         let Some(slot) = class_info.visible_property_index(property) else {
             return;
         };
+        // A program that can hydrate objects from data typed this slot Mixed because it has a
+        // writer whose type no assignment shows; no assignment narrows it back.
+        if checker.program_can_hydrate_objects
+            && class_info.properties[slot].1 == PhpType::Mixed
+            && !class_info.is_internal
+        {
+            return;
+        }
+        if *val_ty == PhpType::Void {
+            // A null write leaves a `Void` slot as it is, so remember it: a constructor
+            // argument typing the slot afterwards must not hide this writer.
+            let declaring = class_info
+                .property_declaring_classes
+                .get(property)
+                .cloned()
+                .unwrap_or_else(|| class_name.to_string());
+            checker.null_written_properties.insert((declaring, property.to_string()));
+        }
         let Some(refined_ty) = refined_untyped_property_assignment_type(
             checker,
             &class_info.properties[slot].1,

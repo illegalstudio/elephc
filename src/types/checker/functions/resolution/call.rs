@@ -531,19 +531,27 @@ impl Checker {
                     ));
                 }
                 if ty == PhpType::Callable {
-                    if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        // A callback with no known signature must not leave another caller's
+                        // record standing as if it described this one too.
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 if is_callable_array_type(&ty) {
-                    if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_array_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 let param_name = decl
