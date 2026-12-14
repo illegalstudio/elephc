@@ -708,7 +708,7 @@ pub(super) fn lower_planned_collector_new(
     }
     let candidates = dynamic_new_planned_candidate_classes(ctx, args, true);
     if candidates.is_empty() { return None; }
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr);
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, None);
     let ty = PhpType::Object(fallback.to_string());
     let object = ctx.emit_owned_value(Op::MixedUnbox, vec![mixed.value], None, ty.clone(),
         Op::mixed_unbox_effects(&ty), Some(expr.span));
@@ -749,7 +749,7 @@ pub(super) fn lower_planned_guarded_static_new(
     if !guarded {
         return None;
     }
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr);
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, Some(fallback));
     let ty = PhpType::Object(fallback.to_string());
     let object = ctx.emit_owned_value(Op::MixedUnbox, vec![mixed.value], None, ty.clone(),
         Op::mixed_unbox_effects(&ty), Some(expr.span));
