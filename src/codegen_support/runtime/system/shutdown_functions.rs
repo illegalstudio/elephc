@@ -28,6 +28,7 @@
 //!   It also releases an uncaught exception that was already reported, so a later throw does
 //!   not chain it as its previous exception.
 
+use elephc_memoir::{buffers::owned_bytes, exception_state::{ACTIVE_EXCEPTION, HANDLER_CHAIN}};
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
@@ -111,7 +112,7 @@ fn emit_register(emitter: &mut Emitter) {
         a.store(argument, slot);
     }
     a.li(ret, NODE_BYTES);
-    a.call("__rt_heap_alloc");
+    owned_bytes::emit_allocate(a.e);
     a.li(t0, 0);
     a.store_word(t0, ret, NODE_NEXT);
     for (slot, field) in [(R_DESCRIPTOR, NODE_DESCRIPTOR), (R_ARGUMENTS, NODE_ARGUMENTS), (R_SCOPE, NODE_SCOPE)] {
@@ -153,15 +154,15 @@ fn emit_run(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(a.e, t0, "_rt_shutdown_running", 0);
 
     a.note("-- an escaping throw is uncaught, never a catch around the exit that began shutdown --");
-    abi::emit_load_symbol_to_reg(a.e, t0, "_exc_handler_top", 0);
+    HANDLER_CHAIN.emit_load(a.e, t0);
     a.store(t0, RUN_HANDLER);
-    abi::emit_store_zero_to_symbol(a.e, "_exc_handler_top", 0);
+    HANDLER_CHAIN.emit_clear(a.e);
 
     a.note("-- release an already reported exception so a later throw does not chain it --");
     let exception = a.ret;
-    abi::emit_load_symbol_to_reg(a.e, exception, "_exc_value", 0);
+    ACTIVE_EXCEPTION.emit_load(a.e, exception);
     a.bri(Cond::Eq, exception, 0, "next");
-    abi::emit_store_zero_to_symbol(a.e, "_exc_value", 0);
+    ACTIVE_EXCEPTION.emit_clear(a.e);
     a.call("__rt_decref_any");
 
     a.label("next");
@@ -181,7 +182,7 @@ fn emit_run(emitter: &mut Emitter) {
     }
     let block = a.ret;
     a.mov(block, t0);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe(a.e, block);
     let (descriptor, arguments, scope) = (a.arg(0), a.arg(1), a.arg(2));
     a.load(descriptor, RUN_DESCRIPTOR);
     a.load(arguments, RUN_ARGUMENTS);
@@ -193,7 +194,7 @@ fn emit_run(emitter: &mut Emitter) {
 
     a.label("drained");
     a.load(t0, RUN_HANDLER);
-    abi::emit_store_reg_to_symbol(a.e, t0, "_exc_handler_top", 0);
+    HANDLER_CHAIN.emit_publish(a.e, t0);
     a.label("done");
     abi::emit_frame_restore(a.e, RUN_FRAME);
     abi::emit_return(a.e);
@@ -223,7 +224,7 @@ fn emit_release(emitter: &mut Emitter) {
     a.load_word(ret, t0, NODE_DESCRIPTOR);
     a.call("__rt_callable_descriptor_release");
     a.load(ret, RELEASE_NODE);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe(a.e, ret);
     a.jmp("next");
     a.label("done");
     for symbol in SHUTDOWN_WORDS {

@@ -1451,6 +1451,22 @@ mod tests {
         assert_eq!(combined.iter().filter(|entry| **entry == LinkRequirement::Bridge("elephc_reference")).count(), 1);
     }
 
+    /// The branch-specific resource flag and upstream runtime flags select distinct cache entries.
+    #[test]
+    fn test_ffi_and_process_resource_use_distinct_runtime_cache_bits() {
+        let process = RuntimeFeatures { process_resource: true, ..RuntimeFeatures::none() };
+        let ffi = RuntimeFeatures { ffi: true, ..RuntimeFeatures::none() };
+        let case = RuntimeFeatures { mb_case: true, ..RuntimeFeatures::none() };
+        let combined = RuntimeFeatures { ffi: true, mb_case: true, ..process };
+        assert_eq!(process.cache_key_bits(), 1 << 22);
+        assert_eq!(ffi.cache_key_bits(), 1 << 23);
+        assert_eq!(case.cache_key_bits(), 1 << 24);
+        assert_eq!(
+            combined.cache_key_bits(),
+            process.cache_key_bits() | ffi.cache_key_bits() | case.cache_key_bits(),
+        );
+    }
+
     /// Verifies eval plus regex requests PCRE2, the eval bridge archives and the runtime-bridge
     /// libraries.
     #[test]

@@ -25,6 +25,7 @@
 //!   fragments to the warning dispatcher, the escaped value through a 64-byte frame buffer:
 //!   no heap block of the helper is live when an error handler runs and throws.
 
+use elephc_memoir::{ValueTag, values::mixed_boxing::{self, TagWidth}};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
@@ -65,8 +66,6 @@ fn text_len(symbol: &str) -> usize {
         .expect("known ini quantity text")
 }
 
-const TAG_STRING: i64 = 1;
-const TAG_BOOL: i64 = 3;
 
 // Frame slots of the include_path helpers.
 const IP_NEW: usize = 8;
@@ -139,7 +138,7 @@ pub fn emit_ini_config(emitter: &mut Emitter) {
 /// Boxes the live `include_path` (or the startup value in `IP_STARTUP`) as a `Mixed` string.
 fn box_current_include_path(a: &mut Asm<'_>, prefix: &str) {
     let [t0, ..] = a.t;
-    let [tag, low, high] = a.boxed;
+    let [_, low, high] = a.boxed;
     let startup = format!("{prefix}_startup");
     let boxed = format!("{prefix}_box");
     abi::emit_load_symbol_to_reg(a.e, t0, INCLUDE_PATH_WORDS[0], 0);
@@ -153,8 +152,7 @@ fn box_current_include_path(a: &mut Asm<'_>, prefix: &str) {
     a.load(low, IP_STARTUP);
     a.load(high, IP_STARTUP_LEN);
     a.bind(&boxed);
-    a.li(tag, TAG_STRING);
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(a.e, ValueTag::STRING, TagWidth::Word64);
 }
 
 /// Emits `__rt_get_include_path(startup, startup_len)`: a fresh `Mixed` string of the live
@@ -211,11 +209,10 @@ fn emit_set_include_path(emitter: &mut Emitter) {
     a.label("scanned");
     a.note("-- an empty path is refused with false --");
     a.bri(Cond::Ne, t2, 0, "accept");
-    let [tag, low, high] = a.boxed;
+    let [_, low, high] = a.boxed;
     a.li(low, 0);
     a.li(high, 0);
-    a.li(tag, TAG_BOOL);
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(a.e, ValueTag::BOOL, TagWidth::Word64);
     a.jmp("done");
 
     a.label("accept");
@@ -228,7 +225,7 @@ fn emit_set_include_path(emitter: &mut Emitter) {
     a.call("__rt_str_persist");
     a.store(pointer, IP_COPY);
     abi::emit_load_symbol_to_reg(a.e, ret, INCLUDE_PATH_WORDS[0], 0);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(a.e, ret);
     a.load(t0, IP_COPY);
     abi::emit_store_reg_to_symbol(a.e, t0, INCLUDE_PATH_WORDS[0], 0);
     a.load(t0, IP_NEW_LEN);
@@ -249,7 +246,7 @@ fn emit_include_path_release(emitter: &mut Emitter) {
     let a = Asm::new(emitter, "__rt_include_path_release");
     let block = a.ret;
     abi::emit_load_symbol_to_reg(a.e, block, INCLUDE_PATH_WORDS[0], 0);
-    abi::emit_call_label(a.e, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(a.e, block);
     for symbol in INCLUDE_PATH_WORDS {
         abi::emit_store_zero_to_symbol(a.e, symbol, 0);
     }
@@ -301,20 +298,18 @@ fn emit_get_cfg_var(emitter: &mut Emitter) {
     a.jmp("row");
 
     a.label("found");
-    let [tag, low, high] = a.boxed;
+    let [_, low, high] = a.boxed;
     a.load_word(t0, t1, 24);
     a.load_word(t1, t1, 16);
     a.mov(low, t1);
     a.mov(high, t0);
-    a.li(tag, TAG_STRING);
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(a.e, ValueTag::STRING, TagWidth::Word64);
     a.jmp("done");
 
     a.label("missing");
     a.li(low, 0);
     a.li(high, 0);
-    a.li(tag, TAG_BOOL);
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(a.e, ValueTag::BOOL, TagWidth::Word64);
     a.label("done");
     abi::emit_frame_restore(a.e, CFG_FRAME);
     abi::emit_return(a.e);
