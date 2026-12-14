@@ -87,8 +87,9 @@ pub(super) fn try_lower_private_late_static_call(
 }
 
 thread_local! {
-    /// Set while the override dispatch lowers its late-bound fallback call, so that call keeps
-    /// the ordinary `static::` lowering instead of building the arms again.
+    /// Set just before the override dispatch lowers its late-bound fallback call, so that call
+    /// keeps the ordinary `static::` lowering instead of building the arms again. The selector
+    /// clears it on entry: a `static::` call nested in the fallback's arguments selects its own.
     static OVERRIDE_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -112,10 +113,8 @@ pub(super) fn try_lower_override_late_static_call(
     }
     let reference_assignment = ctx.reference_call_context.as_ref()
         .is_some_and(|context| context.depth == ctx.expression_depth);
-    let dynamic_unpack = args.iter().any(is_spread_arg)
-        && crate::types::call_args::expand_planned_positional_spreads(args).is_none();
     // The fallback arm lowers the ordinary late-bound call through this same entry point.
-    if reference_assignment || dynamic_unpack || OVERRIDE_FALLBACK.with(|flag| flag.get()) {
+    if OVERRIDE_FALLBACK.with(|flag| flag.replace(false)) || reference_assignment {
         return None;
     }
     let scope = ctx.current_class.clone()?;
@@ -129,6 +128,11 @@ pub(super) fn try_lower_override_late_static_call(
     let scope_implementation = scope_info.static_method_impl_classes.get(&key).cloned()
         .unwrap_or_else(|| scope.clone());
     let named = static_method_implementation_signature(ctx, receiver, method)?.clone();
+    let expanded = super::selected_override_dispatch::expand_static_named_spreads(&named, args);
+    let args = expanded.as_deref().unwrap_or(args);
+    if super::selected_override_dispatch::has_dynamic_unpack(args) {
+        return None;
+    }
     let mut names = ctx.classes.keys().cloned().collect::<Vec<_>>();
     names.sort();
     // Once one redeclaration needs its own binding, the fallback below calls the scope's method

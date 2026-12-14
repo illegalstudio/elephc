@@ -36,17 +36,61 @@ pub(super) fn lower(
     // By-reference result assignments and runtime unpacks keep the ordinary call shape.
     let reference_assignment = ctx.reference_call_context.as_ref()
         .is_some_and(|context| context.depth == ctx.expression_depth);
-    let dynamic_unpack = args.iter().any(is_spread_arg)
-        && crate::types::call_args::expand_planned_positional_spreads(args).is_none();
-    if reference_assignment || dynamic_unpack { return None; }
+    if reference_assignment { return None; }
     let object_type = ctx.builder.value_php_type(object.value);
     let (receiver_class, _) = singular_object_class(&object_type)?;
     let receiver_class = receiver_class.to_string();
     let named = method_signature(ctx, object.value, method)?;
+    let expanded = expand_static_named_spreads(&named, args);
+    let args = expanded.as_deref().unwrap_or(args);
+    if has_dynamic_unpack(args) { return None; }
     let arms = plan(ctx, &receiver_class, method, &named, args);
     if arms.is_empty() { return None; }
     let evaluate_first = can_evaluate_arguments_first(&named, args);
     Some(dispatch(ctx, object, method, args, op, expr, &arms, evaluate_first))
+}
+
+/// Whether the call unpacks an argument list whose shape is only known at run time.
+pub(super) fn has_dynamic_unpack(args: &[Expr]) -> bool {
+    args.iter().any(is_spread_arg)
+        && crate::types::call_args::expand_planned_positional_spreads(args).is_none()
+}
+
+/// Rewrites `m(...['x' => $v])` as `m(x: $v)`, so each arm binds the names its method declares.
+///
+/// Returns `None`, which keeps the unpack as written, unless every unpack is a literal whose keys
+/// are all distinct non-numeric strings, no positional argument follows one, and no name repeats
+/// an argument already passed (`named` gives the positional ones their names): PHP reports those
+/// calls at run time, and the ordinary lowering does so.
+pub(super) fn expand_static_named_spreads(named: &FunctionSig, args: &[Expr]) -> Option<Vec<Expr>> {
+    if !args.iter().any(is_spread_arg) { return None; }
+    let mut supplied: HashSet<String> = HashSet::new();
+    let mut seen_name = false;
+    for (index, arg) in args.iter().enumerate() {
+        let names = match &arg.kind {
+            ExprKind::NamedArg { name, .. } => vec![name.clone()],
+            ExprKind::Spread(inner) => {
+                let ExprKind::ArrayLiteralAssoc(pairs) = &inner.kind else { return None; };
+                let expanded = crate::types::call_args::expand_static_assoc_spread_args(
+                    std::slice::from_ref(arg));
+                let names = expanded.iter().map(|arg| match &arg.kind {
+                    ExprKind::NamedArg { name, .. } => Some(name.clone()),
+                    _ => None,
+                }).collect::<Option<Vec<_>>>()?;
+                // A repeated key evaluates both values but passes one: keep the array.
+                if names.len() != pairs.len() { return None; }
+                names
+            }
+            _ if seen_name => return None,
+            _ => {
+                supplied.extend(named.params.get(index).map(|param| param.0.clone()));
+                continue;
+            }
+        };
+        seen_name = true;
+        if names.into_iter().any(|name| !supplied.insert(name)) { return None; }
+    }
+    Some(crate::types::call_args::expand_static_assoc_spread_args(args))
 }
 
 /// Returns the implementing classes that need their own arm, deepest first.
