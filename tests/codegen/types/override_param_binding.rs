@@ -276,3 +276,45 @@ echo Q::go([1]), " ", Q::go(null), "\n";
 Q:array Q:NULL
 "#);
 }
+
+/// A literal string-key unpack is bound by the override the runtime class selects, as the same
+/// named arguments are, for an instance call and a late-static one.
+#[test]
+fn test_static_named_spread_binds_the_selected_override() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    function m(string $x, array $a = []): string { return "A:$x:" . count($a); }
+    static function s(string $x, array $a = []): string { return "A:$x:" . count($a); }
+    static function go() { return static::s(...['x' => 's']); }
+}
+class B extends A {
+    function m(?string $x, array $a = []): string { return "B:" . var_export($x, true) . ":" . count($a); }
+    static function s(?string $x, array $a = []): string { return "B:" . var_export($x, true) . ":" . count($a); }
+}
+function f(A $o) { return $o->m(...['x' => 's']); }
+function g(A $o) { return $o->m('p', ...['a' => [1, 2]]); }
+echo f(new A), " ", f(new B), " ", g(new A), " ", g(new B), " ", A::go(), " ", B::go(), "\n";
+"#,
+    );
+    assert_eq!(out, "A:s:0 B:'s':0 A:p:2 B:'p':2 A:s:0 B:'s':0\n");
+}
+
+/// A `static::` call nested in the arguments of another one still selects its own override when
+/// the outer call takes its fallback arm.
+#[test]
+fn test_nested_late_static_call_selects_its_own_override() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    static function outer(mixed $x, int $d = 1): string { return "o" . var_export($x, true) . $d; }
+    static function inner(string $v): string { return "Ai$v"; }
+    static function go(mixed $v) { return static::outer(x: static::inner($v)); }
+}
+class B extends A { static function outer(mixed $x, int $d = 2): string { return "O" . var_export($x, true) . $d; } }
+class C extends A { static function inner(mixed $v): string { return "Ci" . gettype($v); } }
+echo A::go("q"), " ", B::go("q"), " ", C::go(5), " ", C::go(null), "\n";
+"#,
+    );
+    assert_eq!(out, "o'Aiq'1 O'Aiq'2 o'Ciinteger'1 o'CiNULL'1\n");
+}
