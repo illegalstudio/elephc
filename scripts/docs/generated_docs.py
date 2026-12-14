@@ -129,7 +129,12 @@ def check(repo: Path, base: str, head: str) -> int:
 
 
 def restore(repo: Path, base: str) -> int:
-    """Rewrite the work tree's generated content from ``base``; return a process exit status."""
+    """Rewrite generated content from ``base`` in the work tree and the index.
+
+    Every restored path is staged, module pages included, so a plain ``git commit``
+    records the whole restore. Staging a module page also stages any uncommitted
+    hand-written edit to its prose. Returns a process exit status.
+    """
     for path in GENERATED_PATHS:
         in_base = git(repo, "ls-tree", "-r", "--name-only", base, "--", path).stdout.strip()
         in_tree = git(repo, "ls-files", "--", path).stdout.strip()
@@ -146,9 +151,10 @@ def restore(repo: Path, base: str) -> int:
         updated = with_block(text, generated_block(file_at(repo, base, page)))
         if updated != text:
             target.write_text(updated, encoding="utf-8")
+            git(repo, "add", "--", page)
             restored += 1
     print(f"Restored the generated documentation of {base} ({restored} module page block(s) rewritten).")
-    print("Review `git status`, then commit.")
+    print("The restore is staged: review `git status`, then commit.")
     return 0
 
 

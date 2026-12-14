@@ -141,7 +141,13 @@ class GeneratedDocsTests(unittest.TestCase):
         self.assertEqual(self.run_check(self.base)[0], 1)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(docs.restore(self.repo, self.base), 0)
-        self.commit("restore generated docs")
+        # The restore must be staged in full, module pages included, so a plain commit
+        # (no `git add`) carries all of it.
+        self.assertEqual(self.git("diff", "--name-only"), "")
+        staged = self.git("diff", "--cached", "--name-only").split()
+        self.assertIn("docs/php/mysqli.md", staged)
+        self.assertIn("docs/php/pdo.md", staged)
+        self.git("commit", "--quiet", "-m", "restore generated docs")
         self.assertEqual(self.run_check(self.base), (0, ""))
         self.assertFalse((self.repo / "docs/php/builtins/string/str_rot13.md").exists())
         self.assertTrue((self.repo / "docs/internals/builtins/string/strlen.md").exists())

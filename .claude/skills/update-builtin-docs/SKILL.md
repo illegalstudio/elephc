@@ -55,6 +55,12 @@ git diff --check
 ```bash
 git fetch origin main
 python3 scripts/docs/generated_docs.py restore --base origin/main --merge-base
+```
+
+   `restore` stages what it puts back. `check` compares commits, not the work tree, so
+   when `git status` shows staged changes, commit them first, then confirm:
+
+```bash
 python3 scripts/docs/generated_docs.py check --base origin/main --merge-base
 ```
 

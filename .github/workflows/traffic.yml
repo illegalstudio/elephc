@@ -80,9 +80,10 @@ jobs:
 
   collect:
     # Statistics are published even when documentation generation failed: that job's
-    # failure still marks the run red, and its patch is simply absent below.
+    # failure still marks the run red, and its patch is simply absent below. A cancelled
+    # run publishes nothing, because its push to main would restart the merge queue.
     needs: generated-docs
-    if: always() && github.ref == 'refs/heads/main'
+    if: always() && !cancelled() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       # Pinned to a full commit SHA rather than the `v2` tag: this step receives
