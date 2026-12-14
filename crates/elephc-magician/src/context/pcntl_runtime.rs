@@ -93,6 +93,26 @@ impl Clone for EvalPcntlContextLease {
 mod lease_tests {
     use super::*;
 
+    /// Two retentions of the same context add one drainable request owner.
+    #[test]
+    fn request_shutdown_drains_a_retained_context_once() {
+        let mut cell = 0_u64;
+        let mut context = Box::new(ElephcEvalContext::new());
+        let address = context.as_mut() as *mut ElephcEvalContext;
+        context.set_static_local(
+            "handler",
+            "saved",
+            RuntimeCellHandle::from_raw(std::ptr::from_mut(&mut cell).cast()),
+        );
+
+        retain_for_request_shutdown(&mut context);
+        retain_for_request_shutdown(&mut context);
+        assert_eq!(take_request_owner(), Some(address));
+        assert_eq!(take_request_owner(), None);
+        assert!(!context.release_abi_owner(), "the original frame still owns the context");
+        assert!(context.release_abi_owner(), "shutdown releases the last owner");
+    }
+
     /// The last exported lease forwards the detached context's Throwable to its caller.
     #[test]
     fn last_exported_handler_lease_propagates_detached_context_throwable() {
@@ -405,7 +425,8 @@ pub(crate) fn retain_for_request_shutdown(context: &mut ElephcEvalContext) {
         if !owners.shutting_down && !owners.contexts.contains(address)
             && context.retain_abi_owner().is_ok()
         {
-            debug_assert!(owners.contexts.insert_unique(address));
+            let inserted = owners.contexts.insert_unique(address);
+            debug_assert!(inserted);
         }
     });
 }
@@ -425,7 +446,6 @@ pub(crate) fn request_shutdown_started() -> bool {
 }
 
 /// Detaches one request lease for release while its context registries are still live.
-#[cfg(not(test))]
 pub(crate) fn take_request_owner() -> Option<*mut ElephcEvalContext> {
     REQUEST_OWNERS.with(|owners| {
         owners.borrow_mut().contexts.pop().map(|address| address as *mut ElephcEvalContext)
