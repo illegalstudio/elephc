@@ -265,6 +265,7 @@ pub fn emit_assertions(emitter: &mut Emitter) {
     emit_ini_set(emitter);
     emit_protected(emitter, "__rt_ini_assert_deprecate", deprecate_body);
     emit_protected(emitter, "__rt_ini_assert_release", release_body);
+    emit_protected(emitter, "__rt_ini_assert_unbind", unbind_body);
     emit_assert(emitter);
     emit_assert_options(emitter);
     emit_callback_bindings(emitter);
@@ -579,7 +580,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.label("callback");
     a.note("-- OnChangeCallback() at run time: the callback restarts from the new text --");
     release_callback(&mut a, "callback_dropped");
-    drop_current_binding(&mut a);
+    unbind_current(&mut a, "callback_dropped_unbound");
     a.load(t0, S_NULL);
     a.bri(Cond::Ne, t0, 0, "texts");
     a.load(t0, S_TEXT_LEN);
@@ -588,6 +589,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     deprecate(&mut a, "callback");
     a.note("-- the error handler may have installed a callback meanwhile: the new one replaces it --");
     release_callback(&mut a, "callback_replaced");
+    unbind_current(&mut a, "callback_replaced_unbound");
     let [kind, low, high] = a.boxed;
     a.load(high, S_TEXT_LEN);
     a.load(low, S_TEXT);
@@ -710,6 +712,32 @@ fn release_body(emitter: &mut Emitter) {
     let ret = abi::int_result_reg(emitter);
     abi::emit_load_temporary_stack_slot(emitter, ret, 224);
     abi::emit_call_label(emitter, "__rt_decref_mixed");
+}
+
+/// Drops the binding of the current callback like `drop_current_binding`, through
+/// `__rt_ini_assert_unbind`: the descriptor can hold the last reference to an object callback,
+/// whose destructor's exception waits in `S_THROWN` as `release_callback` says; `tag` names
+/// a fresh local label.
+fn unbind_current(a: &mut Asm<'_>, tag: &str) {
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    let which = a.arg(0);
+    a.li(which, BINDING_CURRENT);
+    a.call("__rt_ini_assert_unbind");
+    a.bri(Cond::Eq, ret, 0, tag);
+    wait_thrown(a, &format!("{tag}_thrown"));
+    a.label(tag);
+    a.li(t0, 0);
+    a.symbol(t1, "_assert_callback_pending");
+    a.store_word(t0, t1, 0);
+}
+
+/// The body of `__rt_ini_assert_unbind(which)`, an exception boundary around
+/// `__rt_assert_callback_drop(which)` that answers 2 when a destructor it runs throws.
+fn unbind_body(emitter: &mut Emitter) {
+    let which = abi::int_arg_reg_name(emitter.target, 0);
+    abi::emit_load_temporary_stack_slot(emitter, which, 224);
+    abi::emit_call_label(emitter, "__rt_assert_callback_drop");
 }
 
 /// Raises php-src's `ini_set(): assert.X INI setting is deprecated` (or `ini_restore()`'s) for
