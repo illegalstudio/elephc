@@ -407,6 +407,185 @@ try {
     );
 }
 
+/// Verifies invalid `SplFileInfo` spread sources throw PHP's `TypeError` before iteration on both
+/// direct and dynamic paths (including when a positional filename is already supplied) while
+/// preserving valid iterable unpacking and temporary lifetimes.
+#[test]
+fn test_spl_file_info_invalid_spread_sources_and_iterables() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class InheritedInfo extends SplFileInfo {}
+class Probe implements Stringable {
+    public function __construct(public string $label) {
+        echo "new:", $this->label, "\n";
+    }
+    public function __toString(): string {
+        echo "str:", $this->label, "\n";
+        return $this->label;
+    }
+    public function __destruct() {
+        echo "del:", $this->label, "\n";
+    }
+}
+class IterProbe implements IteratorAggregate {
+    public function __construct(public string $label, public array $items) {
+        echo "new-iter:", $this->label, "\n";
+    }
+    public function getIterator(): Traversable {
+        echo "get-iter:", $this->label, "\n";
+        return new ArrayIterator($this->items);
+    }
+    public function __destruct() {
+        echo "del-iter:", $this->label, "\n";
+    }
+}
+
+function make_direct(mixed $args): SplFileInfo {
+    return new SplFileInfo(...$args);
+}
+function make_direct_prefix(mixed $args): SplFileInfo {
+    return new SplFileInfo("file", ...$args);
+}
+function make_inherited_prefix(mixed $args): InheritedInfo {
+    return new InheritedInfo("file", ...$args);
+}
+function make_surplus_prefix(mixed $args): SplFileInfo {
+    return new SplFileInfo("a", "b", ...$args);
+}
+function make_dynamic(string $class, mixed $args): object {
+    return new $class(...$args);
+}
+function make_dynamic_prefix(string $class, mixed $args): object {
+    return new $class("file", ...$args);
+}
+function mixed_probe(string $label): mixed {
+    return new Probe($label);
+}
+function make_probe_prefix(mixed $args): SplFileInfo {
+    return new SplFileInfo(mixed_probe("prefix"), ...$args);
+}
+function bad_probe(): mixed {
+    return new Probe("bad");
+}
+function extra_iter(): mixed {
+    return new IterProbe("extra", ["x"]);
+}
+
+try {
+    make_direct(123);
+} catch (TypeError $e) {
+    echo "direct-123:", $e->getMessage(), "\n";
+}
+try {
+    make_direct_prefix(123);
+} catch (TypeError $e) {
+    echo "prefix-123:", $e->getMessage(), "\n";
+}
+try {
+    make_inherited_prefix(123);
+} catch (TypeError $e) {
+    echo "inherited-prefix-123:", $e->getMessage(), "\n";
+}
+try {
+    make_surplus_prefix(123);
+} catch (TypeError $e) {
+    echo "surplus-123:", $e->getMessage(), "\n";
+}
+try {
+    make_dynamic(SplFileInfo::class, 123);
+} catch (TypeError $e) {
+    echo "dyn-direct-123:", $e->getMessage(), "\n";
+}
+try {
+    make_dynamic_prefix(SplFileInfo::class, 123);
+} catch (TypeError $e) {
+    echo "dyn-direct-prefix-123:", $e->getMessage(), "\n";
+}
+try {
+    make_dynamic(InheritedInfo::class, 123);
+} catch (TypeError $e) {
+    echo "dyn-inherited-123:", $e->getMessage(), "\n";
+}
+try {
+    make_dynamic_prefix(InheritedInfo::class, 123);
+} catch (TypeError $e) {
+    echo "dyn-inherited-prefix-123:", $e->getMessage(), "\n";
+}
+try {
+    make_direct_prefix(null);
+} catch (TypeError $e) {
+    echo "prefix-null:", $e->getMessage(), "\n";
+}
+try {
+    new SplFileInfo(...bad_probe());
+} catch (TypeError $e) {
+    echo "direct-probe:", $e->getMessage(), "\n";
+}
+try {
+    make_probe_prefix(123);
+} catch (TypeError $e) {
+    echo "probe-prefix-123:", $e->getMessage(), "\n";
+}
+
+echo "array-iter:", make_direct(new ArrayIterator(["iter-file"]))->getPathname(), "\n";
+$ok = make_direct(new IterProbe("ok", ["probe-file"]));
+echo "iter-ok:", $ok->getPathname(), "\n";
+$prefixOk = make_direct_prefix(new IterProbe("empty", []));
+echo "iter-empty:", $prefixOk->getPathname(), "\n";
+$dynPrefixOk = make_dynamic_prefix(InheritedInfo::class, new IterProbe("dyn-empty", []));
+echo "dyn-iter-empty:", $dynPrefixOk->getPathname(), "\n";
+try {
+    new SplFileInfo("file", ...extra_iter());
+} catch (ArgumentCountError $e) {
+    echo "iter-extra:", $e->getMessage(), "\n";
+}
+"#,
+    );
+    let int_err = "Only arrays and Traversables can be unpacked, int given";
+    let null_err = "Only arrays and Traversables can be unpacked, null given";
+    let probe_err = "Only arrays and Traversables can be unpacked, Probe given";
+    let two_err = "SplFileInfo::__construct() expects exactly 1 argument, 2 given";
+    assert_eq!(
+        out.stdout,
+        format!(
+            concat!(
+                "direct-123:{int_err}\n",
+                "prefix-123:{int_err}\n",
+                "inherited-prefix-123:{int_err}\n",
+                "surplus-123:{int_err}\n",
+                "dyn-direct-123:{int_err}\n",
+                "dyn-direct-prefix-123:{int_err}\n",
+                "dyn-inherited-123:{int_err}\n",
+                "dyn-inherited-prefix-123:{int_err}\n",
+                "prefix-null:{null_err}\n",
+                "new:bad\ndel:bad\ndirect-probe:{probe_err}\n",
+                "new:prefix\ndel:prefix\nprobe-prefix-123:{int_err}\n",
+                "array-iter:iter-file\n",
+                "new-iter:ok\nget-iter:ok\ndel-iter:ok\niter-ok:probe-file\n",
+                "new-iter:empty\nget-iter:empty\ndel-iter:empty\niter-empty:file\n",
+                "new-iter:dyn-empty\nget-iter:dyn-empty\ndel-iter:dyn-empty\ndyn-iter-empty:file\n",
+                "new-iter:extra\nget-iter:extra\ndel-iter:extra\niter-extra:{two_err}\n",
+            ),
+            int_err = int_err,
+            null_err = null_err,
+            probe_err = probe_err,
+            two_err = two_err,
+        ),
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("foreach()"),
+        "invalid spread should fail before iteration: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "stderr: {}",
+        out.stderr
+    );
+}
+
 /// Verifies SplFileInfo factories honor explicit and stored class-string overrides.
 #[test]
 fn test_spl_file_info_factory_class_overrides() {

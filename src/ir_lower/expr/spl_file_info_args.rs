@@ -347,13 +347,16 @@ fn count_spl_file_info_unpacked_args(
     if all_indexed && (positional_count >= 1 || spread_indices.len() == 1) {
         let mut total = emit_i64_at_span(ctx, positional_count as i64, span);
         for index in spread_indices {
+            let arg_span = args[index].span;
+            let source = borrow_rooted_value(ctx, raw_operands[index], arg_span);
+            super::array_push_spread::validate_unpack_source_value(ctx, source, arg_span);
             let len = ctx.emit_value(
                 Op::ArrayLen,
                 vec![raw_operands[index]],
                 None,
                 PhpType::Int,
                 Op::ArrayLen.default_effects(),
-                Some(args[index].span),
+                Some(arg_span),
             );
             total = if positional_count == 0 && index == 0 {
                 len
@@ -364,7 +367,7 @@ fn count_spl_file_info_unpacked_args(
                     None,
                     PhpType::Int,
                     Op::IAdd.default_effects(),
-                    Some(args[index].span),
+                    Some(arg_span),
                 )
             };
         }
@@ -396,6 +399,8 @@ fn count_spl_file_info_unpacked_args(
             ctx.builder.value_php_type(spread_id).codegen_repr(),
             PhpType::Array(_)
         ) {
+            let source = borrow_rooted_value(ctx, spread_id, arg_span);
+            super::array_push_spread::validate_unpack_source_value(ctx, source, arg_span);
             let len = ctx.emit_value(
                 Op::ArrayLen,
                 vec![spread_id],
@@ -485,6 +490,7 @@ fn count_non_indexed_spl_file_info_spread(
     span: Span,
 ) {
     let source = borrow_rooted_value(ctx, spread_id, span);
+    super::array_push_spread::validate_unpack_source_value(ctx, source, span);
     let (iterator, iterator_owner, _) = ctx.emit_iter_start(source, false, span);
     let key_slot = captured_first.map(|_| {
         let name = ctx.declare_hidden_temp(PhpType::Mixed);

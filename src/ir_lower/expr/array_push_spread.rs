@@ -107,14 +107,7 @@ fn stage_spread(
     names_slot: &str, span: Span,
 ) -> String {
     let source_slot = stage_value(ctx, expr);
-    let source = ctx.load_local(&source_slot, Some(span));
-    let null = ctx.emit_value(Op::IsNull, vec![source.value], None, PhpType::Bool,
-        Op::IsNull.default_effects(), Some(span));
-    require(ctx, null, "TypeError", "Only arrays and Traversables can be unpacked, null given", false, span);
-    let iterable = ctx.emit_value(Op::TypePredicate, vec![source.value],
-        Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::Iterable)), PhpType::Bool,
-        Op::TypePredicate.default_effects(), Some(span));
-    require_iterable(ctx, iterable, &source_slot, span);
+    validate_unpack_source_slot(ctx, &source_slot, span);
     let source_type = ctx.local_type(&source_slot).codegen_repr();
     let element = match source_type.clone() {
         PhpType::Array(element) => *element,
@@ -275,9 +268,52 @@ fn append_value(
     emit_builtin_call_value(ctx, canonical, vec![array.value, value.value], PhpType::Int, span, None);
 }
 
-/// Raises PHP's dynamic unpack TypeError when a staged source is not iterable.
+/// Validates a staged unpack source local as an array or `Traversable`, throwing PHP's
+/// `TypeError` (`Only arrays and Traversables can be unpacked, <type> given`) before iteration.
+pub(super) fn validate_unpack_source_slot(
+    ctx: &mut LoweringContext<'_, '_>, source_slot: &str, span: Span,
+) {
+    let source = ctx.load_local(source_slot, Some(span));
+    validate_unpack_source(ctx, source, Some(source_slot), span);
+}
+
+/// Validates a rooted unpack source value as an array or `Traversable`, throwing PHP's
+/// `TypeError` (`Only arrays and Traversables can be unpacked, <type> given`) before iteration.
+///
+/// The checked value stays borrowed on the valid path so refcounted iterables keep their
+/// existing lifetime; only the cold rejection branch stages a temporary for diagnostics.
+pub(super) fn validate_unpack_source_value(
+    ctx: &mut LoweringContext<'_, '_>, source: LoweredValue, span: Span,
+) {
+    validate_unpack_source(ctx, source, None, span);
+}
+
+/// Shared unpack source check rejecting null and non-iterable values before iteration begins.
+fn validate_unpack_source(
+    ctx: &mut LoweringContext<'_, '_>, source: LoweredValue, source_slot: Option<&str>, span: Span,
+) {
+    let null = ctx.emit_value(Op::IsNull, vec![source.value], None, PhpType::Bool,
+        Op::IsNull.default_effects(), Some(span));
+    require(ctx, null, "TypeError", "Only arrays and Traversables can be unpacked, null given", false, span);
+    if matches!(
+        ctx.builder.value_php_type(source.value).codegen_repr(),
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable
+    ) || matches!(
+        ctx.builder.value_php_type(source.value).codegen_repr(),
+        PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("Traversable")
+    ) {
+        return;
+    }
+    let iterable = ctx.emit_value(Op::TypePredicate, vec![source.value],
+        Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::Iterable)), PhpType::Bool,
+        Op::TypePredicate.default_effects(), Some(span));
+    require_iterable(ctx, iterable, source, source_slot, span);
+}
+
+/// Raises PHP's dynamic unpack TypeError when an unpack source is not iterable.
 fn require_iterable(
-    ctx: &mut LoweringContext<'_, '_>, condition: LoweredValue, source_slot: &str, span: Span,
+    ctx: &mut LoweringContext<'_, '_>, condition: LoweredValue, source_value: LoweredValue,
+    source_slot: Option<&str>, span: Span,
 ) {
     let valid = ctx.builder.create_named_block("push.unpack.iterable", Vec::new());
     let invalid = ctx.builder.create_named_block("push.unpack.non_iterable", Vec::new());
@@ -289,7 +325,14 @@ fn require_iterable(
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(invalid);
-    let source = Expr::new(ExprKind::Variable(source_slot.to_string()), span);
+    let owned_temp = source_slot.is_none().then(|| {
+        let value_type = ctx.builder.value_php_type(source_value.value);
+        let temp = ctx.declare_hidden_temp(value_type.clone());
+        store_value_into_temp(ctx, &temp, value_type, source_value, span);
+        temp
+    });
+    let slot_name = source_slot.unwrap_or_else(|| owned_temp.as_deref().expect("staged temp"));
+    let source = Expr::new(ExprKind::Variable(slot_name.to_string()), span);
     let message = super::enum_argument_guards::concat(
         Expr::new(ExprKind::StringLiteral(
             "Only arrays and Traversables can be unpacked, ".into(),
@@ -301,7 +344,20 @@ fn require_iterable(
         ),
         span,
     );
-    super::enum_argument_guards::throw_message(ctx, "TypeError", message, span);
+    if let Some(temp) = owned_temp {
+        let exception = lower_expr(ctx, &Expr::new(ExprKind::NewObject {
+            class_name: Name::unqualified("TypeError"),
+            args: vec![message],
+        }, span));
+        let slot = ctx.local_slots[&temp];
+        ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+            Op::ReleaseLocalSlot.default_effects(), Some(span));
+        ctx.emit_void(Op::ZeroLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+            Op::ZeroLocalSlot.default_effects(), Some(span));
+        ctx.builder.terminate(Terminator::Throw { value: exception.value });
+    } else {
+        super::enum_argument_guards::throw_message(ctx, "TypeError", message, span);
+    }
     ctx.builder.position_at_end(valid);
 }
 
