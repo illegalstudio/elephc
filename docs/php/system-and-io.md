@@ -340,7 +340,8 @@ The differences from php-src:
 - `ini_alter()` names `ini_set()` in its deprecation;
 - a callback an error handler installs while the `assert.callback` deprecation runs is
   released when `ini_set()` stores its own value; php-src overwrites it without releasing it,
-  so its destructor runs only at shutdown;
+  so its destructor runs only at shutdown. An exception that destructor throws leaves
+  `ini_set()` with the handler's exception, if any, as its previous;
 - a description given to `assert()` through `call_user_func()`, a variable function or
   `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
   `strict_types` (php binds those calls by the calling file); an object of a class declared in

@@ -758,3 +758,92 @@ string(3) "cb2"
 "##
     );
 }
+
+/// Verifies a destructor that throws while `ini_set('assert.callback', ...)` releases the old
+/// callback does not stop the change: the new value is stored, then the exception leaves the
+/// call, as PHP 8.5.12 does, and nothing leaks under the heap debugger.
+#[test]
+fn test_core_assert_old_callback_destructor_throwing_completes_the_change() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class Loud {
+    public function __construct(public string $name) {}
+    public function __invoke($file, $line, $code, $description = null) { echo $this->name, " called\n"; }
+    public function __destruct() { echo $this->name, " destroyed\n"; throw new LogicException("from " . $this->name); }
+}
+for ($i = 0; $i < 2; $i++) {
+    @assert_options(ASSERT_CALLBACK, new Loud("old" . $i));
+    try { @ini_set("assert.callback", "cb" . $i); } catch (LogicException $e) { echo "caught ", $e->getMessage(), "\n"; }
+    var_dump(ini_get("assert.callback"), @assert_options(ASSERT_CALLBACK));
+}
+@ini_set("assert.callback", "");
+echo "end\n";
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"old0 destroyed
+caught from old0
+string(3) "cb0"
+string(3) "cb0"
+old1 destroyed
+caught from old1
+string(3) "cb1"
+string(3) "cb1"
+end
+"##
+    );
+}
+
+/// Verifies a destructor that throws while the outer `ini_set()` releases the callback its
+/// deprecation's error handler installed chains the handler's exception as its previous, as
+/// php-src's `zend_objects_destroy_object()` does with a pending exception, and the change
+/// still completes without leaking. php-src itself never releases that callback before
+/// shutdown (see `docs/php/system-and-io.md`), so there the handler's exception leaves alone.
+#[test]
+fn test_core_assert_handler_callback_destructor_chains_the_deprecation_exception() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class Loud {
+    public function __construct(public string $name) {}
+    public function __invoke($file, $line, $code, $description = null) { echo $this->name, " called\n"; }
+    public function __destruct() { echo $this->name, " destroyed\n"; throw new LogicException("from " . $this->name); }
+}
+set_error_handler(function (int $no, string $message): bool {
+    if (!str_starts_with($message, "ini_set")) { return true; }
+    @assert_options(ASSERT_CALLBACK, new Loud("handler" . strlen($message)));
+    throw new ErrorException($message, 0, $no);
+});
+for ($i = 0; $i < 3; $i++) {
+    try {
+        ini_set("assert.callback", "cb" . $i);
+    } catch (Exception $e) {
+        echo get_class($e), " ", $e->getMessage(), " <- ", get_class($e->getPrevious()), " ", $e->getPrevious()->getMessage(), "\n";
+    }
+    var_dump(ini_get("assert.callback"), @assert_options(ASSERT_CALLBACK));
+}
+restore_error_handler();
+@ini_set("assert.callback", "");
+echo "end\n";
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"handler52 destroyed
+LogicException from handler52 <- ErrorException ini_set(): assert.callback INI setting is deprecated
+string(3) "cb0"
+string(3) "cb0"
+handler52 destroyed
+LogicException from handler52 <- ErrorException ini_set(): assert.callback INI setting is deprecated
+string(3) "cb1"
+string(3) "cb1"
+handler52 destroyed
+LogicException from handler52 <- ErrorException ini_set(): assert.callback INI setting is deprecated
+string(3) "cb2"
+string(3) "cb2"
+end
+"##
+    );
+}

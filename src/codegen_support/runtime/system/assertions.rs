@@ -211,6 +211,7 @@ pub fn emit_assertions(emitter: &mut Emitter) {
     emit_ini_get(emitter);
     emit_ini_set(emitter);
     emit_protected(emitter, "__rt_ini_assert_deprecate", deprecate_body);
+    emit_protected(emitter, "__rt_ini_assert_release", release_body);
     emit_assert(emitter);
     emit_assert_options(emitter);
 }
@@ -520,13 +521,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
 
     a.label("callback");
     a.note("-- OnChangeCallback() at run time: the callback restarts from the new text --");
-    a.symbol(t1, "_assert_callback");
-    a.load_word(ret, t1, 0);
-    a.li(t0, 0);
-    a.store_word(t0, t1, 0);
-    a.bri(Cond::Eq, ret, 0, "callback_dropped");
-    a.call("__rt_decref_mixed");
-    a.label("callback_dropped");
+    release_callback(&mut a, "callback_dropped");
     a.load(t0, S_NULL);
     a.bri(Cond::Ne, t0, 0, "texts");
     a.load(t0, S_TEXT_LEN);
@@ -534,13 +529,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.note("-- the deprecation comes between dropping the old callback and storing the new one --");
     deprecate(&mut a, "callback");
     a.note("-- the error handler may have installed a callback meanwhile: the new one replaces it --");
-    a.symbol(t1, "_assert_callback");
-    a.load_word(ret, t1, 0);
-    a.li(t0, 0);
-    a.store_word(t0, t1, 0);
-    a.bri(Cond::Eq, ret, 0, "callback_replaced");
-    a.call("__rt_decref_mixed");
-    a.label("callback_replaced");
+    release_callback(&mut a, "callback_replaced");
     let [kind, low, high] = a.boxed;
     a.load(high, S_TEXT_LEN);
     a.load(low, S_TEXT);
@@ -607,6 +596,57 @@ fn emit_ini_set(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
+/// Takes the callback cell out of `_assert_callback` and releases it through
+/// `__rt_ini_assert_release`, then binds `tag`. A destructor that throws does not stop the
+/// change: as php-src's `zend_objects_destroy_object()` does, the new exception takes the one
+/// waiting in `S_THROWN` as its previous and waits there in turn.
+fn release_callback(a: &mut Asm<'_>, tag: &str) {
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    a.symbol(t1, "_assert_callback");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Eq, t0, 0, tag);
+    let cell = a.arg(0);
+    a.mov(cell, t0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.call("__rt_ini_assert_release");
+    a.bri(Cond::Eq, ret, 0, tag);
+    wait_thrown(a, &format!("{tag}_thrown"));
+    a.label(tag);
+}
+
+/// Moves the throwable a protected helper left in `_exc_value` into `S_THROWN`, chaining the
+/// one already waiting there as its previous (`zend_exception_set_previous()`); `skip` is a
+/// fresh local label name.
+fn wait_thrown(a: &mut Asm<'_>, skip: &str) {
+    let [t0, t1, t2, ..] = a.t;
+    a.symbol(t1, "_exc_value");
+    a.load_word(t0, t1, 0);
+    a.li(t2, 0);
+    a.store_word(t2, t1, 0);
+    a.load(t2, S_THROWN);
+    a.store(t0, S_THROWN);
+    a.bri(Cond::Eq, t2, 0, skip);
+    let (current, previous) = if a.e.target.arch == Arch::X86_64 {
+        (a.ret, a.arg(0))
+    } else {
+        (a.arg(0), a.arg(1))
+    };
+    a.mov(previous, t2);
+    a.mov(current, t0);
+    a.call("__rt_exception_chain");
+    a.label(skip);
+}
+
+/// The body of `__rt_ini_assert_release(cell)`, an exception boundary that answers 2 when the
+/// destructor that releasing the `Mixed` cell runs throws.
+fn release_body(emitter: &mut Emitter) {
+    let ret = abi::int_result_reg(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, ret, 224);
+    abi::emit_call_label(emitter, "__rt_decref_mixed");
+}
+
 /// Raises php-src's `ini_set(): assert.X INI setting is deprecated` (or `ini_restore()`'s) for
 /// the directive `__rt_ini_assert_set` is changing, unless `assert_options()` is. An error
 /// handler that throws does not stop the change: php-src's handler goes on with the exception
@@ -624,11 +664,7 @@ fn deprecate(a: &mut Asm<'_>, tag: &str) {
     a.load(mode, S_MODE);
     a.call("__rt_ini_assert_deprecate");
     a.bri(Cond::Eq, ret, 0, &done);
-    a.symbol(t1, "_exc_value");
-    a.load_word(t0, t1, 0);
-    a.store(t0, S_THROWN);
-    a.li(t0, 0);
-    a.store_word(t0, t1, 0);
+    wait_thrown(a, &format!("{tag}_thrown"));
     a.label(&done);
 }
 
