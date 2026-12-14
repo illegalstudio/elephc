@@ -239,6 +239,87 @@ eval|assert(false)
     );
 }
 
+/// Verifies the description binds like php's `Throwable|string|null` parameter before the
+/// assertion is looked at: an array, a resource, a Closure and a non-`Stringable` object throw
+/// `TypeError`, on direct and dynamic calls, while a run-time `zend.assertions=0` skips the
+/// check, as in PHP 8.5.12.
+#[test]
+fn test_core_assert_refuses_descriptions_like_php() {
+    let out = compile_and_run(
+        r##"<?php
+class Plain {}
+class Label { public function __toString(): string { return "label"; } }
+$r = fopen("php://memory", "r");
+$list = $r ? [1] : "never";
+foreach ([$list, new Plain(), $r, fn() => 1, new Label(), 5, 1.5, true, null] as $d) {
+    try { var_dump(assert(true, $d)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$f = "assert";
+try { $f(false, $list); } catch (TypeError $e) { echo "variable|", $e->getMessage(), "\n"; }
+try { call_user_func("assert", true, new Plain()); } catch (TypeError $e) { echo "call_user_func|", $e->getMessage(), "\n"; }
+ini_set("zend.assertions", "0");
+var_dump($f(false, $list));
+"##,
+    );
+    let refused = "assert(): Argument #2 ($description) must be of type Throwable|string|null, ";
+    assert_eq!(
+        out,
+        format!(
+            "{refused}array given\n{refused}Plain given\n{refused}resource given\n{refused}Closure given\n\
+             {}variable|{refused}array given\ncall_user_func|{refused}Plain given\nbool(true)\n",
+            "bool(true)\n".repeat(5)
+        )
+    );
+}
+
+/// Verifies a caller under `strict_types` binds the description strictly: a scalar or a
+/// `Stringable` object is a `TypeError` naming its type, as in PHP 8.5.12.
+#[test]
+fn test_core_assert_strict_descriptions_bind_like_php() {
+    let out = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+class Label { public function __toString(): string { return "label"; } }
+foreach ([5, 1.5, true, false, new Label(), "text", null] as $d) {
+    try { var_dump(assert(true, $d)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+"##,
+    );
+    let refused = "assert(): Argument #2 ($description) must be of type Throwable|string|null, ";
+    assert_eq!(
+        out,
+        format!(
+            "{refused}int given\n{refused}float given\n{refused}true given\n{refused}false given\n\
+             {refused}Label given\nbool(true)\nbool(true)\n"
+        )
+    );
+}
+
+/// Verifies `use function` imports decide which calls are `assert()`, and an `assert()` in the
+/// argument of another is printed without its own generated description, as in PHP 8.5.12.
+#[test]
+fn test_core_assert_aliases_and_nested_calls_follow_php() {
+    let out = compile_and_run(
+        r##"<?php
+namespace A {
+use function strlen as assert;
+var_dump(assert("abc"));
+}
+namespace {
+use function assert as check;
+try { check(1 > 2); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { assert(!assert(true)); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { assert(assert(false, "inner") && true); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { assert(assertion: !assert(assertion: true)); } catch (AssertionError $e) { echo $e->getMessage(), "\n"; }
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        "int(3)\nassert(1 > 2)\nassert(!assert(true))\ninner\nassert(assertion: !assert(assertion: true))\n"
+    );
+}
+
 /// Verifies the switches parse as `zend_ini_parse_bool()` (`on`, `yes`, `true`, else glibc's
 /// `atoi()` truncated to an int) and `zend.assertions` as a quantity with its setting-prefixed
 /// warning, as in PHP 8.5.12.
@@ -564,4 +645,35 @@ var_dump(@assert_options(ASSERT_WARNING), ini_get("assert.warning"));
         .collect();
     let quiet = "bool(false)\nbool(false)\nbool(false)\n".repeat(2);
     assert_eq!(out.stdout, format!("{rounds}{quiet}string(2) \"s1\"\nint(1)\nstring(1) \"1\"\n"));
+}
+
+/// Verifies an owned description or option cell is released when the object's `__toString()`
+/// throws during the conversion, and a refused description leaks nothing, under the heap
+/// debugger.
+#[test]
+fn test_core_assert_releases_cells_when_to_string_throws() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class Boom {
+    public function __construct(private int $n) {}
+    public function __toString(): string { throw new RuntimeException("boom" . $this->n); }
+}
+for ($i = 0; $i < 3; $i++) {
+    try { assert(true, new Boom($i)); } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+    $mixed = $i > 1 ? new Boom($i) : "text" . $i;
+    try { assert(false, $mixed); } catch (Throwable $e) { echo get_class($e), "|", $e->getMessage(), "\n"; }
+    $list = $i > 99 ? "never" : [$i, "x" . $i];
+    try { assert(false, $list); } catch (TypeError $e) { echo "TypeError\n"; }
+    try { @assert_options(ASSERT_ACTIVE, new Boom($i)); } catch (RuntimeException $e) { echo "options|", $e->getMessage(), "\n"; }
+}
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    let rounds: String = (0..3)
+        .map(|i| {
+            let failed = if i > 1 { format!("RuntimeException|boom{i}") } else { format!("AssertionError|text{i}") };
+            format!("boom{i}\n{failed}\nTypeError\noptions|boom{i}\n")
+        })
+        .collect();
+    assert_eq!(out.stdout, rounds);
 }

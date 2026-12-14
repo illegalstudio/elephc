@@ -25,11 +25,15 @@
 //!   a diagnostic runs, so an error handler that throws leaks nothing; the text then stays the
 //!   previous one, where php-src would have stored the new one.
 //! - `assert()` follows php-src's `PHP_FUNCTION(assert)`: nothing happens while
-//!   `zend.assertions` is not above 0 or `assert.active` is off; a Throwable description is
-//!   thrown as it is; `assert.exception` throws `AssertionError` (code 1, the description as
+//!   `zend.assertions` is not above 0 or `assert.active` is off; the description then binds
+//!   like php's `Throwable|string|null` parameter, by the caller's `strict_types`, before the
+//!   assertion's truth is looked at; a Throwable description is thrown as it is; `assert.exception` throws `AssertionError` (code 1, the description as
 //!   its message, cut at a NUL byte like php's C string), uncatchable under `assert.bail`;
 //!   otherwise `assert.warning` warns and `assert.bail` ends the program with status 0. The
 //!   callback `assert.callback` names is not invoked yet.
+//! - Converting a value to a string can run an object's `__toString()`, which can throw: an
+//!   owned cell stays published in a cleanup record of the helper's frame meanwhile, so the
+//!   unwinder releases it.
 
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
@@ -42,7 +46,7 @@ use super::ini_config::{branch_if_space, branch_unless_digit};
 const DEFAULT_VALUES: [i64; 6] = [1, 1, 0, 1, 0, 1];
 
 /// The fixed pieces of the assertion diagnostics.
-pub(crate) const ASSERT_TEXTS: [(&str, &str); 8] = [
+pub(crate) const ASSERT_TEXTS: [(&str, &str); 10] = [
     ("_assert_function", "assert(): "),
     ("_assert_default_description", "Assertion"),
     ("_assert_failed", " failed\n"),
@@ -51,6 +55,8 @@ pub(crate) const ASSERT_TEXTS: [(&str, &str); 8] = [
     ("_assert_deprecated", " INI setting is deprecated\n"),
     ("_assert_setting", "Invalid \"zend.assertions\" setting. "),
     ("_assert_php_ini_only", "zend.assertions may be completely enabled or disabled only in php.ini\n"),
+    ("_assert_description_type", "assert(): Argument #2 ($description) must be of type Throwable|string|null, "),
+    ("_assert_given", " given"),
 ];
 
 /// The `ValueError` message of an unknown `assert_options()` option.
@@ -73,9 +79,38 @@ const MODE_OPTIONS: i64 = 2;
 /// Runtime value tags of `Mixed` cells.
 const TAG_INT: i64 = 0;
 const TAG_STRING: i64 = 1;
+const TAG_FLOAT: i64 = 2;
 const TAG_BOOL: i64 = 3;
+const TAG_ARRAY: i64 = 4;
+const TAG_ASSOC: i64 = 5;
 const TAG_OBJECT: i64 = 6;
 const TAG_NULL: i64 = 8;
+const TAG_RESOURCE: i64 = 9;
+const TAG_CLOSURE: i64 = 10;
+
+/// The `{pointer, length}` rows of `_assert_type_rows`: php's names of the types a description
+/// cannot have, the shape of `_class_name_entries`, which names a rejected object's class.
+const TYPE_ROWS: [(&str, usize); 8] = [
+    ("_unser_type_int", 3),
+    ("_unser_type_float", 5),
+    ("_unser_type_true", 4),
+    ("_unser_type_false", 5),
+    ("_unser_type_array", 5),
+    ("_unser_type_resource", 8),
+    ("_sprintf_closure_class_name", 7),
+    ("_unser_type_object", 6),
+];
+const ROW_INT: i64 = 0;
+const ROW_FLOAT: i64 = 1;
+const ROW_TRUE: i64 = 2;
+const ROW_FALSE: i64 = 3;
+const ROW_ARRAY: i64 = 4;
+const ROW_RESOURCE: i64 = 5;
+const ROW_CLOSURE: i64 = 6;
+const ROW_OBJECT: i64 = 7;
+
+/// The flag `__rt_assert`'s description kind carries for a caller under `strict_types`.
+pub(crate) const DESCRIPTION_STRICT: i64 = 8;
 
 /// php's `E_ERROR`, the code of an `AssertionError`.
 const ASSERTION_ERROR_CODE: i64 = 1;
@@ -99,7 +134,10 @@ pub(crate) fn emit_assertions_data(out: &mut String, target: crate::codegen_supp
         let escaped = value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
     }
-    out.push_str(".p2align 3\n");
+    out.push_str(".p2align 3\n.globl _assert_type_rows\n_assert_type_rows:\n");
+    for (symbol, len) in TYPE_ROWS {
+        out.push_str(&format!("    .quad {symbol}\n    .quad {len}\n"));
+    }
 }
 
 /// Returns the byte length of the text stored at `symbol`.
@@ -125,7 +163,10 @@ const A_THROWABLE: usize = 72;
 const A_CELL: usize = 80;
 const A_TAG: usize = 88;
 const A_PAYLOAD: usize = 96;
-const A_FRAME: usize = 112;
+const A_STRICT: usize = 104;
+/// The 48-byte cleanup record that publishes `A_CELL` while a conversion can throw.
+const A_GUARD: usize = 160;
+const A_FRAME: usize = 176;
 
 // Frame of `__rt_assert_options`.
 const O_OPTION: usize = 8;
@@ -137,7 +178,9 @@ const O_RESULT: usize = 48;
 const O_TAG: usize = 56;
 const O_TEXT: usize = 64;
 const O_TEXT_LEN: usize = 72;
-const O_FRAME: usize = 96;
+/// The 48-byte cleanup record that publishes `O_CELL` while its conversion can throw.
+const O_GUARD: usize = 128;
+const O_FRAME: usize = 144;
 
 // Frame of `__rt_ini_assert_set`.
 const S_DIRECTIVE: usize = 8;
@@ -549,6 +592,20 @@ fn emit_ini_set(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
+/// Converts the `Mixed` cell in `cell_slot` with `__rt_mixed_cast_string`, leaving the string
+/// in the text registers. An object's `__toString()` can throw, so the cell `owner_slot` owns
+/// stays published in the cleanup record at `guard_slot` meanwhile, and the unwinder releases
+/// it; a zero `owner_slot`, the borrowed cell's, leaves the cleanup nothing to do.
+fn cast_guarded(a: &mut Asm<'_>, cell_slot: usize, owner_slot: usize, guard_slot: usize) {
+    let owner = abi::tertiary_scratch_reg(a.e);
+    a.area(owner, owner_slot);
+    abi::emit_link_call_operand_owner_in_frame(a.e, owner, guard_slot);
+    let ret = a.ret;
+    a.load(ret, cell_slot);
+    a.call("__rt_mixed_cast_string");
+    abi::emit_unlink_call_operand_owner_in_frame(a.e, guard_slot);
+}
+
 /// Releases what `__rt_assert` owns: a converted description and an owned description cell.
 /// Safe to run more than once.
 fn release_description(a: &mut Asm<'_>) {
@@ -633,7 +690,8 @@ fn throw_current(a: &mut Asm<'_>, frame: usize) {
 /// Emits `__rt_assert(truth, kind, first, second)`, php-src's `assert()` after the assertion
 /// was evaluated: `truth` is its PHP truthiness and the description is `kind` 0 (none), 1 (a
 /// borrowed string in `first` / `second`), 3 (a borrowed `Mixed` cell in `first`) or 4 (an
-/// owned cell, released here). Answers 1 or 0, unless it throws or ends the program.
+/// owned cell, released here), plus [`DESCRIPTION_STRICT`] when the caller is under
+/// `strict_types`. Answers 1 or 0, unless it throws or ends the program.
 fn emit_assert(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: assert ---");
@@ -647,10 +705,16 @@ fn emit_assert(emitter: &mut Emitter) {
         a.store(argument, slot);
     }
     a.li(t0, 0);
-    for slot in [A_MESSAGE_OWNED, A_DESCRIBED, A_THROWABLE, A_CELL] {
+    for slot in [A_MESSAGE_OWNED, A_DESCRIBED, A_THROWABLE, A_CELL, A_STRICT] {
         a.store(t0, slot);
     }
     a.load(t0, A_KIND);
+    a.bri(Cond::Lt, t0, DESCRIPTION_STRICT, "kind_split");
+    a.subi(t0, DESCRIPTION_STRICT as u32);
+    a.store(t0, A_KIND);
+    a.li(t1, 1);
+    a.store(t1, A_STRICT);
+    a.label("kind_split");
     a.bri(Cond::Ne, t0, 4, "inactive_check");
     a.load(t0, A_FIRST);
     a.store(t0, A_CELL);
@@ -679,21 +743,95 @@ fn emit_assert(emitter: &mut Emitter) {
     let [tag, low, _] = a.unboxed;
     a.store(low, A_PAYLOAD);
     a.store(tag, A_TAG);
-    a.bri(Cond::Eq, tag, TAG_NULL, "described");
-    a.bri(Cond::Ne, tag, TAG_OBJECT, "convert");
+    a.note("-- php's Throwable|string|null parameter: scalars and Stringable objects convert, unless strict --");
+    a.load(t0, A_TAG);
+    a.bri(Cond::Eq, t0, TAG_NULL, "described");
+    a.bri(Cond::Eq, t0, TAG_STRING, "convert");
+    a.bri(Cond::Eq, t0, TAG_OBJECT, "object");
+    let rejected_tags = [
+        (TAG_ARRAY, ROW_ARRAY),
+        (TAG_ASSOC, ROW_ARRAY),
+        (TAG_RESOURCE, ROW_RESOURCE),
+        (TAG_CLOSURE, ROW_CLOSURE),
+    ];
+    let strict_tags = [(TAG_INT, ROW_INT), (TAG_FLOAT, ROW_FLOAT)];
+    for (tag, row) in rejected_tags {
+        a.bri(Cond::Eq, t0, tag, &format!("rejected_{row}"));
+    }
+    a.load(t1, A_STRICT);
+    a.bri(Cond::Eq, t1, 0, "convert");
+    for (tag, row) in strict_tags {
+        a.bri(Cond::Eq, t0, tag, &format!("rejected_{row}"));
+    }
+    a.bri(Cond::Ne, t0, TAG_BOOL, "convert");
+    a.load(t1, A_PAYLOAD);
+    a.bri(Cond::Eq, t1, 0, &format!("rejected_{ROW_FALSE}"));
+    a.jmp(&format!("rejected_{ROW_TRUE}"));
+
+    a.label("object");
     let (cell, interface, is_interface) = (a.arg(0), a.arg(1), a.arg(2));
     a.load(cell, A_FIRST);
     a.symbol(interface, "_throwable_interface_id");
     a.load_word(interface, interface, 0);
     a.li(is_interface, 1);
     a.call("__rt_mixed_instanceof");
-    a.bri(Cond::Eq, ret, 0, "convert");
+    a.bri(Cond::Eq, ret, 0, "not_throwable");
     a.load(t0, A_PAYLOAD);
     a.store(t0, A_THROWABLE);
     a.jmp("described");
+    a.label("not_throwable");
+    a.load(t0, A_STRICT);
+    a.bri(Cond::Ne, t0, 0, "rejected_class");
+    a.note("-- a Stringable object is one whose class has a __toString() --");
+    a.load(t1, A_PAYLOAD);
+    a.load_word(t0, t1, 0);
+    a.note("-- the synthetic ids of eval-declared and incomplete classes have no table row: convert --");
+    a.bri(Cond::Lt, t0, 0, "convert");
+    a.symbol(t1, "_class_tostring_count");
+    a.load_word(t1, t1, 0);
+    a.br(Cond::Hs, t0, t1, "rejected_class");
+    a.symbol(t1, "_class_tostring_ptrs");
+    a.shl(t0, 3);
+    a.add(t1, t0);
+    a.load_word(t1, t1, 0);
+    a.bri(Cond::Ne, t1, 0, "convert");
+    a.label("rejected_class");
+    a.note("-- a rejected object is named by its class --");
+    a.load(t1, A_PAYLOAD);
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Lt, t0, 0, &format!("rejected_{ROW_OBJECT}"));
+    a.symbol(t1, "_class_name_count");
+    a.load_word(t1, t1, 0);
+    a.br(Cond::Hs, t0, t1, &format!("rejected_{ROW_OBJECT}"));
+    a.symbol(t1, "_class_name_entries");
+    a.shl(t0, 4);
+    a.add(t1, t0);
+    a.store(t1, A_MESSAGE);
+    a.jmp("rejected");
+    for row in [ROW_INT, ROW_FLOAT, ROW_TRUE, ROW_FALSE, ROW_ARRAY, ROW_RESOURCE, ROW_CLOSURE, ROW_OBJECT] {
+        a.label(&format!("rejected_{row}"));
+        a.li(t0, row * 16);
+        a.jmp("rejected_row");
+    }
+    a.label("rejected_row");
+    a.symbol(t1, "_assert_type_rows");
+    a.add(t1, t0);
+    a.store(t1, A_MESSAGE);
+    a.label("rejected");
+    a.note("-- zend_argument_type_error(2, ...): only an owned cell is held, and the row is static --");
+    release_description(&mut a);
+    let row = a.arg(2);
+    a.load(row, A_MESSAGE);
+    let (prefix, prefix_len, suffix, suffix_len) = (a.arg(0), a.arg(1), a.arg(3), a.arg(4));
+    a.symbol(prefix, "_assert_description_type");
+    a.li(prefix_len, text_len("_assert_description_type") as i64);
+    a.symbol(suffix, "_assert_given");
+    a.li(suffix_len, text_len("_assert_given") as i64);
+    abi::emit_frame_restore(a.e, A_FRAME);
+    abi::emit_jump(a.e, "__rt_spl_throw_offset_type");
+
     a.label("convert");
-    a.load(ret, A_FIRST);
-    a.call("__rt_mixed_cast_string");
+    cast_guarded(&mut a, A_FIRST, A_CELL, A_GUARD);
     let [pointer, length] = a.text;
     a.store(pointer, A_MESSAGE);
     a.store(length, A_MESSAGE_LEN);
@@ -869,8 +1007,7 @@ fn emit_assert_options(emitter: &mut Emitter) {
     a.call("__rt_mixed_unbox");
     let [tag, ..] = a.unboxed;
     a.store(tag, O_TAG);
-    a.load(ret, O_CELL);
-    a.call("__rt_mixed_cast_string");
+    cast_guarded(&mut a, O_CELL, O_CELL, O_GUARD);
     let [pointer, length] = a.text;
     a.store(pointer, O_TEXT);
     a.store(length, O_TEXT_LEN);

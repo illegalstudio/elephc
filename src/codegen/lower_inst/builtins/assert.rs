@@ -10,7 +10,8 @@
 //! - `assert()` computes the assertion's truthiness here and hands the description to
 //!   `__rt_assert` by kind: 0 none, 1 a borrowed string, 3 a borrowed `Mixed` cell, 4 an owned
 //!   cell this lowering boxed (an object or a scalar), which the runtime releases. The runtime
-//!   tells a Throwable from a value it converts to a string.
+//!   tells a Throwable from a value it converts to a string, and from one php's
+//!   `Throwable|string|null` parameter refuses; the kind carries the caller's `strict_types`.
 //! - `assert_options()` passes whether `$value` was given: php tells an omitted value from an
 //!   explicit null, and only the direct call carries the difference.
 //! - The runtime helpers live in `crate::codegen_support::runtime::system::assertions`.
@@ -39,6 +40,11 @@ pub(crate) fn lower_assert(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
         )));
     }
     let assertion = expect_operand(inst, 0)?;
+    let strict = if strict_caller(inst) {
+        crate::codegen_support::runtime::ASSERT_DESCRIPTION_STRICT
+    } else {
+        0
+    };
     crate::codegen::lower_inst::predicates::emit_value_truthiness(ctx, assertion, "assert")?;
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result);
@@ -53,10 +59,20 @@ pub(crate) fn lower_assert(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let (first, second) = description_regs(ctx);
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 3), second);
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 2), first);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 1), kind);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 1), kind | strict);
     abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 0));
     abi::emit_call_label(ctx.emitter, "__rt_assert");
     store_if_result(ctx, inst)
+}
+
+/// Returns whether the call binds its parameters strictly: a direct call carries its file's
+/// `strict_types`; a callable wrapper binds coercively, as php does for the callbacks an internal
+/// function such as `array_map()` invokes.
+fn strict_caller(inst: &Instruction) -> bool {
+    matches!(
+        inst.immediate,
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
+    )
 }
 
 /// Returns the two registers a description leaves its words in: the string pair, whose first
@@ -119,13 +135,7 @@ pub(crate) fn lower_assert_options(ctx: &mut FunctionContext<'_>, inst: &Instruc
             inst.operands.len()
         )));
     }
-    // A direct call carries its file's `strict_types`; a callable wrapper binds coercively, as
-    // php does for the callbacks an internal function such as `call_user_func()` invokes.
-    let strict = matches!(
-        inst.immediate,
-        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
-    );
-    let param = BuiltinIntParam { function: "assert_options", position: 1, name: "option", strict };
+    let param = BuiltinIntParam { function: "assert_options", position: 1, name: "option", strict: strict_caller(inst) };
     emit_builtin_int_argument(ctx, expect_operand(inst, 0)?, &param)?;
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result);
