@@ -308,6 +308,17 @@ The differences from php-src:
   that request runs, and returns the directive to its startup value when the request ends; an
   application lifecycle starts every request at the startup value.
 
+### Assertions
+
+**A compiled program runs its assertions unless it is built with `zend.assertions=-1`.** It
+reads no `php.ini`, so `zend.assertions` starts from PHP's built-in default, `1`, as under
+`php -n`, and not from the `-1` of PHP's `php.ini-production`. Code that production PHP compiles
+without its `assert()` calls, as many libraries expect, runs every one of them in an elephc
+binary built without a setting: each costs the time of its arguments, and a failing one throws
+`AssertionError`. Build production binaries with
+`--ini zend.assertions=-1`, or `"zend.assertions" = -1` in the `[ini]` table of `elephc.toml`
+(see [Assertions](../compiling/cli-reference.md#assertions)).
+
 `zend.assertions` and the deprecated `assert.active`, `assert.bail`, `assert.warning`,
 `assert.exception` and `assert.callback` are runtime-mutable too, through `ini_set()`,
 `ini_alter()`, `ini_restore()` and `assert_options()`, and `ini_get_all()` reports them in the
