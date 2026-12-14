@@ -436,11 +436,11 @@ fn emit_boxed_builtin_int_argument(
     // -- dispatch on the boxed value's tag --
     emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::enums::emit_mixed_tag_branch(ctx, tag, 0, &convert);
+    super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::INT, &convert);
     if !param.strict {
-        super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
-        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
-        for scalar in [2, 3] {
+        super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::STRING, &string_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::NULL, &null_arg);
+        for scalar in [ValueTag::FLOAT, ValueTag::BOOL] {
             super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
         }
     }
@@ -1088,7 +1088,7 @@ fn emit_peeled_accept(ctx: &mut FunctionContext<'_>, rule: Rule, done: &str) {
                 ctx.emitter.label("1");
                 if int_widens {
                     elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INT); // only an int widens to a strict float
-                    ctx.emitter.instruction("b.ne 1f");
+                    ctx.emitter.instruction("b.ne 1f");                         // reject every other tag before widening
                     ctx.emitter.instruction(&format!("b {done}"));              // PHP widens the int to float
                     ctx.emitter.label("1");
                 }
