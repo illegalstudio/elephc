@@ -1,14 +1,17 @@
 //! Purpose:
 //! Lowers direct `register_shutdown_function()` calls into a typed Core EIR operation that
-//! queues a callable descriptor and its argument container.
+//! queues a callable descriptor and its argument container, and shares that lowering with the
+//! tick functions.
 //!
 //! Called from:
 //! - `crate::ir_lower::expr::function_calls` before generic builtin lowering.
+//! - `crate::ir_lower::expr::tick_functions`, for `register_tick_function()` and
+//!   `unregister_tick_function()`.
 //!
 //! Key details:
 //! - The callback is evaluated first and rooted while the extra arguments are evaluated, because
 //!   those expressions can throw. The arguments become the same container `call_user_func()`
-//!   builds, so named arguments and spreads after the callback reach the callback at shutdown.
+//!   builds, so named arguments and spreads after the callback reach the callback when it runs.
 //! - The callback is validated and normalized into a descriptor after its arguments, as php-src
 //!   checks it only once the call's arguments are evaluated. A value `is_callable()` rejects in
 //!   the registering scope raises php-src's `TypeError`, with the reason php-src gives.
@@ -20,9 +23,37 @@
 
 use super::*;
 
-/// php-src's error for a named argument after the callback.
-const NAMED_VARIADIC_ERROR: &str =
-    "Internal function register_shutdown_function() does not accept named variadic arguments";
+/// A builtin that registers a callable descriptor with its argument container for later calls.
+pub(super) struct CallbackRegistration {
+    /// The PHP function name, as php-src's diagnostics spell it.
+    pub(super) function: &'static str,
+    /// The Core operation that takes the descriptor and the container.
+    pub(super) operation: crate::ir::CoreBuiltinOp,
+    /// The PHP result type of the call.
+    pub(super) result: PhpType,
+    /// php-src's `ArgumentCountError` for a string key in the spread arguments, which depends on
+    /// how the function parses its parameters.
+    pub(super) named_argument_error: &'static str,
+}
+
+/// `register_shutdown_function()`: queues the callback for the end of the script.
+const SHUTDOWN_REGISTRATION: CallbackRegistration = CallbackRegistration {
+    function: "register_shutdown_function",
+    operation: crate::ir::CoreBuiltinOp::RegisterShutdownFunction,
+    result: PhpType::Void,
+    // Fast ZPP's `Z_PARAM_VARIADIC` rejects collected named arguments.
+    named_argument_error: "Internal function register_shutdown_function() does not accept named variadic arguments",
+};
+
+/// The callback of a direct call, rooted for validation and normalization.
+pub(super) struct StagedCallback {
+    /// The rooted closure value, when the callback already is a descriptor.
+    callback: Option<LoweredValue>,
+    /// The owner slot to retire once the call no longer needs the callback.
+    owner: Option<crate::ir::LocalSlotId>,
+    /// The hidden local holding any other callback value, as a PHP variable.
+    staged: Option<String>,
+}
 
 /// Lowers `register_shutdown_function($callback, ...$args)` when the callback is a positional or
 /// `callback:` named argument. A callback taken from a spread declines, and builtin lowering
@@ -33,31 +64,95 @@ pub(super) fn lower_register_shutdown_function(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
-    if php_symbol_key(name.trim_start_matches('\\')) != "register_shutdown_function" || args.is_empty() {
+    if php_symbol_key(name.trim_start_matches('\\')) != SHUTDOWN_REGISTRATION.function {
         return None;
     }
-    let callback_expr = match &args[0].kind {
-        ExprKind::Spread(_) => return None,
-        ExprKind::NamedArg { name, value } if php_symbol_key(name) == "callback" => value.as_ref(),
-        ExprKind::NamedArg { .. } => return None,
-        _ => &args[0],
+    lower_callback_registration(ctx, &SHUTDOWN_REGISTRATION, args, expr)
+}
+
+/// Returns the callback expression of a direct call: the first positional argument or the
+/// `callback:` named one. A spread or another named argument declines.
+pub(super) fn direct_callback_expr(args: &[Expr]) -> Option<&Expr> {
+    match &args.first()?.kind {
+        ExprKind::Spread(_) => None,
+        ExprKind::NamedArg { name, value } if php_symbol_key(name) == "callback" => {
+            Some(value.as_ref())
+        }
+        ExprKind::NamedArg { .. } => None,
+        _ => Some(&args[0]),
+    }
+}
+
+/// Evaluates a callback and roots it while the rest of the call is evaluated.
+///
+/// A closure is already a descriptor. Any other value is boxed into an owned hidden local,
+/// which the validity check reads as a PHP variable and the normalization reads back.
+pub(super) fn stage_callback(
+    ctx: &mut LoweringContext<'_, '_>,
+    callback_expr: &Expr,
+    span: Span,
+) -> StagedCallback {
+    let callback = lower_expr(ctx, callback_expr);
+    if ctx.builder.value_php_type(callback.value).codegen_repr() == PhpType::Callable {
+        let (callback, owner) = root_owned_call_operand(ctx, callback, span);
+        StagedCallback { callback: Some(callback), owner, staged: None }
+    } else {
+        let name = ctx.declare_hidden_temp(PhpType::Mixed);
+        super::merge_temps::store_value_into_temp(ctx, &name, PhpType::Mixed, callback, span);
+        let slot = ctx.local_slots[&name];
+        register_owned_call_operand(ctx, slot, span);
+        StagedCallback { callback: None, owner: Some(slot), staged: Some(name) }
+    }
+}
+
+/// Validates a staged callback in the calling scope and normalizes it into an owned descriptor.
+/// A value `is_callable()` rejects raises php-src's `TypeError` for `function`.
+pub(super) fn normalize_staged_callback(
+    ctx: &mut LoweringContext<'_, '_>,
+    staged: &StagedCallback,
+    function: &str,
+    span: Span,
+) -> LoweredValue {
+    let normalizable = match (&staged.staged, staged.callback) {
+        (Some(name), _) => {
+            require_valid_callback(ctx, name, function, span);
+            ctx.load_local(name, Some(span))
+        }
+        (None, Some(callback)) => callback,
+        (None, None) => unreachable!("an unstaged callback is a rooted closure"),
     };
+    ctx.emit_owned_value(
+        Op::NormalizeCallable,
+        vec![normalizable.value],
+        None,
+        PhpType::Callable,
+        Op::NormalizeCallable.default_effects(),
+        Some(span),
+    )
+}
+
+/// Retires the owner slot that rooted a staged callback.
+pub(super) fn retire_staged_callback(
+    ctx: &mut LoweringContext<'_, '_>,
+    staged: StagedCallback,
+    span: Span,
+) {
+    if let Some(slot) = staged.owner {
+        retire_owned_call_operand(ctx, slot, span);
+    }
+}
+
+/// Lowers a direct call of a callback-registration builtin into its Core operation.
+pub(super) fn lower_callback_registration(
+    ctx: &mut LoweringContext<'_, '_>,
+    registration: &CallbackRegistration,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    let callback_expr = direct_callback_expr(args)?;
     let span = expr.span;
     let signature = callable_descriptor_signature_for_expr(ctx, callback_expr);
-    let callback = lower_expr(ctx, callback_expr);
-    // A closure is already a descriptor. Any other value is boxed into an owned hidden local,
-    // which the validity check reads as a PHP variable and the normalization reads back.
-    let (callback, callback_owner, staged) =
-        if ctx.builder.value_php_type(callback.value).codegen_repr() == PhpType::Callable {
-            let (callback, owner) = root_owned_call_operand(ctx, callback, span);
-            (Some(callback), owner, None)
-        } else {
-            let name = ctx.declare_hidden_temp(PhpType::Mixed);
-            super::merge_temps::store_value_into_temp(ctx, &name, PhpType::Mixed, callback, span);
-            let slot = ctx.local_slots[&name];
-            register_owned_call_operand(ctx, slot, span);
-            (None, Some(slot), Some(name))
-        };
+    let staged = stage_callback(ctx, callback_expr, span);
     let extra = &args[1..];
     let container = lower_descriptor_invoker_arg_container_for_call_user_func(
         ctx,
@@ -83,33 +178,18 @@ pub(super) fn lower_register_shutdown_function(
             ctx,
             positional,
             "ArgumentCountError",
-            NAMED_VARIADIC_ERROR,
+            registration.named_argument_error,
             true,
             span,
         );
     }
-    let normalizable = match (&staged, callback) {
-        (Some(name), _) => {
-            require_valid_callback(ctx, name, span);
-            ctx.load_local(name, Some(span))
-        }
-        (None, Some(callback)) => callback,
-        (None, None) => unreachable!("an unstaged callback is a rooted closure"),
-    };
-    let descriptor = ctx.emit_owned_value(
-        Op::NormalizeCallable,
-        vec![normalizable.value],
-        None,
-        PhpType::Callable,
-        Op::NormalizeCallable.default_effects(),
-        Some(span),
-    );
-    let operation = crate::ir::CoreBuiltinOp::RegisterShutdownFunction;
+    let descriptor = normalize_staged_callback(ctx, &staged, registration.function, span);
+    let operation = registration.operation;
     let result = ctx.emit_value(
         Op::CoreBuiltin,
         vec![descriptor.value, container.value],
         Some(Immediate::I64(operation.as_i64())),
-        PhpType::Void,
+        registration.result.clone(),
         operation.effects(),
         Some(span),
     );
@@ -119,20 +199,14 @@ pub(super) fn lower_register_shutdown_function(
     } else if ctx.value_is_owning_temporary(container) {
         crate::ir_lower::ownership::release_if_owned(ctx, container, Some(span));
     }
-    if let Some(slot) = callback_owner {
-        retire_owned_call_operand(ctx, slot, span);
-    }
+    retire_staged_callback(ctx, staged, span);
     Some(result)
 }
 
-/// php-src's `TypeError` prefix for a callback `register_shutdown_function()` cannot call.
-const INVALID_CALLBACK_PREFIX: &str =
-    "register_shutdown_function(): Argument #1 ($callback) must be a valid callback, ";
-
-/// Raises php-src's invalid-callback `TypeError` unless the staged callback can be called from
-/// the registering scope. `is_callable()` answers from that same scope, so a private method
-/// registered inside its own class passes.
-fn require_valid_callback(ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span) {
+/// Raises php-src's invalid-callback `TypeError` for `function` unless the staged callback can
+/// be called from the registering scope. `is_callable()` answers from that same scope, so a
+/// private method registered inside its own class passes.
+fn require_valid_callback(ctx: &mut LoweringContext<'_, '_>, name: &str, function: &str, span: Span) {
     use crate::synthetic_class::{e_call, e_concat, e_str, e_var};
     let value = e_var(name);
     let callable = lower_expr(ctx, &e_call("is_callable", vec![value.clone()]));
@@ -146,7 +220,8 @@ fn require_valid_callback(ctx: &mut LoweringContext<'_, '_>, name: &str, span: S
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(invalid);
-    let message = e_concat(e_str(INVALID_CALLBACK_PREFIX), invalid_callback_reason(&value));
+    let prefix = format!("{function}(): Argument #1 ($callback) must be a valid callback, ");
+    let message = e_concat(e_str(&prefix), invalid_callback_reason(&value));
     let error = lower_expr(ctx, &Expr::new(ExprKind::NewObject {
         class_name: Name::unqualified("TypeError"),
         args: vec![message],
