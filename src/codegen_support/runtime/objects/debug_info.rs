@@ -82,12 +82,20 @@ const SAVE_CAP: usize = 104;
 /// Fetch-helper slot recording whether the guard push ran (0 for FFI CData, whose
 /// internal-handler-style debug info is allowed to throw a catchable exception).
 const GUARDED: usize = 112;
+/// Fetch-helper slot that keeps the caller's `_vd_zval` (the `debug_zval_dump()` mode) while
+/// `__debugInfo()` runs.
+const PREV_ZVAL: usize = 120;
+/// Fetch-helper slot that keeps the caller's pending `_vd_zref` reference count while
+/// `__debugInfo()` runs.
+const PREV_ZREF: usize = 128;
 /// Frame size of the fetch helper: the shared slots, `ENTRY`, `PREV_GUARD`, `PREV_PAD`,
-/// `PREV_LINE`, the capture save slots, and the FFI CData exception boundary, plus the
-/// 16-byte ABI footer.
+/// `PREV_LINE`, the capture save slots, `GUARDED`, `PREV_ZVAL`, `PREV_ZREF`, and the FFI CData
+/// exception boundary, plus the 16-byte ABI footer.
 const FETCH_FRAME: usize = 128 + TRY_HANDLER_SLOT_SIZE + 16;
 const HANDLER: usize = FETCH_FRAME - 16;
 const _: () = assert!(SAVE_CAP <= FETCH_FRAME - 16);
+// The exception boundary occupies the `TRY_HANDLER_SLOT_SIZE` bytes above `HANDLER`.
+const _: () = assert!(PREV_ZREF <= HANDLER - TRY_HANDLER_SLOT_SIZE);
 
 /// Tag reported when the class has no run-time `__debugInfo()`.
 const TAG_NONE: usize = 0;
@@ -332,6 +340,11 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
     }
     emit_print_r_capture_restore(emitter);
     abi::emit_call_label(emitter, "__rt_vd_seen_pop");                          // the walker pushed this object before the fetch
+    // The exception leaves the dump: a later var_dump() must not inherit debug_zval_dump()'s
+    // mode. A dump nested in a `__debugInfo()` that catches it gets its caller's mode back
+    // from that call's `emit_guard_pop`.
+    abi::emit_store_zero_to_symbol(emitter, "_vd_zval", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_vd_zref", 0);
     abi::emit_jump(emitter, "__rt_throw_current");                              // rethrow to the enclosing PHP catch
 
 
@@ -346,6 +359,9 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
 /// caller's value kept in `PREV_PAD`, so an enclosing `__debugInfo()` that throws or returns a
 /// non-array after a nested dump still reports with its own var_dump indent; `_debuginfo_call_line`
 /// is kept in `PREV_LINE` for the same reason (the fatal names the outer dump call).
+/// The `debug_zval_dump()` mode (`_vd_zval`) and its pending reference count (`_vd_zref`) are
+/// kept in `PREV_ZVAL`/`PREV_ZREF` and cleared, so a dump inside the method selects its own
+/// mode and the caller's dump resumes with its own.
 fn emit_guard_push(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
     let result = abi::int_result_reg(emitter);
@@ -365,6 +381,11 @@ fn emit_guard_push(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, scratch, PREV_LINE);
     abi::emit_load_symbol_to_reg(emitter, scratch, "_php_diagnostic_line", 0);
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_call_line", 0); // the dump call's line: the user method's own calls overwrite the diagnostic line before a fatal can name it
+    for (offset, symbol) in [(PREV_ZVAL, "_vd_zval"), (PREV_ZREF, "_vd_zref")] {
+        abi::emit_load_symbol_to_reg(emitter, scratch, symbol, 0);
+        abi::store_at_offset(emitter, scratch, offset);
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    }
 }
 
 /// Moves an outer print_r capture aside so PHP hooks can echo or start nested captures.
@@ -390,16 +411,15 @@ fn emit_print_r_capture_restore(emitter: &mut Emitter) {
     abi::emit_store_zero_to_local_slot(emitter, SAVE_PTR);
 }
 
-/// Restores the caller's `_debuginfo_guard`, `_debuginfo_pad` and `_debuginfo_call_line` after a
-/// normal return from `__debugInfo()`.
+/// Restores the caller's `_debuginfo_guard`, `_debuginfo_pad`, `_debuginfo_call_line`,
+/// `_vd_zval` and `_vd_zref` after a normal return from `__debugInfo()`.
 fn emit_guard_pop(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
-    abi::load_at_offset(emitter, scratch, PREV_GUARD);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_guard", 0);
-    abi::load_at_offset(emitter, scratch, PREV_PAD);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_pad", 0);
-    abi::load_at_offset(emitter, scratch, PREV_LINE);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_call_line", 0);
+    for (offset, symbol) in [(PREV_GUARD, "_debuginfo_guard"), (PREV_PAD, "_debuginfo_pad"),
+        (PREV_LINE, "_debuginfo_call_line"), (PREV_ZVAL, "_vd_zval"), (PREV_ZREF, "_vd_zref")] {
+        abi::load_at_offset(emitter, scratch, offset);
+        abi::emit_store_reg_to_symbol(emitter, scratch, symbol, 0);
+    }
 }
 
 /// Emits PHP's `Returning null from C::__debugInfo() is deprecated` diagnostic.

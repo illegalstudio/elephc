@@ -869,3 +869,20 @@ var_export(new DebugOnly());
         "\\MyDateTime::__set_state(array(\n   'foo' => 7,\n   'date' => '2024-01-02 03:04:05.000000',\n   'timezone_type' => 3,\n   'timezone' => 'UTC',\n))\n\\DebugOnly::__set_state(array(\n   'x' => 1,\n))"
     );
 }
+
+/// Verifies `var_dump()` prints `NULL` for a declared untyped property that holds `null`, whose
+/// slot keeps the in-band null sentinel the walker used to dereference as a cell (#2798).
+#[test]
+fn test_var_dump_declared_untyped_null_property() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public $d; public $e = null; public $f = 1; }
+var_dump(new A);
+echo "ok\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(A)#1 (3) {\n  [\"d\"]=>\n  NULL\n  [\"e\"]=>\n  NULL\n  [\"f\"]=>\n  int(1)\n}\nok\n"
+    );
+}

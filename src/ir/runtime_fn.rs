@@ -390,6 +390,8 @@ pub enum RuntimeFnId {
     Umask,
     Unlink,
     VarDump,
+    /// `debug_zval_dump()`: the var_dump renderer with reference-count annotations.
+    DebugZvalDump,
     Vfprintf,
     Abs,
     /// Raw integer absolute value observed only through an `(int)` cast.
@@ -4108,6 +4110,7 @@ impl RuntimeFnId {
             RuntimeFnId::Umask => "umask",
             RuntimeFnId::Unlink => "unlink",
             RuntimeFnId::VarDump => "var_dump",
+            RuntimeFnId::DebugZvalDump => "debug_zval_dump",
             RuntimeFnId::Vfprintf => "vfprintf",
             RuntimeFnId::Abs => "abs",
             RuntimeFnId::AbsInt => "abs_int",
