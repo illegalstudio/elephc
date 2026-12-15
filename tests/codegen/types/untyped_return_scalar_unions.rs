@@ -651,11 +651,12 @@ echo "end\n";
     assert_eq!(out, "int(1)\nend\n");
 }
 
-/// The associative `array_search()` scan hands each boxed (tag 7) entry to `__rt_mixed_unbox`,
-/// which reads its cell from `rax` on linux-x86_64, not from the first argument register.
-/// Passing it in `rdi` left the iterator cursor in `rax`, and the helper dereferenced that
-/// small integer: the scan segfaulted on x86_64 only. The x86_64 code cannot run on an
-/// aarch64 host, so the emitted assembly is pinned for an int and a string needle.
+/// An associative haystack of boxed values is searched by `__rt_array_search_boxed`, which
+/// compares each element by value. The inline associative scan used to hand each boxed (tag 7)
+/// entry to `__rt_mixed_unbox` in `rdi`, while that helper reads its cell from `rax` on
+/// linux-x86_64: the scan segfaulted on x86_64 only. The x86_64 code cannot run on an aarch64
+/// host, so the emitted assembly is pinned for an int and a string needle: both searches take
+/// the boxed helper, and any inline scan that still unboxes an entry passes it in `rax`.
 #[test]
 fn test_x86_64_assoc_array_search_passes_boxed_entries_to_unbox_in_rax() {
     let dir = make_cli_test_dir("elephc_assoc_search_unbox_x86_64");
@@ -687,7 +688,11 @@ var_dump(array_search("seven", ["k" => h(1), "j" => h(0)]));
         .filter_map(|rest| rest.find("assoc_array_search_found_").map(|end| &rest[..end]))
         .filter(|scan| scan.contains("call __rt_mixed_unbox"))
         .collect();
-    assert_eq!(scans.len(), 2, "expected two boxed-entry scans in:\n{assembly}");
+    assert_eq!(
+        assembly.matches("call __rt_array_search_boxed").count(),
+        2,
+        "expected both searches to take the boxed scan in:\n{assembly}"
+    );
     for scan in scans {
         let lines: Vec<&str> = scan.lines().map(str::trim).collect();
         let call = lines
