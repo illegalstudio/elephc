@@ -1492,12 +1492,14 @@ mod tests {
         "pcntl_signal",
         "preg_replace_callback",
         "register_shutdown_function",
+        "register_tick_function",
         "set_error_handler",
         "set_exception_handler",
         "spl_autoload_register",
         "spl_autoload_unregister",
         "uasort",
         "uksort",
+        "unregister_tick_function",
         "usort",
     ];
 

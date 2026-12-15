@@ -647,6 +647,8 @@ fn parse_for_clause(
 
     let clause_span = tokens[start].1.span;
     let mut stmts = Vec::new();
+    // A clause piece is an expression in PHP, so it never ticks under `declare(ticks=N)`.
+    let _no_ticks = crate::syntax::parser::ticks::scope(0);
     let pieces = split_top_level_commas(&tokens[start..end]);
     if crate::syntax::parser::runtime_fragment() && pieces.len() > 1 {
         let span = tokens[start + pieces[0].len()].1.span;

@@ -147,6 +147,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // A shutdown function registered after the request's run (by a destructor) never runs, as in
     // php-src; drop its owners while their destructors can still run, and rearm the queue.
     abi::emit_call_label(emitter, "__rt_shutdown_release");
+    // php-src drops the tick functions and resets the tick counter at the end of each request.
+    abi::emit_call_label(emitter, "__rt_tick_release");
     emitter.comment("collect the previous request's cycles so their destructors run");
     abi::emit_call_label(emitter, "__rt_gc_collect_cycles_explicit");
 

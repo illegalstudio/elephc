@@ -11,7 +11,9 @@
 //!   PHP requires the directive to be a file's first statement, so "afterwards" is exactly
 //!   "the rest of this file"; the type checker reads the stamp back per statement to pick
 //!   between PHP's strict and coercive parameter binding.
-//! - Every other directive (`ticks`, `encoding`) is compile-time syntax only.
+//! - `ticks` sets the value `crate::syntax::parser::ticks` inserts tick calls with: the
+//!   statement form for the rest of the file, the block form for its body only.
+//! - `encoding` is compile-time syntax only.
 //! - Bodies lower through `Synthetic` so they execute in the enclosing scope.
 
 use crate::syntax::parser::validation_only;
@@ -35,7 +37,7 @@ pub(super) fn parse_declare(
     *pos += 1;
 
     expect_token(tokens, pos, &Token::LParen, "Expected '(' after 'declare'")?;
-    let strict_types = parse_directives(tokens, pos, span)?;
+    let (strict_types, ticks) = parse_directives(tokens, pos, span)?;
     expect_token(
         tokens,
         pos,
@@ -65,6 +67,9 @@ pub(super) fn parse_declare(
                 && crate::syntax::source::current_strict_types();
             crate::syntax::source::declare_strict_types(enabled || already_strict);
         }
+        if let Some(ticks) = ticks {
+            crate::syntax::parser::ticks::set(ticks);
+        }
         return Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span));
     }
 
@@ -75,6 +80,10 @@ pub(super) fn parse_declare(
         ));
     }
 
+    // The block form applies its directive to the body only.
+    let _ticks = crate::syntax::parser::ticks::scope(
+        ticks.unwrap_or_else(crate::syntax::parser::ticks::current),
+    );
     let body = match tokens.get(*pos).map(|(token, _)| token) {
         Some(Token::LBrace) => parse_block(tokens, pos)?,
         Some(Token::Colon) => parse_alternative_body(tokens, pos)?,
@@ -92,11 +101,13 @@ pub(super) fn parse_declare(
         }
         _ => {
             let stmt = parse_stmt(tokens, pos)?;
-            let declaration = matches!(stmt.kind, StmtKind::FunctionDecl { .. }
+            // Under `declare(ticks=N)` the body comes back followed by its tick.
+            let parsed = crate::syntax::parser::ticks::untick(&stmt);
+            let declaration = matches!(parsed.kind, StmtKind::FunctionDecl { .. }
                 | StmtKind::ClassDecl { .. } | StmtKind::TraitDecl { .. }
                 | StmtKind::InterfaceDecl { .. } | StmtKind::EnumDecl { .. }
                 | StmtKind::ConstDecl { .. } | StmtKind::UseDecl { .. })
-                || matches!(&stmt.kind, StmtKind::Synthetic(body)
+                || matches!(&parsed.kind, StmtKind::Synthetic(body)
                     if !body.is_empty() && body.iter().all(|stmt| matches!(stmt.kind, StmtKind::ConstDecl { .. })));
             if declaration {
                 return Err(CompileError::new(stmt.span,
@@ -106,6 +117,7 @@ pub(super) fn parse_declare(
         },
     };
 
+    drop(_ticks);
     Ok(Stmt::new(StmtKind::Synthetic(body), span))
 }
 
@@ -114,12 +126,14 @@ pub(super) fn parse_declare(
 /// Returns `Some(true)` for `strict_types=1`, `Some(false)` for `strict_types=0`, and `None`
 /// when the list holds no `strict_types` directive at all. The caller needs the three-way answer
 /// because only a present directive is subject to PHP's placement and block-form restrictions.
+/// The second value is the last `ticks` directive's value, converted as php-src converts it.
 fn parse_directives(
     tokens: &[SpannedToken],
     pos: &mut usize,
     declare_span: Span,
-) -> Result<Option<bool>, CompileError> {
+) -> Result<(Option<bool>, Option<u32>), CompileError> {
     let mut strict_types = None;
+    let mut ticks = None;
 
     loop {
         let (name, name_span) = match tokens.get(*pos) {
@@ -139,12 +153,16 @@ fn parse_directives(
             &Token::Assign,
             "Expected '=' after declare directive name",
         )?;
+        let value_token = tokens.get(*pos).map(|(token, _)| token.clone());
         let integer_value = if validation_only() {
             let _ = parse_expr(tokens, pos)?;
             None
         } else {
             parse_literal_value(tokens, pos, &name, name_span)?
         };
+        if name.eq_ignore_ascii_case("ticks") && !validation_only() {
+            ticks = value_token.as_ref().map(crate::syntax::parser::ticks::value_from_literal);
+        }
 
         if !matches!(
             tokens.get(*pos).map(|(token, _)| token),
@@ -180,7 +198,7 @@ fn parse_directives(
         *pos += 1;
     }
 
-    Ok(strict_types)
+    Ok((strict_types, ticks))
 }
 
 /// Consumes a PHP declare literal and returns its integer value when it is an integer.

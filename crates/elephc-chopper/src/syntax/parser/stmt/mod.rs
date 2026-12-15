@@ -95,9 +95,11 @@ pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, Comp
     // `#[A] fn() => 1;` and `#[A] function () {};`. Those are expressions, not declarations.
     if !attributes.is_empty() && starts_closure_expression(tokens, *pos) {
         let span = tokens.get(*pos).map_or(Span::dummy(), |(_, metadata)| metadata.span);
+        let ticks_before = crate::syntax::parser::ticks::current();
         let expr = parse_expr(tokens, pos)?;
         expect_semicolon(tokens, pos)?;
-        return Ok(Stmt::new(StmtKind::ExprStmt(expr), span));
+        let stmt = Stmt::new(StmtKind::ExprStmt(expr), span);
+        return Ok(crate::syntax::parser::ticks::insert(stmt, &Token::Fn, ticks_before, false));
     }
 
     if *pos >= tokens.len() {
@@ -111,8 +113,12 @@ pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, Comp
 
     // Counts statement nesting, so a namespace declaration can tell it is not at the top level.
     let _nesting = crate::syntax::parser::enter_statement();
+    let first = tokens[*pos].0.clone();
+    let ticks_before = crate::syntax::parser::ticks::current();
     let stmt = parse_stmt_dispatch(tokens, pos, span)?;
-    attach_attributes_to_stmt(stmt, attributes, span)
+    let stmt = attach_attributes_to_stmt(stmt, attributes, span)?;
+    let file_level = crate::syntax::parser::at_file_or_namespace_level();
+    Ok(crate::syntax::parser::ticks::insert(stmt, &first, ticks_before, file_level))
 }
 
 /// Returns whether the token at `pos` begins an anonymous function or arrow-function expression.

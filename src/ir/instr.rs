@@ -911,6 +911,21 @@ pub enum CoreBuiltinOp {
     /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
     /// The backend keeps its own owners of both; the EIR temporaries are released after it.
     RegisterShutdownFunction = 28,
+    /// Counts one tickable statement of `declare(ticks=N)` code and, every N statements,
+    /// dispatches pending PCNTL signals and runs the registered tick functions.
+    ///
+    /// Operand: the statement's `N`. Tick functions are user code, so the operation is opaque.
+    Tick = 29,
+    /// Appends a normalized callable descriptor and its argument container to the tick list.
+    ///
+    /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
+    /// The backend keeps its own owners of both and yields PHP's `true`.
+    RegisterTickFunction = 30,
+    /// Removes the first tick function whose callable matches a normalized descriptor.
+    ///
+    /// Operand: the borrowed descriptor. Yields 1 when a match was skipped because that tick
+    /// function is running, which lowering reports as php-src's `Error`; otherwise 0.
+    UnregisterTickFunction = 31,
 }
 
 impl CoreBuiltinOp {
@@ -943,7 +958,10 @@ impl CoreBuiltinOp {
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
             | Self::StrZero
-            | Self::RegisterShutdownFunction => BuiltinResultOwnership::NonHeap,
+            | Self::RegisterShutdownFunction
+            | Self::Tick
+            | Self::RegisterTickFunction
+            | Self::UnregisterTickFunction => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -984,6 +1002,9 @@ impl CoreBuiltinOp {
             26 => Some(Self::StrZero),
             27 => Some(Self::BuiltinNotice),
             28 => Some(Self::RegisterShutdownFunction),
+            29 => Some(Self::Tick),
+            30 => Some(Self::RegisterTickFunction),
+            31 => Some(Self::UnregisterTickFunction),
             _ => None,
         }
     }
@@ -999,7 +1020,10 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
-            Self::SetExceptionHandler | Self::RegisterShutdownFunction => 2,
+            Self::SetExceptionHandler
+            | Self::RegisterShutdownFunction
+            | Self::RegisterTickFunction => 2,
+            Self::Tick | Self::UnregisterTickFunction => 1,
             Self::TriggerError
             | Self::BuiltinNotice
             | Self::BuiltinWarning
@@ -1053,6 +1077,9 @@ impl CoreBuiltinOp {
                     | E::MAY_THROW.bits(),
             ),
             Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
+            // A tick function can reach any variable a closure captured by reference, and so can
+            // the destructor of a receiver or argument an unregistered entry releases.
+            Self::Tick | Self::UnregisterTickFunction => E::all(),
             Self::ErrorReporting => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }
@@ -1068,7 +1095,8 @@ impl CoreBuiltinOp {
             | Self::RestoreExceptionHandler
             | Self::SetErrorHandler
             | Self::SetExceptionHandler
-            | Self::RegisterShutdownFunction => Effects::from_bits_retain(
+            | Self::RegisterShutdownFunction
+            | Self::RegisterTickFunction => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::WRITES_GLOBAL.bits()
                     | E::READS_HEAP.bits()

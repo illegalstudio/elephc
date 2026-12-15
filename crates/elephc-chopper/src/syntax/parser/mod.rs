@@ -23,6 +23,7 @@ pub mod declaration_groups;
 /// Resolves relative `namespace\name` references against the namespace being parsed.
 mod relative_names;
 mod runtime_templates;
+pub mod ticks;
 pub(crate) mod tokenizer_feedback;
 pub mod stmt;
 
@@ -407,6 +408,8 @@ fn parse_with_recovery_inner(tokens: &[SpannedToken]) -> Result<Program, Vec<Com
 /// Parses tokens whose nesting depth is already known to be within the compiler's limit.
 fn parse_checked_tokens(tokens: &[SpannedToken]) -> Result<Program, Vec<CompileError>> {
     let validate_only = validation_only();
+    // Every file and eval fragment starts with ticks off, like php-src's file context.
+    let _ticks = ticks::scope(0);
     let mut pos = 0;
     let mut stmts = Vec::new();
     let mut errors = Vec::new();
