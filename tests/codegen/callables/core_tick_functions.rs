@@ -150,6 +150,28 @@ echo "\nend\n";
     );
 }
 
+/// Verifies a `ticks` value wider than the opcode's 32-bit operand: any nonzero value turns
+/// ticks on, an integer string keeps its exact value, and the interval is the value narrowed
+/// to 32 bits, so `4294967296` and `"9007199254740993"` tick after every statement,
+/// `"9007199254740995"` every third, and the capped `"99999999999999999999"` never here.
+#[test]
+fn test_core_tick_functions_narrow_wide_values_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+register_tick_function(function () { echo "t"; });
+declare(ticks=4294967296) { $a = 1; $b = 2; echo "|"; }
+echo "\n";
+declare(ticks="9007199254740993") { $a = 1; $b = 2; echo "|"; }
+echo "\n";
+declare(ticks="9007199254740995") { $a = 1; $b = 2; $c = 3; $d = 4; $e = 5; $f = 6; echo "|"; }
+echo "\n";
+declare(ticks="99999999999999999999") { $a = 1; $b = 2; echo "|"; }
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "tt|t\ntt|t\ntt|\n|\n");
+}
+
 /// Verifies registration with arguments, case-insensitive removal of the first match, removal
 /// by object method and static method, and closures matching only themselves.
 #[test]

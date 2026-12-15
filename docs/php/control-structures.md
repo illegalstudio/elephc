@@ -75,7 +75,9 @@ off. Ticks follow where code is written, not where it runs: a function declared
 outside ticking code does not tick when ticking code calls it, and an included
 file or an `eval()` fragment starts with ticks off. All `ticks` values share one
 statement counter, as in PHP. A string value converts like PHP's integer
-conversion (`"2"` is 2).
+conversion (`"2"` is 2). As in php-src, any nonzero value turns ticks on and the
+interval is that value narrowed to 32 bits, so `ticks=4294967296` ticks after
+every statement.
 
 Which statements tick follows php-src exactly: every statement except labels, `;`,
 standalone `{ }` blocks, `use` and `namespace`, and the function and class

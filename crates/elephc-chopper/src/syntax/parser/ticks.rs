@@ -42,22 +42,23 @@ use crate::syntax::span::Span;
 pub const TICK_FUNCTION: &str = "__elephc_tick";
 
 thread_local! {
-    /// The `ticks` value in effect at the current parse position; 0 when ticks are off.
-    static CURRENT_TICKS: Cell<u32> = const { Cell::new(0) };
+    /// The `ticks` value in effect at the current parse position, as php-src's `zend_long`
+    /// `FC(declarables).ticks`; 0 when ticks are off.
+    static CURRENT_TICKS: Cell<i64> = const { Cell::new(0) };
 }
 
 /// Returns the `ticks` value in effect at the current parse position.
-pub fn current() -> u32 {
+pub fn current() -> i64 {
     CURRENT_TICKS.with(Cell::get)
 }
 
 /// Sets the `ticks` value for the statements parsed from here on.
-pub fn set(ticks: u32) {
+pub fn set(ticks: i64) {
     CURRENT_TICKS.with(|cell| cell.set(ticks));
 }
 
 /// Restores the enclosing parse's `ticks` value when dropped.
-pub struct TicksScope(u32);
+pub struct TicksScope(i64);
 
 impl Drop for TicksScope {
     /// Puts back the value that was in effect before the scope started.
@@ -67,40 +68,35 @@ impl Drop for TicksScope {
 }
 
 /// Starts a parse scope with the given `ticks` value, restoring the previous one on drop.
-pub fn scope(ticks: u32) -> TicksScope {
+pub fn scope(ticks: i64) -> TicksScope {
     TicksScope(CURRENT_TICKS.with(|cell| cell.replace(ticks)))
 }
 
-/// Converts a `declare(ticks=...)` literal as php-src's `zval_get_long()` does, then narrows it
-/// to the 32-bit operand of the `TICKS` opcode.
-pub fn value_from_literal(token: &Token) -> u32 {
-    let value = match token {
+/// Converts a `declare(ticks=...)` literal as php-src's `zval_get_long()` does. Any nonzero
+/// value turns ticks on; `tick_statement()` narrows it to the opcode's 32-bit operand.
+pub fn value_from_literal(token: &Token) -> i64 {
+    match token {
         Token::IntLiteral(value) => *value,
         Token::FloatLiteral(value) if value.is_finite() => *value as i64,
         Token::StringLiteral(text) => leading_integer(text),
         _ => 0,
-    };
-    value as u32
+    }
 }
 
 /// Returns the integer a numeric-prefix string converts to (`"2abc"` is 2, `"x"` is 0).
+///
+/// An integer spelling keeps its exact value, as php-src's `is_numeric_string()` returns it
+/// as a long. A float spelling such as `"2.5"` or `"1e3"`, or an integer too wide for a long,
+/// converts through its float value, saturating like `zend_dval_to_lval_cap()`.
 fn leading_integer(text: &str) -> i64 {
     let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
-    let digits_end = trimmed
-        .char_indices()
-        .find(|&(index, c)| !(c.is_ascii_digit() || (index == 0 && (c == '-' || c == '+'))))
-        .map_or(trimmed.len(), |(index, _)| index);
-    let integer = trimmed[..digits_end].parse::<i64>().ok();
-    // A float spelling such as "2.5" or "1e3" converts through its float value.
-    let float = trimmed
-        .get(..float_prefix_len(trimmed))
-        .and_then(|prefix| prefix.parse::<f64>().ok())
-        .filter(|value| value.is_finite());
-    match (integer, float) {
-        (_, Some(value)) => value as i64,
-        (Some(value), None) => value,
-        (None, None) => 0,
+    let prefix = &trimmed[..float_prefix_len(trimmed)];
+    if !prefix.contains(['.', 'e', 'E']) {
+        if let Ok(value) = prefix.parse::<i64>() {
+            return value;
+        }
     }
+    prefix.parse::<f64>().ok().filter(|value| value.is_finite()).map_or(0, |value| value as i64)
 }
 
 /// Returns the length of the longest prefix that spells a decimal float.
@@ -139,11 +135,15 @@ fn float_prefix_len(text: &str) -> usize {
 }
 
 /// Builds the `__elephc_tick(N);` statement that follows a ticking statement.
-fn tick_statement(ticks: u32, span: Span) -> Stmt {
+///
+/// `N` is the `TICKS` opcode's 32-bit operand, the value narrowed as php-src's
+/// `zend_emit_tick()` stores it: a value that narrows to 0 still ticks, after every
+/// statement, because `++count >= 0` always holds.
+fn tick_statement(ticks: i64, span: Span) -> Stmt {
     let call = Expr::new(
         ExprKind::FunctionCall {
             name: Name::from_parts(NameKind::FullyQualified, vec![TICK_FUNCTION.to_string()]),
-            args: vec![Expr::new(ExprKind::IntLiteral(i64::from(ticks)), span)],
+            args: vec![Expr::new(ExprKind::IntLiteral(i64::from(ticks as u32)), span)],
         },
         span,
     );
@@ -261,7 +261,7 @@ fn list_items(stmt: Stmt) -> Vec<Stmt> {
 /// Inserts the ticks php-src emits after `stmt`, a statement that started with `first` and was
 /// parsed with `ticks_before` in effect. `file_level` says whether the statement belongs to the
 /// file or a braced namespace scope.
-pub fn insert(stmt: Stmt, first: &Token, ticks_before: u32, file_level: bool) -> Stmt {
+pub fn insert(stmt: Stmt, first: &Token, ticks_before: i64, file_level: bool) -> Stmt {
     let ticks = current();
     if ticks == 0 || crate::syntax::parser::validation_only() {
         return stmt;
@@ -342,6 +342,29 @@ mod tests {
         assert_eq!(value_from_literal(&Token::StringLiteral("2.5".into())), 2);
         assert_eq!(value_from_literal(&Token::StringLiteral("1e1".into())), 10);
         assert_eq!(value_from_literal(&Token::StringLiteral("x".into())), 0);
+        // An integer spelling stays exact; one too wide for a long saturates.
+        assert_eq!(
+            value_from_literal(&Token::StringLiteral("9007199254740993".into())),
+            9_007_199_254_740_993
+        );
+        assert_eq!(value_from_literal(&Token::StringLiteral("99999999999999999999".into())), i64::MAX);
+        assert_eq!(value_from_literal(&Token::IntLiteral(4_294_967_296)), 4_294_967_296);
+    }
+
+    /// Verifies the tick operand is the value narrowed to 32 bits, as `zend_emit_tick()` stores it.
+    #[test]
+    fn tick_operand_narrows_to_32_bits() {
+        let operand = |ticks| match tick_statement(ticks, Span::dummy()).kind {
+            StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { args, .. }, .. }) => match args[0].kind {
+                ExprKind::IntLiteral(value) => value,
+                _ => panic!("tick operand is not an int literal"),
+            },
+            _ => panic!("tick is not a call statement"),
+        };
+        assert_eq!(operand(3), 3);
+        assert_eq!(operand(4_294_967_296), 0);
+        assert_eq!(operand(4_294_967_298), 2);
+        assert_eq!(operand(-1), 4_294_967_295);
     }
 
     /// Returns the `N` of each tick directly inside `stmt`'s `Synthetic` wrapper.

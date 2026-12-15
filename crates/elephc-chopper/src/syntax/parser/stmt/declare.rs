@@ -131,7 +131,7 @@ fn parse_directives(
     tokens: &[SpannedToken],
     pos: &mut usize,
     declare_span: Span,
-) -> Result<(Option<bool>, Option<u32>), CompileError> {
+) -> Result<(Option<bool>, Option<i64>), CompileError> {
     let mut strict_types = None;
     let mut ticks = None;
 
