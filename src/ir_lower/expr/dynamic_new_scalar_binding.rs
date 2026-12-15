@@ -46,8 +46,8 @@ pub(super) fn lower(
     // would hand a by-reference parameter the staged copy instead of the caller's variable.
     let by_reference = ctx.classes.keys().any(|class| {
         constructor_signature(ctx, &Name::from(class.clone())).is_some_and(|sig| {
-            args.iter().enumerate().any(|(index, arg)| param_index(sig, index, arg)
-                .is_some_and(|param| sig.ref_params.get(param).copied().unwrap_or(false)))
+            argument_params(sig, args).into_iter().flatten()
+                .any(|param| sig.ref_params.get(param).copied().unwrap_or(false))
         })
     });
     if by_reference {
@@ -114,12 +114,15 @@ fn argument_value(arg: &Expr) -> &Expr {
     }
 }
 
-/// The constructor parameter argument `index` binds: its position, or its name.
-fn param_index(sig: &FunctionSig, index: usize, arg: &Expr) -> Option<usize> {
-    match &arg.kind {
-        ExprKind::NamedArg { name, .. } => sig.params.iter().position(|(param, _)| param == name),
-        _ => (index < sig.params.len()).then_some(index),
-    }
+/// The constructor parameter each argument binds, as the shared `CallArgPlan` matches it: `None`
+/// for an argument a variadic parameter collects, and for every argument of a call the planner
+/// refuses (that call fails the same way whichever path lowers it).
+fn argument_params(sig: &FunctionSig, args: &[Expr]) -> Vec<Option<usize>> {
+    let Some(first) = args.first() else { return Vec::new(); };
+    let Ok(plan) = crate::types::call_args::plan_call_args(sig, args, first.span, false, true) else {
+        return vec![None; args.len()];
+    };
+    (0..args.len()).map(|index| plan.param_for_source(index)).collect()
 }
 
 /// Whether a constructor binds some argument differently from the generic opcode's pass-through:
@@ -128,8 +131,9 @@ fn param_index(sig: &FunctionSig, index: usize, arg: &Expr) -> Option<usize> {
 /// declared, non-`mixed` parameter receiving a value this lowering boxed (`boxed`), whose
 /// fixed-class arm restores the parameter's own binding.
 fn constructor_needs_binding(sig: &FunctionSig, args: &[Expr], types: &[PhpType], boxed: &[bool]) -> bool {
-    args.iter().enumerate().any(|(index, arg)| {
-        let Some(param) = param_index(sig, index, arg) else { return false; };
+    let params = argument_params(sig, args);
+    params.iter().enumerate().any(|(index, param)| {
+        let Some(param) = *param else { return false; };
         if let Some(declared) = crate::types::param_binding::runtime_scalar_guard_param(sig, param) {
             // The generic opcode passes a scalar through in its own representation, so an
             // `int` bound to `float` (or to a union's box) needs the arm's conversion too.
@@ -176,9 +180,10 @@ fn evaluate_arguments_first(
     let mut evaluated = Vec::with_capacity(args.len());
     let mut types = Vec::with_capacity(args.len());
     let mut boxed = Vec::with_capacity(args.len());
+    let params = eligible.iter().map(|(_, sig)| argument_params(sig, args)).collect::<Vec<_>>();
     for (index, arg) in args.iter().enumerate() {
         let source = argument_value(arg);
-        let needs_box = |ty: &PhpType| eligible.iter().any(|(_, sig)| param_index(sig, index, arg)
+        let needs_box = |ty: &PhpType| eligible.iter().zip(&params).any(|((_, sig), params)| params[index]
             .and_then(|param| crate::types::param_binding::runtime_scalar_guard_param(sig, param))
             .is_some_and(|declared| scalar_binding_needs_runtime(declared, ty)));
         if let Some(literal) = literal_type(source) {
@@ -231,6 +236,7 @@ fn literal_type(expr: &Expr) -> Option<PhpType> {
 fn staged_owner_slots(
     ctx: &LoweringContext<'_, '_>, evaluated: &[Expr], args: &[Expr], signature: Option<&FunctionSig>,
 ) -> Vec<crate::ir::LocalSlotId> {
+    let params = signature.map(|sig| argument_params(sig, args));
     let mut slots = evaluated.iter().zip(args).enumerate().filter_map(|(index, (staged, source))| {
         if staged == source {
             return None;
@@ -239,7 +245,7 @@ fn staged_owner_slots(
         if !Ownership::php_type_needs_lifetime_tracking(&ctx.local_type(name)) {
             return None;
         }
-        let param = signature.and_then(|sig| param_index(sig, index, source)).unwrap_or(usize::MAX);
+        let param = params.as_ref().and_then(|params| params[index]).unwrap_or(usize::MAX);
         Some(((param, index), ctx.local_slots.get(name).copied()?))
     }).collect::<Vec<_>>();
     slots.sort_by_key(|(order, _)| *order);
