@@ -63,6 +63,15 @@ joins it with the first bytes the next call classifies; glibc starts every call 
 throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
 `ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
 
+`phpcredits()` prints the text `php -r 'phpcredits();'` prints. Combine the `CREDITS_*`
+flags to print only some sections:
+
+```php
+<?php
+// "PHP Credits", then the PHP Group and the Quality Assurance team.
+phpcredits(CREDITS_GROUP | CREDITS_QA);
+```
+
 ## The environment and the CLI superglobals
 
 `getenv()` reads the process environment live, so a `putenv()` made earlier in the
