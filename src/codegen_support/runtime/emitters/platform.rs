@@ -170,6 +170,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_var_dump_emit_bool_line(emitter);
     io::emit_var_dump_emit_float_line(emitter);
     io::emit_var_dump_emit_null_line(emitter);
+    io::emit_debug_zval_helpers(emitter);
     io::emit_print_r_spaces(emitter);
     io::emit_print_r_open(emitter);
     io::emit_print_r_close(emitter);

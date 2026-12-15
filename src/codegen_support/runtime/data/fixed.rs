@@ -1925,6 +1925,22 @@ pub(crate) fn emit_runtime_data_fixed(
     // right after the indentation and clears the flag, so nested lines never inherit it.
     out.push_str(".globl _vd_amp\n_vd_amp:\n    .ascii \"&\"\n");
     out.push_str(&comm_directive("_vd_ref_prefix", 8, target));
+    // debug_zval_dump() annotations, written by `runtime::io::debug_zval`: ` refcount(` opens a
+    // count, ` interned {\n` ends an uncounted header (its first 9 bytes annotate a string),
+    // ` packed` marks an indexed array, `){\n` closes a count and opens a body (its first byte
+    // is the lone `)`), and `reference`, `resource(` and `) of type (` start their lines.
+    out.push_str(".globl _vd_refcount_prefix\n_vd_refcount_prefix:\n    .ascii \" refcount(\"\n");
+    out.push_str(".globl _vd_interned\n_vd_interned:\n    .ascii \" interned {\\n\"\n");
+    out.push_str(".globl _vd_packed\n_vd_packed:\n    .ascii \" packed\"\n");
+    out.push_str(".globl _vd_zval_brace\n_vd_zval_brace:\n    .ascii \"){\\n\"\n");
+    out.push_str(".globl _vd_reference_word\n_vd_reference_word:\n    .ascii \"reference\"\n");
+    out.push_str(".globl _vd_resource_prefix\n_vd_resource_prefix:\n    .ascii \"resource(\"\n");
+    out.push_str(".globl _vd_resource_mid\n_vd_resource_mid:\n    .ascii \") of type (\"\n");
+    // _vd_zval: 1 while debug_zval_dump() renders a value, so the shared var_dump renderers add
+    // its annotations. _vd_zref: the owner count of the reference cell holding the next value,
+    // published by `__rt_vd_mark_reference` and consumed by `__rt_var_dump_value`.
+    out.push_str(&comm_directive("_vd_zval", 8, target));
+    out.push_str(&comm_directive("_vd_zref", 8, target));
     // _vd_indent: current var_dump line indentation, in spaces. The var_dump
     // builtin sets it to 2 around a top-level array body and back to 0 after;
     // `__rt_var_dump_value` bumps it by 2 across each nested container walk.

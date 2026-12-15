@@ -419,6 +419,7 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "array_uintersect",
     "array_walk_recursive",
     "bindec",
+    "debug_zval_dump",
     "decbin",
     "dechex",
     "decoct",
@@ -455,7 +456,7 @@ mod tests {
     /// Fewest eval bindings that may run on the shared boxed-runtime dispatcher.
     const SHARED_RUNTIME_FLOOR: usize = 91;
     /// Most PHP-visible contracts that may lack an eval implementation.
-    const EVAL_PENDING_CEILING: usize = 594;
+    const EVAL_PENDING_CEILING: usize = 595;
 
     /// Verifies every catalog entry has one explicit support result per backend.
     #[test]

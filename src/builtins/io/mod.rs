@@ -211,5 +211,6 @@ pub mod tmpfile;
 pub mod touch;
 pub mod umask;
 pub mod unlink;
+pub mod debug_zval_dump;
 pub mod var_dump;
 pub mod vfprintf;
