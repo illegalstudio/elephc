@@ -1949,15 +1949,13 @@ impl RuntimeFnId {
                     | crate::ir::Effects::REFCOUNT_OP.bits(),
             ),
             // `getopt()` reads the process arguments, publishes where it stopped, and builds a
-            // fresh array; casting a long option to string can warn.
+            // fresh array. Converting a long option to string runs `__toString()` or a warning
+            // handler, arbitrary PHP that can throw, as `implode()`'s conversions do; the parse
+            // itself performs no network or blocking operation.
             RuntimeFnId::Getopt => crate::ir::Effects::from_bits_retain(
-                crate::ir::Effects::READS_GLOBAL.bits()
-                    | crate::ir::Effects::WRITES_GLOBAL.bits()
-                    | crate::ir::Effects::READS_HEAP.bits()
-                    | crate::ir::Effects::WRITES_HEAP.bits()
-                    | crate::ir::Effects::ALLOC_HEAP.bits()
-                    | crate::ir::Effects::REFCOUNT_OP.bits()
-                    | crate::ir::Effects::MAY_WARN.bits(),
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             RuntimeFnId::GetoptRestIndex => crate::ir::Effects::READS_GLOBAL,
             RuntimeFnId::ErrorClearLast => crate::ir::Effects::from_bits_retain(

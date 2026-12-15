@@ -201,8 +201,10 @@ echo $argv[$rest];               // input.txt
 - Parsing stops at the first argument that is not an option, at a lone `-`, and after `--`;
   an unknown option is skipped.
 - An option name that is an integer, such as `1` or `--42`, is an integer key.
-- Each long option is converted to a string, with PHP's `Array to string conversion`
-  warning for an array, and ends at its first NUL byte, as in php-src.
+- Each long option is converted to a string as PHP converts it: an array becomes `Array`
+  with the `Array to string conversion` warning, an object goes through `__toString()`, and
+  an object without one throws PHP's `Error`. The name ends at its first NUL byte, as in
+  php-src.
 
 It reads the arguments the program was started with, as the PHP CLI does: assigning
 `$argv` or `$_SERVER['argv']` does not change what it parses. Under

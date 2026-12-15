@@ -22,9 +22,15 @@
 //!   rewrites `$_SERVER['argv']` or `$argv` does not change.
 //! - Arguments: the short specification's pointer and length, and the address of a borrowed
 //!   tag/payload cell holding `$long_options` (null when the call passed none). Each long
-//!   option goes through `__rt_mixed_cast_string`, PHP's string conversion with its
-//!   `Array to string conversion` warning, and is cut at its first NUL byte as php-src's
-//!   `estrdup()` copy is.
+//!   option goes through `__rt_implode_cast_string`, PHP's string conversion of a boxed value:
+//!   the `Array to string conversion` warning, an object's `__toString()`, and the `Error` an
+//!   object without one throws. The name is cut at its first NUL byte as php-src's `estrdup()`
+//!   copy is.
+//! - That conversion runs PHP code that can throw. While the long options are converted, a
+//!   cleanup record in the exception activation chain points `__rt_getopt_unwind` at this
+//!   frame, which then releases the table, the names already copied, the projected long
+//!   options and the value being converted. Each owner slot is cleared before its normal
+//!   release, so a throw never releases anything twice.
 //! - The table of options lives in one heap block of 32-byte entries: the option byte (0 for
 //!   a long option), how much value it takes (0 none, 1 required, 2 optional), and the
 //!   long name's heap copy and length. The block and the copies are freed before returning.
@@ -106,10 +112,25 @@ const OLD: usize = TEXT;
 const OLD_HIGH: usize = TEXT_LEN;
 const OLD_TAG: usize = OWNED_TEXT;
 
+/// The cleanup record of the long option pass: 48 bytes starting `GUARD` bytes below the frame
+/// pointer, so it covers the argument parser's slots from `ARG_START` down to `ARGV`, which
+/// `parse_arguments` only initializes once the record has left the chain. The words are the
+/// previous activation, the cleanup callback, its data (this frame's pointer), two unused
+/// words and the GC owner visitor, null because the record publishes no owner slot.
+const GUARD: usize = ARG_START;
+const GUARD_BYTES: usize = 48;
+/// The cleanup callback of the record.
+const UNWIND: &str = "__rt_getopt_unwind";
+// Frame slots of the cleanup callback.
+const UNWIND_FRAME: usize = 32;
+const UNWOUND: usize = 8;
+const UNWIND_INDEX: usize = 16;
+
 /// Emits `__rt_getopt` for the active target.
 pub fn emit_getopt(emitter: &mut Emitter) {
     // The frame's top sixteen bytes hold the saved frame pointer and return address.
     assert!(FRAME - 16 >= CHAR && FRAME % 16 == 0);
+    assert!(GUARD >= GUARD_BYTES && GUARD - GUARD_BYTES + 8 == ARGV);
     emitter.blank();
     emitter.comment("--- runtime: getopt ---");
     emitter.label_global("__rt_getopt");
@@ -121,15 +142,96 @@ pub fn emit_getopt(emitter: &mut Emitter) {
     }
     let [t0, ..] = a.t;
     a.li(t0, 0);
-    for slot in [LONG_HASH, LONG_OWNED, COUNT] {
+    for slot in [LONG_HASH, LONG_OWNED, OPTS, COUNT, OWNED_TEXT, BOX] {
         a.store(t0, slot);
     }
+    guard_long_options(&mut a);
     load_long_options(&mut a);
     allocate_table(&mut a);
     parse_short_options(&mut a);
     parse_long_options(&mut a);
     parse_arguments(&mut a);
     finish(&mut a);
+    emit_unwind(emitter);
+}
+
+/// Links this frame's cleanup record at the head of the exception activation chain.
+fn guard_long_options(a: &mut Asm<'_>) {
+    let [record, word, top, ..] = a.t;
+    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
+    a.note("-- converting a long option runs PHP code: a throw releases what this frame owns --");
+    a.area(record, GUARD);
+    a.symbol(top, "_exc_call_frame_top");
+    a.load_word(word, top, 0);
+    a.store_word(word, record, 0);
+    a.symbol(word, UNWIND);
+    a.store_word(word, record, 8);
+    a.store_word(frame, record, 16);
+    a.li(word, 0);
+    for offset in [24, 32, 40] {
+        a.store_word(word, record, offset);
+    }
+    a.store_word(record, top, 0);
+}
+
+/// Emits `__rt_getopt_unwind`, the cleanup callback the exception unwinder calls with the
+/// frame pointer of a `__rt_getopt` whose long option conversion threw.
+fn emit_unwind(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: getopt unwind cleanup ---");
+    emitter.label_global(UNWIND);
+    abi::emit_frame_prologue(emitter, UNWIND_FRAME);
+    let mut a = Asm::new(emitter, UNWIND);
+    let [t0, t1, t2, ..] = a.t;
+    let ret = a.ret;
+    let frame = a.arg(0);
+    a.store(frame, UNWOUND);
+    a.note("-- the string form and the box of the long option being converted --");
+    load_unwound(&mut a, ret, OWNED_TEXT);
+    a.bri(Cond::Eq, ret, 0, "text_released");
+    a.call("__rt_heap_free_safe");
+    a.label("text_released");
+    load_unwound(&mut a, ret, BOX);
+    a.bri(Cond::Eq, ret, 0, "box_released");
+    a.call("__rt_decref_mixed");
+    a.label("box_released");
+    a.note("-- the names the table holds, then the table --");
+    load_unwound(&mut a, t2, OPTS);
+    a.bri(Cond::Eq, t2, 0, "table_released");
+    a.li(t0, 0);
+    a.store(t0, UNWIND_INDEX);
+    a.label("name_next");
+    a.load(t0, UNWIND_INDEX);
+    load_unwound(&mut a, t1, COUNT);
+    a.br(Cond::Ge, t0, t1, "names_released");
+    load_unwound(&mut a, t2, OPTS);
+    a.mov(t1, t0);
+    a.shl(t1, ENTRY_SHIFT);
+    a.add(t2, t1);
+    a.load_word(ret, t2, E_NAME);
+    a.addi(t0, 1);
+    a.store(t0, UNWIND_INDEX);
+    a.bri(Cond::Eq, ret, 0, "name_next");
+    a.call("__rt_heap_free");
+    a.jmp("name_next");
+    a.label("names_released");
+    load_unwound(&mut a, ret, OPTS);
+    a.call("__rt_heap_free");
+    a.label("table_released");
+    a.note("-- the indexed array's hash projection --");
+    load_unwound(&mut a, ret, LONG_OWNED);
+    a.bri(Cond::Eq, ret, 0, "done");
+    a.call("__rt_decref_hash");
+    a.label("done");
+    abi::emit_frame_restore(a.e, UNWIND_FRAME);
+    abi::emit_return(a.e);
+}
+
+/// Loads the `__rt_getopt` frame slot `slot` of the frame being unwound into `dst`.
+fn load_unwound(a: &mut Asm<'_>, dst: &str, slot: usize) {
+    a.load(dst, UNWOUND);
+    a.subi(dst, slot as u32);
+    a.load_word(dst, dst, 0);
 }
 
 /// Turns the `$long_options` cell into a hash to walk, and counts its entries into `CURSOR`.
@@ -234,7 +336,6 @@ fn parse_short_options(a: &mut Asm<'_>) {
 fn parse_long_options(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, t4, t5] = a.t;
     let ret = a.ret;
-    let x86 = a.e.target.arch == Arch::X86_64;
     a.note("-- the long options, each in its PHP string form --");
     a.li(t0, 0);
     a.store(t0, CURSOR);
@@ -267,11 +368,7 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.label("long_mixed");
     a.load(ret, VALUE);
     a.label("long_cast");
-    if x86 {
-        let cell = a.arg(0);
-        a.mov(cell, ret);
-    }
-    a.call("__rt_mixed_cast_string");
+    a.call("__rt_implode_cast_string");
     let [text, text_len] = a.text;
     a.store(text, TEXT);
     a.store(text_len, TEXT_LEN);
@@ -315,46 +412,56 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.store(t0, TEXT_LEN);
     a.store(t4, NEED);
 
-    a.note("-- keep a copy of the name: the string form may be scratch --");
+    a.note("-- keep a copy of the name in a new entry: the string form may be scratch --");
     a.mov(ret, t0);
     a.addi(ret, 1);
     a.call("__rt_heap_alloc");
     a.store(ret, NAME);
-    let memcpy = a.e.target.extern_symbol("memcpy");
-    let (destination, from, count) = (a.arg(0), a.arg(1), a.arg(2));
-    a.mov(destination, ret);
-    a.load(from, TEXT);
-    a.load(count, TEXT_LEN);
-    a.call(&memcpy);
-    a.note("-- release the string form and the box it was cast from --");
-    a.note("-- a cast result is a heap block or scratch; the safe free skips scratch --");
-    a.load(ret, OWNED_TEXT);
-    a.call("__rt_heap_free_safe");
-    a.load(ret, BOX);
-    a.bri(Cond::Eq, ret, 0, "long_no_box");
-    a.call("__rt_decref_mixed");
-    a.label("long_no_box");
-
     a.load(t0, COUNT);
     entry_address(a, t1, t0);
     a.li(t2, 0);
     a.store_word(t2, t1, E_CHAR);
     a.load(t2, NEED);
     a.store_word(t2, t1, E_NEED);
-    a.load(t2, NAME);
-    a.store_word(t2, t1, E_NAME);
+    a.store_word(ret, t1, E_NAME);
     a.load(t2, TEXT_LEN);
     a.store_word(t2, t1, E_NAME_LEN);
     a.load(t0, COUNT);
     a.addi(t0, 1);
     a.store(t0, COUNT);
+    let memcpy = a.e.target.extern_symbol("memcpy");
+    let (destination, from, count) = (a.arg(0), a.arg(1), a.arg(2));
+    a.load(destination, NAME);
+    a.load(from, TEXT);
+    a.load(count, TEXT_LEN);
+    a.call(&memcpy);
+    a.note("-- release the string form and the box it was cast from --");
+    a.note("-- a cast result is a heap block or scratch; the safe free skips scratch --");
+    take_owner(a, ret, OWNED_TEXT);
+    a.call("__rt_heap_free_safe");
+    take_owner(a, ret, BOX);
+    a.bri(Cond::Eq, ret, 0, "long_next");
+    a.call("__rt_decref_mixed");
     a.jmp("long_next");
 
     a.label("long_done");
-    a.load(ret, LONG_OWNED);
+    take_owner(a, ret, LONG_OWNED);
     a.bri(Cond::Eq, ret, 0, "long_released");
     a.call("__rt_decref_hash");
     a.label("long_released");
+    a.note("-- the pass is over: the cleanup record leaves the chain --");
+    let record = a.arg(0);
+    a.area(record, GUARD);
+    a.call("__rt_exception_unguard_owned");
+}
+
+/// Moves the owner in frame slot `slot` into `dst` and clears the slot, so the cleanup
+/// callback cannot release it a second time.
+fn take_owner(a: &mut Asm<'_>, dst: &str, slot: usize) {
+    let [t0, ..] = a.t;
+    a.load(dst, slot);
+    a.li(t0, 0);
+    a.store(t0, slot);
 }
 
 /// Runs php-src's `php_getopt()` over the process arguments and records every option.
@@ -827,7 +934,8 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Verifies every target emits the routine with the helpers its contract relies on.
+    /// Verifies every target emits the routine with the helpers its contract relies on, and
+    /// keeps its cleanup record in the activation chain around the long option conversion.
     #[test]
     fn getopt_is_emitted_for_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -836,10 +944,14 @@ mod tests {
             emit_getopt(&mut emitter);
             let assembly = emitter.output();
             assert!(assembly.contains("__rt_getopt:"), "{name}");
+            assert!(assembly.contains("__rt_getopt_unwind:"), "{name}");
+            let linked = assembly.find("_exc_call_frame_top").expect("record linked");
+            let cast = assembly.find("__rt_implode_cast_string").expect("long options cast");
+            let unlinked = assembly.find("__rt_exception_unguard_owned").expect("record unlinked");
+            assert!(linked < cast && cast < unlinked, "{name}");
             for helper in [
                 "_global_argc",
                 "_global_argv",
-                "__rt_mixed_cast_string",
                 "__rt_hash_iter_next_value",
                 "__rt_str_numeric_ex",
                 "__rt_hash_get",

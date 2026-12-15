@@ -139,6 +139,63 @@ try {
     }
 }
 
+/// A long option that cannot become a string throws PHP's `Error`, as a throwing
+/// `__toString()` and a throwing warning handler propagate; every throw releases what the
+/// parse had built, and the call resolves under any case and with a leading backslash.
+#[test]
+fn test_getopt_throws_while_converting_long_options_and_releases_on_throw() {
+    let source = r#"<?php
+class Loud {
+    public function __toString(): string {
+        throw new RuntimeException("loud");
+    }
+}
+class Named {
+    public function __toString(): string {
+        return "name:";
+    }
+}
+$caught = [];
+for ($i = 0; $i < 20; $i++) {
+    foreach ([["a", "b:", new stdClass()], ["x", function () {}], ["y:", new Loud(), "z"]] as $long) {
+        try {
+            getopt("", $long);
+        } catch (Throwable $e) {
+            $caught[get_class($e) . ": " . $e->getMessage()] = true;
+        }
+    }
+    set_error_handler(function ($level, $message) {
+        throw new ErrorException($message);
+    });
+    try {
+        getopt("", ["a", ["x"], "b"]);
+    } catch (ErrorException $e) {
+        $caught["ErrorException: " . $e->getMessage()] = true;
+    }
+    restore_error_handler();
+}
+foreach ($caught as $message => $seen) {
+    echo $message, "\n";
+}
+$options = GETOPT("", [new Named()], $rest);
+echo $options["name"], " ", $rest, "\n";
+echo implode(",", array_keys(\getopt("a"))), "\n";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["--name=x", "-a"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Error: Object of class stdClass could not be converted to string\n\
+         Error: Object of class Closure could not be converted to string\n\
+         RuntimeException: loud\n\
+         ErrorException: Array to string conversion\n\
+         x 3\n\
+         a\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Repeated options, converted long options and both result shapes release everything.
 #[test]
 fn test_getopt_releases_its_results() {

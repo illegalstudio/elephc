@@ -52,16 +52,11 @@ builtin! {
 }
 
 /// What a call can do: read the process arguments, publish where the parse stopped, build
-/// the result, warn while converting a long option, and assign `$rest_index`.
+/// the result, assign `$rest_index`, and run arbitrary PHP while converting a long option to
+/// string (`__toString()`, a warning handler), which can throw. Only network and blocking I/O
+/// are left out, as for `implode()`.
 const CALL_EFFECTS: Effects = Effects::from_bits_retain(
-    Effects::READS_GLOBAL.bits()
-        | Effects::WRITES_GLOBAL.bits()
-        | Effects::READS_HEAP.bits()
-        | Effects::WRITES_HEAP.bits()
-        | Effects::ALLOC_HEAP.bits()
-        | Effects::REFCOUNT_OP.bits()
-        | Effects::MAY_WARN.bits()
-        | Effects::WRITES_LOCAL.bits(),
+    Effects::all().bits() & !Effects::BLOCKING_IO.bits() & !Effects::NETWORK_IO.bits(),
 );
 
 /// Returns Mixed because the result is an array, or `false` where no arguments exist.
