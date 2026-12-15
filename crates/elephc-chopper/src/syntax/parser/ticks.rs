@@ -7,8 +7,8 @@
 //! - `crate::syntax::parser::stmt::declare` when a `ticks` directive is parsed.
 //! - `crate::syntax::parser::parse_checked_tokens()`, which starts every file and eval fragment
 //!   with ticks off.
-//! - `crate::syntax::parser::control`, which turns ticks off for the pieces of a `for` clause:
-//!   they are expressions in PHP, parsed through the statement parser.
+//! - `crate::syntax::parser::control`, which drops the tick after each piece of a `for` clause:
+//!   the pieces are expressions in PHP, parsed through the statement parser.
 //!
 //! Key details:
 //! - The value is per file, like php-src's `FC(declarables)`: the statement form applies to
@@ -156,6 +156,18 @@ pub fn untick(stmt: &Stmt) -> &Stmt {
     match &stmt.kind {
         StmtKind::Synthetic(body) if body.len() == 2 && is_tick(&body[1]) => &body[0],
         _ => stmt,
+    }
+}
+
+/// Returns `stmt` without the tick `insert()` placed after it, taking ownership: a `for`
+/// clause piece is an expression in PHP, so it keeps the ticks of the closures it contains
+/// but none of its own.
+pub fn into_unticked(stmt: Stmt) -> Stmt {
+    match stmt.kind {
+        StmtKind::Synthetic(body) if body.len() == 2 && is_tick(&body[1]) => {
+            body.into_iter().next().expect("the ticked statement")
+        }
+        kind => Stmt { kind, ..stmt },
     }
 }
 

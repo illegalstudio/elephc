@@ -64,6 +64,25 @@ echo "\nend\n";
     );
 }
 
+/// Verifies that a `for` clause gets no tick of its own while a closure written in its
+/// initializer or update still ticks after each statement of its body.
+#[test]
+fn test_core_tick_functions_tick_inside_closures_of_for_clauses() {
+    let out = compile_and_run(
+        r#"<?php
+declare(ticks=1);
+function t() { echo "T "; }
+register_tick_function('t');
+echo "\n1:"; for ($f = function () { echo "body "; }; false;) {}
+echo "\n2:"; $f();
+echo "\n3:"; for ($i = 0; $i < 1; $i++, $g = function () { echo "update "; }) {}
+echo "\n4:"; $g();
+echo "\nend\n";
+"#,
+    );
+    assert_eq!(out, "T \n1:T T \n2:T body T T \n3:T T \n4:T update T T \nend\nT ");
+}
+
 /// Verifies per-item ticks of `global`, `static` and `unset` lists, namespaced callbacks, and a
 /// program that declares ticks without any tick function.
 #[test]

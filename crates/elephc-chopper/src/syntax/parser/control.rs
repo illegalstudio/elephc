@@ -647,8 +647,6 @@ fn parse_for_clause(
 
     let clause_span = tokens[start].1.span;
     let mut stmts = Vec::new();
-    // A clause piece is an expression in PHP, so it never ticks under `declare(ticks=N)`.
-    let _no_ticks = crate::syntax::parser::ticks::scope(0);
     let pieces = split_top_level_commas(&tokens[start..end]);
     if crate::syntax::parser::runtime_fragment() && pieces.len() > 1 {
         let span = tokens[start + pieces[0].len()].1.span;
@@ -673,7 +671,9 @@ fn parse_for_clause(
         buffer.push(crate::syntax::lexer::token::spanned(Token::Semicolon, last_span));
 
         let mut piece_pos = 0usize;
-        let stmt = parse_stmt(&buffer, &mut piece_pos)?;
+        // A clause piece is an expression in PHP, so it gets no tick of its own under
+        // `declare(ticks=N)`; the body of a closure written in it still ticks.
+        let stmt = crate::syntax::parser::ticks::into_unticked(parse_stmt(&buffer, &mut piece_pos)?);
         // Delegating to the statement parser buys every assignment form for free, but PHP's
         // clause grammar is an EXPRESSION list: `for (echo "x"; …)` and
         // `for (function f() {}; …)` are both parse errors there, and a deny-list of
