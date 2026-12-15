@@ -9,6 +9,8 @@
 //!   with ticks off.
 //! - `crate::syntax::parser::control`, which drops the tick after each piece of a `for` clause:
 //!   the pieces are expressions in PHP, parsed through the statement parser.
+//! - The function, closure, method and property hook parsers, which mark the start of each body
+//!   with `body_start()`.
 //!
 //! Key details:
 //! - The value is per file, like php-src's `FC(declarables)`: the statement form applies to
@@ -25,6 +27,10 @@
 //!   variable or literal whose last case does) therefore gets no tick of its own, which is
 //!   why php-src runs no tick for `if (false) { echo 1; }`. Loops and `try`/`finally` end with
 //!   a jump, so they always tick.
+//! - For the same reason a `declare(ticks=N);` that opens a function, method, closure or hook
+//!   body ticks even when ticks were already on: the body has no opcode yet. Statements that
+//!   emit none (`;`, labels, `{}`) leave the next one opening the body, and so does entering a
+//!   standalone block or a `declare` block.
 //! - A jump (`return`, `throw`, `break`, `continue`, `goto`) is followed by a dead tick in
 //!   php-src. None is inserted here, but the jump still counts as ending with a tick.
 //! - `use` and `namespace` statements emit no code; php-src ticks after one only when the
@@ -45,6 +51,10 @@ thread_local! {
     /// The `ticks` value in effect at the current parse position, as php-src's `zend_long`
     /// `FC(declarables).ticks`; 0 when ticks are off.
     static CURRENT_TICKS: Cell<i64> = const { Cell::new(0) };
+    /// Whether the statement about to be parsed opens a function, method, closure or hook body:
+    /// php-src has emitted no opcode of the body yet, so its op_array is empty or ends with a
+    /// `RECV`, `BIND_STATIC` or `GENERATOR_CREATE`, never with a tick.
+    static AT_BODY_START: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Returns the `ticks` value in effect at the current parse position.
@@ -65,6 +75,34 @@ impl Drop for TicksScope {
     fn drop(&mut self) {
         set(self.0);
     }
+}
+
+/// Marks the next statement as opening a body until it drops, then restores the mark the
+/// enclosing body had.
+pub struct BodyStart(bool);
+
+impl Drop for BodyStart {
+    /// Puts back the enclosing body's mark.
+    fn drop(&mut self) {
+        AT_BODY_START.with(|cell| cell.set(self.0));
+    }
+}
+
+/// Starts parsing a function, method, closure or hook body: its first statement follows no tick.
+pub fn body_start() -> BodyStart {
+    BodyStart(AT_BODY_START.with(|cell| cell.replace(true)))
+}
+
+/// Returns whether the statement starting here opens its body, clearing the mark so the
+/// statements nested in it are not taken to open it too.
+pub fn take_body_start() -> bool {
+    AT_BODY_START.with(|cell| cell.replace(false))
+}
+
+/// Marks the first statement inside a standalone block or a `declare`, which emit no opcode of
+/// their own, as opening the body when the block or the `declare` does.
+pub fn reopen_body_start() {
+    AT_BODY_START.with(|cell| cell.set(true));
 }
 
 /// Starts a parse scope with the given `ticks` value, restoring the previous one on drop.
@@ -260,8 +298,20 @@ fn list_items(stmt: Stmt) -> Vec<Stmt> {
 
 /// Inserts the ticks php-src emits after `stmt`, a statement that started with `first` and was
 /// parsed with `ticks_before` in effect. `file_level` says whether the statement belongs to the
-/// file or a braced namespace scope.
-pub fn insert(stmt: Stmt, first: &Token, ticks_before: i64, file_level: bool) -> Stmt {
+/// file or a braced namespace scope, and `body_start` whether it opens a function body
+/// (`take_body_start()`).
+pub fn insert(stmt: Stmt, first: &Token, ticks_before: i64, file_level: bool, body_start: bool) -> Stmt {
+    let stmt = insert_ticks(stmt, first, ticks_before, file_level, body_start);
+    // A statement that emits no opcode, such as `;`, a label, `{}` or a `declare` that adds no
+    // tick, leaves the next one opening the body.
+    if body_start {
+        AT_BODY_START.with(|cell| cell.set(ends_with_tick(&stmt).is_none()));
+    }
+    stmt
+}
+
+/// Returns `stmt` followed by the ticks php-src emits after it, as described on `insert()`.
+fn insert_ticks(stmt: Stmt, first: &Token, ticks_before: i64, file_level: bool, body_start: bool) -> Stmt {
     let ticks = current();
     if ticks == 0 || crate::syntax::parser::validation_only() {
         return stmt;
@@ -273,10 +323,11 @@ pub fn insert(stmt: Stmt, first: &Token, ticks_before: i64, file_level: bool) ->
         Token::Namespace if matches!(stmt.kind, StmtKind::NamespaceDecl { .. } | StmtKind::NamespaceBlock { .. }) => {
             return stmt;
         }
-        // `declare(ticks=N);` itself ticks when it turns ticks on; inside ticking code the
+        // `declare(ticks=N);` itself ticks when it turns ticks on, or when it opens a function
+        // body (`zend_emit_tick()` finds no tick before it); elsewhere in ticking code the
         // previous statement already ended with a tick.
         Token::Declare if matches!(&stmt.kind, StmtKind::Synthetic(body) if body.is_empty()) => {
-            return if ticks_before == 0 {
+            return if ticks_before == 0 || body_start {
                 Stmt::new(StmtKind::Synthetic(vec![tick_statement(ticks, span)]), span)
             } else {
                 stmt

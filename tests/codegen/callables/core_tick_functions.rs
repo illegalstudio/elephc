@@ -150,6 +150,49 @@ echo "\nend\n";
     );
 }
 
+/// Verifies that a `declare(ticks=1);` opening a function, closure, method or generator body
+/// ticks while ticks are already on, also after `;`, a label or `{}` and inside a standalone
+/// block or a `declare` block, and that a later one, or a second one, does not.
+#[test]
+fn test_core_tick_functions_declare_opening_a_body_ticks_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+declare(ticks=1);
+function t() { echo "t "; }
+register_tick_function('t');
+function f($p) { declare(ticks=1); echo "f$p "; }
+f(1); echo "\n";
+function g() { ; declare(ticks=1); echo "g "; }
+g(); echo "\n";
+function h() { { declare(ticks=1); } echo "h "; }
+h(); echo "\n";
+function i() { declare(ticks=1) { declare(ticks=1); } echo "i "; }
+i(); echo "\n";
+function j() { $x = 1; declare(ticks=1); echo "j "; }
+j(); echo "\n";
+function k() { declare(ticks=0); declare(ticks=1); echo "k "; }
+k(); echo "\n";
+function l() { {} declare(ticks=1); echo "l "; }
+l(); echo "\n";
+class C { function m() { declare(ticks=1); echo "m "; } }
+(new C)->m(); echo "\n";
+$c = function () { declare(ticks=1); echo "c "; };
+$c(); echo "\n";
+function gen() { declare(ticks=1); yield 1; yield 2; }
+foreach (gen() as $v) echo $v; echo "\n";
+function lab() { a: declare(ticks=1); echo "lab "; }
+lab(); echo "\n";
+function twice() { declare(ticks=1); declare(ticks=1); echo "w "; }
+twice(); echo "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "t t f1 t t \nt t g t t \nt t h t t \nt t i t t \nt t j t t \nt t k t t \nt t l t t \n\
+         t t m t t \nt t t c t t \nt t 1t t 2t t t \nt t lab t t \nt t w t t \nt "
+    );
+}
+
 /// Verifies a `ticks` value wider than the opcode's 32-bit operand: any nonzero value turns
 /// ticks on, an integer string keeps its exact value, and the interval is the value narrowed
 /// to 32 bits, so `4294967296` and `"9007199254740993"` tick after every statement,

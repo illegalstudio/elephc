@@ -89,6 +89,7 @@ pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, Comp
     // PHP attribute groups (`#[...]`) may decorate any statement-level
     // declaration. We capture them here and attach the result to the parsed
     // statement; non-declaration kinds reject non-empty attribute lists below.
+    let body_start = crate::syntax::parser::ticks::take_body_start();
     let attributes = crate::syntax::parser::parse_attribute_lists(tokens, pos)?;
 
     // An attribute group can decorate a closure or arrow-function expression, e.g.
@@ -99,7 +100,7 @@ pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, Comp
         let expr = parse_expr(tokens, pos)?;
         expect_semicolon(tokens, pos)?;
         let stmt = Stmt::new(StmtKind::ExprStmt(expr), span);
-        return Ok(crate::syntax::parser::ticks::insert(stmt, &Token::Fn, ticks_before, false));
+        return Ok(crate::syntax::parser::ticks::insert(stmt, &Token::Fn, ticks_before, false, body_start));
     }
 
     if *pos >= tokens.len() {
@@ -115,10 +116,13 @@ pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, Comp
     let _nesting = crate::syntax::parser::enter_statement();
     let first = tokens[*pos].0.clone();
     let ticks_before = crate::syntax::parser::ticks::current();
+    if body_start && matches!(first, Token::LBrace | Token::Declare) {
+        crate::syntax::parser::ticks::reopen_body_start();
+    }
     let stmt = parse_stmt_dispatch(tokens, pos, span)?;
     let stmt = attach_attributes_to_stmt(stmt, attributes, span)?;
     let file_level = crate::syntax::parser::at_file_or_namespace_level();
-    Ok(crate::syntax::parser::ticks::insert(stmt, &first, ticks_before, file_level))
+    Ok(crate::syntax::parser::ticks::insert(stmt, &first, ticks_before, file_level, body_start))
 }
 
 /// Returns whether the token at `pos` begins an anonymous function or arrow-function expression.

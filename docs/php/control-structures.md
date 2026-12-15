@@ -86,6 +86,8 @@ declarations of the file or namespace scope. `echo`, `global`, `static` and
 with a tick gets none of its own, which is why `if (false) { echo 1; }` ticks
 nothing and an `if` whose branch ran ticks once. Loops and `try`/`finally` always
 tick; `for` clauses never do, though a closure written in one ticks like any other.
+A repeated `declare(ticks=N);` ticks only where nothing has run yet: right after
+ticks were off, or as the first statement of a function, method or closure body.
 
 ```php
 <?php
