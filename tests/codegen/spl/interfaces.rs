@@ -1339,12 +1339,13 @@ class Consumer {
     public function __construct(private Stringable $own = new Loose()) {}
     public function take(Stringable $s = new Text()): string { return 'took ' . $s . ' ' . $this->own; }
     public static function pick(?Stringable $s = new Loose()): string { return 'picked ' . $s; }
+    public function either(string|Stringable $s = new Text()): string { return 'either ' . $s; }
 }
 function plain(Stringable $s = new Text()): string { return 'plain ' . $s; }
-echo (new Consumer())->take(), '|', (new Consumer(new Text()))->take(new Loose()), '|', Consumer::pick(), '|', plain(), "\n";
+echo (new Consumer())->take(), '|', (new Consumer(new Text()))->take(new Loose()), '|', Consumer::pick(), '|', plain(), '|', (new Consumer())->either(), "\n";
 "#,
     );
-    assert_eq!(out, "took text loose|took loose text|picked loose|plain text\n");
+    assert_eq!(out, "took text loose|took loose text|picked loose|plain text|either text\n");
 }
 
 /// Verifies echoing an object through an interface or a non-final class releases the string its
