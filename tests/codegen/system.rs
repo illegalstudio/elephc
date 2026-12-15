@@ -4051,8 +4051,9 @@ echo strlen($o), "|", trim($o), "\n";
 }
 
 /// `phpcredits()` prints PHP 8.5's CLI credits for constant and run-time flags: the sizes and
-/// digests are PHP 8.5.13's, `CREDITS_FULLPAGE` adds nothing in text form, and bit 128 selects
-/// the websites section, which has no PHP constant.
+/// digests are PHP 8.5.13's, `CREDITS_FULLPAGE` adds nothing in text form, bit 128 selects
+/// the websites section, which has no PHP constant, and the name resolves case-insensitively
+/// and fully qualified.
 #[test]
 fn test_phpcredits_prints_php_text_for_each_flag() {
     let out = compile_and_run(
@@ -4073,6 +4074,9 @@ echo ob_get_clean();
 ob_start();
 phpcredits();
 echo strlen(ob_get_clean()), "\n";
+ob_start();
+\PHPCREDITS(CREDITS_GROUP);
+echo strlen(ob_get_clean()), "\n";
 "#,
     );
     assert_eq!(
@@ -4087,7 +4091,7 @@ echo strlen(ob_get_clean()), "\n";
          Thies C. Arntzen, Stig Bakken, Shane Caraveo, Andi Gutmans, Rasmus Lerdorf, Sam Ruby, Sascha Schumann, Zeev Suraski, Jim Winstead, Andrei Zmievski\n\
          \nPHP Quality Assurance Team\n\
          Ilia Alshanetsky, Joerg Behrens, Antony Dovgal, Stefan Esser, Moriyoshi Koizumi, Magnus Maatta, Sebastian Nohn, Derick Rethans, Melvyn Sopacua, Pierre-Alain Joye, Dmitry Stogov, Felipe Pena, David Soria Parra, Stanislav Malyshev, Julien Pauli, Stephen Zarkos, Anatol Belski, Remi Collet, Ferenc Kovacs\n\
-         bool(true)\n6814\n"
+         bool(true)\n6814\n170\n"
     );
 }
 

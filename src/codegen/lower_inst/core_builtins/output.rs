@@ -30,6 +30,7 @@ pub(super) fn lower_echo_if_flag_set(ctx: &mut FunctionContext<'_>, inst: &Instr
     abi::emit_push_reg(ctx.emitter, result);
     ctx.load_value_to_result(flags)?;
     abi::emit_pop_reg(ctx.emitter, scratch);
+    // -- test whether the flags select this section --
     match target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("and {result}, {result}, {scratch}")); // keep the selected flag bits
