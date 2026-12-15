@@ -234,9 +234,13 @@ impl Printer {
                     match entry {
                         ArrayEntry::Spread(value) => self.array_value(value, indent),
                         ArrayEntry::Keyed(key, value) => {
-                            self.expr(key, 80, indent);
-                            self.push(" => ");
-                            self.expr(value, 80, indent);
+                            // Items written before a spread arrive here with their implicit keys
+                            // numbered at their value's own position, as in the assoc form.
+                            if key.span != value.span {
+                                self.expr(key, 80, indent);
+                                self.push(" => ");
+                            }
+                            self.array_value(value, indent);
                         }
                         ArrayEntry::Value(value) => self.expr(value, 80, indent),
                         ArrayEntry::Reference(value) => {
