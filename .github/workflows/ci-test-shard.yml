@@ -46,11 +46,22 @@ env:
 jobs:
   primary:
     name: primary runner
+    # The verdict job is the only thing the caller gate trusts. A called workflow
+    # with one failed job reports failure to its caller whatever the verdict says, so
+    # a primary that died before publishing a status (container pull, lost runner)
+    # must not fail the workflow by itself: the recovery runner replaces it. Nothing
+    # is lost by hiding the job failure, because the verdict never reads
+    # needs.primary.result. It reads the published status and the complete marker.
+    continue-on-error: true
     runs-on: ${{ inputs.target == 'macos-aarch64' && 'macos-15' || (inputs.target == 'linux-aarch64' && 'ubuntu-24.04-arm'
       || 'ubuntu-24.04') }}
     timeout-minutes: ${{ inputs.job-timeout }}
     outputs:
       status: ${{ steps.attempt.outputs.status }}
+      # Set only when every step of the job, including the post-result consumer
+      # audit, succeeded. continue-on-error hides the job result, so this marker
+      # replaces it as the proof that the attempt really finished green.
+      complete: ${{ steps.complete.outputs.complete }}
     env:
       ELEPHC_CI_IMAGE: ${{ startsWith(inputs.target, 'linux-') && inputs.ci-image || '' }}
     container:
@@ -75,18 +86,22 @@ jobs:
           artifact-attempt: ${{ inputs.artifact-attempt }}
           job-key: ${{ inputs.job-key }}
           execution: primary
+      - id: complete
+        if: success()
+        run: echo "complete=true" >> "$GITHUB_OUTPUT"
   recovery:
     name: recovery runner
     needs: primary
-    # A successful primary publishes retryable-transfer or retryable-stall.
-    # A job that dies before any step (runner container pull, or a lost runner)
-    # leaves result=failure and an empty status. Both get one fresh runner.
+    # A primary publishes retryable-transfer or retryable-stall, or a job that dies
+    # before any step (runner container pull, or a lost runner) publishes nothing and
+    # leaves an empty status. Both get one fresh runner. The primary runs under
+    # continue-on-error, whose effect on needs.primary.result the documentation does
+    # not state, so this condition reads only the published status.
     if: >-
       !cancelled() &&
-      ((needs.primary.result == 'success' &&
-        (needs.primary.outputs.status == 'retryable-transfer' ||
-         needs.primary.outputs.status == 'retryable-stall')) ||
-       (needs.primary.result == 'failure' && needs.primary.outputs.status == ''))
+      (needs.primary.outputs.status == 'retryable-transfer' ||
+       needs.primary.outputs.status == 'retryable-stall' ||
+       needs.primary.outputs.status == '')
     runs-on: ${{ inputs.target == 'macos-aarch64' && 'macos-15' || (inputs.target == 'linux-aarch64' && 'ubuntu-24.04-arm'
       || 'ubuntu-24.04') }}
     timeout-minutes: ${{ inputs.job-timeout }}
@@ -129,13 +144,18 @@ jobs:
         env:
           ATTEMPTS: ${{ toJSON(needs) }}
         run: |
+          # This job is the sole verdict of the shard: the caller gate reads the result
+          # of the whole called workflow, so a dead primary (hidden by continue-on-error)
+          # is accepted here only when one recovery runner passed. The recovery has no
+          # continue-on-error, so its result is its real outcome. The primary is judged
+          # by its published status plus the complete marker, never by its result.
           jq -e '
-            (.primary.result == "success" and
+            ((.primary.outputs.complete == "true") and
              ((.primary.outputs.status == "passed" and .recovery.result == "skipped") or
               ((.primary.outputs.status == "retryable-transfer" or
                 .primary.outputs.status == "retryable-stall") and
                .recovery.result == "success" and .recovery.outputs.status == "passed"))) or
-            (.primary.result == "failure" and
-             (.primary.outputs.status == null or .primary.outputs.status == "") and
+            ((.primary.outputs.status == null or .primary.outputs.status == "") and
+             (.primary.outputs.complete == null or .primary.outputs.complete == "") and
              .recovery.result == "success" and .recovery.outputs.status == "passed")
           ' <<< "$ATTEMPTS"
