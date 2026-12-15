@@ -4,8 +4,7 @@
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::managed` via `crate::codegen_support::runtime::arrays`.
-//! - `crate::codegen::lower_inst::arithmetic::lower_mixed_numeric_binop()`, and its integer-RHS fast
-//!   path through `crate::codegen_support::abi::emit_mixed_operator_integer_rhs_call()`.
+//! - `crate::codegen::lower_inst::arithmetic::lower_mixed_numeric_binop()`.
 //!
 //! Key details:
 //! - With no array operand each entry restores its operands and tail-jumps to
@@ -19,8 +18,8 @@
 //! - Any other array operand, and two arrays under `-` or `*`, throw the catchable
 //!   `TypeError: Unsupported operand types: <left> <op> <right>`, each operand named as
 //!   `get_debug_type()` names it (an object by its class). Control does not return.
-//! - Input cells are read-only and do not escape; the right operand may be the headerless caller-stack
-//!   integer cell `abi::emit_mixed_operator_integer_rhs_call()` lends, which is only unboxed and named.
+//! - Input cells are read-only and do not escape: either may be a headerless caller-stack cell that
+//!   `lower_mixed_numeric_binop()` lends for a raw operand, which is only unboxed, cast and named.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;

@@ -238,7 +238,7 @@ sum_echo($argc + 1000);
         .split("@block name=while.exit")
         .next()
         .unwrap();
-    assert!(body.contains("__rt_mixed_numeric_add"), "{body}");
+    assert!(body.contains("__rt_mixed_operator_add"), "{body}");
     assert!(
         !body.contains("__rt_mixed_from_value"),
         "the scalar rhs must not be boxed:\n{body}"
