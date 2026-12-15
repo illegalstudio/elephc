@@ -686,6 +686,12 @@ Outside a class, compiled code throws the `Error` without validating the callbac
 where PHP reports an invalid callback's `TypeError` before it. Inside `eval()`, a static
 method callback forwards in every form, including one known only at run time.
 
+`forward_static_call()` passes no named argument to its callback: PHP throws
+`ArgumentCountError: forward_static_call() does not accept unknown named parameters` once
+the arguments are evaluated, and so does `eval()`. Compiled code refuses a named argument
+other than `callback:` at compile time, like other builtins; the string keys of an array
+spread only at run time still reach the callback as named arguments (#2806).
+
 ## Static methods
 Called with `::`, no `$this`.
 

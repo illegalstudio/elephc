@@ -2864,6 +2864,32 @@ eval("forward_static_call_array(['A', 'who'], []);");
     );
 }
 
+/// Verifies eval's `forward_static_call()` evaluates every argument, then throws PHP's
+/// `ArgumentCountError` for a named argument other than `callback:`, written or unpacked from
+/// string keys, while `call_user_func()` passes the names to its callback (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_refuses_unknown_named_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+function side($v) { echo "eval ", json_encode($v), "\n"; return $v; }
+class A { public static function who(...$a) { return static::class . ":" . json_encode($a); } }
+class B extends A { public static function run() {
+  try { echo eval('return forward_static_call(["A", "who"], side(1), x: side(2));'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+  try { $s = ['x' => 2]; echo eval('return forward_static_call(["A", "who"], ...$s);'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+  echo eval('return forward_static_call(callback: ["A", "who"]);'), "\n";
+  echo eval('return call_user_func(["A", "who"], 1, x: 2);'), "\n";
+} }
+B::run();
+"#,
+    );
+    assert_eq!(
+        out,
+        "eval 1\neval 2\nArgumentCountError: forward_static_call() does not accept unknown named parameters\n\
+         ArgumentCountError: forward_static_call() does not accept unknown named parameters\n\
+         B:[]\nA:{\"0\":1,\"x\":2}\n"
+    );
+}
+
 /// Verifies eval's `forward_static_call*()` forwards a static method reached through an object
 /// against the object's runtime class, keeps an instance method's class, and throws the
 /// class-scope `Error` for a `func_*()` callback outside a class (PHP 8.6 output).

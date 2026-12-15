@@ -14,6 +14,26 @@ use super::*;
 /// Each argument below decides what the backend emits, so every spelling of the call needs it at
 /// compile time; the direct call's diagnostic is reported instead of a backend failure or a
 /// silently ignored flag (issue #1346).
+/// Verifies `forward_static_call()` refuses a named argument other than `callback:`, written or
+/// statically unpacked, as php-src does with `ArgumentCountError` (compiled code reports it at
+/// compile time, like other builtins); `call_user_func()` still passes names to its callback.
+#[test]
+fn test_error_forward_static_call_refuses_unknown_named_arguments() {
+    let class = "class A { public static function who(...$a) { return static::class; } } \
+                 class B extends A { public static function run() { ";
+    for call in [
+        "forward_static_call(['A', 'who'], 1, x: 2);",
+        "forward_static_call(callback: ['A', 'who'], x: 2);",
+        "forward_static_call(['A', 'who'], ...['x' => 2]);",
+    ] {
+        expect_error(
+            &format!("<?php {class}{call} }} }} B::run();"),
+            "Builtin 'forward_static_call' has no parameter $x",
+        );
+    }
+    expect_no_error(&format!("<?php {class}call_user_func(['A', 'who'], 1, x: 2); }} }} B::run();"));
+}
+
 #[test]
 fn test_error_first_class_builtin_non_literal_arguments() {
     expect_error(
