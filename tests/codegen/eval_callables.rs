@@ -2863,3 +2863,28 @@ eval("forward_static_call_array(['A', 'who'], []);");
         "B\nB\nC\nC\nE\nError: Cannot call forward_static_call() when no class scope is active\nA\n"
     );
 }
+
+/// Verifies eval's `forward_static_call*()` forwards a static method reached through an object
+/// against the object's runtime class, keeps an instance method's class, and throws the
+/// class-scope `Error` for a `func_*()` callback outside a class (PHP 8.6 output).
+#[test]
+fn test_eval_forward_static_call_object_callbacks_and_scope() {
+    let out = compile_and_run(
+        r#"<?php
+eval('
+class A { public static function who() { return static::class; } public function inst() { return static::class; } }
+class B extends A { public static function t($a) { echo forward_static_call([$a, "who"]), " ", forward_static_call_array([$a, "who"], []), " ", forward_static_call([$a, "inst"]), "\\n"; } }
+class C extends B {}
+function g() { try { forward_static_call("func_num_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; } }
+');
+B::t(new A);
+C::t(new A);
+B::t(new C);
+g(1, 2);
+"#,
+    );
+    assert_eq!(
+        out,
+        "B B A\nC C A\nC C C\nError: Cannot call forward_static_call() when no class scope is active\n"
+    );
+}

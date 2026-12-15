@@ -9,6 +9,9 @@
 //! - php-src (`ZEND_FUNCTION(forward_static_call)`) keeps the callback as `call_user_func()`
 //!   resolved it and only replaces its called class with the calling frame's, when that class
 //!   is the callback's class or one of its descendants.
+//! - An object callback naming a static method (`[$object, 'm']`) runs as that method of the
+//!   object's runtime class, so it forwards like `[ClassName, 'm']` does; an instance method
+//!   keeps its object and its class.
 //! - `forward_static_call()` refuses a frame without a class scope once the callback passed
 //!   validation; `forward_static_call_array()` has no such check.
 
@@ -40,6 +43,26 @@ pub(super) fn eval_forward_called_class(
     else {
         return Ok(callback);
     };
+    if let EvaluatedCallable::ObjectMethod { object, method, called_class, native_class, bridge_scope } =
+        &callback.callable
+    {
+        match eval_object_static_method_class(*object, method, native_class.as_deref(), context, values) {
+            Ok(Some(class_name)) => {
+                callback.callable = EvaluatedCallable::StaticMethod {
+                    class_name,
+                    method: method.clone(),
+                    called_class: called_class.clone(),
+                    native_class: native_class.clone(),
+                    bridge_scope: bridge_scope.clone(),
+                };
+            }
+            Ok(None) => {}
+            Err(status) => {
+                let _ = callback.release(context, values);
+                return Err(status);
+            }
+        }
+    }
     if let EvaluatedCallable::StaticMethod { class_name, called_class, .. } = &mut callback.callable {
         match eval_class_name_is_a(&frame_class, class_name, context, values) {
             Ok(true) => *called_class = Some(frame_class),
@@ -51,6 +74,32 @@ pub(super) fn eval_forward_called_class(
         }
     }
     Ok(callback)
+}
+
+/// Returns the runtime class of an object-method callback when its method is static, `None` for
+/// an instance method. `native_class` is the AOT class that implements an AOT method.
+fn eval_object_static_method_class(
+    object: RuntimeCellHandle,
+    method: &str,
+    native_class: Option<&str>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<String>, EvalStatus> {
+    // An object of an eval-declared class names its class through the eval context.
+    let class_name = eval_get_class_result(object, context, values)?;
+    let bytes = values.string_bytes(class_name);
+    values.release(class_name)?;
+    let class_name = String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
+    let is_static = match native_class {
+        None => context
+            .class_method(&class_name, method)
+            .is_some_and(|(_, method)| method.is_static()),
+        Some(native_class) => {
+            eval_aot_method_dispatch_metadata_in_hierarchy(native_class, method, context, values)?
+                .is_some_and(|(_, _, is_static, _)| is_static)
+        }
+    };
+    Ok(is_static.then_some(class_name))
 }
 
 /// Returns whether class `source` is class `target` or one of its descendants, for eval and

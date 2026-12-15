@@ -44,7 +44,10 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func_as(
     if args.is_empty() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    if let Some(name) = eval_literal_func_args_callback(&args[0]) {
+    // `forward_static_call()` without a class scope throws before calling anything, so the
+    // `func_*()` shortcut is left to the general path that raises that error.
+    let literal_func_args = function_name != "forward_static_call" || context.current_class_scope().is_some();
+    if let Some(name) = eval_literal_func_args_callback(&args[0]).filter(|_| literal_func_args) {
         return match name {
             "func_get_arg" => eval_builtin_func_get_arg(&args[1..], context, scope, values),
             "func_get_args" => eval_builtin_func_get_args(&args[1..], context, scope, values),
