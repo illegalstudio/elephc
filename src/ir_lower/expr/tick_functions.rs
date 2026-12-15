@@ -63,6 +63,9 @@ pub(super) fn lower_unregister_tick_function(
     let span = expr.span;
     let staged = stage_callback(ctx, callback_expr, span);
     let descriptor = normalize_staged_callback(ctx, &staged, "unregister_tick_function", span);
+    // The removed entry's destructors can throw: the descriptor, which may hold the receiver of
+    // an object callback, is released on that path too.
+    super::descriptor_calls::guard_owned_descriptor_callback(ctx, descriptor, span);
     let operation = crate::ir::CoreBuiltinOp::UnregisterTickFunction;
     let running = ctx.emit_value(
         Op::CoreBuiltin,
@@ -72,6 +75,9 @@ pub(super) fn lower_unregister_tick_function(
         operation.effects(),
         Some(span),
     );
+    if ctx.has_call_argument_guard(descriptor.value) {
+        ctx.unguard_call_argument(descriptor.value, span);
+    }
     crate::ir_lower::ownership::release_if_owned(ctx, descriptor, Some(span));
     retire_staged_callback(ctx, staged, span);
     super::array_push_spread::require(ctx, running, "Error", RUNNING_ERROR, false, span);

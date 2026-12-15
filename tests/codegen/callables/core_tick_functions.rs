@@ -465,3 +465,35 @@ echo "after\n";
     );
     assert_eq!(out, "before\nsignal\nafter\n");
 }
+
+/// Verifies the owners of tick functions are released like php-src's: a removed entry whose
+/// argument's destructor throws still releases its callable, and at the end of the script the
+/// objects only the list keeps alive are destructed after the script's own, including one a
+/// destructor registers while the list is released.
+#[test]
+fn test_core_tick_functions_release_their_owners() {
+    let out = compile_and_run(
+        r#"<?php
+class Loud { function __construct(public string $n) {} function __destruct() { echo "destruct {$this->n}\n"; } function m() {} }
+class Boom { function __destruct() { throw new Exception("boom"); } }
+class Reg { function __destruct() { echo "reg destruct\n"; register_tick_function('noop', new Loud("late")); } }
+function noop(...$args) {}
+$r = new Loud("receiver");
+register_tick_function([$r, 'm'], new Boom);
+try { unregister_tick_function([$r, 'm']); } catch (Exception $e) { echo "caught ", $e->getMessage(), "\n"; }
+unset($e);
+echo "unset\n";
+unset($r);
+register_tick_function('noop', new Loud("held"));
+register_tick_function('noop', new Reg);
+register_shutdown_function(function () { echo "shutdown\n"; });
+$local = new Loud("local");
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "caught boom\nunset\ndestruct receiver\nend\nshutdown\ndestruct local\ndestruct held\n\
+         reg destruct\ndestruct late\n"
+    );
+}

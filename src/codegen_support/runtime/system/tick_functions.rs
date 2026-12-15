@@ -8,7 +8,8 @@
 //!   `crate::codegen_support::runtime::system`.
 //! - The tick, registration and removal Core operations
 //!   (`crate::codegen::lower_inst::core_builtins::ticks`).
-//! - `--web` request cleanup calls `__rt_tick_release`.
+//! - The CLI epilogue (`crate::codegen::frame`) and `--web` request cleanup call
+//!   `__rt_tick_release`.
 //!
 //! Key details:
 //! - `__rt_tick_count(n)` mirrors `ZEND_TICKS`: `++count >= n` resets the counter and reports
@@ -25,8 +26,10 @@
 //!   ticked, as php-src does.
 //! - Removal deletes the first entry whose callable `__rt_callable_same_target` calls equal,
 //!   php-src's `zend_fcc_equals()`. A matching entry that is running is skipped and reported, so
-//!   the caller raises php-src's `Error` while a later duplicate is still removed. The entry is
-//!   unlinked before its owners are released, because their destructors may run PHP code.
+//!   the caller raises php-src's `Error` while a later duplicate is still removed.
+//! - Removal and release unlink an entry and free its block before releasing its owners,
+//!   because their destructors may run PHP code, and release both owners inside a cleanup
+//!   boundary, so a throwing destructor leaks neither; the exception propagates afterwards.
 
 use crate::codegen_support::callable_descriptor::{
     CallableDescriptorShape, CALLABLE_DESC_ENTRY_OFFSET, CALLABLE_DESC_INVOCATION_OFFSET,
@@ -37,6 +40,7 @@ use crate::codegen_support::callable_descriptor::{
 };
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
+use crate::codegen_support::runtime::CleanupScope;
 use crate::codegen_support::{abi, emit::Emitter};
 
 /// The data words of the tick list and counter, each eight bytes.
@@ -61,10 +65,18 @@ const U_DESCRIPTOR: usize = 8;
 const U_PREVIOUS: usize = 16;
 const U_NODE: usize = 24;
 const U_STATUS: usize = 32;
-const UNREGISTER_FRAME: usize = 48;
+const U_ARGUMENTS: usize = 40;
+const U_CALLBACK: usize = 48;
+const UNREGISTER_FRAME: usize = 80;
+/// The cleanup record of `__rt_tick_unregister`, in the two words below its slots.
+const UNREGISTER_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: UNREGISTER_FRAME - 16 };
 
 const RELEASE_NODE: usize = 8;
-const RELEASE_FRAME: usize = 32;
+const RELEASE_DESCRIPTOR: usize = 16;
+const RELEASE_ARGUMENTS: usize = 24;
+const RELEASE_FRAME: usize = 64;
+/// The cleanup record of `__rt_tick_release`, in the two words below its slots.
+const RELEASE_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: RELEASE_FRAME - 16 };
 
 const S_LEFT: usize = 8;
 const S_RIGHT: usize = 16;
@@ -84,7 +96,7 @@ const RECEIVER_OFFSET: usize = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
 /// `__rt_tick_unregister`, `__rt_callable_same_target` and `__rt_tick_release`.
 pub fn emit_tick_functions(emitter: &mut Emitter) {
     assert!(REGISTER_FRAME - 16 >= R_SCOPE && RUN_FRAME - 16 >= RUN_NODE);
-    assert!(UNREGISTER_FRAME - 16 >= U_STATUS && RELEASE_FRAME - 16 >= RELEASE_NODE);
+    assert!(UNREGISTER_FRAME - 32 >= U_CALLBACK && RELEASE_FRAME - 32 >= RELEASE_ARGUMENTS);
     assert!(SAME_FRAME - 16 >= S_RIGHT);
     emit_count(emitter);
     emit_register(emitter);
@@ -214,11 +226,13 @@ fn emit_call(emitter: &mut Emitter) {
 fn call_body(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
+            // -- pass the retained descriptor, arguments and scope to the owned-args call --
             emitter.instruction("ldr x0, [sp, #224]");                          // reload the descriptor owner the boundary retained
             emitter.instruction("ldr x1, [sp, #232]");                          // reload the argument container owner
             emitter.instruction("ldr x2, [sp, #240]");                          // reload the registration site's scope word
         }
         Arch::X86_64 => {
+            // -- pass the retained descriptor, arguments and scope to the owned-args call --
             emitter.instruction("mov rdi, QWORD PTR [rsp + 224]");              // reload the descriptor owner the boundary retained
             emitter.instruction("mov rsi, QWORD PTR [rsp + 232]");              // reload the argument container owner
             emitter.instruction("mov rdx, QWORD PTR [rsp + 240]");              // reload the registration site's scope word
@@ -280,19 +294,36 @@ fn emit_unregister(emitter: &mut Emitter) {
     a.load(t1, U_PREVIOUS);
     abi::emit_store_reg_to_symbol(a.e, t1, "_rt_tick_tail", 0);
     a.label("released");
+    a.note("-- the owners move to the frame and the raw block is freed before any destructor --");
     a.load(node, U_NODE);
-    a.load_word(ret, node, NODE_ARGUMENTS);
-    a.call("__rt_decref_mixed");
-    a.load(node, U_NODE);
-    a.load_word(ret, node, NODE_DESCRIPTOR);
-    a.call("__rt_callable_descriptor_release");
-    a.load(ret, U_NODE);
+    a.load_word(t0, node, NODE_ARGUMENTS);
+    a.store(t0, U_ARGUMENTS);
+    a.load_word(t0, node, NODE_DESCRIPTOR);
+    a.store(t0, U_CALLBACK);
+    a.mov(ret, node);
     a.call("__rt_heap_free_safe");
+    UNREGISTER_CLEANUP.begin(a.e);
+    emit_release_owners(&mut a, UNREGISTER_CLEANUP, U_ARGUMENTS, U_CALLBACK);
+    UNREGISTER_CLEANUP.finish(a.e);
+    a.bri(Cond::Eq, ret, 0, "done");
+    abi::emit_frame_restore(a.e, UNREGISTER_FRAME);
+    abi::emit_jump(a.e, "__rt_throw_current");
 
     a.label("done");
     a.load(ret, U_STATUS);
     abi::emit_frame_restore(a.e, UNREGISTER_FRAME);
     abi::emit_return(a.e);
+}
+
+/// Releases the argument box and then the descriptor a removed entry owned, each inside the
+/// cleanup boundary `scope` the caller began, so a destructor that throws in the first still
+/// lets the second run. The scope's `finish()` reports whether one of them threw.
+fn emit_release_owners(a: &mut Asm<'_>, scope: CleanupScope, arguments: usize, descriptor: usize) {
+    let ret = a.ret;
+    a.load(ret, arguments);
+    scope.call(a.e, "__rt_decref_mixed", false);
+    a.load(ret, descriptor);
+    scope.call(a.e, "__rt_callable_descriptor_release", false);
 }
 
 /// Emits `__rt_callable_same_target(left, right) -> equal`, php-src's `zend_fcc_equals()` over
@@ -413,7 +444,13 @@ fn emit_closure_check(a: &mut Asm<'_>, descriptor: &str, kind: &'static str, wor
 }
 
 /// Emits `__rt_tick_release`, which drops every tick function without calling it and resets
-/// the counter, as php-src's request shutdown does. `--web` uses it between requests.
+/// the counter, as php-src's request shutdown does. The CLI epilogue calls it after the
+/// script's own variables are released, and `--web` between requests.
+///
+/// Each entry is unlinked, and the list's tail cleared with its last entry, before the owners
+/// are released, so a destructor that registers a tick function starts a list the loop then
+/// drops too. A destructor that throws does not stop the release: the exception propagates
+/// once the list is empty.
 fn emit_release(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: tick_release ---");
@@ -422,6 +459,7 @@ fn emit_release(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, "__rt_tick_release");
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
+    RELEASE_CLEANUP.begin(a.e);
     a.label("next");
     abi::emit_load_symbol_to_reg(a.e, t0, "_rt_tick_head", 0);
     a.bri(Cond::Eq, t0, 0, "done");
@@ -430,18 +468,30 @@ fn emit_release(emitter: &mut Emitter) {
     a.load_word(t1, t0, NODE_NEXT);
     abi::emit_store_reg_to_symbol(a.e, t1, "_rt_tick_head", 0);
     a.load(t0, RELEASE_NODE);
-    a.load_word(ret, t0, NODE_ARGUMENTS);
-    a.call("__rt_decref_mixed");
+    a.load_word(t1, t0, NODE_NEXT);
+    a.bri(Cond::Ne, t1, 0, "unlinked");
+    a.note("-- the last entry leaves an empty list, which a registration then starts afresh --");
+    abi::emit_store_zero_to_symbol(a.e, "_rt_tick_tail", 0);
+    a.label("unlinked");
     a.load(t0, RELEASE_NODE);
-    a.load_word(ret, t0, NODE_DESCRIPTOR);
-    a.call("__rt_callable_descriptor_release");
-    a.load(ret, RELEASE_NODE);
+    a.load_word(t1, t0, NODE_ARGUMENTS);
+    a.store(t1, RELEASE_ARGUMENTS);
+    a.load_word(t1, t0, NODE_DESCRIPTOR);
+    a.store(t1, RELEASE_DESCRIPTOR);
+    a.mov(ret, t0);
     a.call("__rt_heap_free_safe");
+    emit_release_owners(&mut a, RELEASE_CLEANUP, RELEASE_ARGUMENTS, RELEASE_DESCRIPTOR);
     a.jmp("next");
     a.label("done");
     for symbol in TICK_WORDS {
         abi::emit_store_zero_to_symbol(a.e, symbol, 0);
     }
+    RELEASE_CLEANUP.finish(a.e);
+    a.bri(Cond::Eq, ret, 0, "released");
+    a.note("-- an escaping destructor propagates once every entry is released --");
+    abi::emit_frame_restore(a.e, RELEASE_FRAME);
+    abi::emit_jump(a.e, "__rt_throw_current");
+    a.label("released");
     abi::emit_frame_restore(a.e, RELEASE_FRAME);
     abi::emit_return(a.e);
 }
@@ -474,6 +524,7 @@ mod tests {
             for helper in [
                 "__rt_callable_invoke_owned_descriptor_args",
                 "__rt_callable_descriptor_release",
+                "__rt_cleanup_call",
                 "__rt_decref_mixed",
                 "__rt_heap_alloc",
                 "__rt_heap_free_safe",

@@ -835,6 +835,9 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     let (static_properties, hosting_tables) =
         super::runtime_metadata::static_properties_hosting_last(ctx.module);
     emit_main_static_property_cleanup(ctx, static_properties);
+    // The objects only a tick function's arguments or receiver keep alive are destructed after
+    // the script's variables, as php-src's `zend_call_destructors()` reaches them last.
+    abi::emit_call_label(ctx.emitter, "__rt_tick_release");
     // Collect PHP cycles while eval declarations and hosted extension state are alive.
     emit_shutdown_cycle_collection(ctx.emitter);
     emit_eval_context_epilogue_cleanup(ctx);
