@@ -62692,7 +62692,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "fresh"
+        "kind": "may_alias_arguments"
       },
       "requirements": {
         "kind": "static",
@@ -62761,7 +62761,7 @@
           "type": "string"
         }
       ],
-      "return_type": "int|false",
+      "return_type": "int",
       "variadic": null
     },
     "since": null,
