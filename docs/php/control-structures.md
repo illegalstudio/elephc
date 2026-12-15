@@ -83,7 +83,7 @@ declarations of the file or namespace scope. `echo`, `global`, `static` and
 `unset()` lists tick once per item. A statement whose generated code already ends
 with a tick gets none of its own, which is why `if (false) { echo 1; }` ticks
 nothing and an `if` whose branch ran ticks once. Loops and `try`/`finally` always
-tick; `for` clauses never do.
+tick; `for` clauses never do, though a closure written in one ticks like any other.
 
 ```php
 <?php
@@ -104,7 +104,9 @@ A tick also dispatches pending [PCNTL](./pcntl.md) signals before the tick
 functions run, as PHP does. Tick functions run in methods, closures, generators
 and shutdown functions. A tick function whose own statements tick does not run
 again until it returns, and an exception it throws skips the rest of the list and
-reaches the statement that ticked. `eval()` fragments reject
+reaches the statement that ticked. The objects that only the list keeps alive, as
+a callback's receiver or an extra argument, are destructed when the script ends,
+after its own variables. `eval()` fragments reject
 `declare(ticks=N)`, and the tick functions cannot be registered from them.
 
 ## if / elseif / else

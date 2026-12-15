@@ -184,7 +184,10 @@ before recomputing.
   when the program installs handlers, then runs the list. The list is a runtime linked list
   of `[next, descriptor, arguments, scope, calling]` nodes; `unregister_tick_function()`
   compares descriptors as `zend_fcc_equals()` does (`__rt_callable_same_target`) and throws
-  php-src's `Error` for the running entry. `eval()` rejects the directive and the two
+  php-src's `Error` for the running entry. Removal and the end-of-script release
+  (`__rt_tick_release`, after the main epilogue's static cleanup and on every `--web`
+  request) free the node first and release its owners inside a cleanup boundary.
+  `eval()` rejects the directive and the two
   functions are pending there, like `register_shutdown_function()`. An AOT `class_alias()`
   name is a separate class for the comparison (#1584).
 - 4a.5b `debug_zval_dump`: the var_dump renderers take a `_vd_zval` mode word, so both builtins
