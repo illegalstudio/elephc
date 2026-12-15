@@ -100,6 +100,7 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("ldrb w9, [x1, #5]");                                   // load scheme byte 5
     emitter.instruction("cmp w9, #0x2f");                                       // '/'?
     emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
+    emit_registered_php_wrapper_check_aarch64(emitter);
     emitter.instruction("b __rt_fopen_php_url");                                // tail-call the php:// stream opener (args intact)
     emitter.label("__rt_fopen_maybe_phar_scheme");
     emitter.instruction("cmp x2, #7");                                          // filename at least "phar://" long?
@@ -311,6 +312,7 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
     emitter.instruction("cmp BYTE PTR [rax + 5], 0x2f");                        // '/'?
     emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
+    emit_registered_php_wrapper_check_x86_64(emitter);
     emitter.instruction("jmp __rt_fopen_php_url");                              // tail-call the php:// stream opener (args intact)
     emitter.label("__rt_fopen_maybe_phar_scheme_x86");
     emitter.instruction("cmp rdx, 7");                                          // filename at least "phar://" long?
@@ -481,4 +483,64 @@ mod tests {
             assert!(!assembly.contains("__rt_phar_bzip2_decompress:"), "{target:?}");
         }
     }
+}
+
+/// Sends a `php://` URL to `__rt_fopen` when PHP code registered its own `php` wrapper.
+///
+/// `stream_wrapper_register('php', ...)` (after unregistering the built-in one) replaces the
+/// built-in streams in PHP, so the user wrapper's `stream_open()` must see the URL. `__rt_fopen`
+/// already scans `_user_wrappers`; this scan only decides whether to skip the built-in opener.
+/// Uses x9-x15 and keeps the x1-x4 arguments intact.
+fn emit_registered_php_wrapper_check_aarch64(emitter: &mut Emitter) {
+    abi::emit_symbol_address(emitter, "x10", "_user_wrappers");
+    emitter.instruction("mov x11, #0");                                         // wrapper slot index
+    emitter.label("__rt_fopen_maybe_phar_php_uw_slot");
+    emitter.instruction("cmp x11, #64");                                        // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction("b.ge __rt_fopen_maybe_phar_php_builtin");              // no user wrapper for php: use the built-in streams
+    emitter.instruction("add x12, x10, x11, lsl #5");                           // slot base = table + index * 32
+    emitter.instruction("ldr x13, [x12]");                                      // stored protocol pointer
+    emitter.instruction("cbz x13, __rt_fopen_maybe_phar_php_uw_next");          // empty slot: skip it
+    emitter.instruction("ldr x14, [x12, #8]");                                  // stored protocol length
+    emitter.instruction("cmp x14, #3");                                         // is it three bytes long, like "php"?
+    emitter.instruction("b.ne __rt_fopen_maybe_phar_php_uw_next");              // no: another protocol
+    for (index, byte) in [(0, "0x70"), (1, "0x68"), (2, "0x70")] {
+        emitter.instruction(&format!("ldrb w15, [x13, #{index}]"));             // stored protocol byte
+        emitter.instruction("orr w15, w15, #0x20");                             // fold an ASCII letter to lowercase
+        emitter.instruction(&format!("cmp w15, #{byte}"));                      // does it spell "php"?
+        emitter.instruction("b.ne __rt_fopen_maybe_phar_php_uw_next");          // no: another protocol
+    }
+    emitter.instruction("b __rt_fopen_maybe_phar_plain");                       // a user php wrapper: let __rt_fopen dispatch to it
+    emitter.label("__rt_fopen_maybe_phar_php_uw_next");
+    emitter.instruction("add x11, x11, #1");                                    // next wrapper slot
+    emitter.instruction("b __rt_fopen_maybe_phar_php_uw_slot");                 // keep scanning the registrations
+    emitter.label("__rt_fopen_maybe_phar_php_builtin");
+}
+
+/// x86_64 twin of [`emit_registered_php_wrapper_check_aarch64`]: uses rcx and r8-r11 and keeps
+/// the rax/rdx/rdi/rsi arguments intact.
+fn emit_registered_php_wrapper_check_x86_64(emitter: &mut Emitter) {
+    abi::emit_symbol_address(emitter, "r8", "_user_wrappers");
+    emitter.instruction("xor r9d, r9d");                                        // wrapper slot index
+    emitter.label("__rt_fopen_maybe_phar_php_uw_slot_x86");
+    emitter.instruction("cmp r9, 64");                                          // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction("jge __rt_fopen_maybe_phar_php_builtin_x86");           // no user wrapper for php: use the built-in streams
+    emitter.instruction("mov r10, r9");                                         // copy the slot index for scaling
+    emitter.instruction("shl r10, 5");                                          // slot offset = index * 32
+    emitter.instruction("add r10, r8");                                         // slot base = table + offset
+    emitter.instruction("mov r11, QWORD PTR [r10]");                            // stored protocol pointer
+    emitter.instruction("test r11, r11");                                       // is this slot empty?
+    emitter.instruction("jz __rt_fopen_maybe_phar_php_uw_next_x86");            // empty slot: skip it
+    emitter.instruction("cmp QWORD PTR [r10 + 8], 3");                          // is it three bytes long, like "php"?
+    emitter.instruction("jne __rt_fopen_maybe_phar_php_uw_next_x86");           // no: another protocol
+    for (index, byte) in [(0, "0x70"), (1, "0x68"), (2, "0x70")] {
+        emitter.instruction(&format!("movzx ecx, BYTE PTR [r11 + {index}]"));   // stored protocol byte
+        emitter.instruction("or ecx, 0x20");                                    // fold an ASCII letter to lowercase
+        emitter.instruction(&format!("cmp ecx, {byte}"));                       // does it spell "php"?
+        emitter.instruction("jne __rt_fopen_maybe_phar_php_uw_next_x86");       // no: another protocol
+    }
+    emitter.instruction("jmp __rt_fopen_maybe_phar_plain_x86");                 // a user php wrapper: let __rt_fopen dispatch to it
+    emitter.label("__rt_fopen_maybe_phar_php_uw_next_x86");
+    emitter.instruction("add r9, 1");                                           // next wrapper slot
+    emitter.instruction("jmp __rt_fopen_maybe_phar_php_uw_slot_x86");           // keep scanning the registrations
+    emitter.label("__rt_fopen_maybe_phar_php_builtin_x86");
 }

@@ -1751,6 +1751,47 @@ echo "stdout still open\n";
     );
 }
 
+/// A runtime `php://` URL reaches a user wrapper registered for `php`, as in PHP, instead of
+/// the built-in streams: the built-in dispatch must not run ahead of the wrapper table.
+#[test]
+fn test_fopen_dynamic_php_url_prefers_a_registered_php_wrapper() {
+    let out = compile_and_run(
+        r#"<?php
+class PhpOverride {
+    public $context;
+    public function stream_open($path, $mode, $options, &$opened) { echo "user wrapper\n"; return true; }
+    public function stream_read($n) { return ""; }
+    public function stream_eof() { return true; }
+    public function stream_stat() { return []; }
+}
+stream_wrapper_unregister('php');
+stream_wrapper_register('php', 'PhpOverride');
+$name = $argc > 5 ? "temp" : "memory";
+var_dump(fopen("php://" . $name, "r") !== false);
+"#,
+    );
+    assert_eq!(out, "user wrapper\nbool(true)\n");
+}
+
+/// A directory handle given to fclose() releases its directory state, so a file that reuses
+/// the descriptor number is not reported as a directory by stream_get_meta_data().
+#[test]
+fn test_fclose_of_a_directory_handle_does_not_leak_dir_metadata() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$d = opendir('.');
+@fclose($d);
+$f = fopen('next.txt', 'w');
+$m = stream_get_meta_data($f);
+echo $m['stream_type'], " ", $m['mode'], "\n";
+fclose($f);
+unlink('next.txt');
+"#,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out, "STDIO w\n");
+}
+
 /// Verifies an unknown runtime `php://` name warns like php-src and returns false.
 ///
 /// PHP 8.5 prints `Warning: fopen(): Invalid php:// URL specified` followed by the
