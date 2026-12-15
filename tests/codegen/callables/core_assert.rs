@@ -932,6 +932,17 @@ echo "unreachable\n";
         out.stdout
     );
     assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
+
+    // Under display_errors=stderr only the reports go to stderr: once the warning is written,
+    // a shutdown function prints to stdout again, as in PHP 8.5.
+    let to_stderr = bail.replace(
+        "@ini_set(\"assert.bail\", \"1\");",
+        "@ini_set(\"assert.bail\", \"1\");\nini_set(\"display_errors\", \"stderr\");",
+    );
+    let out = compile_and_run_capture_raw(&to_stderr);
+    assert_eq!(out.stdout, "shutdown\n", "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("Warning: Uncaught RuntimeException: cb throws in "), "{}", out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{}", out.stderr);
 }
 
 /// Verifies `@`, `error_reporting()` without `E_WARNING` and `display_errors=0` hide the

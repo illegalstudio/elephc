@@ -60,7 +60,7 @@ fn web_handler_preserves_complete_host_abi_before_request_reset() {
 /// at the same address.
 #[test]
 fn web_request_releases_the_startup_assert_callback_before_the_arena_reset() {
-    for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let target = Target::parse(name).unwrap();
         let mut module = Module::new(target);
         let mut main = Function::new("main".into(), IrType::Void, PhpType::Void);

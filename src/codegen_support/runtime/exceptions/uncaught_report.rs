@@ -11,7 +11,8 @@
 //!   `__debugInfo()` call, which selects the `Warning: Uncaught ...` flavour and appends PHP's
 //!   `__debuginfo() must return an array` fatal.
 //! - `__rt_assert` under `assert.bail`, for an exception its callback threw: the same
-//!   `Warning: Uncaught ...` flavour, then the exit with status 0 (`UNCAUGHT_WARNING_MODE`).
+//!   `Warning: Uncaught ...` flavour, then the same shutdown sequence (shutdown functions,
+//!   output buffers, exit hooks) with exit status 0 (`UNCAUGHT_WARNING_MODE`).
 //!
 //! Key details:
 //! - Reference PHP 8.5, measured with `php -n -d display_errors=1`:
@@ -216,21 +217,26 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp x10, #{UNCAUGHT_WARNING_MODE}"));         // assert.bail reporting the exception its callback threw?
     emitter.instruction("b.ne __rt_uncaught_debuginfo_fatal");                  // no: the exception escaped __debugInfo()
     abi::emit_store_zero_to_symbol(emitter, "_uncaught_report_mode", 0);
-    abi::emit_exit(emitter, 0);
+    emitter.instruction("mov x0, #0");                                          // php-src exits 0 once assert.bail reported a warning
+    emitter.instruction("b __rt_uncaught_exit_with_status");                    // the same shutdown sequence as an uncaught exception
     emitter.label("__rt_uncaught_debuginfo_fatal");
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
+    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
+    emitter.label("__rt_uncaught_exit_with_status");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
     // The report is complete: what a shutdown function prints is ordinary output again,
     // whatever display_errors did to the report text.
+    emitter.instruction("sub sp, sp, #16");                                     // keep the exit status across the shutdown calls (this path never returns)
+    emitter.instruction("str x0, [sp]");                                        // save the exit status
     emitter.instruction("mov x9, #0");                                          // route 0 = ordinary output
     abi::emit_store_reg_to_symbol(emitter, "x9", "_rt_fatal_route", 0);         // stop routing writes as report text
     abi::emit_shutdown_functions_call(emitter, false);
     emitter.instruction("bl __rt_ob_flush_all");                                // drain buffers a shutdown function opened
-    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
+    emitter.instruction("ldr x0, [sp]");                                        // the exit hooks are told the exit status (transaction monitoring counts a failed run)
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
+    emitter.instruction("ldr x0, [sp]");                                        // exit with the saved status
     emitter.syscall(1);
 
     emitter.label("__rt_uncaught_fallback");
@@ -676,22 +682,27 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp r10, {UNCAUGHT_WARNING_MODE}"));          // assert.bail reporting the exception its callback threw?
     emitter.instruction("jne __rt_uncaught_debuginfo_fatal");                   // no: the exception escaped __debugInfo()
     abi::emit_store_zero_to_symbol(emitter, "_uncaught_report_mode", 0);
-    abi::emit_exit(emitter, 0);
+    emitter.instruction("xor edi, edi");                                        // php-src exits 0 once assert.bail reported a warning
+    emitter.instruction("jmp __rt_uncaught_exit_with_status");                  // the same shutdown sequence as an uncaught exception
     emitter.label("__rt_uncaught_debuginfo_fatal");
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
+    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
+    emitter.label("__rt_uncaught_exit_with_status");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
     emitter.instruction("and rsp, -16");                                        // align the stack for the runtime calls (this path never returns)
+    emitter.instruction("sub rsp, 16");                                         // keep the exit status across the shutdown calls, alignment intact
+    emitter.instruction("mov QWORD PTR [rsp], rdi");                            // save the exit status
     // The report is complete: what a shutdown function prints is ordinary output again,
     // whatever display_errors did to the report text.
     emitter.instruction("xor r11d, r11d");                                      // route 0 = ordinary output
     abi::emit_store_reg_to_symbol(emitter, "r11", "_rt_fatal_route", 0);        // stop routing writes as report text
     abi::emit_shutdown_functions_call(emitter, false);
     emitter.instruction("call __rt_ob_flush_all");                              // drain buffers a shutdown function opened
-    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
+    emitter.instruction("mov rdi, QWORD PTR [rsp]");                            // the exit hooks are told the exit status (transaction monitoring counts a failed run)
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
+    emitter.instruction("mov rdi, QWORD PTR [rsp]");                            // exit with the saved status
     emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
     emitter.instruction("syscall");                                             // exit the process after reporting the throwable
     emitter.instruction("ud2");                                                 // keep the terminal syscall from falling through into the next helper
