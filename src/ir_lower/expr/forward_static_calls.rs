@@ -20,9 +20,12 @@
 //!   which an `instanceof` chain over the declared class's family finds (deepest class first);
 //!   that class then plays the callback class's part. Only a method no descendant redeclares
 //!   takes this path, so one descriptor serves every class of the family.
+//! - The callback array keeps its object alive through the call in php-src, so the object of a
+//!   `[$object, 'm']` callback stays rooted until the call returns, or until it unwinds.
 //! - Named `callback:` and `args:` arguments become positional first, so the forwarding decision
-//!   and the `call_user_func*()` lowering see a positional call. They stay as written when the
-//!   reordering would run a callback with side effects after the arguments.
+//!   and the `call_user_func*()` lowering see a positional call. When `args:` is written first
+//!   and the callback could observe its evaluation (or change what it computes), the arguments
+//!   are evaluated first into a published temporary that the positional call reads.
 //! - `forward_static_call()` outside a class scope throws `Error` once its arguments are
 //!   evaluated; `forward_static_call_array()` has no such check and calls like
 //!   `call_user_func_array()`.
@@ -58,20 +61,31 @@ pub(super) fn lower_forward_static_call(
         return ForwardStaticCall::Lowered(lower_without_class_scope(ctx, args, expr));
     }
     let positional = positional_wrapper_args(array_form, args);
-    let args = positional.as_deref().unwrap_or(args);
+    if let Some(PositionalWrapperArgs { args, arguments_first: true }) = &positional {
+        return ForwardStaticCall::Lowered(lower_arguments_first(ctx, args, expr));
+    }
+    let args = positional.as_ref().map_or(args, |positional| positional.args.as_slice());
     match lower_forwarded_static_method(ctx, array_form, args, expr) {
         Some(value) => ForwardStaticCall::Lowered(value),
         None => ForwardStaticCall::AsCallUserFunc(equivalent, args.to_vec()),
     }
 }
 
+/// The wrapper's arguments with its named `callback:` and `args:` made positional.
+struct PositionalWrapperArgs {
+    /// The callback first, then the arguments.
+    args: Vec<Expr>,
+    /// `args:` is written before a callback whose evaluation it could change or observe, so the
+    /// arguments must be evaluated before the callback.
+    arguments_first: bool,
+}
+
 /// Rewrites the wrapper's named `callback:` and `args:` arguments as positional ones; `None`
-/// keeps the arguments as written (no named wrapper argument, a spread, an unknown name, or a
-/// callback with side effects written after the arguments it would now precede).
+/// keeps the arguments as written (no named wrapper argument, a spread, or an unknown name).
 ///
 /// Named arguments past a positional or named callback of `forward_static_call()` belong to
 /// the callee, so they stay named.
-fn positional_wrapper_args(array_form: bool, args: &[Expr]) -> Option<Vec<Expr>> {
+fn positional_wrapper_args(array_form: bool, args: &[Expr]) -> Option<PositionalWrapperArgs> {
     if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
         return None;
     }
@@ -85,7 +99,7 @@ fn positional_wrapper_args(array_form: bool, args: &[Expr]) -> Option<Vec<Expr>>
         }
         let mut positional = vec![value.as_ref().clone()];
         positional.extend(rest.iter().cloned());
-        return Some(positional);
+        return Some(PositionalWrapperArgs { args: positional, arguments_first: false });
     }
     if !args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) {
         return None;
@@ -106,23 +120,97 @@ fn positional_wrapper_args(array_form: bool, args: &[Expr]) -> Option<Vec<Expr>>
     let [Some((callback_index, callback)), Some((_, arguments))] = slots else {
         return None;
     };
-    if callback_index != 0 && !callback_is_pure(callback) {
-        return None;
-    }
-    Some(vec![callback.clone(), arguments.clone()])
+    let arguments_first = callback_index != 0 && !reordering_is_unobservable(callback, arguments);
+    Some(PositionalWrapperArgs { args: vec![callback.clone(), arguments.clone()], arguments_first })
 }
 
-/// Returns whether evaluating a callback expression has no side effects, so it may move ahead
-/// of the arguments written before it.
-fn callback_is_pure(callback: &Expr) -> bool {
+/// Returns whether evaluating a callback before the arguments written ahead of it is
+/// unobservable: the callback reads no variable, or neither expression has side effects.
+fn reordering_is_unobservable(callback: &Expr, arguments: &Expr) -> bool {
+    callback_reads_nothing(callback) || (has_no_side_effects(callback) && has_no_side_effects(arguments))
+}
+
+/// Returns whether a callback expression is a constant: a string, a class name, or an array of
+/// those.
+fn callback_reads_nothing(callback: &Expr) -> bool {
     match &callback.kind {
+        ExprKind::StringLiteral(_) | ExprKind::ClassConstant { .. } => true,
+        ExprKind::ArrayLiteral(items) => items.iter().all(callback_reads_nothing),
+        _ => false,
+    }
+}
+
+/// Returns whether evaluating an expression only reads: literals, variables, class names,
+/// first-class callables, and arrays of those.
+fn has_no_side_effects(expr: &Expr) -> bool {
+    match &expr.kind {
         ExprKind::StringLiteral(_)
+        | ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Null
         | ExprKind::Variable(_)
         | ExprKind::ClassConstant { .. }
         | ExprKind::FirstClassCallable(_) => true,
-        ExprKind::ArrayLiteral(items) => items.iter().all(callback_is_pure),
+        ExprKind::ArrayLiteral(items) => items.iter().all(has_no_side_effects),
+        ExprKind::ArrayLiteralAssoc(pairs) => {
+            pairs.iter().all(|(key, value)| has_no_side_effects(key) && has_no_side_effects(value))
+        }
         _ => false,
     }
+}
+
+/// Lowers `forward_static_call_array(args: ..., callback: ...)` whose callback could observe the
+/// arguments: they are evaluated first, as written, into a published temporary that the
+/// positional call reads, and that is released once the call returns.
+fn lower_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], expr: &Expr) -> LoweredValue {
+    let span = expr.span;
+    let [callback, arguments] = args else {
+        unreachable!("forward_static_call_array() has a callback and an argument array");
+    };
+    let value = lower_expr(ctx, arguments);
+    let php_type = ctx.builder.value_php_type(value.value);
+    let temp = ctx.declare_synthetic_php_local(php_type.clone());
+    store_value_into_temp(ctx, &temp, php_type, value, span);
+    let slot = ctx.local_slots[&temp];
+    register_owned_call_operand(ctx, slot, span);
+    let call_args = [callback.clone(), Expr::new(ExprKind::Variable(temp), arguments.span)];
+    let result = match lower_forwarded_static_method(ctx, true, &call_args, expr) {
+        Some(result) => result,
+        None => super::function_calls::lower_function_call_unviewed(
+            ctx,
+            &Name::from("call_user_func_array"),
+            &call_args,
+            expr,
+        ),
+    };
+    retire_owner_after_call(ctx, slot, result, span)
+}
+
+/// Releases an operand rooted around a whole call once that call returned, keeping its result:
+/// the result is staged in its own record while the release runs a destructor that may throw.
+fn retire_owner_after_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    slot: crate::ir::LocalSlotId,
+    result: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    unregister_owned_call_operand(ctx, slot, span);
+    let staging = if ctx.value_needs_release_after_use(result) {
+        let result_type = ctx.builder.value_php_type(result.value);
+        prepublish_call_result(ctx, &result_type, span)
+    } else {
+        None
+    };
+    stage_call_result(ctx, staging.as_ref(), result, span);
+    ctx.emit_void(
+        Op::ReleaseLocalSlot,
+        Vec::new(),
+        Some(Immediate::LocalSlot(slot)),
+        Op::ReleaseLocalSlot.default_effects(),
+        Some(span),
+    );
+    take_prepublished_call_result(ctx, staging, result, span)
 }
 
 /// Evaluates the arguments of a `forward_static_call()` made outside a class scope, then throws
@@ -170,8 +258,8 @@ fn lower_forwarded_static_method(
         return None;
     }
     if let Some(callback) = object_static_method_callback(ctx, callback_expr) {
-        let called_class = forwarded_called_class_of_object(ctx, &scope, &callback, expr.span);
-        return Some(call_through_forwarding_descriptor(
+        let (called_class, object_owner) = forwarded_called_class_of_object(ctx, &scope, &callback, expr.span);
+        let result = call_through_forwarding_descriptor(
             ctx,
             array_form,
             &callback.class_name,
@@ -180,7 +268,11 @@ fn lower_forwarded_static_method(
             rest,
             &callback.signature,
             expr,
-        ));
+        );
+        return Some(match object_owner {
+            Some(slot) => retire_owner_after_call(ctx, slot, result, expr.span),
+            None => result,
+        });
     }
     // Every form `static_call_user_func_callback` resolves (a string or array literal, a
     // first-class callable, or a local holding one) evaluates without side effects, so the
@@ -330,14 +422,17 @@ fn class_depth(ctx: &LoweringContext<'_, '_>, class_name: &str) -> usize {
 
 /// Evaluates the callback's object and picks the called class php-src gives its static method:
 /// the frame's called class when that class is the object's class or one of its descendants,
-/// the object's class otherwise.
+/// the object's class otherwise. Also returns the slot rooting the object, which the caller
+/// retires once the call returns.
 fn forwarded_called_class_of_object(
     ctx: &mut LoweringContext<'_, '_>,
     scope: &str,
     callback: &ObjectStaticMethodCallback<'_>,
     span: Span,
-) -> LoweredValue {
+) -> (LoweredValue, Option<crate::ir::LocalSlotId>) {
     let object = lower_expr(ctx, callback.object);
+    // php-src's callback array keeps the object alive through the arguments and the call.
+    let (object, owner) = root_method_receiver(ctx, object, span);
     let merge = ctx
         .builder
         .create_named_block("forward_static.object_class", vec![(IrType::I64, PhpType::Int)]);
@@ -376,8 +471,7 @@ fn forwarded_called_class_of_object(
         args: vec![fallback.value],
     });
     ctx.builder.position_at_end(merge);
-    release_discarded_branch_value(ctx, object, span);
-    LoweredValue { value: ctx.builder.block_param(merge, 0), ir_type: IrType::I64 }
+    (LoweredValue { value: ctx.builder.block_param(merge, 0), ir_type: IrType::I64 }, owner)
 }
 
 /// Picks the called class for a static method callback of class `class_name` (id `class_id`):

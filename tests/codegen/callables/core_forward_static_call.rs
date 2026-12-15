@@ -231,6 +231,68 @@ C::named();
     assert_eq!(out, "B B B X\nC C C X\n");
 }
 
+/// Verifies an `args:` written before `callback:` is evaluated first: a callback reading a
+/// variable the arguments replace sees the new value, whether it forwards or not.
+#[test]
+fn test_core_forward_static_call_evaluates_named_arguments_in_written_order() {
+    let out = compile_and_run(
+        r##"<?php
+class A { public static function who() { return static::class; } }
+class B extends A {}
+class C extends A {
+    public static function run() {
+        $obj = new A;
+        echo forward_static_call_array(args: [$obj = new B], callback: [$obj, 'who']), " ";
+        $cb = 'strtoupper';
+        echo forward_static_call_array(args: swap($cb), callback: $cb), " ";
+        $arr = ['x'];
+        echo forward_static_call_array(args: $arr, callback: 'strtoupper'), "\n";
+    }
+}
+function swap(&$c) { $c = 'strrev'; return ['abc']; }
+C::run();
+"##,
+    );
+    assert_eq!(out, "B cba X\n");
+}
+
+/// Verifies the object of a `[$object, 'm']` callback lives until the call returns, as
+/// php-src's callback array keeps it: its destructor runs after the arguments and the method,
+/// before a `catch` when the arguments throw, and after a reassignment of its variable.
+#[test]
+fn test_core_forward_static_call_keeps_the_callback_object_alive() {
+    let out = compile_and_run(
+        r##"<?php
+class A {
+    public function __construct(public string $n) {}
+    public static function who() { echo "who "; return static::class; }
+    public function __destruct() { echo "destruct {$this->n} "; }
+}
+function side() { echo "side "; return 1; }
+function boom() { echo "boom "; throw new Exception("x"); }
+class C extends A {
+    public static function run() {
+        echo forward_static_call([new A('a'), 'who'], side()), "\n";
+        try {
+            forward_static_call([new A('b'), 'who'], boom());
+        } catch (Exception $e) {
+            echo "caught\n";
+        }
+        $o = new A('c');
+        echo forward_static_call([$o, 'who'], $o = null), "\n";
+        echo forward_static_call_array([new A('d'), 'who'], [side()]), "\n";
+    }
+}
+C::run();
+echo "end\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        "side who destruct a C\nboom destruct b caught\nwho destruct c C\nside who destruct d C\nend\n"
+    );
+}
+
 /// Verifies the arguments bind as `call_user_func*()` binds them: a by-reference parameter
 /// gets a copy and PHP's warning, a reference element of the array form is written through,
 /// named entries reach a builtin, and a private method is reachable from its own class.
