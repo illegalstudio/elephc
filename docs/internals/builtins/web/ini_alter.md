@@ -7,7 +7,7 @@ description: "Compiler internals for ini_alter(): lowering path, type checks, an
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/standard_web.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/standard_web.rs)
 - **Lowering**: [`src/shared_ini_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/shared_ini_prelude.rs) (`ini_alter`)
 - **Function symbol**: `ini_alter()`
 

@@ -141,7 +141,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "__elephc_array_rand",
@@ -19671,7 +19671,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_clamp8",
@@ -19753,7 +19753,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_color",
@@ -19835,7 +19835,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_fx",
@@ -19903,7 +19903,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_pack",
@@ -19992,7 +19992,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_elephc_img_output",
@@ -20074,7 +20074,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_gmagick_norm_color",
@@ -20135,7 +20135,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_gmagick_parse_color",
@@ -20196,7 +20196,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_gmagick_pixel_from_int",
@@ -20257,7 +20257,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_code_to_fmt",
@@ -20318,7 +20318,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_color_name",
@@ -20379,7 +20379,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_fmt_from_path",
@@ -20440,7 +20440,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_fmt_to_code",
@@ -20501,7 +20501,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_hexval",
@@ -20562,7 +20562,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_norm_color",
@@ -20630,7 +20630,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_pack2",
@@ -20698,7 +20698,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_parse_color",
@@ -20759,7 +20759,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_pixel_from_int",
@@ -34247,7 +34247,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_arc",
@@ -34378,7 +34378,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_arc_negative",
@@ -34474,7 +34474,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_close_path",
@@ -34535,7 +34535,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_create",
@@ -34638,7 +34638,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_curve_to",
@@ -34741,7 +34741,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_fill",
@@ -34802,7 +34802,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_fill_preserve",
@@ -34863,7 +34863,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_get_current_point",
@@ -34924,7 +34924,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_identity_matrix",
@@ -34999,7 +34999,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_create",
@@ -35074,7 +35074,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_create_from_png",
@@ -35135,7 +35135,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_get_height",
@@ -35196,7 +35196,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_get_width",
@@ -35271,7 +35271,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_line_to",
@@ -35338,7 +35338,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_identity",
@@ -35391,7 +35391,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_rotate",
@@ -35459,7 +35459,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_scale",
@@ -35534,7 +35534,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_translate",
@@ -35609,7 +35609,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_multiply",
@@ -35691,7 +35691,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_transform_point",
@@ -35780,7 +35780,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_move_to",
@@ -35855,7 +35855,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_new_path",
@@ -35916,7 +35916,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_new_sub_path",
@@ -35977,7 +35977,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_paint",
@@ -36066,7 +36066,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_add_color_stop_rgb",
@@ -36190,7 +36190,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_add_color_stop_rgba",
@@ -36307,7 +36307,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_linear",
@@ -36424,7 +36424,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_radial",
@@ -36534,7 +36534,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_rgb",
@@ -36630,7 +36630,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_rgba",
@@ -36740,7 +36740,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_rectangle",
@@ -36829,7 +36829,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_restore",
@@ -36897,7 +36897,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_rotate",
@@ -36965,7 +36965,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_save",
@@ -37040,7 +37040,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_scale",
@@ -37122,7 +37122,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_fill_rule",
@@ -37197,7 +37197,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_line_cap",
@@ -37272,7 +37272,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_line_join",
@@ -37347,7 +37347,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_line_width",
@@ -37422,7 +37422,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_matrix",
@@ -37497,7 +37497,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_source",
@@ -37586,7 +37586,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_source_rgb",
@@ -37696,7 +37696,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_source_rgba",
@@ -37785,7 +37785,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_stroke",
@@ -37846,7 +37846,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_stroke_preserve",
@@ -37914,7 +37914,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_surface_write_to_png",
@@ -37989,7 +37989,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_transform",
@@ -38071,7 +38071,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_translate",
@@ -55310,7 +55310,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "error_log",
@@ -55856,7 +55856,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_imagetype",
@@ -55938,7 +55938,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_read_data",
@@ -56020,7 +56020,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_tagname",
@@ -56102,7 +56102,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_thumbnail",
@@ -69859,7 +69859,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "gd_info",
@@ -70479,7 +70479,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_types.rs"
     },
     "module": "standard",
     "name": "get_debug_type",
@@ -73649,7 +73649,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "getimagesize",
@@ -73710,7 +73710,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "getimagesizefromstring",
@@ -74140,7 +74140,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "getrandmax",
@@ -91900,7 +91900,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "image_type_to_extension",
@@ -91968,7 +91968,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "image_type_to_mime_type",
@@ -92043,7 +92043,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageaffine",
@@ -92125,7 +92125,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageaffinematrixconcat",
@@ -92200,7 +92200,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagealphablending",
@@ -92275,7 +92275,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageantialias",
@@ -92392,7 +92392,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagearc",
@@ -92516,7 +92516,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagebmp",
@@ -92626,7 +92626,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagechar",
@@ -92757,7 +92757,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecharup",
@@ -92874,7 +92874,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorallocate",
@@ -92984,7 +92984,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorallocatealpha",
@@ -93087,7 +93087,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorat",
@@ -93183,7 +93183,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorclosest",
@@ -93293,7 +93293,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorclosestalpha",
@@ -93403,7 +93403,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorclosesthwb",
@@ -93492,7 +93492,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolordeallocate",
@@ -93581,7 +93581,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorexact",
@@ -93691,7 +93691,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorexactalpha",
@@ -93787,7 +93787,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolormatch",
@@ -93876,7 +93876,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorresolve",
@@ -93986,7 +93986,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorresolvealpha",
@@ -94110,7 +94110,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorset",
@@ -94213,7 +94213,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorsforindex",
@@ -94281,7 +94281,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorstotal",
@@ -94349,7 +94349,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolortransparent",
@@ -94438,7 +94438,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageconvolution",
@@ -94569,7 +94569,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopy",
@@ -94735,7 +94735,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopymerge",
@@ -94908,7 +94908,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopymergegray",
@@ -95088,7 +95088,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopyresampled",
@@ -95275,7 +95275,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopyresized",
@@ -95406,7 +95406,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreate",
@@ -95474,7 +95474,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefrombmp",
@@ -95535,7 +95535,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromgif",
@@ -95596,7 +95596,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromjpeg",
@@ -95657,7 +95657,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefrompng",
@@ -95718,7 +95718,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromstring",
@@ -95779,7 +95779,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromtga",
@@ -95840,7 +95840,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromwebp",
@@ -95908,7 +95908,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatetruecolor",
@@ -95985,7 +95985,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecrop",
@@ -96076,7 +96076,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecropauto",
@@ -96193,7 +96193,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagedashedline",
@@ -96289,7 +96289,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagedestroy",
@@ -96385,7 +96385,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageellipse",
@@ -96502,7 +96502,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefill",
@@ -96640,7 +96640,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledarc",
@@ -96792,7 +96792,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledellipse",
@@ -96902,7 +96902,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledpolygon",
@@ -97012,7 +97012,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledrectangle",
@@ -97136,7 +97136,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilltoborder",
@@ -97260,7 +97260,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilter",
@@ -97363,7 +97363,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageflip",
@@ -97431,7 +97431,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefontheight",
@@ -97492,7 +97492,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefontwidth",
@@ -97567,7 +97567,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagegammacorrect",
@@ -97642,7 +97642,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagegetinterpolation",
@@ -97710,7 +97710,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagegif",
@@ -97785,7 +97785,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageinterlace",
@@ -97853,7 +97853,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageistruecolor",
@@ -97928,7 +97928,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagejpeg",
@@ -98010,7 +98010,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagelayereffect",
@@ -98113,7 +98113,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageline",
@@ -98223,7 +98223,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageopenpolygon",
@@ -98305,7 +98305,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepalettecopy",
@@ -98373,7 +98373,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepalettetotruecolor",
@@ -98455,7 +98455,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepng",
@@ -98551,7 +98551,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepolygon",
@@ -98661,7 +98661,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagerectangle",
@@ -98771,7 +98771,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageresolution",
@@ -98867,7 +98867,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagerotate",
@@ -98956,7 +98956,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesavealpha",
@@ -99047,7 +99047,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagescale",
@@ -99138,7 +99138,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesetinterpolation",
@@ -99227,7 +99227,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesetpixel",
@@ -99316,7 +99316,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesetthickness",
@@ -99419,7 +99419,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagestring",
@@ -99550,7 +99550,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagestringup",
@@ -99646,7 +99646,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesx",
@@ -99707,7 +99707,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesy",
@@ -99782,7 +99782,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagetruecolortopalette",
@@ -99849,7 +99849,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagetypes",
@@ -99916,7 +99916,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagewebp",
@@ -100564,7 +100564,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "ini_alter",
@@ -100632,7 +100632,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "ini_get",
@@ -100700,7 +100700,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "ini_get_all",
@@ -100887,7 +100887,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_system.rs"
     },
     "module": "standard",
     "name": "ini_restore",
@@ -100955,7 +100955,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "ini_set",
@@ -107842,7 +107842,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "iptcembed",
@@ -107917,7 +107917,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "iptcparse",
@@ -114498,7 +114498,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "lcg_value",
@@ -134260,7 +134260,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "mt_getrandmax",
@@ -134472,7 +134472,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "mt_srand",
@@ -134540,7 +134540,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_affected_rows",
@@ -134608,7 +134608,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_autocommit",
@@ -134690,7 +134690,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_begin_transaction",
@@ -134786,7 +134786,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_change_user",
@@ -134868,7 +134868,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_character_set_name",
@@ -134929,7 +134929,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_close",
@@ -135004,7 +135004,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_commit",
@@ -135114,7 +135114,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_connect",
@@ -135202,7 +135202,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_connect_errno",
@@ -135247,7 +135247,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_connect_error",
@@ -135307,7 +135307,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_data_seek",
@@ -135375,7 +135375,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_debug",
@@ -135436,7 +135436,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_dump_debug_info",
@@ -135497,7 +135497,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_errno",
@@ -135558,7 +135558,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_error",
@@ -135619,7 +135619,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_error_list",
@@ -135687,7 +135687,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_escape_string",
@@ -135762,7 +135762,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_execute",
@@ -135844,7 +135844,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_execute_query",
@@ -135926,7 +135926,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_all",
@@ -136001,7 +136001,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_array",
@@ -136069,7 +136069,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_assoc",
@@ -136137,7 +136137,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_column",
@@ -136205,7 +136205,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_field",
@@ -136273,7 +136273,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_field_direct",
@@ -136341,7 +136341,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_fields",
@@ -136402,7 +136402,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_lengths",
@@ -136477,7 +136477,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_object",
@@ -136552,7 +136552,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_row",
@@ -136613,7 +136613,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_field_count",
@@ -136681,7 +136681,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_field_seek",
@@ -136749,7 +136749,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_field_tell",
@@ -136810,7 +136810,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_free_result",
@@ -136871,7 +136871,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_charset",
@@ -136932,7 +136932,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_client_info",
@@ -136985,7 +136985,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_client_stats",
@@ -137030,7 +137030,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_client_version",
@@ -137083,7 +137083,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_connection_stats",
@@ -137144,7 +137144,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_host_info",
@@ -137197,7 +137197,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_links_stats",
@@ -137250,7 +137250,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_proto_info",
@@ -137311,7 +137311,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_server_info",
@@ -137372,7 +137372,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_server_version",
@@ -137433,7 +137433,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_warnings",
@@ -137494,7 +137494,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_info",
@@ -137547,7 +137547,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_init",
@@ -137600,7 +137600,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_insert_id",
@@ -137668,7 +137668,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_kill",
@@ -137736,7 +137736,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_more_results",
@@ -137804,7 +137804,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_multi_query",
@@ -137872,7 +137872,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_next_result",
@@ -137933,7 +137933,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_num_fields",
@@ -137994,7 +137994,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_num_rows",
@@ -138069,7 +138069,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_options",
@@ -138144,7 +138144,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_ping",
@@ -138233,7 +138233,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_poll",
@@ -138329,7 +138329,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_prepare",
@@ -138411,7 +138411,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_query",
@@ -138493,7 +138493,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_quote_string",
@@ -138610,7 +138610,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_real_connect",
@@ -138727,7 +138727,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_real_escape_string",
@@ -138802,7 +138802,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_real_query",
@@ -138870,7 +138870,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_reap_async_query",
@@ -138938,7 +138938,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_refresh",
@@ -139013,7 +139013,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_release_savepoint",
@@ -139081,7 +139081,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_report",
@@ -139156,7 +139156,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_rollback",
@@ -139238,7 +139238,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_savepoint",
@@ -139313,7 +139313,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_select_db",
@@ -139388,7 +139388,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_set_charset",
@@ -139470,7 +139470,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_set_opt",
@@ -139545,7 +139545,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_sqlstate",
@@ -139641,7 +139641,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_ssl_set",
@@ -139737,7 +139737,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stat",
@@ -139798,7 +139798,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_affected_rows",
@@ -139866,7 +139866,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_attr_get",
@@ -139948,7 +139948,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_attr_set",
@@ -140030,7 +140030,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_bind_param",
@@ -140098,7 +140098,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_bind_result",
@@ -140159,7 +140159,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_close",
@@ -140227,7 +140227,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_data_seek",
@@ -140295,7 +140295,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_errno",
@@ -140356,7 +140356,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_error",
@@ -140417,7 +140417,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_error_list",
@@ -140485,7 +140485,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_execute",
@@ -140553,7 +140553,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_fetch",
@@ -140614,7 +140614,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_field_count",
@@ -140675,7 +140675,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_free_result",
@@ -140736,7 +140736,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_get_result",
@@ -140797,7 +140797,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_get_warnings",
@@ -140858,7 +140858,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_init",
@@ -140919,7 +140919,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_insert_id",
@@ -140980,7 +140980,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_more_results",
@@ -141041,7 +141041,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_next_result",
@@ -141102,7 +141102,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_num_rows",
@@ -141163,7 +141163,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_param_count",
@@ -141231,7 +141231,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_prepare",
@@ -141299,7 +141299,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_reset",
@@ -141360,7 +141360,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_result_metadata",
@@ -141435,7 +141435,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_send_long_data",
@@ -141510,7 +141510,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_sqlstate",
@@ -141571,7 +141571,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_store_result",
@@ -141639,7 +141639,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_store_result",
@@ -141707,7 +141707,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_thread_id",
@@ -141760,7 +141760,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_thread_safe",
@@ -141813,7 +141813,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_use_result",
@@ -141874,7 +141874,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_warning_count",
@@ -146126,7 +146126,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_compile_file",
@@ -146179,7 +146179,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_get_configuration",
@@ -146232,7 +146232,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_get_status",
@@ -146300,7 +146300,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_invalidate",
@@ -146368,7 +146368,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_is_script_cached",
@@ -146429,7 +146429,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_is_script_cached_in_file_cache",
@@ -146490,7 +146490,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_jit_blacklist",
@@ -146543,7 +146543,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_reset",
@@ -147705,7 +147705,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_string.rs"
     },
     "module": "standard",
     "name": "pack",
@@ -147773,7 +147773,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_string.rs"
     },
     "module": "standard",
     "name": "parse_str",
@@ -153322,7 +153322,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/pdo.rs"
     },
     "module": "pdo",
     "name": "pdo_drivers",
@@ -166442,7 +166442,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_system.rs"
     },
     "module": "standard",
     "name": "php_sapi_name",
@@ -168522,7 +168522,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/pcre.rs"
     },
     "module": "pcre",
     "name": "preg_grep",
@@ -174642,7 +174642,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "random_bytes",
@@ -175272,7 +175272,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "read_exif_data",
@@ -179605,7 +179605,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_abort",
@@ -179658,7 +179658,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_cache_expire",
@@ -179719,7 +179719,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_cache_limiter",
@@ -179772,7 +179772,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_commit",
@@ -179825,7 +179825,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_create_id",
@@ -179886,7 +179886,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_decode",
@@ -179939,7 +179939,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_destroy",
@@ -179984,7 +179984,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_encode",
@@ -180029,7 +180029,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_gc",
@@ -180074,7 +180074,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_get_cookie_params",
@@ -180127,7 +180127,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_id",
@@ -180188,7 +180188,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_module_name",
@@ -180249,7 +180249,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_name",
@@ -180310,7 +180310,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_regenerate_id",
@@ -180363,7 +180363,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_register_shutdown",
@@ -180408,7 +180408,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_reset",
@@ -180461,7 +180461,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_save_path",
@@ -180514,7 +180514,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_set_cookie_params",
@@ -180623,7 +180623,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_set_save_handler",
@@ -180740,7 +180740,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_start",
@@ -180793,7 +180793,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_status",
@@ -180838,7 +180838,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_unset",
@@ -180883,7 +180883,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_write_close",
@@ -181627,7 +181627,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "setcookie",
@@ -181874,7 +181874,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "setrawcookie",
@@ -184608,7 +184608,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_io.rs"
     },
     "module": "standard",
     "name": "socket_set_timeout",
@@ -203271,7 +203271,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "srand",
@@ -220977,7 +220977,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/date.rs"
     },
     "module": "date",
     "name": "timezone_abbreviations_list",
@@ -221107,7 +221107,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/date.rs"
     },
     "module": "date",
     "name": "timezone_location_get",
@@ -221470,7 +221470,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/date.rs"
     },
     "module": "date",
     "name": "timezone_transitions_get",
@@ -221739,7 +221739,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs"
     },
     "module": "tokenizer",
     "name": "token_get_all",
@@ -221827,7 +221827,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs"
     },
     "module": "tokenizer",
     "name": "token_name",
@@ -223809,7 +223809,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_system.rs"
     },
     "module": "standard",
     "name": "uniqid",
@@ -225494,7 +225494,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_types.rs"
     },
     "module": "standard",
     "name": "var_export",
@@ -233565,7 +233565,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/core.rs"
     },
     "module": "core",
     "name": "zend_version",

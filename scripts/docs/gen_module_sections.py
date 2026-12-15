@@ -6,9 +6,10 @@ between the `elephc:generated:symbols` markers with a table of every function th
 catalog attributes to that page's PHP module(s), linked to the generated per-function
 reference pages, followed by the module's classes and global constants.
 
-The prose around the block stays hand-written; the block is owned by this script and the
-`builtins-docs-sync` CI job regenerates it, so `doc-update` and the builtin-docs audits
-know exactly what each side owns.
+The prose around the block stays hand-written; the block is owned by this script, so
+`doc-update` and the builtin-docs audits know exactly what each side owns. Pull Requests
+leave the block alone (`generated_docs.py check` enforces it) and the nightly Repository
+Stats workflow commits the regenerated one.
 
 Usage (from the repo root, after extract_builtins.py):
     python3 scripts/docs/gen_module_sections.py

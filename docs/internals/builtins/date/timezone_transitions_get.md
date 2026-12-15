@@ -7,7 +7,7 @@ description: "Compiler internals for timezone_transitions_get(): lowering path, 
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/date.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/date.rs)
 - **Lowering**: [`src/tz_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tz_prelude.rs) (`timezone_transitions_get`)
 - **Function symbol**: `timezone_transitions_get()`
 

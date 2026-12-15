@@ -429,6 +429,48 @@ This is a latest-version policy, not a history of daily builds: storage settles 
 the three complete packages (about 1.1 GB in the measured build), plus artifacts of
 active workflows, temporary replacement copies and live queue handoffs.
 
+### Generated documentation
+
+A Pull Request does not commit generated documentation. These files belong to the
+generators and are refreshed on `main` by a bot:
+
+- `docs/php/builtins.md`, `docs/php/builtins/` and `docs/internals/builtins/`
+- `docs/php/compatibility.md` and `docs/php/compatibility.json`
+- `scripts/docs/builtin_registry.json` and `scripts/docs/symbol_registry.json`
+- the block between the `elephc:generated:symbols` markers in a module page under
+  `docs/php/` (the prose around it stays hand-written and is yours to edit)
+
+They hold totals and sorted index rows for the whole builtin surface, so two Pull
+Requests that each regenerated them always collided, whatever they touched. Instead:
+
+1. The `Generated docs untouched` job fails a Pull Request or merge group that changes
+   any of them. It names the files and the fix, which is one command:
+
+   ```bash
+   git fetch origin main
+   python3 scripts/docs/generated_docs.py restore --base origin/main --merge-base
+   ```
+
+2. The `Builtins docs generation` job still runs every generator, audit and site
+   validation on your change, so a builtin the generators cannot document fails on the
+   Pull Request. Its summary lists what will change, and the full output is in the
+   `generated-builtin-docs` artifact.
+3. The nightly `Repository Stats` workflow (`traffic.yml`, 03:00 UTC) regenerates the
+   files from `main` and commits them together with the statistics, in one push. The
+   pages on `main` can therefore trail the code by up to a day. To publish sooner, run
+   that workflow by hand (`gh workflow run traffic.yml --ref main`); the Release workflow
+   does so after every version bump.
+
+Publication is nightly, not after each merge, because any push to `main` makes the merge
+queue rebuild every queued group. Run the generators locally whenever you want to see the
+result (the `update-builtin-docs` skill has the sequence); just do not commit their output.
+
+The same reasoning applies to the catalog tests in `crates/elephc-builtin-contract`: they
+assert structure (every contract classifies, sits in the right file, resolves by name and
+ID), floors that only a removal moves, and one ceiling on the number of PHP-visible
+contracts without an eval implementation. Adding a builtin edits none of them. Raise
+`EVAL_PENDING_CEILING` only when a change adds such a contract on purpose.
+
 ### Third-party GitHub Actions are pinned to commit SHAs
 
 Every action in `.github/workflows` that is **not** owned by GitHub is referenced
@@ -591,9 +633,14 @@ support route validate together.
 
 ### 1. Add the shared contract and home file
 
-Add the neutral PHP surface to `crates/elephc-builtin-contract/src/catalog_data.rs`
-(or `catalog_surfaces.rs` for constructs, dedicated syntax, preludes, and eval-only
-surfaces). It owns the canonical name, area/kind, parameters, defaults, passing mode,
+Add the neutral PHP surface to the file of its extension under
+`crates/elephc-builtin-contract/src/catalog_data/` (or `catalog_surfaces.rs` for
+constructs, dedicated syntax, preludes, and eval-only surfaces). A contract goes in the
+file named after its `PhpModule` (`mysqli.rs`, `gd.rs`, `zend_opcache.rs`); the two
+catch-all modules are split by `Area` as well (`standard_string.rs`,
+`elephc_pointers.rs`). Keep each file sorted by name, and mount a new file with one line
+in `catalog_data.rs`; the crate's tests reject a misplaced contract or an unmounted file.
+The contract owns the canonical name, area/kind, parameters, defaults, passing mode,
 arity overrides, return declaration, visibility, requirements, and documentation.
 It must not depend on compiler or Magician types.
 
@@ -780,8 +827,9 @@ user-facing surfaces still need updates when relevant:
   feature.
 - Document the PHP surface (signature, parameters, return type, a short example) on the
   relevant `docs/php/` page.
-- The shared-contract registry, backend support, signature parity, and generated-docs
-  gates must stay green.
+- The shared-contract registry, backend support, signature parity, and docs-generation
+  gates must stay green. Do not commit the regenerated reference pages or registries:
+  see [Generated documentation](#generated-documentation).
 
 ### 8. Not every "builtin" is a function
 
@@ -801,7 +849,7 @@ prelude's built declarations and fail when a PHP-visible function lacks a contra
 when a contract's parameters, defaults, by-reference markers, or variadic shape drift from
 the declaration. To draft the contracts for a new prelude, dump its declarations with
 `ELEPHC_CONTRACT_SEED_OUT=/tmp/seed.json cargo test --lib dump_prelude_contract_seed_on_request`
-and transcribe them into `catalog_data.rs`; the catalog is authoritative from then on.
+and transcribe them into the matching `catalog_data/` file; the catalog is authoritative from then on.
 
 Every contract also names the PHP module that owns the symbol (`module: PhpModule::...`,
 `Elephc` for elephc-only surfaces) and the first PHP minor that ships it (`since`);
