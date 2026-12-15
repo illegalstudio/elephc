@@ -129,13 +129,6 @@ fn spl_heap_methods() -> Vec<ClassMethod> {
             vec![param("value1", mixed_type()), param("value2", mixed_type())],
             Some(TypeExpr::Int),
         ),
-        protected_method_with_body("__elephcBestIndex", Vec::new(), Some(TypeExpr::Int), heap_best_index_body()),
-        protected_method_with_body(
-            "__elephcRemoveAt",
-            vec![param("removeIndex", TypeExpr::Int)],
-            Some(TypeExpr::Void),
-            heap_remove_at_body(),
-        ),
     ]
 }
 
@@ -371,18 +364,11 @@ fn spl_priority_queue_methods() -> Vec<ClassMethod> {
             Some(TypeExpr::Void),
             priority_unserialize_body(),
         ),
-        protected_method_with_body("__elephcBestIndex", Vec::new(), Some(TypeExpr::Int), priority_best_index_body()),
         protected_method_with_body(
             "__elephcOutputAt",
             vec![param("index", TypeExpr::Int)],
             Some(mixed_type()),
             priority_output_at_body(),
-        ),
-        protected_method_with_body(
-            "__elephcRemoveAt",
-            vec![param("removeIndex", TypeExpr::Int)],
-            Some(TypeExpr::Void),
-            priority_remove_at_body(),
         ),
     ]
 }
@@ -429,9 +415,154 @@ fn heap_value_at(index: Expr) -> Expr {
     array_access(heap_values_expr(), index)
 }
 
-/// Returns `$this->__elephcBestIndex()`.
+/// Returns the slot of the best element: storage is a binary heap, so the top is always slot 0.
 fn heap_best_index_expr() -> Expr {
-    method_call(this_expr(), "__elephcBestIndex", Vec::new())
+    int_expr(0)
+}
+
+/// Builds `$this-><prop>[$index]` for the heap storage arrays.
+fn heap_slot(property: &str, index: Expr) -> Expr {
+    array_access(property_access(this_expr(), property), index)
+}
+
+/// Builds `compare($this-><prop>[$a], $this-><prop>[$b])` against the comparison key array.
+fn heap_cmp(key_property: &str, a: Expr, b: Expr) -> Expr {
+    method_call(this_expr(), "compare", vec![heap_slot(key_property, a), heap_slot(key_property, b)])
+}
+
+/// Builds php's `spl_ptr_heap_insert()` sift-up: appends the element, then moves it up while the
+/// parent compares lower. `key_property` is the array `compare()` reads (`values` for heaps,
+/// `priorities` for queues); `extra` lists parallel arrays that move in lockstep with it.
+/// The comparison sequence and slot movement are php's, so tie order matches php exactly.
+fn heap_sift_up_body(key_property: &str, key_var: &str, parallel: &[(&str, &str)]) -> Vec<Stmt> {
+    let mut body = vec![assign_stmt("i", count_expr(property_access(this_expr(), key_property)))];
+    body.push(property_array_push_stmt(this_expr(), key_property, var_expr(key_var)));
+    for (property, var) in parallel {
+        body.push(property_array_push_stmt(this_expr(), property, var_expr(var)));
+    }
+    body.push(assign_stmt("go", bool_expr(true)));
+    let mut step = vec![property_array_assign_stmt(
+        this_expr(),
+        key_property,
+        var_expr("i"),
+        heap_slot(key_property, var_expr("parent")),
+    )];
+    for (property, _) in parallel {
+        step.push(property_array_assign_stmt(
+            this_expr(),
+            property,
+            var_expr("i"),
+            heap_slot(property, var_expr("parent")),
+        ));
+    }
+    step.push(assign_stmt("i", var_expr("parent")));
+    body.push(while_stmt(
+        binary_expr(var_expr("go"), BinOp::And, binary_expr(var_expr("i"), BinOp::Gt, int_expr(0))),
+        vec![
+            assign_stmt(
+                "parent",
+                function_call("intdiv", vec![binary_expr(var_expr("i"), BinOp::Sub, int_expr(1)), int_expr(2)]),
+            ),
+            if_stmt(
+                binary_expr(
+                    method_call(
+                        this_expr(),
+                        "compare",
+                        vec![heap_slot(key_property, var_expr("parent")), var_expr(key_var)],
+                    ),
+                    BinOp::Lt,
+                    int_expr(0),
+                ),
+                step,
+                Some(vec![assign_stmt("go", bool_expr(false))]),
+            ),
+        ],
+    ));
+    body.push(property_array_assign_stmt(this_expr(), key_property, var_expr("i"), var_expr(key_var)));
+    for (property, var) in parallel {
+        body.push(property_array_assign_stmt(this_expr(), property, var_expr("i"), var_expr(var)));
+    }
+    body
+}
+
+/// Builds php's `spl_ptr_heap_delete_top()` sift-down over the heap arrays, after the caller has
+/// read the top element(s) into locals. Moves the last element into the hole by walking the
+/// larger child upward (php's limit and tie-breaking), then drops the last slot. `key_property`
+/// is the comparison array and `parallel` the arrays that move in lockstep with it.
+fn heap_sift_down_body(key_property: &str, parallel: &[&str]) -> Vec<Stmt> {
+    let mut body = vec![
+        assign_stmt("last", binary_expr(count_expr(property_access(this_expr(), key_property)), BinOp::Sub, int_expr(1))),
+        assign_stmt("bottomKey", heap_slot(key_property, var_expr("last"))),
+    ];
+    for property in parallel {
+        body.push(assign_stmt(&format!("bottom_{property}"), heap_slot(property, var_expr("last"))));
+    }
+    body.push(assign_stmt("limit", function_call("intdiv", vec![var_expr("last"), int_expr(2)])));
+    body.push(assign_stmt("i", int_expr(0)));
+    body.push(assign_stmt("go", bool_expr(true)));
+    let mut step = vec![property_array_assign_stmt(
+        this_expr(),
+        key_property,
+        var_expr("i"),
+        heap_slot(key_property, var_expr("j")),
+    )];
+    for property in parallel {
+        step.push(property_array_assign_stmt(
+            this_expr(),
+            property,
+            var_expr("i"),
+            heap_slot(property, var_expr("j")),
+        ));
+    }
+    step.push(assign_stmt("i", var_expr("j")));
+    let loop_body = vec![
+        assign_stmt("j", binary_expr(binary_expr(var_expr("i"), BinOp::Mul, int_expr(2)), BinOp::Add, int_expr(1))),
+        if_stmt(
+            binary_expr(
+                binary_expr(var_expr("j"), BinOp::NotEq, var_expr("last")),
+                BinOp::And,
+                binary_expr(
+                    heap_cmp(key_property, binary_expr(var_expr("j"), BinOp::Add, int_expr(1)), var_expr("j")),
+                    BinOp::Gt,
+                    int_expr(0),
+                ),
+            ),
+            vec![increment_stmt("j")],
+            None,
+        ),
+        if_stmt(
+            binary_expr(
+                method_call(
+                    this_expr(),
+                    "compare",
+                    vec![var_expr("bottomKey"), heap_slot(key_property, var_expr("j"))],
+                ),
+                BinOp::Lt,
+                int_expr(0),
+            ),
+            step,
+            Some(vec![assign_stmt("go", bool_expr(false))]),
+        ),
+    ];
+    body.push(while_stmt(
+        binary_expr(var_expr("go"), BinOp::And, binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit"))),
+        loop_body,
+    ));
+    let mut place = vec![property_array_assign_stmt(this_expr(), key_property, var_expr("i"), var_expr("bottomKey"))];
+    for property in parallel {
+        place.push(property_array_assign_stmt(
+            this_expr(),
+            property,
+            var_expr("i"),
+            var_expr(&format!("bottom_{property}")),
+        ));
+    }
+    body.push(if_stmt(binary_expr(var_expr("i"), BinOp::NotEq, var_expr("last")), place, None));
+    body.push(expr_stmt(function_call("array_pop", vec![property_access(this_expr(), key_property)])));
+    for property in parallel {
+        body.push(expr_stmt(function_call("array_pop", vec![property_access(this_expr(), property)])));
+    }
+    body
 }
 
 /// Initializes heap storage on construction.
@@ -441,10 +572,9 @@ fn heap_construct_body() -> Vec<Stmt> {
 
 /// Appends a value to heap storage and returns true like PHP.
 fn heap_insert_body() -> Vec<Stmt> {
-    vec![
-        property_array_push_stmt(this_expr(), "values", var_expr("value")),
-        return_stmt(bool_expr(true)),
-    ]
+    let mut body = heap_sift_up_body("values", "value", &[]);
+    body.push(return_stmt(bool_expr(true)));
+    body
 }
 
 /// Returns the number of live heap elements.
@@ -483,11 +613,12 @@ fn heap_extract_body() -> Vec<Stmt> {
             ))],
             None,
         ),
-        assign_stmt("best", heap_best_index_expr()),
-        assign_stmt("value", heap_value_at(var_expr("best"))),
-        expr_stmt(method_call(this_expr(), "__elephcRemoveAt", vec![var_expr("best")])),
-        return_stmt(var_expr("value")),
+        assign_stmt("value", heap_value_at(heap_best_index_expr())),
     ]
+    .into_iter()
+    .chain(heap_sift_down_body("values", &[]))
+    .chain(std::iter::once(return_stmt(var_expr("value"))))
+    .collect()
 }
 
 /// Returns current iterator value or null for an empty heap.
@@ -536,59 +667,6 @@ fn heap_debug_info_body() -> Vec<Stmt> {
     )])))
 }
 
-/// Finds the index whose value wins according to the virtual `compare()` method.
-fn heap_best_index_body() -> Vec<Stmt> {
-    vec![
-        assign_stmt("best", int_expr(0)),
-        assign_stmt("i", int_expr(1)),
-        assign_stmt("limit", count_expr(heap_values_expr())),
-        while_stmt(
-            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
-            vec![
-                if_stmt(
-                    binary_expr(
-                        method_call(
-                            this_expr(),
-                            "compare",
-                            vec![heap_value_at(var_expr("i")), heap_value_at(var_expr("best"))],
-                        ),
-                        BinOp::Gt,
-                        int_expr(0),
-                    ),
-                    vec![assign_stmt("best", var_expr("i"))],
-                    None,
-                ),
-                increment_stmt("i"),
-            ],
-        ),
-        return_stmt(var_expr("best")),
-    ]
-}
-
-/// Rebuilds heap storage without the element at `removeIndex`.
-fn heap_remove_at_body() -> Vec<Stmt> {
-    vec![
-        typed_assign_stmt("newValues", array_type(), empty_array_expr()),
-        assign_stmt("i", int_expr(0)),
-        assign_stmt("limit", count_expr(heap_values_expr())),
-        while_stmt(
-            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
-            vec![
-                if_stmt(
-                    not_expr(binary_expr(var_expr("i"), BinOp::StrictEq, var_expr("removeIndex"))),
-                    vec![
-                        assign_stmt("item", heap_value_at(var_expr("i"))),
-                        array_push_stmt("newValues", var_expr("item")),
-                    ],
-                    None,
-                ),
-                increment_stmt("i"),
-            ],
-        ),
-        property_assign_stmt(this_expr(), "values", var_expr("newValues")),
-    ]
-}
-
 /// Returns `$this->priorities`.
 fn priority_priorities_expr() -> Expr {
     property_access(this_expr(), "priorities")
@@ -604,9 +682,9 @@ fn priority_at(index: Expr) -> Expr {
     array_access(priority_priorities_expr(), index)
 }
 
-/// Returns `$this->__elephcBestIndex()`.
+/// Returns the slot of the best pair: the top of the binary heap is always slot 0.
 fn priority_best_index_expr() -> Expr {
-    method_call(this_expr(), "__elephcBestIndex", Vec::new())
+    int_expr(0)
 }
 
 /// Initializes priority queue storage and default extraction mode.
@@ -620,11 +698,9 @@ fn priority_construct_body() -> Vec<Stmt> {
 
 /// Appends a data/priority pair and returns true like PHP.
 fn priority_insert_body() -> Vec<Stmt> {
-    vec![
-        property_array_push_stmt(this_expr(), "values", var_expr("value")),
-        property_array_push_stmt(this_expr(), "priorities", var_expr("priority")),
-        return_stmt(bool_expr(true)),
-    ]
+    let mut body = heap_sift_up_body("priorities", "priority", &[("values", "value")]);
+    body.push(return_stmt(bool_expr(true)));
+    body
 }
 
 /// Stores the selected extraction flags.
@@ -668,11 +744,12 @@ fn priority_extract_body() -> Vec<Stmt> {
             ))],
             None,
         ),
-        assign_stmt("best", priority_best_index_expr()),
-        assign_stmt("out", method_call(this_expr(), "__elephcOutputAt", vec![var_expr("best")])),
-        expr_stmt(method_call(this_expr(), "__elephcRemoveAt", vec![var_expr("best")])),
-        return_stmt(var_expr("out")),
+        assign_stmt("out", method_call(this_expr(), "__elephcOutputAt", vec![priority_best_index_expr()])),
     ]
+    .into_iter()
+    .chain(heap_sift_down_body("priorities", &["values"]))
+    .chain(std::iter::once(return_stmt(var_expr("out"))))
+    .collect()
 }
 
 /// Returns the current iterator output without removing it, or null when empty.
@@ -722,35 +799,6 @@ fn priority_debug_info_body() -> Vec<Stmt> {
     ])))
 }
 
-/// Finds the index whose priority wins according to `compare()`.
-fn priority_best_index_body() -> Vec<Stmt> {
-    vec![
-        assign_stmt("best", int_expr(0)),
-        assign_stmt("i", int_expr(1)),
-        assign_stmt("limit", count_expr(heap_values_expr())),
-        while_stmt(
-            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
-            vec![
-                if_stmt(
-                    binary_expr(
-                        method_call(
-                            this_expr(),
-                            "compare",
-                            vec![priority_at(var_expr("i")), priority_at(var_expr("best"))],
-                        ),
-                        BinOp::Gt,
-                        int_expr(0),
-                    ),
-                    vec![assign_stmt("best", var_expr("i"))],
-                    None,
-                ),
-                increment_stmt("i"),
-            ],
-        ),
-        return_stmt(var_expr("best")),
-    ]
-}
-
 /// Builds the visible output for one queue index based on extraction flags.
 fn priority_output_at_body() -> Vec<Stmt> {
     vec![
@@ -768,33 +816,5 @@ fn priority_output_at_body() -> Vec<Stmt> {
             None,
         ),
         return_stmt(heap_value_at(var_expr("index"))),
-    ]
-}
-
-/// Rebuilds data and priority storage without `removeIndex`.
-fn priority_remove_at_body() -> Vec<Stmt> {
-    vec![
-        typed_assign_stmt("newValues", array_type(), empty_array_expr()),
-        typed_assign_stmt("newPriorities", array_type(), empty_array_expr()),
-        assign_stmt("i", int_expr(0)),
-        assign_stmt("limit", count_expr(heap_values_expr())),
-        while_stmt(
-            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
-            vec![
-                if_stmt(
-                    not_expr(binary_expr(var_expr("i"), BinOp::StrictEq, var_expr("removeIndex"))),
-                    vec![
-                        assign_stmt("item", heap_value_at(var_expr("i"))),
-                        assign_stmt("priority", priority_at(var_expr("i"))),
-                        array_push_stmt("newValues", var_expr("item")),
-                        array_push_stmt("newPriorities", var_expr("priority")),
-                    ],
-                    None,
-                ),
-                increment_stmt("i"),
-            ],
-        ),
-        property_assign_stmt(this_expr(), "values", var_expr("newValues")),
-        property_assign_stmt(this_expr(), "priorities", var_expr("newPriorities")),
     ]
 }

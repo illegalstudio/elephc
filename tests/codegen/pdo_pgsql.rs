@@ -154,6 +154,25 @@ echo ($status === "Connection OK; waiting to send." ? "status" : "bad-status");
     assert_eq!(out, "client|server|info|status");
 }
 
+/// `PDO::quote()` follows the session's `client_encoding`: under SJIS the byte pair `83 5c`
+/// is one character, so a following quote is doubled and the literal cannot be closed early
+/// (a byte-wise backslash doubling made `83 5c 5c ' '` end the string at the first quote).
+/// Only the literal is asserted: sending a query that is not valid UTF-8 is not supported by
+/// the pgsql query path yet, so the round trip php performs is not checked. Needs a live server.
+#[test]
+#[ignore]
+fn test_pgsql_quote_respects_client_encoding() {
+    let out = compile_and_run(&pg_program(
+        r#"
+$db->exec("SET client_encoding = 'SJIS'");
+$payload = "\x83\x5c' OR '1'='1";
+$quoted = $db->quote($payload);
+echo bin2hex($quoted);
+"#,
+    ));
+    assert_eq!(out, "27835c2727204f522027273127273d27273127");
+}
+
 /// PostgreSQL scroll cursors honor every PDO fetch orientation, including
 /// one-based/negative absolute positions and relative movement.
 #[test]

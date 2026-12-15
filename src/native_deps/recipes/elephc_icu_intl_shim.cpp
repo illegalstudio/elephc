@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <locale>
+#include <random>
 #include <sstream>
 
 #include <unicode/brkiter.h>
@@ -570,17 +571,32 @@ std::mutex &registry_mutex() {
     return mutex;
 }
 
+/// The calling thread's table of live Intl objects. A compiled `--web` worker thread serves
+/// one request at a time, so a per-thread table partitions handles per request: a handle
+/// named on another thread is unknown there, and `elephc_icu_intl_request_reset` empties the
+/// table when the request ends so a stale handle can never reach the next request's objects.
 std::map<int64_t, std::shared_ptr<IntlObject>> &registry() {
-    static std::map<int64_t, std::shared_ptr<IntlObject>> table;
+    static thread_local std::map<int64_t, std::shared_ptr<IntlObject>> table;
     return table;
 }
 
 /// Holds the payload of an overflowed bridge call until the Rust caller fetches it.
 thread_local std::string intl_pending_payload;
 
-int64_t &next_handle() {
-    static int64_t handle = 1;
-    return handle;
+/// Returns an unguessable handle: 62 random bits from a per-thread generator seeded from the
+/// operating system's entropy, never zero and never equal to a live handle. PHP code cannot
+/// predict or enumerate it the way it could a counter, so a forged integer almost surely
+/// names no object. The caller holds `registry_mutex()`.
+int64_t next_handle() {
+    static thread_local std::mt19937_64 generator = [] {
+        std::random_device device;
+        std::seed_seq seed{device(), device(), device(), device(), device(), device()};
+        return std::mt19937_64(seed);
+    }();
+    for (;;) {
+        int64_t handle = int64_t(generator() >> 2);
+        if (handle != 0 && registry().find(handle) == registry().end()) return handle;
+    }
 }
 
 void record_error(IntlObject &object, UErrorCode status, const std::string &context) {
@@ -606,7 +622,7 @@ std::shared_ptr<IntlObject> lookup(int64_t handle) {
 
 int64_t insert(std::unique_ptr<IntlObject> object) {
     std::lock_guard<std::mutex> lock(registry_mutex());
-    int64_t handle = next_handle()++;
+    int64_t handle = next_handle();
     registry().emplace(handle, std::shared_ptr<IntlObject>(std::move(object)));
     return handle;
 }
@@ -6552,9 +6568,14 @@ extern "C" int32_t elephc_icu_intl_error_message(int64_t handle, char *buffer,
 
 // Drops the per-request state of the calling thread. A compiled `--web` worker serves many
 // requests on one thread, so php's per-request intl globals (the `Locale::setDefault()` value
-// and the last global error) would otherwise reach the next request. Live handles are not
-// touched: they belong to PHP objects, which the request's destructors already released.
+// and the last global error) would otherwise reach the next request. Handles still registered
+// belong to objects the request leaked or never destroyed; they are released here so no
+// handle outlives its request and a stale integer can never name a later request's object.
 extern "C" void elephc_icu_intl_request_reset(void) {
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        registry().clear();
+    }
     intl_default_locale.clear();
     global_error_code = 0;
     global_error_message = "U_ZERO_ERROR";

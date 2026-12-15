@@ -40,6 +40,18 @@ fn poly_cell() -> &'static LocalKey<RefCell<Vec<(i64, i64)>>> {
     &POLY
 }
 
+/// Upper bound on the parametric samples one ellipse or arc outline takes. Outlines are
+/// sampled by angle, so a radius far larger than the image would otherwise loop for its
+/// whole circumference; this keeps one call to a few tens of milliseconds.
+const MAX_OUTLINE_STEPS: i64 = 1 << 24;
+
+/// Narrows a PHP integer the way php's gd binding does: the value is passed on as a C
+/// `int`, so a coordinate or size past 32 bits wraps (`4294967297` draws at `1`). Every
+/// drawing primitive below applies it first, which also bounds all later arithmetic.
+fn c_int(value: i64) -> i64 {
+    value as i32 as i64
+}
+
 /// Plots a single pixel with bounds checking, compositing over the existing
 /// pixel when `blending` is on. Shared with the text renderer.
 pub(crate) fn plot(img: &mut RgbaImage, blending: bool, x: i64, y: i64, src: Rgba<u8>) {
@@ -64,11 +76,62 @@ fn plot_thick(img: &mut RgbaImage, blending: bool, x: i64, y: i64, src: Rgba<u8>
     }
     let lo = -((thickness - 1) / 2);
     let hi = thickness / 2;
-    for dy in lo..=hi {
-        for dx in lo..=hi {
+    // Only brush offsets that land inside the image can change a pixel, so the loops
+    // are clipped to it: a huge thickness must cost the image area, not thickness².
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let (dx_lo, dx_hi) = (lo.max(-x), hi.min(w - 1 - x));
+    let (dy_lo, dy_hi) = (lo.max(-y), hi.min(h - 1 - y));
+    for dy in dy_lo..=dy_hi {
+        for dx in dx_lo..=dx_hi {
             plot(img, blending, x + dx, y + dy, src);
         }
     }
+}
+
+/// Clips the segment `(x0, y0)-(x1, y1)` to the box `[lo_x, hi_x] x [lo_y, hi_y]`
+/// (Liang-Barsky). Returns the clipped endpoints and how many major-axis pixels were
+/// skipped from the first endpoint, or `None` when the segment misses the box entirely.
+fn clip_segment(
+    (x0, y0): (i64, i64),
+    (x1, y1): (i64, i64),
+    (lo_x, lo_y, hi_x, hi_y): (i64, i64, i64, i64),
+) -> Option<((i64, i64), (i64, i64), i64)> {
+    let (fx0, fy0) = (x0 as f64, y0 as f64);
+    let (ddx, ddy) = (x1 as f64 - fx0, y1 as f64 - fy0);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-ddx, fx0 - lo_x as f64),
+        (ddx, hi_x as f64 - fx0),
+        (-ddy, fy0 - lo_y as f64),
+        (ddy, hi_y as f64 - fy0),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    let clamp = |v: f64, lo: i64, hi: i64| (v.round() as i64).clamp(lo, hi);
+    let start = (
+        clamp(fx0 + t0 * ddx, lo_x, hi_x),
+        clamp(fy0 + t0 * ddy, lo_y, hi_y),
+    );
+    let end = (
+        clamp(fx0 + t1 * ddx, lo_x, hi_x),
+        clamp(fy0 + t1 * ddy, lo_y, hi_y),
+    );
+    let skipped = (start.0 - x0).abs().max((start.1 - y0).abs());
+    Some((start, end, skipped))
 }
 
 /// Draws a line with Bresenham's algorithm, stamping each point with the current
@@ -76,20 +139,35 @@ fn plot_thick(img: &mut RgbaImage, blending: bool, x: i64, y: i64, src: Rgba<u8>
 fn draw_line(
     img: &mut RgbaImage,
     blending: bool,
-    mut x0: i64,
-    mut y0: i64,
+    x0: i64,
+    y0: i64,
     x1: i64,
     y1: i64,
     src: Rgba<u8>,
     thickness: i64,
     dash: bool,
 ) {
+    let (mut x0, mut y0, mut x1, mut y1) = (c_int(x0), c_int(y0), c_int(x1), c_int(y1));
+    // A segment reaching far outside the image is clipped to the image plus the brush
+    // margin first, so its cost follows the visible part rather than its coordinates.
+    let margin = thickness.clamp(1, 1 << 20) + 1;
+    let bounds = (-margin, -margin, img.width() as i64 + margin, img.height() as i64 + margin);
+    let inside = |x: i64, y: i64| x >= bounds.0 && x <= bounds.2 && y >= bounds.1 && y <= bounds.3;
+    let mut step = 0i64;
+    if !(inside(x0, y0) && inside(x1, y1)) {
+        let Some(((cx0, cy0), (cx1, cy1), skipped)) = clip_segment((x0, y0), (x1, y1), bounds)
+        else {
+            return;
+        };
+        (x0, y0, x1, y1) = (cx0, cy0, cx1, cy1);
+        // Keep the dash phase the unclipped line would have had at the entry point.
+        step = skipped;
+    }
     let dx = (x1 - x0).abs();
     let dy = -(y1 - y0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
     let sy = if y0 < y1 { 1 } else { -1 };
     let mut err = dx + dy;
-    let mut step = 0i64;
     loop {
         if !dash || (step % 12) < 6 {
             plot_thick(img, blending, x0, y0, src, thickness);
@@ -112,8 +190,12 @@ fn draw_line(
 
 /// Fills an axis-aligned rectangle (inclusive of both corners) by row.
 fn fill_rect(img: &mut RgbaImage, blending: bool, x1: i64, y1: i64, x2: i64, y2: i64, src: Rgba<u8>) {
+    let (x1, y1, x2, y2) = (c_int(x1), c_int(y1), c_int(x2), c_int(y2));
     let (lx, hx) = (x1.min(x2), x1.max(x2));
     let (ly, hy) = (y1.min(y2), y1.max(y2));
+    // Rows and columns outside the image change nothing, so the ranges are clipped to it.
+    let (lx, hx) = (lx.max(0), hx.min(img.width() as i64 - 1));
+    let (ly, hy) = (ly.max(0), hy.min(img.height() as i64 - 1));
     for y in ly..=hy {
         for x in lx..=hx {
             plot(img, blending, x, y, src);
@@ -133,12 +215,13 @@ fn ellipse_outline(
     src: Rgba<u8>,
     thickness: i64,
 ) {
+    let (cx, cy, w, h) = (c_int(cx), c_int(cy), c_int(w), c_int(h));
     let rx = w / 2;
     let ry = h / 2;
     if rx <= 0 || ry <= 0 {
         return;
     }
-    let steps = (4 * (rx + ry)).max(16);
+    let steps = rx.saturating_add(ry).saturating_mul(4).clamp(16, MAX_OUTLINE_STEPS);
     for i in 0..steps {
         let theta = 2.0 * PI * (i as f64) / (steps as f64);
         let x = cx + (rx as f64 * theta.cos()).round() as i64;
@@ -150,18 +233,21 @@ fn ellipse_outline(
 /// Fills an ellipse centered at `(cx, cy)` with full width/height `w`/`h` by
 /// computing the horizontal span for each row.
 fn fill_ellipse(img: &mut RgbaImage, blending: bool, cx: i64, cy: i64, w: i64, h: i64, src: Rgba<u8>) {
+    let (cx, cy, w, h) = (c_int(cx), c_int(cy), c_int(w), c_int(h));
     let rx = w / 2;
     let ry = h / 2;
     if rx <= 0 || ry <= 0 {
         return;
     }
-    for dy in -ry..=ry {
+    // Only rows and columns that land inside the image can change a pixel.
+    let (row_lo, row_hi) = ((-ry).max(-cy), ry.min(img.height() as i64 - 1 - cy));
+    for dy in row_lo..=row_hi {
         let frac = 1.0 - (dy as f64 / ry as f64).powi(2);
         if frac < 0.0 {
             continue;
         }
         let dx = (rx as f64 * frac.sqrt()).round() as i64;
-        for x in (cx - dx)..=(cx + dx) {
+        for x in cx.saturating_sub(dx).max(0)..=cx.saturating_add(dx).min(img.width() as i64 - 1) {
             plot(img, blending, x, cy + dy, src);
         }
     }
@@ -197,13 +283,15 @@ fn arc_outline(
     src: Rgba<u8>,
     thickness: i64,
 ) {
+    let (cx, cy, w, h) = (c_int(cx), c_int(cy), c_int(w), c_int(h));
     let rx = w / 2;
     let ry = h / 2;
     if rx <= 0 || ry <= 0 {
         return;
     }
     let sweep = if end >= start { end - start } else { end + 360.0 - start };
-    let steps = ((sweep / 360.0) * 4.0 * (rx + ry) as f64).max(2.0) as i64;
+    let steps = (((sweep / 360.0) * 4.0 * rx.saturating_add(ry) as f64).max(2.0) as i64)
+        .min(MAX_OUTLINE_STEPS);
     for i in 0..=steps {
         let deg = start + sweep * (i as f64) / (steps as f64);
         let theta = deg * PI / 180.0;
@@ -226,13 +314,17 @@ fn fill_pie(
     end: f64,
     src: Rgba<u8>,
 ) {
+    let (cx, cy, w, h) = (c_int(cx), c_int(cy), c_int(w), c_int(h));
     let rx = w / 2;
     let ry = h / 2;
     if rx <= 0 || ry <= 0 {
         return;
     }
-    for dy in -ry..=ry {
-        for dx in -rx..=rx {
+    // Only offsets that land inside the image can change a pixel.
+    let (row_lo, row_hi) = ((-ry).max(-cy), ry.min(img.height() as i64 - 1 - cy));
+    let (col_lo, col_hi) = ((-rx).max(-cx), rx.min(img.width() as i64 - 1 - cx));
+    for dy in row_lo..=row_hi {
+        for dx in col_lo..=col_hi {
             let fx = dx as f64 / rx as f64;
             let fy = dy as f64 / ry as f64;
             if fx * fx + fy * fy > 1.0 {
@@ -300,10 +392,13 @@ fn fill_polygon(img: &mut RgbaImage, blending: bool, pts: &[(i64, i64)], src: Rg
     if pts.len() < 3 {
         return;
     }
+    let wrapped: Vec<(i64, i64)> = pts.iter().map(|&(x, y)| (c_int(x), c_int(y))).collect();
+    let pts = wrapped.as_slice();
     let ymin = pts.iter().map(|p| p.1).min().unwrap();
     let ymax = pts.iter().map(|p| p.1).max().unwrap();
     let n = pts.len();
-    for y in ymin..=ymax {
+    // Scanlines outside the image change nothing, so only the visible rows are filled.
+    for y in ymin.max(0)..=ymax.min(img.height() as i64 - 1) {
         let mut xs: Vec<f64> = Vec::new();
         for i in 0..n {
             let (x1, y1) = pts[i];
@@ -319,7 +414,7 @@ fn fill_polygon(img: &mut RgbaImage, blending: bool, pts: &[(i64, i64)], src: Rg
         while i + 1 < xs.len() {
             let xa = xs[i].ceil() as i64;
             let xb = xs[i + 1].floor() as i64;
-            for x in xa..=xb {
+            for x in xa.max(0)..=xb.min(img.width() as i64 - 1) {
                 plot(img, blending, x, y, src);
             }
             i += 2;

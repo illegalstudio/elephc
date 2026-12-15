@@ -9,7 +9,7 @@
 //! - Zero never retains a negative sign.
 
 use crate::error::BcError;
-use crate::num::{is_zero_digits, normalize_digits, BcNum};
+use crate::num::{is_zero_digits, normalize_digits, reserve_bytes, BcNum};
 
 /// Formats a decimal at `result_scale`, truncating rather than rounding.
 pub fn format_bcmath_number(number: &BcNum, result_scale: i32) -> Result<String, BcError> {
@@ -21,6 +21,18 @@ pub fn format_bcmath_number(number: &BcNum, result_scale: i32) -> Result<String,
     }
     let target_scale = result_scale as usize;
     let source_scale = number.scale as usize;
+    // A requested scale can pad a short number to gigabytes (`bcadd('1', '3', 2147483647)`):
+    // charge the padded digit vector and the output string before building them, so the
+    // request ends in php's memory fatal (or `BcError::Memory`) instead of an abort.
+    let padded_len = if source_scale < target_scale && !is_zero_digits(&number.digits) {
+        number.digits.len().saturating_add(target_scale - source_scale)
+    } else {
+        number.digits.len()
+    };
+    let output_len = padded_len
+        .max(target_scale)
+        .saturating_add(2 + usize::from(number.negative));
+    let _peak = reserve_bytes(padded_len.saturating_add(output_len))?;
     let mut digits = number.digits.clone();
     if source_scale > target_scale {
         let drop_count = source_scale - target_scale;
@@ -36,9 +48,10 @@ pub fn format_bcmath_number(number: &BcNum, result_scale: i32) -> Result<String,
 
     let is_zero = is_zero_digits(&digits);
     let integer_len = digits.len().saturating_sub(target_scale);
-    let mut output = String::with_capacity(
-        digits.len() + usize::from(target_scale > 0) + usize::from(number.negative),
-    );
+    let mut output = String::new();
+    output
+        .try_reserve(digits.len().max(target_scale) + 2 + usize::from(number.negative))
+        .map_err(|_| BcError::Memory)?;
     if number.negative && !is_zero {
         output.push('-');
     }

@@ -2619,16 +2619,29 @@ fn pdo_quote() -> MethodBuilder {
                         vec![],
                         None,
                     ),
-                    s_assign("_doubled", e_call("str_replace", vec![e_str("'"), e_str("''"), e_var("string")])),
+                    // PQescapeStringConn semantics from the session's live client_encoding and
+                    // standard_conforming_strings: a multibyte character ending in 0x5c is
+                    // copied whole, never split into a backslash that eats the next quote.
+                    s_assign("_len", e_call("elephc_pdo_real_escape_string", vec![e_this_prop("conn"), e_var("string"), e_call("strlen", vec![e_var("string")])])),
                     s_if(
-                        e_binop(e_call("strpos", vec![e_var("string"), e_str("\\")]), BinOp::StrictNotEq, e_bool(false)),
+                        e_binop(e_var("_len"), BinOp::Lt, e_int(0)),
                         vec![
-                            s_return(e_binop(e_binop(e_str("E'"), BinOp::Concat, e_call("str_replace", vec![e_str("\\"), e_str("\\\\"), e_var("_doubled")])), BinOp::Concat, e_str("'"))),
+                            s_expr(e_method_call(e_this(), "fail", vec![e_str("PostgreSQL failed to quote the string")])),
+                            s_return(e_bool(false)),
                         ],
                         vec![],
                         None,
                     ),
-                    s_return(e_binop(e_binop(e_str("'"), BinOp::Concat, e_var("_doubled")), BinOp::Concat, e_str("'"))),
+                    s_assign("_s", e_str("")),
+                    s_if(
+                        e_binop(e_var("_len"), BinOp::Gt, e_int(0)),
+                        vec![
+                            s_assign("_s", e_call("__elephc_ptr_read_string", vec![e_call("elephc_pdo_blob_data_ptr", vec![]), e_var("_len")])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_return(e_binop(e_binop(e_str("'"), BinOp::Concat, e_var("_s")), BinOp::Concat, e_str("'"))),
                 ],
                 vec![],
                 None,

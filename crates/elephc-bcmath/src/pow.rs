@@ -13,7 +13,7 @@ use crate::error::BcError;
 use crate::format::format_bcmath_number;
 use crate::num::{
     add_small, append_zeros, cmp_digits, div_two, is_zero_digits, mod_digits, mul_digits,
-    mul_small, sub_digits, BcNum,
+    mul_small, reserve_bytes, sub_digits, BcNum,
 };
 use crate::ops::divide_numbers;
 use crate::parse::parse_bcmath_number_for;
@@ -40,16 +40,26 @@ pub fn bc_pow(base: &str, exponent: &str, scale: Option<i64>) -> Result<String, 
     }
 
     let magnitude = exponent.unsigned_abs();
-    let powered_digits = pow_digits(&base.digits, magnitude);
+    // The scale check comes first: php refuses a power whose scale cannot be represented
+    // before it computes anything, and nothing below may run for such an exponent.
     let powered_scale_wide = i128::from(base.scale) * i128::from(magnitude);
     let powered_scale = i32::try_from(powered_scale_wide).map_err(|_| BcError::PowRange)?;
+    // The result holds about `digits * exponent` decimal digits (one byte each, as in
+    // php's bc number storage). Charging that size up front ends an attacker-sized
+    // exponent in php's "Allowed memory size" fatal before any multiplication runs.
+    let estimated = base
+        .digits
+        .len()
+        .saturating_mul(usize::try_from(magnitude).unwrap_or(usize::MAX));
+    let _peak = reserve_bytes(estimated)?;
+    let powered_digits = pow_digits(&base.digits, magnitude);
     let powered = BcNum::new(
         base.negative && magnitude % 2 == 1,
         powered_digits,
         powered_scale,
     );
     let result = if exponent < 0 {
-        divide_numbers(&BcNum::new(false, vec![1], 0), &powered, result_scale)
+        divide_numbers(&BcNum::new(false, vec![1], 0), &powered, result_scale)?
     } else {
         powered
     };
@@ -104,7 +114,7 @@ pub fn bc_sqrt(value: &str, scale: Option<i64>) -> Result<String, BcError> {
     }
     let power = i64::from(result_scale) * 2 - i64::from(value.scale);
     let radicand = if power >= 0 {
-        append_zeros(value.digits, power as usize)
+        append_zeros(value.digits, power as usize)?
     } else {
         let drop_count = (-power) as usize;
         if drop_count >= value.digits.len() {
@@ -113,7 +123,7 @@ pub fn bc_sqrt(value: &str, scale: Option<i64>) -> Result<String, BcError> {
             value.digits[..value.digits.len() - drop_count].to_vec()
         }
     };
-    let root = integer_sqrt(&radicand);
+    let root = integer_sqrt(&radicand)?;
     format_bcmath_number(&BcNum::new(false, root, result_scale), result_scale)
 }
 
@@ -182,9 +192,9 @@ fn pow_digits(base: &[u8], mut exponent: u64) -> Vec<u8> {
 }
 
 /// Computes the floor of an unsigned coefficient's square root using decimal digit pairs.
-fn integer_sqrt(digits: &[u8]) -> Vec<u8> {
+fn integer_sqrt(digits: &[u8]) -> Result<Vec<u8>, BcError> {
     if is_zero_digits(digits) {
-        return vec![0];
+        return Ok(vec![0]);
     }
     let mut root = vec![0];
     let mut remainder = vec![0];
@@ -192,7 +202,7 @@ fn integer_sqrt(digits: &[u8]) -> Vec<u8> {
     let first_pair_len = if digits.len() % 2 == 0 { 2 } else { 1 };
     while index < digits.len() {
         let pair_len = if index == 0 { first_pair_len } else { 2 };
-        remainder = append_zeros(remainder, 2);
+        remainder = append_zeros(remainder, 2)?;
         let pair = if pair_len == 1 {
             digits[index]
         } else {
@@ -212,9 +222,9 @@ fn integer_sqrt(digits: &[u8]) -> Vec<u8> {
         }
         let trial = mul_small(&add_small(&twenty_root, selected), selected);
         remainder = sub_digits(&remainder, &trial);
-        root = add_small(&append_zeros(root, 1), selected);
+        root = add_small(&append_zeros(root, 1)?, selected);
     }
-    root
+    Ok(root)
 }
 
 #[cfg(test)]
@@ -255,6 +265,33 @@ mod tests {
             bc_powmod("2", "2", "0", Some(0)),
             Err(BcError::DivisionByZero { .. })
         ));
+    }
+
+    /// An exponent whose result would exceed the memory limit is refused before any
+    /// multiplication, with the charge released and nothing left live.
+    #[test]
+    fn huge_exponent_is_charged_before_computing() {
+        elephc_memory_contract::fake::reset();
+        elephc_memory_contract::fake::set_limit(1 << 20);
+        assert_eq!(bc_pow("2", "2147483648", Some(0)), Err(BcError::Memory));
+        assert_eq!(bc_pow("2", "99999999999", Some(0)), Err(BcError::Memory));
+        assert_eq!(bc_pow("2", "-99999999999", Some(0)), Err(BcError::Memory));
+        assert_eq!(bc_pow("1.5", "2147483647", Some(0)), Err(BcError::Memory));
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        // A power inside the limit still computes.
+        assert_eq!(bc_pow("2", "64", Some(0)).expect("pow"), "18446744073709551616");
+        elephc_memory_contract::fake::reset();
+    }
+
+    /// A square root at a scale whose radicand cannot be held is refused, not allocated.
+    #[test]
+    fn huge_sqrt_scale_is_charged() {
+        elephc_memory_contract::fake::reset();
+        elephc_memory_contract::fake::set_limit(1 << 20);
+        assert_eq!(bc_sqrt("2", Some(2147483647)), Err(BcError::Memory));
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        assert_eq!(bc_sqrt("2", Some(3)).expect("sqrt"), "1.414");
+        elephc_memory_contract::fake::reset();
     }
 
     /// Verifies square root truncates the exact decimal result.

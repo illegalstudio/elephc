@@ -1420,6 +1420,68 @@ fn utf8_len(b: u8) -> usize {
     }
 }
 
+/// Byte length of the character starting at `bytes[0]` in a PostgreSQL client encoding,
+/// following libpq's `pg_encoding_mblen` for the multibyte client encodings (single-byte
+/// encodings and ASCII are one byte). `bytes` is never empty.
+fn pg_char_len(encoding: &str, bytes: &[u8]) -> usize {
+    let lead = bytes[0];
+    if lead < 0x80 {
+        return 1;
+    }
+    match encoding.to_ascii_uppercase().as_str() {
+        "UTF8" | "UNICODE" => utf8_len(lead),
+        "SJIS" | "SHIFT_JIS_2004" if matches!(lead, 0x81..=0x9f | 0xe0..=0xfc) => 2,
+        "SJIS" | "SHIFT_JIS_2004" => 1,
+        "BIG5" | "GBK" | "UHC" | "JOHAB" | "EUC_CN" | "EUC_KR" => 2,
+        "EUC_JP" | "EUC_JIS_2004" => match lead {
+            0x8f => 3,
+            _ => 2,
+        },
+        "EUC_TW" => match lead {
+            0x8e => 4,
+            _ => 2,
+        },
+        "GB18030" => match bytes.get(1) {
+            Some(0x30..=0x39) => 4,
+            _ => 2,
+        },
+        _ => 1,
+    }
+}
+
+/// Escapes `input` for a single-quoted literal the way `PQescapeStringConn` does: doubles
+/// `'`, doubles `\` unless `standard_conforming` strings are on, and copies each multibyte
+/// character of the connection's client encoding whole so a trailing `0x5c` byte is never
+/// treated as a backslash. `None` for a truncated or NUL-containing multibyte character,
+/// where libpq reports an error.
+pub(crate) fn pg_escape_string(
+    input: &[u8],
+    encoding: &str,
+    standard_conforming: bool,
+) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() + 2);
+    let mut i = 0;
+    while i < input.len() {
+        let byte = input[i];
+        if byte == b'\'' || (byte == b'\\' && !standard_conforming) {
+            out.push(byte);
+            out.push(byte);
+            i += 1;
+        } else if byte < 0x80 {
+            out.push(byte);
+            i += 1;
+        } else {
+            let length = pg_char_len(encoding, &input[i..]);
+            if i + length > input.len() || input[i + 1..i + length].contains(&0) {
+                return None;
+            }
+            out.extend_from_slice(&input[i..i + length]);
+            i += length;
+        }
+    }
+    Some(out)
+}
+
 /// Scans a PostgreSQL single-quoted string or double-quoted identifier and returns
 /// the exclusive end after its closing delimiter. `backslash_escapes` is enabled
 /// only for a standalone `E'...'` prefix. `None` preserves php-src's scanner
@@ -2345,6 +2407,24 @@ impl PgConn {
             .as_ref()
             .map(Client::is_closed)
             .unwrap_or(false)
+    }
+
+    /// Escapes `input` for a `'...'` literal like `PQescapeStringConn`: reads the session's
+    /// live `client_encoding` and `standard_conforming_strings`, so a multibyte character whose
+    /// trailing byte is `\` (SJIS, GBK, BIG5, ...) is copied whole instead of being split.
+    /// `None` when the settings cannot be read or `input` is not valid in the encoding.
+    pub fn escape_string(&mut self, input: &[u8]) -> Option<Vec<u8>> {
+        self.begin_query();
+        let row = self
+            .client
+            .query_one(
+                "SELECT current_setting('client_encoding'), current_setting('standard_conforming_strings')",
+                &[],
+            )
+            .ok()?;
+        let encoding = row.try_get::<_, String>(0).ok()?;
+        let standard_conforming = row.try_get::<_, String>(1).ok()? == "on";
+        pg_escape_string(input, &encoding, standard_conforming)
     }
 
     /// Builds php-src's PostgreSQL server-information string from live backend
@@ -3450,6 +3530,33 @@ fn decode_row(row: &Row) -> Vec<Cell> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A multibyte character ending in `0x5c` is copied whole under SJIS/GBK/BIG5, so the
+    /// quote after it is doubled and no backslash is ever created or doubled inside it; a
+    /// byte-wise escape (the old E'...' form) turned `83 5c '` into `83 5c 5c ' '`, whose
+    /// second `5c` backslash-escapes the first quote and ends the literal early.
+    #[test]
+    fn pg_escape_keeps_multibyte_trail_backslash_whole() {
+        let input = [0x83, 0x5c, b'\'', b' ', b'x'];
+        for encoding in ["SJIS", "GBK", "BIG5", "UHC", "GB18030", "EUC_JP"] {
+            let escaped = pg_escape_string(&input, encoding, false).unwrap();
+            assert_eq!(escaped, vec![0x83, 0x5c, b'\'', b'\'', b' ', b'x'], "{encoding}");
+        }
+        // UTF-8 and single-byte encodings treat 0x83 on its own: the backslash is a backslash.
+        assert_eq!(pg_escape_string(&[0x83, 0x5c], "LATIN1", false).unwrap(), vec![0x83, 0x5c, 0x5c]);
+        assert_eq!(pg_escape_string(&[0x5c], "UTF8", true).unwrap(), vec![0x5c]);
+        assert_eq!(pg_escape_string(&[0x5c, b'\''], "UTF8", false).unwrap(), b"\\\\''".to_vec());
+    }
+
+    /// A truncated multibyte character or an embedded NUL in a trail byte is an error, as
+    /// in `PQescapeStringConn`.
+    #[test]
+    fn pg_escape_rejects_incomplete_multibyte_characters() {
+        assert!(pg_escape_string(&[b'a', 0xe3, 0x81], "UTF8", true).is_none());
+        assert!(pg_escape_string(&[0x83], "SJIS", true).is_none());
+        assert!(pg_escape_string(&[0x83, 0x00], "SJIS", true).is_none());
+        assert_eq!(pg_escape_string("é".as_bytes(), "UTF8", true).unwrap(), "é".as_bytes());
+    }
 
     /// Emulated interpolation replaces only scanner-generated markers, quotes
     /// text and bytes, and preserves a source `$1` token byte-for-byte.

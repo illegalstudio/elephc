@@ -114,6 +114,12 @@ pub(crate) struct FunctionContext<'a> {
     /// Same single-definition rule for the label after the epilogue's main-local cleanup (where an
     /// `exit()` raised by a destructor resumes).
     pub(super) web_cleanup_resume_defined: bool,
+    /// Same single-definition rule for the label at the start of the first epilogue copy.
+    pub(super) web_epilogue_start_defined: bool,
+    /// Same single-definition rule for the label after the epilogue's eval-context cleanup.
+    pub(super) web_eval_resume_defined: bool,
+    /// Same single-definition rule for the label after the epilogue's output-buffer drain.
+    pub(super) web_flush_resume_defined: bool,
     /// `--instrument` id assigned to this function in its prologue, consumed by
     /// its epilogue's `elephc_instr_exit(id)`. `None` outside `--instrument`.
     pub(super) instr_id: Option<usize>,
@@ -282,6 +288,9 @@ impl<'a> FunctionContext<'a> {
             epilogue_emitted: false,
             web_shutdown_resume_defined: false,
             web_cleanup_resume_defined: false,
+            web_epilogue_start_defined: false,
+            web_eval_resume_defined: false,
+            web_flush_resume_defined: false,
             instr_id: None,
             is_main,
             web: false,

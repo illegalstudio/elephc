@@ -808,6 +808,41 @@ echo "not reached\n";
     assert!(!out.stderr.contains("is too large"), "{}", out.stderr);
 }
 
+/// bcmath digit buffers sized by an exponent or a scale are charged against `memory_limit`:
+/// php dies with the memory fatal for `bcpow()` / `bcadd()` requests whose result cannot fit
+/// (it never reaches the arithmetic), while ordinary calls and a huge-scale `bccomp()` work.
+#[test]
+fn test_bridge_charge_bcmath_exponent_and_scale_hit_the_memory_fatal() {
+    let source = r#"<?php
+echo bcpow("2", "10"), "\n";
+echo bcadd("1", "3", 2), "\n";
+echo bccomp("1", "2", 2147483647), "\n";
+echo "before\n";
+echo strlen(bcpow("2", "99999999999")), "\n";
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_bcpow",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "1024\n4.00\n-1\nbefore\n", "stderr: {}", out.stderr);
+
+    let source = r#"<?php
+echo "before\n";
+echo strlen(bcadd("1", "3", 2147483647)), "\n";
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_bcadd_scale",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "before\n", "stderr: {}", out.stderr);
+}
+
 /// The same refusal follows a runtime `ini_set('memory_limit', ...)`, and a charge is released
 /// when its call returns: repeated large derivations never accumulate toward the limit.
 #[test]

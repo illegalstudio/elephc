@@ -338,3 +338,112 @@ echo "late;";
         assert_eq!(raw_response_body(&next), "plain[dtor]", "{path}: next: {next:?}");
     }
 }
+
+/// Router for the request-tail scenarios: an `exit()` raised by an output callback in the final
+/// buffer drain, by a session write handler, or by a destructor held where only the tail frees it.
+const TAIL_ROUTER: &str = r#"<?php
+class DX { public function __destruct() { echo "[dtor]"; exit("E"); } }
+class Keep { public static $o; }
+class H implements SessionHandlerInterface {
+    public function open(string $p, string $n): bool { return true; }
+    public function close(): bool { return true; }
+    public function read(string $id): string|false { return ""; }
+    public function write(string $id, string $data): bool { echo "[w]"; exit("E"); }
+    public function destroy(string $id): bool { return true; }
+    public function gc(int $m): int|false { return 0; }
+}
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+switch ($path) {
+    case '/final': ob_start(function ($b) { exit('X'); return $b; }); echo 'a'; break;
+    case '/echoexit': ob_start(function ($b) { echo "cbout"; exit('X'); }); echo 'a'; break;
+    case '/inner': ob_start(function ($b) { return "<o:" . $b . ">"; }); echo 'o;'; ob_start(function ($b) { exit('X'); }); echo 'i;'; break;
+    case '/both': ob_start(function ($b) { exit('X1'); }); echo 'a'; ob_start(function ($b) { exit('X2'); }); echo 'b'; break;
+    case '/viadtor': ob_start(function ($b) { exit('X'); }); echo 'a'; $d = new DX; break;
+    case '/viashut': ob_start(function ($b) { exit('X'); }); echo 'a'; register_shutdown_function(function () { echo "s;"; }); break;
+    case '/session': session_set_save_handler(new H, true); session_start(); $_SESSION['a'] = 1; echo "m;"; break;
+    case '/dxprop': ob_start(); echo "m;"; Keep::$o = new DX; break;
+    case '/dxeval': echo "m;"; eval('$o = new DX;'); break;
+    default: echo "plain";
+}
+"#;
+
+/// Each scenario with the body php 8.5 produced for it (`php -S`).
+const TAIL_CASES: &[(&str, &str)] = &[
+    ("/final", ""),
+    ("/echoexit", ""),
+    ("/inner", ""),
+    ("/both", ""),
+    ("/viadtor", ""),
+    ("/viashut", ""),
+    ("/session", "m;[w]E"),
+    ("/dxprop", "m;[dtor]E"),
+    ("/dxeval", "m;[dtor]E"),
+];
+
+/// An `exit()` in an output callback of the final drain, in a session write handler, or in a
+/// destructor run by the tail ends that step only: the request-end steps still run exactly once
+/// (the `--gc-stats` line the tail prints appears once per request), the buffers left open are
+/// dropped without calling their callbacks, and the worker serves the next request.
+#[test]
+fn web_exit_in_the_request_tail_runs_the_remaining_steps() {
+    let dir = make_test_dir("web_exit_tail");
+    let bin = compile_web_with_flags(&dir, TAIL_ROUTER, "app", &["--gc-stats"]);
+    let log = dir.join("stderr.log");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = Command::new(&bin)
+        .arg("--listen").arg(&addr)
+        .arg("--workers").arg("1")
+        .stderr(Stdio::from(fs::File::create(&log).unwrap()))
+        .spawn_group()
+        .expect("failed to spawn web server");
+    wait_until_ready(&addr);
+    let tails = || fs::read_to_string(&log).unwrap().lines().filter(|l| l.starts_with("GC:")).count();
+    let before = tails();
+    let mut requests = 0;
+    for (path, body) in TAIL_CASES {
+        let response = http_request(&addr, "GET", path, &[], "");
+        requests += 1;
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response:?}");
+        assert_eq!(raw_response_body(&response), *body, "{path}: {response:?}");
+        let next = http_request(&addr, "GET", "/plain", &[], "");
+        requests += 1;
+        assert_eq!(raw_response_body(&next), "plain", "{path}: next: {next:?}");
+        assert_eq!(tails() - before, requests, "{path}: the request tail did not run exactly once per request");
+    }
+}
+
+/// In the application lifecycle an `exit()` raised by an output callback of the end-of-request
+/// drain ends the request without ending the application: the buffer's bytes are dropped (php
+/// prints an empty body), the remaining end-of-request steps run, and the next request is served
+/// by the same process without a stale buffer capturing it.
+#[test]
+fn web_exit_in_an_output_callback_in_application_mode() {
+    let dir = make_test_dir("web_exit_application_callback");
+    let src = r#"<?php
+use Elephc\Web\Request;
+use Elephc\Web\Worker;
+use Elephc\Web\WorkerApplication;
+class Application implements WorkerApplication {
+    private int $count = 0;
+    public function handle(Request $request): void {
+        $this->count++;
+        if (($_SERVER['REQUEST_URI'] ?? '') === '/cb') { ob_start(function ($b) { exit('X'); }); echo "b;"; return; }
+        echo $this->count, ':', getmypid();
+    }
+    public function shutdown(): void {}
+}
+Worker::register(new Application());
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application", "--strict-php"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let first = http_request(&addr, "GET", "/", &[], "");
+    let (_, pid) = raw_response_body(&first).split_once(':').expect("count:pid").to_owned();
+    for round in 0..3 {
+        let exited = http_request(&addr, "GET", "/cb", &[], "");
+        assert!(exited.starts_with("HTTP/1.1 200"), "{exited:?}");
+        assert_eq!(raw_response_body(&exited), "", "{exited:?}");
+        let next = http_request(&addr, "GET", "/", &[], "");
+        assert_eq!(raw_response_body(&next), format!("{}:{pid}", 3 + 2 * round), "{next:?}");
+    }
+}

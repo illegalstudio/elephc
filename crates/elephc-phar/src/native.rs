@@ -75,6 +75,7 @@ pub(super) fn parse_native_phar_archive_with_public_key(
     }
     let mut data_offset = 0usize;
     let mut entries = Vec::new();
+    let mut budget = ExpansionBudget::new()?;
     for _ in 0..num_files {
         let name_len = le32(data, q)? as usize;
         q = q.checked_add(4)?;
@@ -95,6 +96,7 @@ pub(super) fn parse_native_phar_archive_with_public_key(
 
         let start = data_section.checked_add(data_offset)?;
         let stored = data.get(start..start.checked_add(compressed)?)?;
+        budget.spend(uncompressed)?;
         let payload = decode_phar_payload(stored, flags, uncompressed)?;
         entries.push(ArchiveEntry {
             name: name.to_vec(),

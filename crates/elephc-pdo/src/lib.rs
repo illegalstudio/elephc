@@ -3223,7 +3223,9 @@ pub unsafe extern "C" fn elephc_pdo_sql_has_multiple_statements(
 /// the GBK/Big5 trailing-byte breakout that pure byte substitution leaves open,
 /// and honoring the connection's `NO_BACKSLASH_ESCAPES`. Writes the escaped
 /// bytes into the per-thread blob cell (read via `elephc_pdo_blob_data_ptr`) and
-/// returns their length; `-1` for a non-MySQL or unknown handle.
+/// returns their length. A `pgsql:` handle escapes with `PQescapeStringConn` semantics from
+/// the session's live `client_encoding` / `standard_conforming_strings`; `-1` for any other
+/// driver, an unknown handle, or input that is invalid in the client encoding.
 ///
 /// # Safety
 /// `data` must expose at least `len` readable bytes and may only be null when
@@ -3236,11 +3238,16 @@ pub unsafe extern "C" fn elephc_pdo_real_escape_string(
 ) -> i64 {
     ffi_guard(-1, || {
         let input = bytes_arg(data, len);
-        let guard = lock_recover(conns());
-        let Some(Conn::Mysql(c)) = guard.get(&conn_id) else {
-            return -1;
+        let mut guard = lock_recover(conns());
+        let output = match guard.get_mut(&conn_id) {
+            Some(Conn::Mysql(c)) => my::my_real_escape(&input, c.charset(), c.no_backslash_escape()),
+            // PostgreSQL: `PQescapeStringConn` semantics from the session's own encoding.
+            Some(Conn::Postgres(c)) => match c.escape_string(&input) {
+                Some(output) => output,
+                None => return -1,
+            },
+            _ => return -1,
         };
-        let output = my::my_real_escape(&input, c.charset(), c.no_backslash_escape());
         let length = output.len() as i64;
         blob_cell().with(|slot| *slot.borrow_mut() = output);
         length

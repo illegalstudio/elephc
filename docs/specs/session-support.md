@@ -40,7 +40,7 @@ PHP handler
      -> id.rs                ID validation and generation
      -> wire_format.rs       php/php_binary entry parsing
      -> upload_progress.rs   streaming multipart RMW updates
-  -> trans_sid.rs            response URL/form/Location rewriting
+  -> trans_sid.rs            response URL/form rewriting (php never rewrites Location)
 ```
 
 Mutable bridge state is always process-local: default `worker` mode executes PHP

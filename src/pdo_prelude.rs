@@ -3419,14 +3419,19 @@ class PDO {
                 // escape path below — mirrors php-src's PQescapeByteaConn call.
                 return "'\\x" . bin2hex($string) . "'";
             }
-            // PostgreSQL: double single quotes; if a backslash is present, use the
-            // E'...' escape-string form so backslashes are taken literally
-            // regardless of standard_conforming_strings.
-            $_doubled = str_replace("'", "''", $string);
-            if (strpos($string, "\\") !== false) {
-                return "E'" . str_replace("\\", "\\\\", $_doubled) . "'";
+            // PQescapeStringConn semantics from the session's live client_encoding and
+            // standard_conforming_strings: a multibyte character ending in 0x5c is
+            // copied whole, never split into a backslash that eats the next quote.
+            $_len = elephc_pdo_real_escape_string($this->conn, $string, strlen($string));
+            if ($_len < 0) {
+                $this->fail("PostgreSQL failed to quote the string");
+                return false;
             }
-            return "'" . $_doubled . "'";
+            $_s = "";
+            if ($_len > 0) {
+                $_s = __elephc_ptr_read_string(elephc_pdo_blob_data_ptr(), $_len);
+            }
+            return "'" . $_s . "'";
         }
         if ($_driver === "dblib") {
             $_stringFlags = $type & 0x60000000;

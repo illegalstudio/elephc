@@ -89,6 +89,7 @@ pub(super) fn parse_zip_archive_with_public_key(
         .to_vec();
     let mut entries = Vec::with_capacity(entry_count.min(1 << 16));
     let mut stub = Vec::new();
+    let mut budget = ExpansionBudget::new()?;
     let mut p = central_dir_offset;
     for _ in 0..entry_count {
         if le32(data, p)? != 0x0201_4b50 {
@@ -117,6 +118,9 @@ pub(super) fn parse_zip_archive_with_public_key(
             &mut local_offset,
         )?;
         let (encrypted, check_byte) = zip_entry_crypto(data, p)?;
+        // Several central records may name one local entry, so each one spends the
+        // archive-wide budget instead of only passing the per-entry ratio check.
+        budget.spend(uncompressed_size)?;
         let payload = decode_zip_local_entry(
             data,
             local_offset,

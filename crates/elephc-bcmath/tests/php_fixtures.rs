@@ -15,6 +15,10 @@ use elephc_bcmath::{
     bc_powmod, bc_round, bc_sqrt, bc_sub, get_scale, set_scale, BcError,
 };
 
+// This integration binary links the library without a compiled runtime, so the
+// memory-limit host symbols its digit buffers charge through resolve to the fake host.
+elephc_memory_contract::test_host!();
+
 static SCALE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Restores the integration-test process scale before releasing its serialization lock.

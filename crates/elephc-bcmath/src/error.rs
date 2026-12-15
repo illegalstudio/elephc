@@ -27,6 +27,8 @@ pub const BCMATH_ERR_POW_RANGE: i32 = 6;
 pub const BCMATH_ERR_POWMOD: i32 = 7;
 /// A rounding mode was outside the supported PHP enumeration.
 pub const BCMATH_ERR_ROUND_MODE: i32 = 8;
+/// An intermediate or result buffer could not be charged against `memory_limit`.
+pub const BCMATH_ERR_MEMORY: i32 = 9;
 
 /// A typed BCMath failure with enough context to reproduce PHP's message.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,6 +80,10 @@ pub enum BcError {
     PrecisionRange,
     /// `bcround()` received an unsupported mode.
     RoundMode,
+    /// A digit buffer would exceed `memory_limit`. A compiled program normally dies with
+    /// PHP's memory fatal inside the charge; this variant is the refusal a host that can
+    /// return (a library boundary) reports instead of letting the allocator abort.
+    Memory,
 }
 
 impl BcError {
@@ -93,6 +99,7 @@ impl BcError {
             Self::PowRange | Self::PrecisionRange => BCMATH_ERR_POW_RANGE,
             Self::PowModNegativeExponent => BCMATH_ERR_POWMOD,
             Self::RoundMode => BCMATH_ERR_ROUND_MODE,
+            Self::Memory => BCMATH_ERR_MEMORY,
         }
     }
 
@@ -137,6 +144,7 @@ impl BcError {
                 "bcround(): Argument #3 ($mode) must be a valid rounding mode (RoundingMode::*)"
                     .to_string()
             }
+            Self::Memory => "Allowed memory size exhausted".to_string(),
         }
     }
 }

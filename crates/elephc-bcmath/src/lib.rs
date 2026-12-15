@@ -20,6 +20,11 @@ mod pow;
 mod round;
 mod scale;
 
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols
+// the digit buffers charge through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
+
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -27,7 +32,7 @@ use std::ptr;
 pub use error::{
     BcError, BCMATH_ERR_DIV_ZERO, BCMATH_ERR_MALFORMED, BCMATH_ERR_POWMOD,
     BCMATH_ERR_POW_FRACTIONAL, BCMATH_ERR_POW_RANGE, BCMATH_ERR_ROUND_MODE,
-    BCMATH_ERR_SCALE_RANGE, BCMATH_ERR_SQRT_NEGATIVE, BCMATH_OK,
+    BCMATH_ERR_MEMORY, BCMATH_ERR_SCALE_RANGE, BCMATH_ERR_SQRT_NEGATIVE, BCMATH_OK,
 };
 pub use format::format_bcmath_number;
 pub use num::BcNum;

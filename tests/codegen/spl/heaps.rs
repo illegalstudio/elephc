@@ -238,3 +238,47 @@ echo "done";
         out.stderr
     );
 }
+
+/// Regression for the quadratic heap drain: SplHeap/SplPriorityQueue must be a real binary heap.
+/// Counts `compare()` calls through user subclasses (an operation count, not wall-clock time),
+/// and pins php's exact tie order and heap-array layout, which only php's sift-up/sift-down
+/// reproduces. Expected output taken from php 8.5.
+#[test]
+fn test_spl_heap_is_a_binary_heap_with_bounded_compares_and_php_tie_order() {
+    let out = compile_and_run(
+        r#"<?php
+class CountMin extends SplMinHeap {
+    public static int $calls = 0;
+    protected function compare(mixed $a, mixed $b): int { self::$calls++; return parent::compare($a, $b); }
+}
+class CountPq extends SplPriorityQueue {
+    public static int $calls = 0;
+    public function compare(mixed $a, mixed $b): int { self::$calls++; return parent::compare($a, $b); }
+}
+$pq = new SplPriorityQueue();
+$id = 0;
+foreach ([3, 1, 3, 2, 3, 1, 2, 3, 1, 2, 2, 3] as $p) { $pq->insert("v" . $id++, $p); }
+$out = [];
+while (!$pq->isEmpty()) { $out[] = $pq->extract(); }
+echo implode(",", $out), "\n";
+$h = new SplMaxHeap();
+foreach ([5, 3, 9, 1, 9, 4, 7, 2] as $v) { $h->insert($v); }
+echo implode(",", $h->__serialize()[1]["heap_elements"]), "\n";
+$n = 2000;
+$m = new CountMin();
+$q = new CountPq();
+for ($i = 0; $i < $n; $i++) { $v = ($i * 7919) % 2003; $m->insert($v); $q->insert($i, $v); }
+$prev = -1; $ok = true;
+while (!$m->isEmpty()) { $x = $m->extract(); if ($x < $prev) { $ok = false; } $prev = $x; }
+$pprev = PHP_INT_MAX;
+while (!$q->isEmpty()) { $x = $q->extract(); $pr = ($x * 7919) % 2003; if ($pr > $pprev) { $ok = false; } $pprev = $pr; }
+echo $ok ? "ordered" : "broken", "\n";
+echo CountMin::$calls < $n * 3 * 11 ? "min bounded" : "min quadratic", "\n";
+echo CountPq::$calls < $n * 3 * 11 ? "pq bounded" : "pq quadratic", "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "v0,v4,v7,v2,v11,v10,v6,v3,v9,v5,v1,v8\n9,9,7,2,3,4,5,1\nordered\nmin bounded\npq bounded\n"
+    );
+}

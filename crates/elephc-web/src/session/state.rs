@@ -168,6 +168,32 @@ struct SessionDeploymentConfig {
     upload_progress_enabled: bool,
     /// `session.upload_progress.cleanup` (defaults to on).
     upload_progress_cleanup: bool,
+    /// `session.use_strict_mode`, read from the generic ini runtime override
+    /// `ELEPHC_INI_session__use_strict_mode` (defaults to off).
+    use_strict_mode: bool,
+}
+
+/// Reads a boolean ini directive from its `ELEPHC_INI_*` runtime override (`primary`
+/// spelling first, then the literal-dot `secondary`), with php's ini boolean words
+/// (`1`/`on`/`yes`/`true`, or any non-zero integer, case-insensitive). Unset or empty means
+/// off.
+fn ini_bool_from_env(primary: &str, secondary: &str) -> bool {
+    let value = std::env::var(primary)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var(secondary).ok())
+        .unwrap_or_default();
+    let value = value.trim().to_ascii_lowercase();
+    matches!(value.as_str(), "on" | "yes" | "true")
+        || value.parse::<i64>().is_ok_and(|n| n != 0)
+}
+
+/// Returns the deployment-seeded `session.use_strict_mode`. The upload-progress tracker
+/// reads it before any PHP runs (and runtime ini changes are refused while upload
+/// progress is on), so this value alone decides whether it may create a session file for a
+/// client-chosen id.
+pub(crate) fn deployment_strict_mode() -> bool {
+    deployment_config().use_strict_mode
 }
 
 /// Lazily-initialized process-level session deployment configuration.
@@ -233,6 +259,10 @@ fn deployment_config() -> &'static SessionDeploymentConfig {
                 )
             })
             .unwrap_or(true);
+        let use_strict_mode = ini_bool_from_env(
+            "ELEPHC_INI_session__use_strict_mode",
+            "ELEPHC_INI_session.use_strict_mode",
+        );
         SessionDeploymentConfig {
             auto_start,
             name,
@@ -241,6 +271,7 @@ fn deployment_config() -> &'static SessionDeploymentConfig {
             use_only_cookies,
             upload_progress_enabled,
             upload_progress_cleanup,
+            use_strict_mode,
         }
     })
 }
@@ -971,7 +1002,10 @@ pub unsafe extern "C" fn elephc_web_session_reset() {
     (*core::ptr::addr_of_mut!(PUBLISHED_BUFFERS)).clear();
     (*core::ptr::addr_of_mut!(STAGING_BUFFER)).clear();
     core::ptr::write(core::ptr::addr_of_mut!(SESSION_FD), -1);
-    core::ptr::write(core::ptr::addr_of_mut!(STRICT_MODE), 0);
+    core::ptr::write(
+        core::ptr::addr_of_mut!(STRICT_MODE),
+        i64::from(config.use_strict_mode),
+    );
     reset_cstr(
         core::ptr::addr_of_mut!(SERIALIZE_HANDLER),
         configured_serializer,
