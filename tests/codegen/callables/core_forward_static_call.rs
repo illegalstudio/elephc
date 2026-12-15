@@ -133,7 +133,11 @@ other App\Other
 
 /// Verifies `forward_static_call()` evaluates its arguments, then throws PHP's `Error` outside
 /// a class scope (top level, a function, a closure created there), while
-/// `forward_static_call_array()` calls the method as `call_user_func_array()` does.
+/// `forward_static_call_array()` calls the method as `call_user_func_array()` does. The
+/// arguments live until the `Error` is thrown and are released first to last, so their
+/// destructors run after the last one and before the `catch`, and a throwing one chains the
+/// `Error` as its previous exception (PHP with `zend.exception_ignore_args=1`, the
+/// trace-argument oracle the runtime documents).
 #[test]
 fn test_core_forward_static_call_needs_a_class_scope() {
     let out = compile_and_run(
@@ -164,6 +168,27 @@ $c = function () {
     }
 };
 $c();
+class D {
+    public function __construct(public string $n) {}
+    public function __destruct() { echo "destruct {$this->n}\n"; }
+}
+try {
+    forward_static_call(['A', 'who'], new D('a'), side(4), [new D('b')]);
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+class E {
+    public function __construct(public string $n) {}
+    public function __destruct() {
+        echo "destruct {$this->n}\n";
+        if ($this->n === 'c') { throw new Exception("from c"); }
+    }
+}
+try {
+    forward_static_call(['A', 'who'], new E('c'), new E('d'));
+} catch (Exception $e) {
+    echo get_class($e), ": ", $e->getMessage(), ", previous ", get_class($e->getPrevious()), "\n";
+}
 "##,
     );
     assert_eq!(
@@ -175,6 +200,13 @@ arg 3
 who A
 Error: Cannot call forward_static_call() when no class scope is active
 Error: Cannot call forward_static_call() when no class scope is active
+arg 4
+destruct a
+destruct b
+Error: Cannot call forward_static_call() when no class scope is active
+destruct c
+destruct d
+Exception: from c, previous Error
 "##
     );
 }

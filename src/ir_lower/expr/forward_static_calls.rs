@@ -215,11 +215,18 @@ fn retire_owner_after_call(
 
 /// Evaluates the arguments of a `forward_static_call()` made outside a class scope, then throws
 /// the `Error` php-src raises before calling anything.
+///
+/// php-src frees the arguments only once the call has thrown, first to last, so each one stays
+/// owned through the later ones and the throw. The owner records are pushed again with the
+/// first argument on top, so the exception cleanup releases them in argument order: a
+/// destructor runs after the last argument and before the `catch`, and one that throws chains
+/// the `Error` as its previous exception, as php-src's destructor call during unwinding does.
 fn lower_without_class_scope(
     ctx: &mut LoweringContext<'_, '_>,
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    let mut owners = Vec::new();
     for arg in args {
         let value_expr = match &arg.kind {
             ExprKind::NamedArg { value, .. } => value.as_ref(),
@@ -227,7 +234,18 @@ fn lower_without_class_scope(
             _ => arg,
         };
         let value = lower_expr(ctx, value_expr);
-        release_discarded_branch_value(ctx, value, arg.span);
+        let (value, owner) = root_owned_call_operand(ctx, value, arg.span);
+        match owner {
+            Some(slot) => owners.push(slot),
+            None => release_discarded_branch_value(ctx, value, arg.span),
+        }
+    }
+    // The owner records form a stack that the cleanup releases newest first.
+    for slot in owners.iter().rev() {
+        unregister_owned_call_operand(ctx, *slot, expr.span);
+    }
+    for slot in owners.iter().rev() {
+        register_owned_call_operand(ctx, *slot, expr.span);
     }
     crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
         ctx,
