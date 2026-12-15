@@ -256,6 +256,33 @@ C::run();
     assert_eq!(out, "B cba X\n");
 }
 
+/// Verifies an argument array evaluated before its callback keeps its `&$x` entries, so the
+/// callee binds the caller's variables as `call_user_func_array()` does, both through a
+/// forwarded static method and through a closure.
+#[test]
+fn test_core_forward_static_call_keeps_references_of_arguments_evaluated_first() {
+    let out = compile_and_run(
+        r##"<?php
+class A {
+    public static function grow(&$s, &$list) { $s .= "!"; $list[] = static::class; }
+}
+class C extends A {
+    public static function run() {
+        $obj = new A;
+        $s = "hi";
+        $list = [];
+        forward_static_call_array(args: [&$s, &$list], callback: [$obj, 'grow']);
+        $n = 1;
+        forward_static_call_array(args: [&$n], callback: function (&$x) { $x = 42; });
+        echo $s, " ", implode(",", $list), " ", $n, "\n";
+    }
+}
+C::run();
+"##,
+    );
+    assert_eq!(out, "hi! C 42\n");
+}
+
 /// Verifies the object of a `[$object, 'm']` callback lives until the call returns, as
 /// php-src's callback array keeps it: its destructor runs after the arguments and the method,
 /// before a `catch` when the arguments throw, and after a reassignment of its variable.
