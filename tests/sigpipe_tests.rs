@@ -424,7 +424,9 @@ for ($i = 0; $i < 20000; $i++) { echo str_repeat("y", 99), "\n"; }
 /// fputcsv() keeps its own failure record isolated: a negative user-wrapper total is plain
 /// false without reusing an earlier fwrite() errno, a nested fputcsv() failure inside
 /// stream_write() does not leak into the outer record (PHP: int(2)), and a full
-/// non-blocking socket reports int(0) like PHP's EAGAIN handling. The nested wrapper accepts
+/// non-blocking socket reports int(0) like PHP's EAGAIN handling. The socket is filled until
+/// a pass made after a pause accepts no byte, so bytes still in flight to the peer cannot
+/// free room for the record. The nested wrapper accepts
 /// the whole record, so the result does not depend on how many writes deliver it.
 #[test]
 fn fputcsv_failure_record_is_isolated_like_php() {
@@ -460,7 +462,12 @@ while (true) {
     $n++;
     if ($r === false || $r === 0 || $n > 2000) { break; }
 }
-for ($k = 4096; $k >= 1; $k = intdiv($k, 2)) { while (fwrite($c, str_repeat("y", $k)) > 0) {} }
+for ($round = 0; $round < 50; $round++) {
+    $more = 0;
+    for ($k = 4096; $k >= 1; $k = intdiv($k, 2)) { while (($w = fwrite($c, str_repeat("y", $k))) > 0) { $more += $w; } }
+    if ($round > 0 && $more === 0) { break; }
+    usleep(20000);
+}
 var_dump(fputcsv($c, ["a", "b"], ",", "\"", ""));
 echo "end\n";
 "#,
