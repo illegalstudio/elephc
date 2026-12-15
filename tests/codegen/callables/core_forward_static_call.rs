@@ -14,6 +14,34 @@
 
 use crate::support::*;
 
+/// Verifies a forwarded call hands back the string its method returns without leaking it: an
+/// owned result (`implode()`, `strtoupper()`) is taken over, a borrowed one is copied once.
+#[test]
+fn test_core_forward_static_call_releases_returned_strings() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A {
+    public static function cat1(string $p) { return implode(",", [$p, static::class]); }
+    public static function upper(string $p) { return strtoupper($p . static::class); }
+    public static function same(string $p) { return $p; }
+}
+class B extends A {
+    public static function run() {
+        for ($i = 0; $i < 3; $i++) {
+            echo forward_static_call(["A", "cat1"], "a"), " ";
+            echo forward_static_call_array(["A", "upper"], ["b"]), " ";
+            echo forward_static_call(A::same(...), str_repeat("c", 2)), "\n";
+        }
+    }
+}
+B::run();
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "a,B BB cc\na,B BB cc\na,B BB cc\n", "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies the caller's called class reaches the method through every compile-time callback
 /// form (array literal, first-class callable, `self::class`), from a static method, a closure
 /// and an instance method, while `call_user_func()` keeps the callback's class, a builtin or
