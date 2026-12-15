@@ -15,14 +15,16 @@
 //!   helper writes exactly what `var_dump()` writes, so both builtins share one renderer.
 //! - PHP 8.5's annotations: a string ends ` refcount(N)` or ` interned`; an array header ends
 //!   `) packed refcount(N){` (keys `0..n-1` in order, whether elephc stores an indexed array
-//!   or a hash), `) refcount(N){` (any other array) or `) interned {` (an empty array, which
+//!   or a hash; PHP also keeps ascending keys with gaps packed, which needs its insertion
+//!   history), `) refcount(N){` (any other array) or `) interned {` (an empty array, which
 //!   PHP shares as one immutable value);
 //!   an object or `Closure` header ends `) refcount(N){`; a resource line ends ` refcount(N)`;
 //!   a reference renders `reference refcount(N) {`, its value one level deeper, then `}`.
 //! - A count is the 32-bit word at `ptr - 12` of an exact live allocation base of the managed
 //!   heap (checked against `_heap_live_bases`, so an interior byte view never reads a forged
 //!   header). A hash subtracts its internal pins, as copy-on-write does. A value outside the
-//!   heap (a literal string, the scratch buffer) prints `interned`.
+//!   heap (a literal string, the scratch buffer) prints `interned`; a literal stored in a
+//!   variable or an array first is a heap copy and prints its count.
 //! - The counts are elephc's own. A by-value argument shares the caller's value without
 //!   adding an owner, so they are usually one lower than PHP's, which counts the parameter.
 //!   A resource that is not boxed has no counter and reports 1; a boxed one reports its box.
