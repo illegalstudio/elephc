@@ -603,12 +603,13 @@ pub fn check_arity(name: &str, arg_count: usize, span: Span) -> Result<(), Compi
     }
 
     // PHP names the received count only in its `expects at most` wording. Keep that form for
-    // `phpinfo()`, whose argument check is user-visible in the migration corpus, while the
-    // rest of the catalog keeps elephc's established "takes …" diagnostics.
-    if name == "phpinfo" && max == Some(1) && arg_count > 1 {
+    // `phpinfo()`, whose argument check is user-visible in the migration corpus, and for its
+    // sibling `phpcredits()`, while the rest of the catalog keeps elephc's established
+    // "takes …" diagnostics.
+    if matches!(name, "phpinfo" | "phpcredits") && max == Some(1) && arg_count > 1 {
         return Err(CompileError::new(
             span,
-            &format!("phpinfo() expects at most 1 argument, {arg_count} given"),
+            &format!("{name}() expects at most 1 argument, {arg_count} given"),
         ));
     }
 

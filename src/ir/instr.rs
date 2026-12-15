@@ -942,6 +942,11 @@ pub enum CoreBuiltinOp {
     /// Rethrows what an error handler threw for an `assert.callback` deprecation, once the
     /// code that stored the callback has bound it.
     AssertCallbackSettle = 35,
+    /// Writes a string to the output when an integer flag word has any bit of a mask set.
+    ///
+    /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
+    /// with it when the flags are known only at run time.
+    EchoIfFlagSet = 36,
 }
 
 impl CoreBuiltinOp {
@@ -981,7 +986,8 @@ impl CoreBuiltinOp {
             | Self::UnregisterTickFunction
             | Self::AssertCallbackBind
             | Self::AssertCallbackRefuse
-            | Self::AssertCallbackSettle => BuiltinResultOwnership::NonHeap,
+            | Self::AssertCallbackSettle
+            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -1029,6 +1035,7 @@ impl CoreBuiltinOp {
             33 => Some(Self::AssertCallbackBind),
             34 => Some(Self::AssertCallbackRefuse),
             35 => Some(Self::AssertCallbackSettle),
+            36 => Some(Self::EchoIfFlagSet),
             _ => None,
         }
     }
@@ -1070,6 +1077,7 @@ impl CoreBuiltinOp {
             | Self::AssertCallbackSettle => 0,
             Self::PublishCallStrictness => 1,
             Self::GetDefinedFunctions => 1,
+            Self::EchoIfFlagSet => 3,
         }
     }
 
@@ -1084,6 +1092,8 @@ impl CoreBuiltinOp {
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
             Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            // Like `echo`: a hosted output handler can throw.
+            Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
             Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,
             Self::DeprecatedOnceBegin => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())

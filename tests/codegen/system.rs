@@ -4050,6 +4050,47 @@ echo strlen($o), "|", trim($o), "\n";
     assert_eq!(out, "10|phpinfo()\n");
 }
 
+/// `phpcredits()` prints PHP 8.5's CLI credits for constant and run-time flags: the sizes and
+/// digests are PHP 8.5.13's, `CREDITS_FULLPAGE` adds nothing in text form, and bit 128 selects
+/// the websites section, which has no PHP constant.
+#[test]
+fn test_phpcredits_prints_php_text_for_each_flag() {
+    let out = compile_and_run(
+        r#"<?php
+function capture(int $flags): string {
+    ob_start();
+    $result = phpcredits($flags);
+    return ob_get_clean() . ($result ? "|true" : "|false");
+}
+foreach ([CREDITS_GROUP, CREDITS_GENERAL, CREDITS_SAPI, CREDITS_MODULES, CREDITS_DOCS, CREDITS_QA, CREDITS_FULLPAGE, 0, 128, CREDITS_ALL, CREDITS_ALL & ~CREDITS_MODULES] as $flags) {
+    $text = capture($flags);
+    echo $flags, " ", strlen($text), " ", md5($text), "\n";
+}
+$runtime = $argc * 0 + (CREDITS_GROUP | CREDITS_QA);
+ob_start();
+var_dump(phpcredits($runtime));
+echo ob_get_clean();
+ob_start();
+phpcredits();
+echo strlen(ob_get_clean()), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "1 175 151976014ad89a488e648b4f31a7f0e4\n2 1003 524816f920715b65bf20c93ae060f81c\n\
+         4 549 376339352249ea0de878260d7d89bdee\n8 3992 1209c47428fe10001b92f96b93700416\n\
+         16 440 c9e25d7a59b8b8658bf8bcd757a8cdd5\n64 347 1945228b169f51077ae313eaa9a76469\n\
+         32 17 328d5b0011f29da13f0b84befd5ae806\n0 17 328d5b0011f29da13f0b84befd5ae806\n\
+         128 415 461c0edc3e3f91a092e019d12d02b543\n\
+         4294967295 6819 dc6e2bd65d605798278c66cca8461f84\n\
+         4294967287 2844 0f6ada240ac9b3ace55b118981b22ec8\nPHP Credits\n\nPHP Group\n\
+         Thies C. Arntzen, Stig Bakken, Shane Caraveo, Andi Gutmans, Rasmus Lerdorf, Sam Ruby, Sascha Schumann, Zeev Suraski, Jim Winstead, Andrei Zmievski\n\
+         \nPHP Quality Assurance Team\n\
+         Ilia Alshanetsky, Joerg Behrens, Antony Dovgal, Stefan Esser, Moriyoshi Koizumi, Magnus Maatta, Sebastian Nohn, Derick Rethans, Melvyn Sopacua, Pierre-Alain Joye, Dmitry Stogov, Felipe Pena, David Soria Parra, Stanislav Malyshev, Julien Pauli, Stephen Zarkos, Anatol Belski, Remi Collet, Ferenc Kovacs\n\
+         bool(true)\n6814\n"
+    );
+}
+
 /// The rendered version follows the selected `--php-version` profile.
 #[test]
 fn test_phpinfo_reports_selected_php_profile() {
