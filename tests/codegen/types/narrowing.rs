@@ -976,3 +976,37 @@ echo f(1, new H()), "|", f(3, [1, 2]), "|", g(1, new H()), "|", g(3, [1]), "\n";
     );
     assert_eq!(out, "7|2|object|1:array\n");
 }
+
+/// Verifies an `is_array()` guard narrows a `mixed` value in the arms of a ternary and of a
+/// `match`, beside an empty, a list or a map default, so the result can be returned as `array`.
+#[test]
+fn test_is_array_narrows_a_mixed_value_in_a_ternary() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function orEmpty(mixed $v): array { return is_array($v) ? $v : []; }
+function negated(mixed $v): array { return !is_array($v) ? ['none'] : $v; }
+function orMap(mixed $v): array { $r = is_array($v) ? $v : ['k' => 'default']; return $r; }
+function wrap(mixed $v): array { return is_array($v) ? $v : [$v]; }
+function declared(array $v, bool $b): array { return $b ? $v : []; }
+function matched(array $v, int $n): array { return match ($n) { 0 => $v, 1 => [], default => ['n' => $n] }; }
+function scalar(mixed $v): mixed { return is_array($v) ? $v : 'scalar'; }
+for ($i = 0; $i < 3; $i++) {
+    echo json_encode([
+        orEmpty([1, $i]), orEmpty(['a' => 'b' . $i]), orEmpty('x'), negated(5), negated([$i]), orMap(1.5),
+        orMap([2]), wrap('w' . $i), wrap(['z' => $i]), declared([$i], true), declared([$i], false),
+        matched(['m'], $i), scalar([$i]), scalar($i),
+    ]), "\n";
+}
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    let line = |i: u32| {
+        let matched = ["[\"m\"]", "[]", "{\"n\":2}"][i as usize];
+        format!(
+            "[[1,{i}],{{\"a\":\"b{i}\"}},[],[\"none\"],[{i}],{{\"k\":\"default\"}},[2],[\"w{i}\"],\
+             {{\"z\":{i}}},[{i}],[],{matched},[{i}],\"scalar\"]\n"
+        )
+    };
+    assert_eq!(output.stdout, format!("{}{}{}", line(0), line(1), line(2)), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
