@@ -385,6 +385,11 @@ fn emit_lseek_aarch64(emitter: &mut Emitter) {
     fd_tables::emit_fd_slot_address(emitter, FdTable::ReadAhead, "x0", "x9", "x10");
     emitter.instruction("ldr x9, [x9]");                                        // read-ahead block of this fd (0 = never buffered)
     emitter.instruction("cbz x9, __rt_ra_lseek_raw");                           // never buffered: the raw offset is the logical one
+    emitter.instruction("cmp x2, #2");                                          // SEEK_SET, SEEK_CUR or SEEK_END?
+    emitter.instruction("b.ls __rt_ra_lseek_whence_ok");                        // yes: a seek mode the buffer can rebase
+    emitter.instruction("mov x0, #-1");                                         // any other mode fails before the buffer or descriptor moves
+    emitter.instruction("b __rt_ra_lseek_ret");                                 // report the rejected seek
+    emitter.label("__rt_ra_lseek_whence_ok");
     // -- SEEK_CUR forward inside the buffered bytes: skip them without asking the descriptor --
     emitter.instruction("cmp x2, #1");                                          // SEEK_CUR?
     emitter.instruction("b.ne __rt_ra_lseek_not_cur");                          // other seeks need the logical position
@@ -897,6 +902,8 @@ fn emit_lseek_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [r9]");                              // read-ahead block of this fd (0 = never buffered)
     emitter.instruction("test r9, r9");                                         // was this fd ever buffered?
     emitter.instruction("jz __rt_ra_lseek_raw_x86");                            // never buffered: the raw offset is the logical one
+    emitter.instruction("cmp rdx, 2");                                          // SEEK_SET, SEEK_CUR or SEEK_END?
+    emitter.instruction("ja __rt_ra_lseek_fail_x86");                           // any other mode fails before the buffer or descriptor moves
     // -- SEEK_CUR forward inside the buffered bytes: skip them without asking the descriptor --
     emitter.instruction("cmp rdx, 1");                                          // SEEK_CUR?
     emitter.instruction("jne __rt_ra_lseek_not_cur_x86");                       // other seeks need the logical position

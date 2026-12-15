@@ -605,6 +605,33 @@ bool(false)
     );
 }
 
+/// An fseek() mode other than SEEK_SET, SEEK_CUR or SEEK_END fails on a filtered stream and
+/// leaves its logical position where it was, as in PHP. (PHP also drops its read buffer on that
+/// failed seek; elephc keeps the buffered bytes, so the reads that follow are not pinned here.)
+#[test]
+fn test_unknown_seek_mode_leaves_a_filtered_stream_in_place() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+file_put_contents("rf_whence.txt", "ab\ncd\nef\n");
+$h = fopen("php://filter/read=string.toupper/resource=rf_whence.txt", "r");
+echo json_encode(fgets($h)), "\n";
+$p = ftell($h);
+var_dump(@fseek($h, 1, 99));
+var_dump(ftell($h) === $p);
+fclose($h);
+unlink("rf_whence.txt");
+"#,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        out,
+        r#""AB\n"
+int(-1)
+bool(true)
+"#
+    );
+}
+
 /// A filtered stream freed without fclose() runs its user filter's onClose() right away instead
 /// of leaving the instance for the next stream that reuses the descriptor number.
 #[test]
