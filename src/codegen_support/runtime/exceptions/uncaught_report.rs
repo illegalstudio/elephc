@@ -1134,8 +1134,9 @@ mod tests {
     /// Each assertion pins a distinct decision, so a sentinel that breaks one cannot hide behind
     /// another: the null guard, the class-id bounds check against the shared name table, the
     /// 16-byte entry stride, the message loads, and the exit status. The reporting path and the
-    /// fallback share `__rt_uncaught_exit`, so `mov x0, #255` is asserted for two exits -- that
-    /// one and the `__debugInfo()` fatal must agree -- and both run the shutdown functions first.
+    /// fallback share `__rt_uncaught_exit`, which loads 255 and saves it on the stack for the exit
+    /// hook and the exit; the `assert.bail` warning enters the same sequence with 0, and the
+    /// `__debugInfo()` fatal loads 255 itself. Both sequences run the shutdown functions first.
     #[test]
     fn test_uncaught_report_arm64_reads_class_and_message() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
@@ -1147,12 +1148,15 @@ mod tests {
         assert!(asm.contains("add x11, x11, x10, lsl #4"));
         assert!(asm.contains("ldr x1, [x19, #16]"));
         assert!(asm.contains("ldr x0, [x19, #8]"));
-        // Each exit loads the status twice: for the exit hook (transaction
-        // monitoring counts the run failed), then for the exit itself.
-        assert_eq!(asm.matches("mov x0, #255").count(), 4);
+        // The shared exit loads 255 once and saves it; the `__debugInfo()` fatal loads it for the
+        // exit hook (transaction monitoring counts the run failed), then for the exit itself.
+        assert_eq!(asm.matches("mov x0, #255").count(), 3);
+        assert!(asm.contains("__rt_uncaught_exit:\n    mov x0, #255\n__rt_uncaught_exit_with_status:\n"));
+        assert!(asm.contains("mov x0, #0\n    b __rt_uncaught_exit_with_status\n"), "assert.bail exits 0 through the shared path");
+        assert!(asm.contains("str x0, [sp]\n"), "the shared exit saves its status before the shutdown functions");
         assert!(asm.contains("b __rt_uncaught_exit\n"), "the fallback must exit through the shared path");
         assert_eq!(asm.matches("bl __rt_shutdown_hook").count(), 2, "both exits run the shutdown functions");
-        assert_hook_told_the_status(&asm, "bl __rt_run_exit_hook", "mov x0, #255");
+        assert_hook_told_the_status(&asm, "bl __rt_run_exit_hook", &["mov x0, #255", "ldr x0, [sp]"]);
         assert_eq!(asm.matches("mov x0, #2\n").count(), 0, "the report must not write to stderr");
     }
 
@@ -1203,8 +1207,8 @@ mod tests {
     /// Verifies the x86_64 report makes the same decisions, in SysV registers.
     ///
     /// The x86 arm exists as its own emitter, so it can drift independently; `shl r9, 4` is the
-    /// stride the AArch64 arm expresses as a shifted add. As there, the fallback reaches the
-    /// shared `__rt_uncaught_exit`, so two exits load the status and run the shutdown functions.
+    /// stride the AArch64 arm expresses as a shifted add. As there, the fallback and the
+    /// `assert.bail` warning reach the shared exit, which saves its status on the stack.
     #[test]
     fn test_uncaught_report_x86_64_reads_class_and_message() {
         let mut emitter = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
@@ -1216,18 +1220,21 @@ mod tests {
         assert!(asm.contains("shl r9, 4"));
         assert!(asm.contains("mov rdx, QWORD PTR [r12 + 16]"));
         assert!(asm.contains("mov rdi, QWORD PTR [r12 + 8]"));
-        // Each exit loads the status twice: for the exit hook (transaction
-        // monitoring counts the run failed), then for the exit itself.
-        assert_eq!(asm.matches("mov edi, 255").count(), 4);
+        // The shared exit loads 255 once and saves it; the `__debugInfo()` fatal loads it for the
+        // exit hook (transaction monitoring counts the run failed), then for the exit itself.
+        assert_eq!(asm.matches("mov edi, 255").count(), 3);
+        assert!(asm.contains("__rt_uncaught_exit:\n    mov edi, 255\n__rt_uncaught_exit_with_status:\n"));
+        assert!(asm.contains("xor edi, edi\n    jmp __rt_uncaught_exit_with_status\n"), "assert.bail exits 0 through the shared path");
+        assert!(asm.contains("mov QWORD PTR [rsp], rdi\n"), "the shared exit saves its status before the shutdown functions");
         assert!(asm.contains("jmp __rt_uncaught_exit\n"), "the fallback must exit through the shared path");
         assert_eq!(asm.matches("call __rt_shutdown_hook").count(), 2, "both exits run the shutdown functions");
-        assert_hook_told_the_status(&asm, "call __rt_run_exit_hook", "mov edi, 255");
+        assert_hook_told_the_status(&asm, "call __rt_run_exit_hook", &["mov edi, 255", "mov rdi, QWORD PTR [rsp]"]);
         assert_eq!(asm.matches("mov edi, 2\n").count(), 0, "the report must not write to stderr");
     }
 
-    /// Asserts every call of the exit hook comes right after the line loading
-    /// the exit status into its first argument.
-    fn assert_hook_told_the_status(asm: &str, call: &str, status: &str) {
+    /// Asserts every call of the exit hook comes right after a line loading the exit status into
+    /// its first argument: an immediate or the status the shared exit saved.
+    fn assert_hook_told_the_status(asm: &str, call: &str, statuses: &[&str]) {
         let lines: Vec<&str> = asm.lines().collect();
         // An instruction, not the `.globl` line (whose `bl` would match too).
         let calls: Vec<usize> =
@@ -1236,7 +1243,10 @@ mod tests {
         // `__debugInfo()` fatal.
         assert_eq!(calls.len(), 2, "two exits call the hook:\n{asm}");
         for index in calls {
-            assert!(index > 0 && lines[index - 1].contains(status), "the hook is told the status before line {index}:\n{asm}");
+            assert!(
+                index > 0 && statuses.iter().any(|status| lines[index - 1].contains(status)),
+                "the hook is told the status before line {index}:\n{asm}"
+            );
         }
     }
 
