@@ -808,13 +808,93 @@ pub(super) fn parse_function_call_or_callable(
             return Err(CompileError::new(span, "syntax error, unexpected token \"unset\""));
         }
         let syntax = if construct.is_some() { ArgumentSyntax::Expression } else { ArgumentSyntax::Call };
-        let args = parse_args_in(tokens, pos, span, syntax)?;
+        let args_start = *pos;
+        let mut args = parse_args_in(tokens, pos, span, syntax)?;
         if let Some(construct) = construct {
             validate_language_construct(construct, &args, tokens, *pos, span)?;
+        }
+        if is_assert_call(&name) && !validation_only() {
+            add_assert_message(&mut args, &tokens[args_start..*pos], span)?;
         }
         let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
         Ok(Expr::new(ExprKind::FunctionCall { name, args }, span))
     }
+}
+
+/// Returns whether a call is PHP's `assert()`, in any case, as `zend_compile_call()` decides.
+///
+/// `\\assert` is, and so is an unqualified call that a `use function` import gives the name
+/// `assert` (`use function assert as check;`). Without an import, an unqualified `assert` is,
+/// in every namespace: php-src compiles it specially even where it resolves at run time, since
+/// no function of that name can be declared. An import that gives the alias `assert` to
+/// another function wins over it, and a qualified `Ns\\assert` is an ordinary call.
+fn is_assert_call(name: &Name) -> bool {
+    use crate::syntax::names::NameKind;
+    let [part] = name.parts.as_slice() else {
+        return false;
+    };
+    match name.kind {
+        NameKind::Qualified => false,
+        NameKind::FullyQualified => part.eq_ignore_ascii_case("assert"),
+        NameKind::Unqualified => match crate::syntax::parser::imported_function(part) {
+            Some(imported) => imported == "assert",
+            None => part.eq_ignore_ascii_case("assert"),
+        },
+    }
+}
+
+/// Returns whether the call `name(args)` is an `assert()` whose last argument is the description
+/// [`add_assert_message`] generated: a string, named `description` or positional, carrying a
+/// synthetic span. The lexer never hands one out, so no written argument has it; a source span
+/// would not do, since the tokens of an interpolated `{...}` part share one.
+pub(crate) fn has_generated_assert_message(name: &Name, args: &[Expr]) -> bool {
+    match args {
+        [_, description] => {
+            !description.span.is_from_source()
+                && description.span.identifies_a_node()
+                && is_assert_call(name)
+                && match &description.kind {
+                    ExprKind::StringLiteral(_) => true,
+                    ExprKind::NamedArg { name, value } => {
+                        name == "description" && matches!(value.kind, ExprKind::StringLiteral(_))
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Gives a one-argument `assert()` call php-src's generated description, `assert(<argument>)`.
+///
+/// Like `zend_compile_assert()`, the description is the argument printed back from the AST,
+/// added positionally, or as `description:` when the argument was named. A lone spread cannot
+/// take a positional argument after it, so it is php-src's compile error. `tokens` are the
+/// argument tokens, which keep the written spelling of the constants the lexer folded. The
+/// description takes a synthetic span, which marks it as generated (see
+/// [`has_generated_assert_message`]): php-src compiles an outer `assert()` before the ones in
+/// its argument, so the outer description prints them without theirs.
+fn add_assert_message(args: &mut Vec<Expr>, tokens: &[SpannedToken], span: Span) -> Result<(), CompileError> {
+    if args.len() != 1 {
+        return Ok(());
+    }
+    let message = crate::syntax::parser::ast::assert_message(&args[0], tokens);
+    let message_span = Span::synthetic();
+    let description = match &args[0].kind {
+        ExprKind::Spread(_) => {
+            return Err(CompileError::new(span, "Cannot use positional argument after argument unpacking"));
+        }
+        ExprKind::NamedArg { .. } => Expr::new(
+            ExprKind::NamedArg {
+                name: "description".to_string(),
+                value: Box::new(Expr::new(ExprKind::StringLiteral(message), message_span)),
+            },
+            message_span,
+        ),
+        _ => Expr::new(ExprKind::StringLiteral(message), message_span),
+    };
+    args.push(description);
+    Ok(())
 }
 
 /// Parses the statement-only `unset(...)` construct after its opening parenthesis.

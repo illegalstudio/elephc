@@ -500,6 +500,9 @@ pub enum RuntimeFnId {
     ElephcIniSetIncludePath,
     ElephcIniTimeLimitGet,
     ElephcIniTimeLimitSet,
+    ElephcAssertionsEnabled,
+    ElephcIniAssertGet,
+    ElephcIniAssertSet,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -998,6 +1001,8 @@ pub enum RuntimeFnId {
     PhpIniScannedFiles,
     SetIncludePath,
     SetTimeLimit,
+    Assert,
+    AssertOptions,
     Exec,
     ExtensionLoaded,
     Getdate,
@@ -1536,6 +1541,9 @@ impl RuntimeFnId {
             RuntimeFnId::ArraySlice => sig.return_type = PhpType::php_array(),
             // The contract's `?array` converts to a bare array; the helper boxes null or an array.
             RuntimeFnId::ErrorGetLast => sig.return_type = PhpType::Mixed,
+            // The `Throwable|string|null` description reaches the helper boxed, which tells the
+            // three apart and refuses the rest with php's TypeError.
+            RuntimeFnId::Assert => set_callable_param_type(sig, 1, PhpType::Mixed),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -1974,6 +1982,43 @@ impl RuntimeFnId {
                     | crate::ir::Effects::WRITES_HEAP.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::WRITES_PROCESS.bits(),
+            ),
+            // zend.assertions guards every compiled `assert()`; the read must stay ordered after
+            // the `ini_set()` calls that move it.
+            RuntimeFnId::ElephcAssertionsEnabled => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits(),
+            ),
+            // The assertion directive reader copies the runtime's text of one directive.
+            RuntimeFnId::ElephcIniAssertGet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // The writer replaces that text and the parsed value, and warns: the assert.*
+            // deprecations, the refused zend.assertions change and its quantity diagnostic.
+            // A user error handler may throw from those warnings.
+            RuntimeFnId::ElephcIniAssertSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            // A failing `assert()` throws `AssertionError` or its Throwable description, warns,
+            // or ends the program under assert.bail; `assert_options()` moves the directives and
+            // the stored callback and converts its value to a string, which may warn or throw.
+            RuntimeFnId::Assert | RuntimeFnId::AssertOptions => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::REFCOUNT_OP.bits()
+                    | crate::ir::Effects::WRITES_PROCESS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
             ),
             // `set_time_limit()` also binds its `int` argument as PHP does: a refused value throws
             // `TypeError` (so the caller links its temporary arguments for release) and a
@@ -2948,6 +2993,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
                 | RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::Assert
+                | RuntimeFnId::AssertOptions
                 | RuntimeFnId::Getmypid
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
@@ -3025,6 +3072,9 @@ impl RuntimeFnId {
             // The wrapper takes `$seconds` as `mixed` and binds it like php's `int` parameter,
             // so a dynamically selected source of any type fits.
             RuntimeFnId::SetTimeLimit => true,
+            // `assert()` takes any assertion and checks its description itself, and
+            // `assert_options()` takes any value.
+            RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,
             // ctype accepts PHP's whole `mixed` surface and implements the non-string
             // fallback itself, so a dynamically selected source value always fits.
             RuntimeFnId::CtypeAlnum
@@ -3308,6 +3358,9 @@ impl RuntimeFnId {
                 // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`.
                 | RuntimeFnId::IniParseQuantity
                 | RuntimeFnId::SetTimeLimit
+                // `assert()` and the zend.assertions guard answer a bare boolean.
+                | RuntimeFnId::Assert
+                | RuntimeFnId::ElephcAssertionsEnabled
                 // `buffer_ptr()` answers the raw payload address of a scalar buffer handle.
                 | RuntimeFnId::BufferPtr
                 // The clone override reference guard answers nothing at all: it returns or
@@ -3627,6 +3680,11 @@ impl RuntimeFnId {
                 // The `max_execution_time` accessors answer a copy of the runtime's text.
                 | RuntimeFnId::ElephcIniTimeLimitGet
                 | RuntimeFnId::ElephcIniTimeLimitSet
+                // So do the assertion directive accessors, and `assert_options()` boxes an
+                // integer, null or a copy of the stored callback.
+                | RuntimeFnId::ElephcIniAssertGet
+                | RuntimeFnId::ElephcIniAssertSet
+                | RuntimeFnId::AssertOptions
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -4214,6 +4272,9 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcIniSetIncludePath => "__elephc_ini_set_include_path",
             RuntimeFnId::ElephcIniTimeLimitGet => "__elephc_ini_time_limit_get",
             RuntimeFnId::ElephcIniTimeLimitSet => "__elephc_ini_time_limit_set",
+            RuntimeFnId::ElephcAssertionsEnabled => "__elephc_assertions_enabled",
+            RuntimeFnId::ElephcIniAssertGet => "__elephc_ini_assert_get",
+            RuntimeFnId::ElephcIniAssertSet => "__elephc_ini_assert_set",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4572,6 +4633,8 @@ impl RuntimeFnId {
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
             RuntimeFnId::SetIncludePath => "set_include_path",
             RuntimeFnId::SetTimeLimit => "set_time_limit",
+            RuntimeFnId::Assert => "assert",
+            RuntimeFnId::AssertOptions => "assert_options",
             RuntimeFnId::Exec => "exec",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",

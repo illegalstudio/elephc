@@ -913,7 +913,7 @@ overrides through environment variables.
 
 | Flag | Values | Default | Description |
 |---|---|---|---|
-| `--ini KEY=VALUE` / `--ini=KEY=VALUE` | `memory_limit`, `include_path`, `max_execution_time`, OPcache settings, mbstring startup settings, core encoding and query defaults (`max_input_vars`, `max_input_nesting_level`, `arg_separator.input`, `filter.default`; in a `--web` build the first two bound `$_GET`, `$_POST` and `$_COOKIE`, see [Beyond PHP: web](../beyond-php/web.md#input-limits)) | none | Compile-time override of one INI directive. Repeatable; last wins for a repeated key. Splits on the first `=`, so a value may itself contain `=`. An unknown key is accepted and ignored by the runtime, but `get_cfg_var()` reports every configured key except array entries (`name[]`), the last value of each, like php-src's configuration hash. `include_path` sets the startup value `get_include_path()` answers (`.` by default, which an empty value keeps). `max_execution_time=N` arms a CPU-time limit of `N` seconds before the first statement, which `set_time_limit()` and `ini_set()` move at runtime (`0`, the default, arms none). `memory_limit=8M` lowers the runtime heap ceiling below `--heap-size`; a higher value than an explicitly requested `--heap-size` is a compile-time error. Without an explicit `--heap-size`, a startup value above 1 GiB keeps PHP's reported string but reserves the largest supported 1 GiB arena. Startup quantities follow PHP's INI parser, including hexadecimal/octal/binary prefixes and `K`/`M`/`G` suffixes. A finite startup value below PHP's 2 MiB startup allocation is refused with PHP's warning and keeps the previous limit, exactly like `php -d memory_limit=…`; a malformed quantity warns and uses its PHP overflow result instead of failing the compile. The compiled binary also answers runtime `ini_get('memory_limit')`, honours `ini_set('memory_limit', …)`, restores the startup value with `ini_restore('memory_limit')`, resets the ceiling at each `--web` request boundary, and includes the dynamic row in `ini_get_all()`, with the same raw-string reporting PHP uses. A finite runtime raise above the reserved arena is refused with PHP's `Failed to set memory limit …` warning and leaves both `ini_get()` and the allocator ceiling unchanged; rebuild with a larger `--heap-size` to allow it. |
+| `--ini KEY=VALUE` / `--ini=KEY=VALUE` | `memory_limit`, `include_path`, `max_execution_time`, `zend.assertions` and `assert.*`, OPcache settings, mbstring startup settings, core encoding and query defaults (`max_input_vars`, `max_input_nesting_level`, `arg_separator.input`, `filter.default`; in a `--web` build the first two bound `$_GET`, `$_POST` and `$_COOKIE`, see [Beyond PHP: web](../beyond-php/web.md#input-limits)) | none | Compile-time override of one INI directive. Repeatable; last wins for a repeated key. Splits on the first `=`, so a value may itself contain `=`. An unknown key is accepted and ignored by the runtime, but `get_cfg_var()` reports every configured key except array entries (`name[]`), the last value of each, like php-src's configuration hash. `include_path` sets the startup value `get_include_path()` answers (`.` by default, which an empty value keeps). `max_execution_time=N` arms a CPU-time limit of `N` seconds before the first statement, which `set_time_limit()` and `ini_set()` move at runtime (`0`, the default, arms none). `memory_limit=8M` lowers the runtime heap ceiling below `--heap-size`; a higher value than an explicitly requested `--heap-size` is a compile-time error. Without an explicit `--heap-size`, a startup value above 1 GiB keeps PHP's reported string but reserves the largest supported 1 GiB arena. Startup quantities follow PHP's INI parser, including hexadecimal/octal/binary prefixes and `K`/`M`/`G` suffixes. A finite startup value below PHP's 2 MiB startup allocation is refused with PHP's warning and keeps the previous limit, exactly like `php -d memory_limit=…`; a malformed quantity warns and uses its PHP overflow result instead of failing the compile. The compiled binary also answers runtime `ini_get('memory_limit')`, honours `ini_set('memory_limit', …)`, restores the startup value with `ini_restore('memory_limit')`, resets the ceiling at each `--web` request boundary, and includes the dynamic row in `ini_get_all()`, with the same raw-string reporting PHP uses. A finite runtime raise above the reserved arena is refused with PHP's `Failed to set memory limit …` warning and leaves both `ini_get()` and the allocator ceiling unchanged; rebuild with a larger `--heap-size` to allow it. |
 | `--strict-opcache` | — | off | Throw a `RuntimeException` when `opcache_invalidate($file, true)` targets code compiled into this binary, instead of reporting the success reference PHP reports. Off, the default is byte-identical to reference PHP. See [`--strict-opcache`](../php/opcache.md#--strict-opcache). |
 
 ```bash
@@ -961,6 +961,35 @@ empty separator fall back to their defaults; quantity syntax warnings retain
 PHP's parsed fallback value. Runtime mutation of Core response defaults and raw
 encoding inheritance remains incomplete. The environment overrides below remain
 specific to the documented OPcache keys.
+
+### Assertions
+
+A compiled program reads no `php.ini`, so `zend.assertions` starts from PHP's built-in default,
+`1`, as under `php -n`: every `assert()` runs, and a failing one throws `AssertionError`. PHP's
+`php.ini-production` sets `-1` instead, which generates no code for `assert()` calls, and code
+written for production PHP often relies on it: its assertions may be expensive, or fail on
+input production never checks. **Build production binaries with the production value:**
+
+```bash
+elephc build --ini zend.assertions=-1 app.php
+```
+
+or once for the project, in `elephc.toml` (see [In the project file](#in-the-project-file)):
+
+```toml
+[ini]
+"zend.assertions" = -1
+```
+
+| Value | Effect |
+|---|---|
+| `1` | The default, and `php.ini-development`'s value: every `assert()` is checked |
+| `0` | The calls stay in the binary but are skipped, their arguments included; `ini_set('zend.assertions', 1)` turns them back on |
+| `-1` | Every direct `assert()` call compiles to `true` and its arguments are never evaluated, as in PHP; the value cannot change at run time |
+
+At run time `ini_set()` moves the value between `0` and `1` only, as php-src does. The
+`assert.*` directives are described with the other
+[assertion directives](../php/system-and-io.md#assertions).
 
 ### In the project file
 

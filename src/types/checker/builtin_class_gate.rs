@@ -45,12 +45,13 @@ pub(crate) const ALWAYS_REGISTERED_THROWABLES: &[&str] = &[
     "JsonException",
 ];
 
-/// Throwables `inject_builtin_throwables` registers that nothing in elephc can raise.
+/// Throwables `inject_builtin_throwables` registers only when the program names them.
 ///
-/// Neither has a `_*_class_id` symbol: `assert()` is not implemented, so `AssertionError` has no
-/// producer; and an unmatched `match` ends in `Terminator::Fatal` rather than throwing
-/// `UnhandledMatchError` — a real gap against reference PHP, and closing it will give the class
-/// the EIR reference that makes it survive this gate on its own.
+/// `AssertionError` is the exception: `assert()` raises it through `_assertion_error_class_id`,
+/// so `throwables_to_register` also registers it for a program that calls `assert` or spells the
+/// name as a callable string. An unmatched `match` ends in `Terminator::Fatal` rather than
+/// throwing `UnhandledMatchError` — a real gap against reference PHP, and closing it will give
+/// the class the EIR reference that makes it survive this gate on its own.
 const UNRAISED_THROWABLES: &[&str] = &[
     "AssertionError",
     "UnhandledMatchError",
@@ -156,6 +157,12 @@ pub(crate) fn throwables_to_register(
         if program_names(&usage, name) {
             insert_with_ancestors(name, &mut wanted);
         }
+    }
+    // `__rt_assert` raises AssertionError by id, for a direct call and for a callable string
+    // (`call_user_func('assert', ...)`); a name computed at run time finds it unregistered and
+    // the runtime falls back to `Error`.
+    if usage.references("assert") || usage.literals.contains(&php_symbol_key("assert")) {
+        wanted.insert("AssertionError".to_string());
     }
     if spl_pulls_in_every_exception(spl_surface_registered) {
         for (name, _) in SPL_EXCEPTION_PARENTS {
@@ -284,6 +291,14 @@ mod tests {
         ] {
             assert!(!wanted.contains(name), "{name} should have been gated out");
         }
+    }
+
+    /// `assert()` raises AssertionError with no class name in the source, directly or through a
+    /// callable string.
+    #[test]
+    fn calling_assert_registers_assertion_error() {
+        assert!(registered("<?php assert($x > 1);").contains("AssertionError"));
+        assert!(registered("<?php call_user_func('assert', false);").contains("AssertionError"));
     }
 
     /// Naming `RuntimeException` alone must register it without dragging in the SPL surface.

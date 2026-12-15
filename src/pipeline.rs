@@ -1135,6 +1135,11 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     };
     timings.record_since("func-args", phase_started);
 
+    // Apply `zend.assertions` to the direct `assert()` calls, as php-src does while compiling:
+    // `-1` leaves `true` in place of each call, any other startup value guards it so a
+    // run-time `0` skips the call and its arguments. Call names are resolved by now.
+    let ast = crate::assertions::apply(ast);
+
     // Complete the OPcache script manifest now that all three groups exist, and re-render the
     // manifest-dependent functions injected above against it. This is a pure substitution of
     // already-declared, already-name-resolved top-level functions, so it cannot disturb the

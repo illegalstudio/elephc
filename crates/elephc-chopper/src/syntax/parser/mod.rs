@@ -29,8 +29,8 @@ pub mod stmt;
 pub use attributes::{consume_attribute_lists, parse_attribute_lists};
 pub use relative_names::{
     at_file_or_namespace_level, at_top_level_statement, current_namespace_parts,
-    enter_braced_namespace_body, enter_namespace, enter_statement, relative_name_starts_at,
-    restore_namespace,
+    enter_braced_namespace_body, enter_namespace, enter_statement, import_function,
+    imported_function, relative_name_starts_at, restore_namespace,
 };
 
 /// Re-exports the root AST node for a parsed PHP file, containing all top-level statements.

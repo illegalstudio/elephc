@@ -32,6 +32,8 @@ mod date_time_zone;
 pub mod curl_prelude;
 /// Termwind-facing DOM HTML subset (`DOMDocument::loadHTML` and node walk).
 pub mod dom_html_prelude;
+/// Applies `zend.assertions` to the direct `assert()` calls of a program.
+pub mod assertions;
 /// Error and warning reporting.
 pub mod errors;
 mod eval_aot;

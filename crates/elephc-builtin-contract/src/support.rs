@@ -353,6 +353,8 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "array_udiff_uassoc",
     "array_uintersect_assoc",
     "array_uintersect_uassoc",
+    "assert",
+    "assert_options",
     "convert_uudecode",
     "convert_uuencode",
     "dl",
