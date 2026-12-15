@@ -2866,7 +2866,8 @@ eval("forward_static_call_array(['A', 'who'], []);");
 
 /// Verifies eval's `forward_static_call()` evaluates every argument, then throws PHP's
 /// `ArgumentCountError` for a named argument other than `callback:`, written or unpacked from
-/// string keys, while `call_user_func()` passes the names to its callback (PHP 8.5 output).
+/// string keys, while `call_user_func()` passes the names to its callback. A `callback:` that
+/// overwrites the positional callback throws the catchable binding `Error` first (PHP 8.5 output).
 #[test]
 fn test_eval_forward_static_call_refuses_unknown_named_arguments() {
     let out = compile_and_run(
@@ -2876,6 +2877,7 @@ class A { public static function who(...$a) { return static::class . ":" . json_
 class B extends A { public static function run() {
   try { echo eval('return forward_static_call(["A", "who"], side(1), x: side(2));'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
   try { $s = ['x' => 2]; echo eval('return forward_static_call(["A", "who"], ...$s);'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+  try { echo eval('return forward_static_call(["A", "who"], x: 1, callback: ["A", "who"]);'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
   echo eval('return forward_static_call(callback: ["A", "who"]);'), "\n";
   echo eval('return call_user_func(["A", "who"], 1, x: 2);'), "\n";
 } }
@@ -2886,6 +2888,7 @@ B::run();
         out,
         "eval 1\neval 2\nArgumentCountError: forward_static_call() does not accept unknown named parameters\n\
          ArgumentCountError: forward_static_call() does not accept unknown named parameters\n\
+         Error: Named parameter $callback overwrites previous argument\n\
          B:[]\nA:{\"0\":1,\"x\":2}\n"
     );
 }
