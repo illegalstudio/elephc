@@ -169,6 +169,7 @@ sidebar:
 | [`str_pad()`](./string/str_pad.md) | `(string $string, int $length, string $pad_string = ' ', int $pad_type = 1): string` | `string` | ✓ | ✓ |
 | [`str_repeat()`](./string/str_repeat.md) | `(string $string, int $times): string` | `string` | ✓ | ✓ |
 | [`str_replace()`](./string/str_replace.md) | `(string $search, string $replace, string $subject, int $count = null): string` | `string` | ✓ | ✓ |
+| [`str_rot13()`](./string/str_rot13.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`str_shuffle()`](./string/str_shuffle.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`str_split()`](./string/str_split.md) | `(string $string, int $length = 1): array` | `array` | ✓ | ✓ |
 | [`str_starts_with()`](./string/str_starts_with.md) | `(string $haystack, string $needle): bool` | `bool` | ✓ | ✓ |
@@ -182,11 +183,13 @@ sidebar:
 | [`stripcslashes()`](./string/stripcslashes.md) | `(string $string): string` | `string` | ✓ | ✓ |
 | [`stripos()`](./string/stripos.md) | `(string $haystack, string $needle, int $offset = 0): mixed` | `mixed` | ✓ | ✓ |
 | [`stripslashes()`](./string/stripslashes.md) | `(string $string): string` | `string` | ✓ | ✓ |
+| [`stristr()`](./string/stristr.md) | `(string $haystack, string $needle, bool $before_needle = false): string|false` | `string|false` | ✓ | ✓ |
 | [`strlen()`](./string/strlen.md) | `(string $string): int` | `int` | ✓ | ✓ |
 | [`strnatcasecmp()`](./string/strnatcasecmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |
 | [`strnatcmp()`](./string/strnatcmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |
 | [`strncasecmp()`](./string/strncasecmp.md) | `(string $string1, string $string2, int $length): int` | `int` | ✓ | ✓ |
 | [`strncmp()`](./string/strncmp.md) | `(string $string1, string $string2, int $length): int` | `int` | ✓ | ✓ |
+| [`strpbrk()`](./string/strpbrk.md) | `(string $string, string $characters): string|false` | `string|false` | ✓ | ✓ |
 | [`strpos()`](./string/strpos.md) | `(string $haystack, string $needle, int $offset = 0): mixed` | `mixed` | ✓ | ✓ |
 | [`strrchr()`](./string/strrchr.md) | `(string $haystack, string $needle, bool $before_needle = false): string|false` | `string|false` | ✓ | ✓ |
 | [`strrev()`](./string/strrev.md) | `(string $string): string` | `string` | ✓ | ✓ |

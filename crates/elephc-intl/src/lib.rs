@@ -86,6 +86,8 @@ extern "C" {
     fn elephc_icu_intl_version(buffer: *mut c_char, capacity: u64, needed: *mut u64) -> i32;
     /// Copies the ICU data version string.
     fn elephc_icu_intl_data_version(buffer: *mut c_char, capacity: u64, needed: *mut u64) -> i32;
+    /// Clears the calling thread's per-request shim state (default locale, last error text).
+    fn elephc_icu_intl_request_reset();
 }
 
 /// Converts one shim result, fetching the cached full payload when the fixed buffer overflowed.
@@ -366,6 +368,27 @@ pub extern "C" fn elephc_intl_global_error_message() -> *const c_char {
     stash(STATIC_ERROR.with(|cell| cell.borrow().message.clone()))
 }
 
+/// Forgets the class-level error of the current thread, as a fresh worker would read it.
+fn reset_static_error() {
+    STATIC_ERROR.with(|cell| {
+        *cell.borrow_mut() = StaticError { code: 0, message: String::new() };
+    });
+}
+
+/// Ends one `--web` request for the Intl bridge.
+///
+/// Compiled web workers serve many requests on one thread, so the thread-local state that
+/// mirrors php's per-request intl globals must not outlive the request: this clears the
+/// class-level error recorded here and asks the shim to drop its default locale (set by
+/// `Locale::setDefault()`) and its last error text. Live handles are untouched: they belong to
+/// PHP objects, which the request's own destructors already released.
+#[no_mangle]
+pub extern "C" fn elephc_intl_request_reset() {
+    reset_static_error();
+    // SAFETY: the shim call takes no arguments and only touches the calling thread's state.
+    unsafe { elephc_icu_intl_request_reset() };
+}
+
 /// Returns the number of live Intl handles.
 #[no_mangle]
 pub extern "C" fn elephc_intl_live_count() -> i64 {
@@ -417,5 +440,19 @@ mod tests {
         assert_eq!(message, "U_ILLEGAL_ARGUMENT_ERROR");
         record_static_error(0);
         assert_eq!(elephc_intl_global_error_code(), 0);
+    }
+
+    /// Verifies the request reset clears the class-level error a previous request recorded.
+    #[test]
+    fn request_reset_clears_the_static_error() {
+        record_static_error(1);
+        assert_eq!(elephc_intl_global_error_code(), 1);
+        reset_static_error();
+        assert_eq!(elephc_intl_global_error_code(), 0);
+        let message = unsafe { CStr::from_ptr(elephc_intl_global_error_message()) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(message, "");
     }
 }

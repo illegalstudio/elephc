@@ -63,10 +63,12 @@ mod escape_decode;
 mod utf8_latin1;
 mod substr_compare;
 mod strstr_len;
+mod strpbrk;
 mod stripos;
 mod strripos;
 mod str_repeat;
 mod strrev;
+mod str_rot13;
 mod chr;
 mod strcmp;
 mod strcasecmp;
@@ -203,6 +205,7 @@ pub use ltrim::emit_ltrim;
 pub use rtrim::emit_rtrim;
 /// Emit right trim helper.
 pub use strpos::emit_strpos;
+pub use strpbrk::emit_strpbrk;
 /// Emit string position lookup (first occurrence).
 /// Emit the last-byte position lookup behind `strrchr()`.
 pub use strrchr::emit_strrchr_pos;
@@ -261,6 +264,7 @@ pub use strripos::emit_strripos;
 pub use str_repeat::emit_str_repeat;
 /// Emit string repeat helper.
 pub use strrev::emit_strrev;
+pub use str_rot13::emit_str_rot13;
 /// Emit string reverse helper.
 pub use grapheme_strrev::emit_grapheme_strrev;
 /// Emit grapheme-aware string reverse helper.
@@ -387,7 +391,8 @@ pub use sha1::emit_sha1;
 pub use crc32::{emit_crc32, CRC32_TABLE, CRC32_TABLE8};
 /// Emits the optional shared mbstring bridge result adapters.
 pub use iconv::emit_iconv;
-pub use mbstring::{emit_mb_strlen_utf8, emit_mbstring};
+pub use mbstring::{emit_mb_case_utf8, emit_mb_strlen_utf8, emit_mbstring};
+pub use mbstring::{mb_case_tables, MB_STRIPOS_BAD_OFFSET};
 /// Emit SHA1 hash helper.
 pub use hash::emit_hash;
 /// Emit generic hash helper.

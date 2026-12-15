@@ -335,15 +335,26 @@ Key invariants:
   `RuntimeBuiltinId` plus the versioned boxed-cell C ABI when runtime helper semantics
   agree, remove superseded hooks, and retain documented adapters only for by-ref/lvalue,
   callable, reflection, resource, eval-declaration, or strict signature-subset behavior.
-- Before opening a PR that adds, removes, or changes PHP-visible builtins, run the
-  `update-builtin-docs` skill or the equivalent CI sequence:
+- **Never commit generated documentation in a Pull Request.** The builtin reference
+  pages, `docs/php/compatibility.*`, the two JSON registries under `scripts/docs/`, and
+  the `elephc:generated:symbols` block of each module page are regenerated on `main` by
+  the nightly `Repository Stats` workflow; CI's `Generated docs untouched` job rejects a
+  PR that changes them (CONTRIBUTING.md § "Generated documentation"). Undo an accidental
+  regeneration with
+  `python3 scripts/docs/generated_docs.py restore --base origin/main --merge-base`.
+- CI still runs the generators on the PR. To reproduce that locally before opening a PR
+  that adds, removes, or changes PHP-visible builtins, run the `update-builtin-docs`
+  skill or the equivalent sequence:
   `cargo build --example gen_builtins --features curl`,
   `python3 scripts/docs/extract_builtins.py --render --force`,
   `python3 scripts/docs/audit_builtins.py`, and
   `python3 scripts/docs/elephc_builtins/validate_site_compat.py`, plus
   `python3 scripts/audit_builtin_eir_boundary.py --enforce-target-architecture`.
-  Commit the
-  generated docs and registry.
+  Then restore the generated files instead of committing them.
+- The contract crate's tests gate structure, floors and one debt ceiling, not exact
+  totals: adding a builtin edits no count. A contract belongs in the
+  `crates/elephc-builtin-contract/src/catalog_data/` file of its `PhpModule` (`standard`
+  and `elephc` are split by `Area`).
 
 ### Adding a new EIR optimization pass
 
@@ -592,7 +603,7 @@ sidebar:
 
 **Documentation must be kept up to date.** When adding a new feature:
 
-1. **PHP syntax feature** (operator, built-in, statement, etc.) → update the relevant page in `docs/php/`. Add the function signature, parameters, return type, and a short example. For builtins, prefer the generated-docs path: run the `update-builtin-docs` skill before opening a PR, or run the manual builtins docs sequence above. Commit updates under `docs/php/builtins*`, `docs/internals/builtins/`, and `scripts/docs/builtin_registry.json`.
+1. **PHP syntax feature** (operator, built-in, statement, etc.) → update the relevant page in `docs/php/`. Add the function signature, parameters, return type, and a short example. For builtins, the per-function reference under `docs/php/builtins*`, `docs/internals/builtins/`, and `scripts/docs/builtin_registry.json` is generated from the contract and published on `main` by the nightly `Repository Stats` workflow: run the `update-builtin-docs` skill to check that it generates, but do not commit its output (CONTRIBUTING.md § "Generated documentation").
 2. **Compiler extension** (pointer, buffer, extern, ifdef) → update the relevant page in `docs/beyond-php/`.
 3. **Compiler internals change** (pipeline, type checker, optimizer, codegen, runtime, ABI, memory model) → update the relevant page in `docs/internals/`.
 4. **Compilation flow or CLI change** (new/changed flag, env var, pipeline phase, target, output mode) → update the relevant page in `docs/compiling/`, keeping `docs/compiling/cli-reference.md` authoritative and in sync with `src/cli.rs`. Mirror user-facing flag examples in `README.md`.

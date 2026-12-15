@@ -446,6 +446,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
+    /// The `call_site_span` of a call PHP binds without virtual dispatch (`new C(...)`,
+    /// `parent::m()`, `self::m()`, `C::m()`), when its arguments are being lowered. Such a call
+    /// runs exactly the method lowering resolved, so a subclass override cannot widen its
+    /// parameters; compared against `call_site_span` so a nested call never inherits it.
+    pub(crate) exact_binding_call_site: Option<Span>,
     /// A by-reference array receiver whose builtin runs on a copy in another layout, published
     /// back into the local once the call returns. See `PendingReceiverLayout`.
     pub(crate) pending_receiver_layout: Option<PendingReceiverLayout>,
@@ -958,6 +963,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
             call_description: None,
+            exact_binding_call_site: None,
             reflected_invoke_call_span: None,
             call_site_span: None,
             pending_receiver_layout: None,
@@ -5345,9 +5351,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns the specialized signature inferred for a callable parameter in this scope.
+    ///
+    /// A record the checker degraded because the callbacks that reach the parameter disagree
+    /// (or can come from callers it cannot see) answers `None`, exactly like a parameter that
+    /// never had one: the invocation then takes the dynamic path.
     pub(crate) fn callable_param_signature(&self, name: &str) -> Option<&FunctionSig> {
         self.callable_param_sigs
             .get(&(self.owner_name.clone(), name.to_string()))
+            .filter(|sig| !sig.is_opaque_callable())
     }
 
     /// Invalidates one local's callable association after a known mutation.
@@ -6222,6 +6233,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         span: Option<Span>,
     ) -> LoweredValue {
         let owns_input = self.value_is_owning_temporary(input);
+        // A first-class callable is an owned Closure object held as an `I64` pointer, so `truthy`
+        // would hand it back as its own condition and nothing could release it after the
+        // branch. A Closure is always truthy: materialize that constant and release the
+        // temporary (and the receiver it captured) here.
+        if owns_input
+            && self
+                .builder
+                .value_defining_instruction(input.value)
+                .is_some_and(|inst| inst.op == Op::FirstClassCallableNew)
+        {
+            let result = super::expr::emit_bool_literal(self, true, span);
+            crate::ir_lower::ownership::release_if_owned(self, input, span);
+            return result;
+        }
         let result = self.truthy(input, span);
         // Only release when a distinct boolean was produced; the `I64` fast path
         // in `truthy` returns `input` itself (and non-heap values never own).
@@ -6249,6 +6274,31 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             .unwrap_or_else(|| {
                 crate::php_version::PhpVersion::default().error_reporting_mask()
             })
+    }
+
+    /// Reads the profile-resolved `PHP_VERSION_ID` literal installed during compiler prescan.
+    fn php_version_id(&self) -> i64 {
+        self.constants
+            .get("PHP_VERSION_ID")
+            .and_then(|(value, _)| match value {
+                ExprKind::IntLiteral(id) => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| i64::from(crate::php_version::PhpVersion::default().version_id()))
+    }
+
+    /// Reads the literal text of a `ConstStr` operand from the module data pool.
+    fn string_literal(&self, value: ValueId) -> Option<String> {
+        let inst = self.builder.value_defining_instruction(value)?;
+        let (Op::ConstStr, Some(Immediate::Data(data))) = (inst.op, inst.immediate.as_ref()) else {
+            return None;
+        };
+        self.data.strings.get(data.as_raw() as usize).cloned()
+    }
+
+    /// Records that a forwarded string value owns nothing of its own.
+    fn mark_value_borrowed(&mut self, value: ValueId) {
+        self.builder.set_value_ownership(value, Ownership::Borrowed);
     }
 
     /// Loads each PHP-visible parameter through its current name binding.
@@ -6363,6 +6413,7 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::IsCallable
                         | crate::ir::RuntimeFnId::ObStart
                         | crate::ir::RuntimeFnId::StripTags
+                        | crate::ir::RuntimeFnId::SetTimeLimit
                         | crate::ir::RuntimeFnId::Implode
                         | crate::ir::RuntimeFnId::Join
                 ) || target.string_callback_operand_index().is_some()

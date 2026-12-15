@@ -36,11 +36,15 @@ mod stat_ext;
 mod paths;
 #[path = "io/modify.rs"]
 mod modify;
+#[path = "io/nul_byte_paths.rs"]
+mod nul_byte_paths;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
 #[path = "io/high_fds.rs"]
 mod high_fds;
 #[path = "io/feof_short_read.rs"]
 mod feof_short_read;
+#[path = "io/tls_verify_options.rs"]
+mod tls_verify_options;
 #[path = "io/symlinks.rs"]
 mod symlinks;

@@ -906,6 +906,11 @@ pub enum CoreBuiltinOp {
     StrZero = 26,
     /// An engine E_NOTICE raised by an injected PHP extension.
     BuiltinNotice = 27,
+    /// Queues a normalized callable descriptor and its argument container for shutdown.
+    ///
+    /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
+    /// The backend keeps its own owners of both; the EIR temporaries are released after it.
+    RegisterShutdownFunction = 28,
 }
 
 impl CoreBuiltinOp {
@@ -937,7 +942,8 @@ impl CoreBuiltinOp {
             | Self::DeprecatedOnceBegin
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
-            | Self::StrZero => BuiltinResultOwnership::NonHeap,
+            | Self::StrZero
+            | Self::RegisterShutdownFunction => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -977,6 +983,7 @@ impl CoreBuiltinOp {
             25 => Some(Self::BuiltinDeprecatedAt),
             26 => Some(Self::StrZero),
             27 => Some(Self::BuiltinNotice),
+            28 => Some(Self::RegisterShutdownFunction),
             _ => None,
         }
     }
@@ -992,7 +999,7 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
-            Self::SetExceptionHandler => 2,
+            Self::SetExceptionHandler | Self::RegisterShutdownFunction => 2,
             Self::TriggerError
             | Self::BuiltinNotice
             | Self::BuiltinWarning
@@ -1060,7 +1067,8 @@ impl CoreBuiltinOp {
             Self::RestoreErrorHandler
             | Self::RestoreExceptionHandler
             | Self::SetErrorHandler
-            | Self::SetExceptionHandler => Effects::from_bits_retain(
+            | Self::SetExceptionHandler
+            | Self::RegisterShutdownFunction => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::WRITES_GLOBAL.bits()
                     | E::READS_HEAP.bits()
@@ -1265,6 +1273,21 @@ pub enum Op {
     StrAppend,
     StrLen,
     StrPersist,
+    /// Guards a filesystem/process string argument against an embedded NUL byte, the way php
+    /// rejects a path it would hand to libc as a C string (null-byte injection).
+    ///
+    /// Operand: the `Str` argument. Immediate: data id of the `ValueError` message, carried
+    /// verbatim. Result: the same string, borrowed from the operand. The scan runs inline; a NUL
+    /// found moves control to an out-of-line cold path that throws a catchable `ValueError`, so
+    /// the guard adds no basic block. A `ConstStr` operand without a NUL is folded away at codegen.
+    StrNulGuard,
+    /// The non-throwing sibling of `StrNulGuard` for php's read-only queries (`file_exists`,
+    /// `is_file`, `filesize`, ...), which answer `false` for a path with a NUL byte.
+    ///
+    /// Operand: the `Str` argument. No immediate. Result: the same string, borrowed from the
+    /// operand, or the canonical empty string when a NUL byte is found, so the consuming query
+    /// fails exactly as it does for `""`.
+    StrNulToEmpty,
     /// Borrows a string offset view; an optional Bool immediate controls missing-offset warnings.
     StrCharAt,
     StrInterpolate,
@@ -1843,6 +1866,10 @@ impl Op {
             | HashCloneShallow | ObjectCloneShallow => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
             }
+            // Reads the string bytes; the guard throws a ValueError through the cold path.
+            StrNulGuard => E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW,
+            // Reads the string bytes and never throws.
+            StrNulToEmpty => E::READS_HEAP,
             ArrayLen | HashLen => E::READS_HEAP,
             ArrayKeyExists | OffsetExists | PropInitialized => E::READS_HEAP,
             // `LoadPropRefCell` now carries exactly its checked sibling's contract. Phase B2 made
@@ -2231,6 +2258,8 @@ impl Op {
             StrAppend => "str_append",
             StrLen => "str_len",
             StrPersist => "str_persist",
+            StrNulGuard => "str_nul_guard",
+            StrNulToEmpty => "str_nul_to_empty",
             StrCharAt => "str_char_at",
             StrInterpolate => "str_interpolate",
             ConcatReset => "concat_reset",

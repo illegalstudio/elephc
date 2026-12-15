@@ -45,7 +45,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "__elephc_array_rand",
@@ -9820,6 +9820,310 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "__elephc_ini_set_include_path",
+    "description": "Internal: sets the include_path directive for ini_set() and ini_restore(), NUL bytes included, returning the previous value or false for an empty path.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_ini_set_include_path` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/__elephc_ini_set_include_path.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_ini_set_include_path",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "alloc_heap"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_ini_set_include_path"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "__elephc_ini_set_include_path"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_ini_set_include_path",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "__elephc_ini_time_limit_get",
+    "description": "Internal: reads the max_execution_time directive for ini_get() and ini_get_all().",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_ini_time_limit_get` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/__elephc_ini_time_limit_get.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_ini_time_limit_get",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "writes_heap",
+          "reads_global",
+          "alloc_heap"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_ini_time_limit_get"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "__elephc_ini_time_limit_get"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "string",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_ini_time_limit_get",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "__elephc_ini_time_limit_set",
+    "description": "Internal: sets the max_execution_time directive for ini_set() and ini_restore(), rearms the CPU timer, and returns the previous value.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "internal-compiler-surface"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": false,
+    "is_extension": false,
+    "is_internal": true,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.__elephc_ini_time_limit_set` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/__elephc_ini_time_limit_set.rs"
+    },
+    "module": "elephc",
+    "name": "__elephc_ini_time_limit_set",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "writes_process",
+          "alloc_heap"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "__elephc_ini_time_limit_set"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "__elephc_ini_time_limit_set"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "string",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "__elephc_ini_time_limit_set",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "statement",
           "optional": false,
           "type": "mixed"
@@ -19271,7 +19575,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_clamp8",
@@ -19353,7 +19657,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_color",
@@ -19435,7 +19739,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_fx",
@@ -19503,7 +19807,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_cairo_pack",
@@ -19592,7 +19896,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_elephc_img_output",
@@ -19674,7 +19978,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_gmagick_norm_color",
@@ -19735,7 +20039,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_gmagick_parse_color",
@@ -19796,7 +20100,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_gmagick_pixel_from_int",
@@ -19857,7 +20161,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_code_to_fmt",
@@ -19918,7 +20222,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_color_name",
@@ -19979,7 +20283,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_fmt_from_path",
@@ -20040,7 +20344,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_fmt_to_code",
@@ -20101,7 +20405,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_hexval",
@@ -20162,7 +20466,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_norm_color",
@@ -20230,7 +20534,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_pack2",
@@ -20298,7 +20602,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_parse_color",
@@ -20359,7 +20663,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs"
     },
     "module": "elephc",
     "name": "_imagick_pixel_from_int",
@@ -22188,7 +22492,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -23842,7 +24146,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -25322,7 +25626,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -26876,7 +27180,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "fresh"
       },
       "requirements": {
         "kind": "static",
@@ -33847,7 +34151,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_arc",
@@ -33978,7 +34282,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_arc_negative",
@@ -34074,7 +34378,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_close_path",
@@ -34135,7 +34439,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_create",
@@ -34238,7 +34542,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_curve_to",
@@ -34341,7 +34645,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_fill",
@@ -34402,7 +34706,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_fill_preserve",
@@ -34463,7 +34767,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_get_current_point",
@@ -34524,7 +34828,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_identity_matrix",
@@ -34599,7 +34903,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_create",
@@ -34674,7 +34978,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_create_from_png",
@@ -34735,7 +35039,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_get_height",
@@ -34796,7 +35100,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_image_surface_get_width",
@@ -34871,7 +35175,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_line_to",
@@ -34938,7 +35242,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_identity",
@@ -34991,7 +35295,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_rotate",
@@ -35059,7 +35363,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_scale",
@@ -35134,7 +35438,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_init_translate",
@@ -35209,7 +35513,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_multiply",
@@ -35291,7 +35595,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_matrix_transform_point",
@@ -35380,7 +35684,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_move_to",
@@ -35455,7 +35759,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_new_path",
@@ -35516,7 +35820,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_new_sub_path",
@@ -35577,7 +35881,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_paint",
@@ -35666,7 +35970,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_add_color_stop_rgb",
@@ -35790,7 +36094,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_add_color_stop_rgba",
@@ -35907,7 +36211,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_linear",
@@ -36024,7 +36328,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_radial",
@@ -36134,7 +36438,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_rgb",
@@ -36230,7 +36534,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_pattern_create_rgba",
@@ -36340,7 +36644,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_rectangle",
@@ -36429,7 +36733,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_restore",
@@ -36497,7 +36801,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_rotate",
@@ -36565,7 +36869,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_save",
@@ -36640,7 +36944,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_scale",
@@ -36722,7 +37026,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_fill_rule",
@@ -36797,7 +37101,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_line_cap",
@@ -36872,7 +37176,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_line_join",
@@ -36947,7 +37251,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_line_width",
@@ -37022,7 +37326,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_matrix",
@@ -37097,7 +37401,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_source",
@@ -37186,7 +37490,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_source_rgb",
@@ -37296,7 +37600,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_set_source_rgba",
@@ -37385,7 +37689,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_stroke",
@@ -37446,7 +37750,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_stroke_preserve",
@@ -37514,7 +37818,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_surface_write_to_png",
@@ -37589,7 +37893,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_transform",
@@ -37671,7 +37975,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/cairo.rs"
     },
     "module": "cairo",
     "name": "cairo_translate",
@@ -53912,6 +54216,124 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "extension_filename",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "dl",
+    "description": "Loads a PHP extension at runtime; a compiled program has none to load, so it warns and returns false as PHP does with enable_dl off.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.dl` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/dl.rs"
+    },
+    "module": "standard",
+    "name": "dl",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "dl"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "dl"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "dl"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "extension_filename",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "dl",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "value",
           "optional": false,
           "type": "mixed"
@@ -54555,6 +54977,185 @@
   },
   {
     "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "error_clear_last",
+    "description": "Clears the most recent error, so error_get_last() returns null until the next one.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.error_clear_last` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/error_clear_last.rs"
+    },
+    "module": "standard",
+    "name": "error_clear_last",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "error_clear_last"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_global",
+          "writes_global"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "error_clear_last"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "error_clear_last"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "void",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "error_clear_last",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "error_get_last",
+    "description": "Returns the most recent error as an array with type, message, file and line, or null when none occurred.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.error_get_last` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/error_get_last.rs"
+    },
+    "module": "standard",
+    "name": "error_get_last",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "error_get_last"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "alloc_heap",
+          "refcount_op"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "error_get_last"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "shared",
+      "runtime_functions": [
+        "error_get_last"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "?array",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "error_get_last",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
       "kind": "prelude",
       "params": [
         {
@@ -54613,7 +55214,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "error_log",
@@ -55159,7 +55760,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_imagetype",
@@ -55241,7 +55842,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_read_data",
@@ -55323,7 +55924,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_tagname",
@@ -55405,7 +56006,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "exif_thumbnail",
@@ -69162,7 +69763,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "gd_info",
@@ -69271,6 +69872,111 @@
     "since": null,
     "slug": "get_called_class",
     "sub_area": "Class"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "option",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "get_cfg_var",
+    "description": "Returns a directive's configured value: the --ini or elephc.toml setting, since a compiled program reads no php.ini; false when it was not configured.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.get_cfg_var` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/get_cfg_var.rs"
+    },
+    "module": "standard",
+    "name": "get_cfg_var",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "get_cfg_var"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "writes_heap",
+          "reads_global",
+          "alloc_heap"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "get_cfg_var"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "get_cfg_var"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "option",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "string|array|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "get_cfg_var",
+    "sub_area": "Web"
   },
   {
     "aot": {
@@ -69677,7 +70383,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_types.rs"
     },
     "module": "standard",
     "name": "get_debug_type",
@@ -70861,6 +71567,95 @@
     "since": null,
     "slug": "get_html_translation_table",
     "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "get_include_path",
+    "description": "Returns the include_path directive.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.get_include_path` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/get_include_path.rs"
+    },
+    "module": "standard",
+    "name": "get_include_path",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "get_include_path"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "writes_heap",
+          "reads_global",
+          "alloc_heap"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "get_include_path"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "get_include_path"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "get_include_path",
+    "sub_area": "Web"
   },
   {
     "aot": {
@@ -72758,7 +73553,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "getimagesize",
@@ -72819,7 +73614,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "getimagesizefromstring",
@@ -73249,7 +74044,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "getrandmax",
@@ -87891,7 +88686,7 @@
     },
     "area": "String",
     "canonical_name": "html_entity_decode",
-    "description": "Converts HTML entities in a string back into their corresponding characters. The compiled decoder supports the default quote policy (ENT_QUOTES|ENT_SUBSTITUTE|ENT_HTML401) and UTF-8 only; other flags or encodings are rejected at compile time.",
+    "description": "Converts HTML entities in a string back into their corresponding characters. Compiled code supports the HTML 4.01 doctype and UTF-8 only: a constant HTML5, XML or XHTML doctype flag or any other encoding argument is a compile error, and an HTML5, XML or XHTML flag in a variable throws at run time.",
     "eval": {
       "adapter_reason": "interpreter-specific-value-semantics",
       "area": "string",
@@ -91009,7 +91804,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "image_type_to_extension",
@@ -91077,7 +91872,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "image_type_to_mime_type",
@@ -91152,7 +91947,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageaffine",
@@ -91234,7 +92029,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageaffinematrixconcat",
@@ -91309,7 +92104,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagealphablending",
@@ -91384,7 +92179,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageantialias",
@@ -91501,7 +92296,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagearc",
@@ -91625,7 +92420,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagebmp",
@@ -91735,7 +92530,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagechar",
@@ -91866,7 +92661,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecharup",
@@ -91983,7 +92778,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorallocate",
@@ -92093,7 +92888,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorallocatealpha",
@@ -92196,7 +92991,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorat",
@@ -92292,7 +93087,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorclosest",
@@ -92402,7 +93197,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorclosestalpha",
@@ -92512,7 +93307,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorclosesthwb",
@@ -92601,7 +93396,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolordeallocate",
@@ -92690,7 +93485,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorexact",
@@ -92800,7 +93595,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorexactalpha",
@@ -92896,7 +93691,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolormatch",
@@ -92985,7 +93780,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorresolve",
@@ -93095,7 +93890,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorresolvealpha",
@@ -93219,7 +94014,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorset",
@@ -93322,7 +94117,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorsforindex",
@@ -93390,7 +94185,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolorstotal",
@@ -93458,7 +94253,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecolortransparent",
@@ -93547,7 +94342,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageconvolution",
@@ -93678,7 +94473,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopy",
@@ -93844,7 +94639,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopymerge",
@@ -94017,7 +94812,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopymergegray",
@@ -94197,7 +94992,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopyresampled",
@@ -94384,7 +95179,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecopyresized",
@@ -94515,7 +95310,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreate",
@@ -94583,7 +95378,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefrombmp",
@@ -94644,7 +95439,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromgif",
@@ -94705,7 +95500,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromjpeg",
@@ -94766,7 +95561,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefrompng",
@@ -94827,7 +95622,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromstring",
@@ -94888,7 +95683,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromtga",
@@ -94949,7 +95744,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatefromwebp",
@@ -95017,7 +95812,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecreatetruecolor",
@@ -95094,7 +95889,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecrop",
@@ -95185,7 +95980,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagecropauto",
@@ -95302,7 +96097,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagedashedline",
@@ -95398,7 +96193,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagedestroy",
@@ -95494,7 +96289,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageellipse",
@@ -95611,7 +96406,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefill",
@@ -95749,7 +96544,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledarc",
@@ -95901,7 +96696,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledellipse",
@@ -96011,7 +96806,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledpolygon",
@@ -96121,7 +96916,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilledrectangle",
@@ -96245,7 +97040,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilltoborder",
@@ -96369,7 +97164,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefilter",
@@ -96472,7 +97267,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageflip",
@@ -96540,7 +97335,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefontheight",
@@ -96601,7 +97396,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagefontwidth",
@@ -96676,7 +97471,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagegammacorrect",
@@ -96751,7 +97546,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagegetinterpolation",
@@ -96819,7 +97614,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagegif",
@@ -96894,7 +97689,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageinterlace",
@@ -96962,7 +97757,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageistruecolor",
@@ -97037,7 +97832,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagejpeg",
@@ -97119,7 +97914,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagelayereffect",
@@ -97222,7 +98017,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageline",
@@ -97332,7 +98127,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageopenpolygon",
@@ -97414,7 +98209,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepalettecopy",
@@ -97482,7 +98277,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepalettetotruecolor",
@@ -97564,7 +98359,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepng",
@@ -97660,7 +98455,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagepolygon",
@@ -97770,7 +98565,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagerectangle",
@@ -97880,7 +98675,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imageresolution",
@@ -97976,7 +98771,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagerotate",
@@ -98065,7 +98860,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesavealpha",
@@ -98156,7 +98951,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagescale",
@@ -98247,7 +99042,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesetinterpolation",
@@ -98336,7 +99131,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesetpixel",
@@ -98425,7 +99220,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesetthickness",
@@ -98528,7 +99323,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagestring",
@@ -98659,7 +99454,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagestringup",
@@ -98755,7 +99550,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesx",
@@ -98816,7 +99611,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagesy",
@@ -98891,7 +99686,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagetruecolortopalette",
@@ -98958,7 +99753,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagetypes",
@@ -99025,7 +99820,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/gd.rs"
     },
     "module": "gd",
     "name": "imagewebp",
@@ -99328,7 +100123,7 @@
       },
       "ownership": {
         "argument_indexes": [],
-        "kind": "may_alias_arguments"
+        "kind": "non_heap"
       },
       "requirements": {
         "kind": "static",
@@ -99637,6 +100432,81 @@
           "name": "option",
           "optional": false,
           "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "string|int|float|bool|null"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "ini_alter",
+    "description": "Alias of ini_set(): overrides a configuration directive for the rest of the request.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/shared_ini_prelude.rs",
+      "codegen_function": "ini_alter",
+      "notes": [
+        "Implemented by the compiler-injected web prelude."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
+    },
+    "module": "standard",
+    "name": "ini_alter",
+    "semantics": null,
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "option",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "value",
+          "optional": false,
+          "type": "string|int|float|bool|null"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "ini_alter",
+    "sub_area": "Web"
+  },
+  {
+    "aot": {
+      "kind": "prelude",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "option",
+          "optional": false,
+          "type": "string"
         }
       ],
       "required_param_count": 1,
@@ -99666,7 +100536,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "ini_get",
@@ -99734,7 +100604,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "ini_get_all",
@@ -99761,6 +100631,125 @@
     },
     "since": null,
     "slug": "ini_get_all",
+    "sub_area": "Web"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shorthand",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "ini_parse_quantity",
+    "description": "Parses an ini quantity such as 128M with PHP's prefixes and multipliers, warning about invalid input.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.ini_parse_quantity` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/ini_parse_quantity.rs"
+    },
+    "module": "standard",
+    "name": "ini_parse_quantity",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "ini_parse_quantity"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "ini_parse_quantity"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "ini_parse_quantity"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "shorthand",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "int",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "ini_parse_quantity",
     "sub_area": "Web"
   },
   {
@@ -99802,7 +100791,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_system.rs"
     },
     "module": "standard",
     "name": "ini_restore",
@@ -99870,7 +100859,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "ini_set",
@@ -106757,7 +107746,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "iptcembed",
@@ -106832,7 +107821,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_image.rs"
     },
     "module": "standard",
     "name": "iptcparse",
@@ -113413,7 +114402,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "lcg_value",
@@ -118483,13 +119472,7 @@
         "kind": "fresh"
       },
       "requirements": {
-        "kind": "static",
-        "values": [
-          {
-            "kind": "bridge",
-            "name": "elephc_mbstring"
-          }
-        ]
+        "kind": "shared"
       },
       "result_type": "checked",
       "runtime_functions": [
@@ -126420,13 +127403,7 @@
         "kind": "fresh"
       },
       "requirements": {
-        "kind": "static",
-        "values": [
-          {
-            "kind": "bridge",
-            "name": "elephc_mbstring"
-          }
-        ]
+        "kind": "shared"
       },
       "result_type": "checked",
       "runtime_functions": [
@@ -127608,13 +128585,7 @@
         "kind": "fresh"
       },
       "requirements": {
-        "kind": "static",
-        "values": [
-          {
-            "kind": "bridge",
-            "name": "elephc_mbstring"
-          }
-        ]
+        "kind": "shared"
       },
       "result_type": "checked",
       "runtime_functions": [
@@ -128195,13 +129166,7 @@
         "kind": "fresh"
       },
       "requirements": {
-        "kind": "static",
-        "values": [
-          {
-            "kind": "bridge",
-            "name": "elephc_mbstring"
-          }
-        ]
+        "kind": "shared"
       },
       "result_type": "checked",
       "runtime_functions": [
@@ -128358,13 +129323,7 @@
         "kind": "fresh"
       },
       "requirements": {
-        "kind": "static",
-        "values": [
-          {
-            "kind": "bridge",
-            "name": "elephc_mbstring"
-          }
-        ]
+        "kind": "shared"
       },
       "result_type": "checked",
       "runtime_functions": [
@@ -133205,7 +134164,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "mt_getrandmax",
@@ -133417,7 +134376,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "mt_srand",
@@ -133485,7 +134444,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_affected_rows",
@@ -133553,7 +134512,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_autocommit",
@@ -133635,7 +134594,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_begin_transaction",
@@ -133731,7 +134690,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_change_user",
@@ -133813,7 +134772,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_character_set_name",
@@ -133874,7 +134833,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_close",
@@ -133949,7 +134908,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_commit",
@@ -134059,7 +135018,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_connect",
@@ -134147,7 +135106,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_connect_errno",
@@ -134192,7 +135151,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_connect_error",
@@ -134252,7 +135211,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_data_seek",
@@ -134320,7 +135279,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_debug",
@@ -134381,7 +135340,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_dump_debug_info",
@@ -134442,7 +135401,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_errno",
@@ -134503,7 +135462,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_error",
@@ -134564,7 +135523,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_error_list",
@@ -134632,7 +135591,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_escape_string",
@@ -134707,7 +135666,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_execute",
@@ -134789,7 +135748,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_execute_query",
@@ -134871,7 +135830,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_all",
@@ -134946,7 +135905,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_array",
@@ -135014,7 +135973,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_assoc",
@@ -135082,7 +136041,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_column",
@@ -135150,7 +136109,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_field",
@@ -135218,7 +136177,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_field_direct",
@@ -135286,7 +136245,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_fields",
@@ -135347,7 +136306,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_lengths",
@@ -135422,7 +136381,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_object",
@@ -135497,7 +136456,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_fetch_row",
@@ -135558,7 +136517,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_field_count",
@@ -135626,7 +136585,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_field_seek",
@@ -135694,7 +136653,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_field_tell",
@@ -135755,7 +136714,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_free_result",
@@ -135816,7 +136775,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_charset",
@@ -135877,7 +136836,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_client_info",
@@ -135930,7 +136889,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_client_stats",
@@ -135975,7 +136934,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_client_version",
@@ -136028,7 +136987,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_connection_stats",
@@ -136089,7 +137048,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_host_info",
@@ -136142,7 +137101,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_links_stats",
@@ -136195,7 +137154,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_proto_info",
@@ -136256,7 +137215,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_server_info",
@@ -136317,7 +137276,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_server_version",
@@ -136378,7 +137337,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_get_warnings",
@@ -136439,7 +137398,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_info",
@@ -136492,7 +137451,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_init",
@@ -136545,7 +137504,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_insert_id",
@@ -136613,7 +137572,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_kill",
@@ -136681,7 +137640,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_more_results",
@@ -136749,7 +137708,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_multi_query",
@@ -136817,7 +137776,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_next_result",
@@ -136878,7 +137837,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_num_fields",
@@ -136939,7 +137898,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_num_rows",
@@ -137014,7 +137973,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_options",
@@ -137089,7 +138048,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_ping",
@@ -137178,7 +138137,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_poll",
@@ -137274,7 +138233,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_prepare",
@@ -137356,7 +138315,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_query",
@@ -137438,7 +138397,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_quote_string",
@@ -137555,7 +138514,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_real_connect",
@@ -137672,7 +138631,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_real_escape_string",
@@ -137747,7 +138706,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_real_query",
@@ -137815,7 +138774,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_reap_async_query",
@@ -137883,7 +138842,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_refresh",
@@ -137958,7 +138917,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_release_savepoint",
@@ -138026,7 +138985,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_report",
@@ -138101,7 +139060,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_rollback",
@@ -138183,7 +139142,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_savepoint",
@@ -138258,7 +139217,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_select_db",
@@ -138333,7 +139292,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_set_charset",
@@ -138415,7 +139374,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_set_opt",
@@ -138490,7 +139449,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_sqlstate",
@@ -138586,7 +139545,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_ssl_set",
@@ -138682,7 +139641,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stat",
@@ -138743,7 +139702,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_affected_rows",
@@ -138811,7 +139770,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_attr_get",
@@ -138893,7 +139852,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_attr_set",
@@ -138975,7 +139934,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_bind_param",
@@ -139043,7 +140002,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_bind_result",
@@ -139104,7 +140063,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_close",
@@ -139172,7 +140131,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_data_seek",
@@ -139240,7 +140199,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_errno",
@@ -139301,7 +140260,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_error",
@@ -139362,7 +140321,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_error_list",
@@ -139430,7 +140389,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_execute",
@@ -139498,7 +140457,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_fetch",
@@ -139559,7 +140518,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_field_count",
@@ -139620,7 +140579,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_free_result",
@@ -139681,7 +140640,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_get_result",
@@ -139742,7 +140701,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_get_warnings",
@@ -139803,7 +140762,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_init",
@@ -139864,7 +140823,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_insert_id",
@@ -139925,7 +140884,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_more_results",
@@ -139986,7 +140945,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_next_result",
@@ -140047,7 +141006,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_num_rows",
@@ -140108,7 +141067,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_param_count",
@@ -140176,7 +141135,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_prepare",
@@ -140244,7 +141203,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_reset",
@@ -140305,7 +141264,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_result_metadata",
@@ -140380,7 +141339,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_send_long_data",
@@ -140455,7 +141414,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_sqlstate",
@@ -140516,7 +141475,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_stmt_store_result",
@@ -140584,7 +141543,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_store_result",
@@ -140652,7 +141611,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_thread_id",
@@ -140705,7 +141664,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_thread_safe",
@@ -140758,7 +141717,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_use_result",
@@ -140819,7 +141778,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/mysqli.rs"
     },
     "module": "mysqli",
     "name": "mysqli_warning_count",
@@ -145071,7 +146030,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_compile_file",
@@ -145124,7 +146083,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_get_configuration",
@@ -145177,7 +146136,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_get_status",
@@ -145245,7 +146204,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_invalidate",
@@ -145313,7 +146272,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_is_script_cached",
@@ -145374,7 +146333,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_is_script_cached_in_file_cache",
@@ -145435,7 +146394,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_jit_blacklist",
@@ -145488,7 +146447,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/zend_opcache.rs"
     },
     "module": "zend opcache",
     "name": "opcache_reset",
@@ -146650,7 +147609,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_string.rs"
     },
     "module": "standard",
     "name": "pack",
@@ -146718,7 +147677,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_string.rs"
     },
     "module": "standard",
     "name": "parse_str",
@@ -152267,7 +153226,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/pdo.rs"
     },
     "module": "pdo",
     "name": "pdo_drivers",
@@ -165180,6 +166139,184 @@
   },
   {
     "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "php_ini_loaded_file",
+    "description": "Returns the loaded php.ini path; a compiled program reads none, so it returns false.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.php_ini_loaded_file` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/php_ini_loaded_file.rs"
+    },
+    "module": "standard",
+    "name": "php_ini_loaded_file",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "php_ini_loaded_file"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "writes_heap",
+          "reads_global",
+          "alloc_heap"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "php_ini_loaded_file"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "php_ini_loaded_file"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "php_ini_loaded_file",
+    "sub_area": "Web"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "php_ini_scanned_files",
+    "description": "Returns the additional ini files that were scanned; a compiled program reads none, so it returns false.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.php_ini_scanned_files` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/php_ini_scanned_files.rs"
+    },
+    "module": "standard",
+    "name": "php_ini_scanned_files",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "php_ini_scanned_files"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "writes_heap",
+          "reads_global",
+          "alloc_heap"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "php_ini_scanned_files"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "php_ini_scanned_files"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "php_ini_scanned_files",
+    "sub_area": "Web"
+  },
+  {
+    "aot": {
       "kind": "prelude",
       "params": [],
       "required_param_count": 0,
@@ -165209,7 +166346,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_system.rs"
     },
     "module": "standard",
     "name": "php_sapi_name",
@@ -167289,7 +168426,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/pcre.rs"
     },
     "module": "pcre",
     "name": "preg_grep",
@@ -173409,7 +174546,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "random_bytes",
@@ -174039,7 +175176,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/exif.rs"
     },
     "module": "exif",
     "name": "read_exif_data",
@@ -175817,6 +176954,112 @@
     "since": null,
     "slug": "realpath_cache_size",
     "sub_area": "Filesystem"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": "args"
+    },
+    "area": "Misc",
+    "canonical_name": "register_shutdown_function",
+    "description": "Registers a callback, with its arguments, to run when the script ends or exit() is called.",
+    "eval": {
+      "kind": "none",
+      "supported": false,
+      "unsupported_reason": "eval-implementation-pending"
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `eir_primitive` strategy from the single-source builtin descriptor.",
+        "Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/register_shutdown_function.rs"
+    },
+    "module": "standard",
+    "name": "register_shutdown_function",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "direct_only",
+        "reason": "register_shutdown_function() cannot be called through a run-time function name or a first-class callable"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "alloc_heap",
+          "refcount_op",
+          "may_throw",
+          "may_fatal"
+        ]
+      },
+      "lowering": {
+        "kind": "eir"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [],
+      "target_strategy": "eir_primitive",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "callback",
+          "optional": false,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "void",
+      "variadic": "args"
+    },
+    "since": null,
+    "slug": "register_shutdown_function",
+    "sub_area": "System"
   },
   {
     "aot": {
@@ -178266,7 +179509,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_abort",
@@ -178319,7 +179562,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_cache_expire",
@@ -178380,7 +179623,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_cache_limiter",
@@ -178433,7 +179676,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_commit",
@@ -178486,7 +179729,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_create_id",
@@ -178547,7 +179790,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_decode",
@@ -178600,7 +179843,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_destroy",
@@ -178645,7 +179888,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_encode",
@@ -178690,7 +179933,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_gc",
@@ -178735,7 +179978,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_get_cookie_params",
@@ -178788,7 +180031,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_id",
@@ -178849,7 +180092,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_module_name",
@@ -178910,7 +180153,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_name",
@@ -178971,7 +180214,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_regenerate_id",
@@ -179024,7 +180267,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_register_shutdown",
@@ -179069,7 +180312,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_reset",
@@ -179122,7 +180365,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_save_path",
@@ -179175,7 +180418,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_set_cookie_params",
@@ -179284,7 +180527,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_set_save_handler",
@@ -179401,7 +180644,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_start",
@@ -179454,7 +180697,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_status",
@@ -179499,7 +180742,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_unset",
@@ -179544,7 +180787,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/session.rs"
     },
     "module": "session",
     "name": "session_write_close",
@@ -179990,6 +181233,225 @@
   },
   {
     "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "include_path",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "set_include_path",
+    "description": "Sets the include_path directive and returns its previous value, or false for an empty path.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.set_include_path` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/set_include_path.rs"
+    },
+    "module": "standard",
+    "name": "set_include_path",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "set_include_path"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "alloc_heap",
+          "may_throw"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "set_include_path"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "set_include_path"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "include_path",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "set_include_path",
+    "sub_area": "Web"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "seconds",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "set_time_limit",
+    "description": "Sets max_execution_time and restarts the CPU timer that ends the script with a fatal error when it expires; 0 removes the limit.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.set_time_limit` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/set_time_limit.rs"
+    },
+    "module": "standard",
+    "name": "set_time_limit",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "set_time_limit"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "writes_process",
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "set_time_limit"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "checked",
+      "runtime_functions": [
+        "set_time_limit"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "checker_hook",
+        "lazy": false
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "seconds",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "set_time_limit",
+    "sub_area": "Web"
+  },
+  {
+    "aot": {
       "kind": "prelude",
       "params": [
         {
@@ -180069,7 +181531,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "setcookie",
@@ -180316,7 +181778,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_web.rs"
     },
     "module": "standard",
     "name": "setrawcookie",
@@ -183050,7 +184512,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_io.rs"
     },
     "module": "standard",
     "name": "socket_set_timeout",
@@ -201713,7 +203175,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/random.rs"
     },
     "module": "random",
     "name": "srand",
@@ -203427,6 +204889,126 @@
     },
     "since": null,
     "slug": "str_replace",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "string",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "str_rot13",
+    "description": "Shifts ASCII letters by thirteen places while preserving other bytes.",
+    "eval": {
+      "adapter_reason": "interpreter-specific-value-semantics",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/str_rot13.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "string",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [
+      "```php\necho str_rot13('Hello, PHP!'); // Uryyb, CUC!\n```"
+    ],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.string.rot13` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/string/str_rot13.rs"
+    },
+    "module": "standard",
+    "name": "str_rot13",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic"
+      },
+      "effects": {
+        "kind": "static",
+        "names": []
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "string.rot13"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "string",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "string",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "str_rot13",
     "sub_area": "String"
   },
   {
@@ -212617,6 +214199,172 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "haystack",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "needle",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "before_needle",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "stristr",
+    "description": "Returns the matching suffix or preceding prefix from a case-insensitive substring search, or false.",
+    "eval": {
+      "adapter_reason": "interpreter-specific-value-semantics",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/stristr.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "haystack",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "needle",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "before_needle",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [
+      "```php\necho stristr(\"Hello World\", \"WORLD\");  // World\n```"
+    ],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.stristr` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/string/stristr.rs"
+    },
+    "module": "standard",
+    "name": "stristr",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": []
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "stristr"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "checked",
+      "runtime_functions": [
+        "stristr"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "checker_hook",
+        "lazy": false
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "haystack",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "needle",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "before_needle",
+          "optional": true,
+          "type": "bool"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "stristr",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "string",
           "optional": false,
           "type": "string"
@@ -213283,6 +215031,153 @@
     },
     "since": null,
     "slug": "strncmp",
+    "sub_area": "String"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "string",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "characters",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "String",
+    "canonical_name": "strpbrk",
+    "description": "Returns the suffix beginning at the first character from a byte set, or false if none occurs.",
+    "eval": {
+      "adapter_reason": "interpreter-specific-value-semantics",
+      "area": "string",
+      "execution": "interpreter-adapter",
+      "home_file": "crates/elephc-magician/src/interpreter/builtins/string/strpbrk.rs",
+      "hooks": [
+        "direct",
+        "values"
+      ],
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "string",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "characters",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 2,
+      "runtime_builtin_id": null,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "eval_only": false,
+    "examples": [
+      "```php\necho strpbrk(\"hello world\", \"ow\"); // o world\n```"
+    ],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.strpbrk` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/string/strpbrk.rs"
+    },
+    "module": "standard",
+    "name": "strpbrk",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "static_only",
+        "reason": "typed backend operation has no runtime-selected wrapper contract"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "may_throw"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "strpbrk"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "checked",
+      "runtime_functions": [
+        "strpbrk"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "checker_hook",
+        "lazy": false
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "string",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "characters",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "string|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "strpbrk",
     "sub_area": "String"
   },
   {
@@ -218986,7 +220881,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/date.rs"
     },
     "module": "date",
     "name": "timezone_abbreviations_list",
@@ -219116,7 +221011,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/date.rs"
     },
     "module": "date",
     "name": "timezone_location_get",
@@ -219479,7 +221374,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/date.rs"
     },
     "module": "date",
     "name": "timezone_transitions_get",
@@ -219748,7 +221643,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs"
     },
     "module": "tokenizer",
     "name": "token_get_all",
@@ -219836,7 +221731,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs"
     },
     "module": "tokenizer",
     "name": "token_name",
@@ -221818,7 +223713,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_system.rs"
     },
     "module": "standard",
     "name": "uniqid",
@@ -223503,7 +225398,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/standard_types.rs"
     },
     "module": "standard",
     "name": "var_export",
@@ -231574,7 +233469,7 @@
       ],
       "runtime_helpers": [],
       "sig_arm": null,
-      "sig_file": "crates/elephc-builtin-contract/src/catalog_data.rs"
+      "sig_file": "crates/elephc-builtin-contract/src/catalog_data/core.rs"
     },
     "module": "core",
     "name": "zend_version",

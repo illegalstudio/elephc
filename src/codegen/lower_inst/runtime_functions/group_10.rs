@@ -368,8 +368,14 @@ pub(super) fn lower(
         RuntimeFnId::StrstrLen => Some({
             crate::codegen::lower_inst::builtins::strings::lower_strstr_len(ctx, inst)
         }),
+        RuntimeFnId::Strpbrk => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_strpbrk(ctx, inst)
+        }),
         RuntimeFnId::Strstr => Some({
             crate::codegen::lower_inst::builtins::strings::lower_strstr(ctx, inst)
+        }),
+        RuntimeFnId::Stristr => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_stristr(ctx, inst)
         }),
         RuntimeFnId::Strrchr => Some({
             crate::codegen::lower_inst::builtins::strings::lower_strrchr(ctx, inst)

@@ -657,6 +657,32 @@ bridge archive for it as a `BridgeIdentity` requirement, so `extension_loaded('m
 stays true, but nothing in the archive is referenced. Arrays, nullable or coerced
 subjects, dynamic encodings, spread arguments and callable uses keep the bridge.
 
+UTF-8 case mapping takes the same route when the program asks nothing else of the
+bridge. `mb_strtolower()`, `mb_strtoupper()` and `mb_convert_case()` with a constant
+mode call `__rt_mb_case_utf8`; `mb_stripos()` and `mb_strripos()`, including the raw
+integer form the cast sink produces, call `__rt_mb_stripos_utf8`. The subjects must be
+typed `string`, the offset `int`, and the encoding omitted, a constant `null`, or a
+literal `UTF-8`/`UTF8`. Unlike validation these calls depend on mbstring state, the
+internal encoding and the substitute character, so they are native only when the whole
+program is: every setter of that state (`mb_internal_encoding()`,
+`mb_substitute_character()`, `ini_set()`) needs the bridge runtime, and a program that
+starts with a compile-time `--ini` mbstring or `default_charset` setting keeps the
+bridge as well. With the bridge out, the internal encoding is UTF-8 and the substitute
+character is `?` for the whole run. Discovery sets the `mb_case` runtime feature for
+such a program and clears it whenever the mbstring or eval bridge feature is on, so one
+program never mixes the two implementations.
+
+The helpers port the bridge's algorithm rather than approximate it: conversion in
+64-codepoint batches, Greek final sigma with its look-behind and look-ahead across
+batches, titlecase word state, full and simple mappings, and one substitute per maximal
+invalid sequence. Search folds both operands with simple case folding and replaces each
+invalid sequence by a `0xFF` byte, so malformed input matches only itself. They read six
+tables (`_mb_case_upper`, `_lower`, `_title`, `_fold`, `_cased`, `_ignorable`, about
+58 KiB together) emitted only with the `mb_case` feature.
+`scripts/mbstring/generate_runtime_case_tables.py` derives them from the bridge crate's
+Unicode tables into `src/codegen_support/runtime/data/mb_case/`, and a unit test fails
+when the two disagree.
+
 The bridge's codec tables are compacted at build time. `crates/elephc-mbstring/build.rs`
 reads the generated `src/encoding/data/*.bin` files named by `index_table!` and
 `dense_table!` in the catalog: sorted key/value indexes become fixed-width offset
@@ -979,9 +1005,36 @@ and only then does the host advance. The builder retains the first `auto` expans
 and rejects finalization after a failed entry. This allows callbacks between
 elements without retaining a Rust request-state borrow across PHP execution.
 
+### ext/standard string routines
+
+These routines back the native `ext/standard` string builtins and are emitted for
+both architectures. Most of their builtins also reach them from `eval()` through the
+runtime bridge. `str_rot13()` and `strpbrk()` run on their own Magician implementations
+inside `eval()`, and the locale helpers serve compiled numeric conversion (numeric
+strings, float formatting, `unserialize()`, JSON) rather than a builtin.
+
+| Routine | What it does |
+|---|---|
+| `__rt_strspn` | Length of the initial segment that matches (or, for `strcspn()`, avoids) a character mask, shared by `strspn()` and `strcspn()` |
+| `__rt_strpbrk_pos` | Offset of the first byte of a string that appears in a character set, searched through a 256-bit byte bitmap |
+| `__rt_strrchr_pos` | Last offset of one byte in a string, for `strrchr()` |
+| `__rt_substr_compare` | `substr_compare()` with PHP's offset, length, and case-insensitive rules |
+| `__rt_levenshtein` | Levenshtein distance with PHP's insertion, replacement, and deletion costs |
+| `__rt_soundex` | Four-character Soundex key |
+| `__rt_str_rot13` | Bytewise ROT13 that preserves NUL, punctuation, and non-ASCII bytes |
+| `__rt_str_shuffle` | Random permutation of a string's bytes |
+| `__rt_stripcslashes` / `__rt_quoted_printable_decode` | Decode C-style backslash escapes and quoted-printable text |
+| `__rt_convert_uuencode` / `__rt_convert_uudecode` | Uuencode and uudecode a binary string |
+| `__rt_utf8_encode` / `__rt_utf8_decode` | Convert between ISO-8859-1 and UTF-8 |
+| `__rt_htmlspecialchars_decode` | Decode the entities `htmlspecialchars()` produces, honoring the quote flags |
+| `__rt_get_html_translation_table` | Build the entity table for a table, flag, and charset selection from runtime data generated from PHP 8.5.10 |
+| `__rt_http_build_query` / `__rt_http_build_query_walk` | Encode nested arrays and objects as a query string; the walk recurses into nested keys |
+| `__rt_unpack` | Decode a binary string by an `unpack()` format into an array |
+| `__rt_locale_strtod` / `__rt_normalize_decimal_point` | `__rt_locale_strtod` parses numbers through `strtod_l` with a process-wide `"C"` locale; `__rt_normalize_decimal_point` asks `localeconv()` for the decimal separator and rewrites it to `.` in a formatted float. Numeric strings and float output keep `.` after `setlocale()` |
+
 ## Callable routines
 
-**Source:** `src/codegen_support/runtime/callables/` (7 files including `mod.rs`)
+**Source:** `src/codegen_support/runtime/callables/` (8 files including `mod.rs`)
 
 These routines implement the runtime fallback path for `is_callable()` when the argument is not a compile-time literal or statically known callable value, plus the `Closure::bind` family helper. They consult generated metadata for builtins, user functions, public methods, public static methods, and `__invoke` objects.
 
@@ -1015,7 +1068,7 @@ Extern callback trampolines use the same descriptor invoker from a C-facing entr
 
 ## Array routines
 
-**Source:** `src/codegen_support/runtime/arrays/` (212 top-level Rust files plus 14 nested target/debug/test helpers)
+**Source:** `src/codegen_support/runtime/arrays/` (239 top-level Rust files plus 26 nested target/debug/test helpers)
 
 ### Core allocation
 
@@ -1025,9 +1078,9 @@ The five `__rt_memory_*` helpers are constant-time leaf routines that never allo
 |---|---|---|---|
 | `__rt_heap_alloc` | Free-list + bump allocator with a 16-byte `[size:4][refcount:4][kind:8]` header | `x0` = size | `x0` = pointer |
 | `__rt_heap_grow_tail` | Extend a live bump-tail allocation in place, updating its payload size and live/peak byte counters without counting a new allocation | `x0` = pointer, `x1` = requested payload bytes | unchanged pointer on success, null when the caller must fall back |
-| `__rt_memory_get_usage` | Read current live bytes, including block headers and allocator rounding, or reserved arena capacity | `x0` / `rdi` = `real_usage` flag | `x0` / `rax` = `_gc_live`, or `_heap_max` for a nonzero flag |
-| `__rt_memory_get_peak_usage` | Read peak live bytes, or reserved arena capacity | `x0` / `rdi` = `real_usage` flag | `x0` / `rax` = `_gc_peak`, or `_heap_max` for a nonzero flag |
-| `__rt_memory_reset_peak_usage` | Copy `_gc_live` into `_gc_peak` without changing allocation/free counters | None | No PHP return value |
+| `__rt_memory_get_usage` | Read current live bytes, including block headers and allocator rounding, or reserved arena capacity | `x0` / `rdi` = `real_usage` flag | `x0` / `rax` = `_gc_live + _bridge_live` (bytes Rust bridges hold outside the heap, as php counts FFI memory), or `_heap_max` for a nonzero flag |
+| `__rt_memory_get_peak_usage` | Read peak live bytes, or reserved arena capacity | `x0` / `rdi` = `real_usage` flag | `x0` / `rax` = the larger of `_gc_peak + _bridge_live` (the open bridge epoch) and `_bridge_peak` (the closed ones), or `_heap_max + _bridge_live_max` for a nonzero flag |
+| `__rt_memory_reset_peak_usage` | Copy `_gc_live` into `_gc_peak`, copy `_bridge_live` into `_bridge_live_max`, and clear `_bridge_peak` and `_gc_peak_all` without changing allocation/free counters | None | No PHP return value |
 | `__rt_memory_get_allocations` | Read the cumulative allocation event counter | None | `x0` / `rax` = `_gc_allocs` |
 | `__rt_memory_get_frees` | Read the cumulative free event counter | None | `x0` / `rax` = `_gc_frees` |
 | `__rt_heap_free` | Return block to free list (bump reset if last block) | `x0` = pointer | — |
@@ -1062,7 +1115,8 @@ The five `__rt_memory_*` helpers are constant-time leaf routines that never allo
 | `__rt_array_push_int` | Append int to array (grows if needed) | `x0` = array, `x1` = value | `x0` = array |
 | `__rt_array_push_refcounted` | `incref` borrowed heap payload, then append it as an 8-byte array element | `x0` = array, `x1` = heap ptr | `x0` = array |
 | `__rt_array_push_str` | Persist string + append to array (grows if needed) | `x0` = array, `x1`/`x2` = str | `x0` = array |
-| `__rt_sort_int` / `__rt_rsort_int` | In-place integer sort ascending or descending; a non-increasing input for `sort` (or non-decreasing for `rsort`) is recognized and reversed in one pass before the insertion sort | `x0` = array | — |
+| `__rt_merge_sort` | The one stable `O(n log n)` slot permuter behind `sort()`, `rsort()` and `usort()` on indexed arrays: `(base, nbytes, esize, thunk, userfn, env)` with 8- or 16-byte slots and a comparison thunk `thunk(pa, pb, userfn, env)` whose positive result moves the left slot behind the right one. A bottom-up merge sort (no recursion, at most `n * ceil(log2 n)` thunk calls on any input; runs already in order are copied without merging) that reads the array only until its last step and merges between two `malloc`ed scratch buffers, so a comparator that throws leaves the array untouched and an inconsistent comparator can only yield some permutation of the slots. The scratch allocation is lost when a comparator throws through the frame | `x0` = payload base, `x1` = payload bytes, `x2` = slot size, `x3` = thunk, `x4` = user callback, `x5` = environment | — |
+| `__rt_sort_int` / `__rt_rsort_int` | Entry stubs for an indexed integer array: load the merge-sort arguments and tail-call `__rt_merge_sort` with the signed-integer thunk (`__rt_msort_cmp_int_asc` / `_desc`) | `x0` = array | — |
 | `__rt_mixed_sort_require_scalars` | Guard `sort()` / `rsort()` on a runtime-typed (`Array(Mixed)`) array: walks every element first and terminates with `Fatal error: sorting Mixed arrays containing non-scalar values is not supported` for a nested array, object, resource, or boxed callable, so an unsupported container is refused instead of ordered wrongly | `x0` = array | — |
 | `__rt_str_persist` | Copy string from concat_buf to heap; a heap block stamped `CONCAT_TEMP_HEAP_KIND` is adopted in place instead of copied | `x1`/`x2` = str | `x1`/`x2` = heap str |
 | `__rt_str_claim` | Give a possibly transient string one owner without copying: retag a `CONCAT_TEMP_HEAP_KIND` block as heap kind 1 in place, return every other payload unchanged (lowering of `EnsureOwned`) | `x1`/`x2` = str | `x1`/`x2` = same str |
@@ -1113,6 +1167,8 @@ A callback with a declared `int` return cannot use the fused kernel blindly: an 
 | `__rt_hash_unpin` | Remove one pin and release its physical root through ordinary deep cleanup, which may invoke destructors | `x0` = pinned hash | None |
 | `__rt_hash_grow` | Separate shared values, then replace entry storage at twice the capacity | `x0` = hash | `x0` = possibly separated hash |
 | `__rt_hash_grow_owned` | Rehash an internal construction array while preserving its header and aliases, without copy-on-write separation | `x0` = hash | `x0` = same hash |
+| `__rt_hash_compact` | Separate shared values, then rebuild entry storage at the same capacity to drop tombstones; called by `__rt_hash_set` when a long probe chain starts on one | `x0` = hash | `x0` = possibly separated hash |
+| `__rt_hash_compact_owned` | Same rebuild without copy-on-write separation; shares its body with `__rt_hash_grow_owned` | `x0` = hash | `x0` = same hash |
 | `__rt_hash_set` | Insert/update (grows at 75% load) | `x0`=hash, `x1`/`x2`=normalized key, `x3`/`x4`=value, `x5`=value_tag | `x0` = hash |
 | `__rt_hash_set_shared` | Insert into an already selected pending-write payload without another copy-on-write split | Same arguments as `__rt_hash_set` | `x0` = hash |
 | `__rt_hash_append` | Append with PHP's next automatic integer key (largest existing int key + 1, or 0), then delegate to `__rt_hash_set` | `x0`=hash, `x3`/`x4`=value, `x5`=value_tag | `x0` = hash |
@@ -1188,8 +1244,10 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 | `__rt_array_reduce` | Reduce an indexed array of 8-byte payload slots to a single value via callback; an optional fourth argument carries a captured-callback environment |
 | `__rt_array_reduce_str` | Reduce an indexed string array's 16-byte `[ptr][len]` slots into one integer accumulator, passing each element to the callback as a pointer/length pair; an optional fourth argument carries a captured-callback environment |
 | `__rt_array_walk` | Call callback on each element (side-effects); an optional third argument carries a captured-callback environment |
-| `__rt_usort` | Sort an indexed array of 8-byte payload slots using a user comparison callback; an optional third argument carries a captured-callback environment |
-| `__rt_usort_str` | Stable insertion sort over an indexed string array's 16-byte `[ptr][len]` slots using a user comparison callback that receives both strings as pointer/length pairs; an optional third argument carries a captured-callback environment |
+| `__rt_sort_str` / `__rt_rsort_str` | Entry stubs for an indexed string array's 16-byte `[ptr][len]` slots: tail-call `__rt_merge_sort` with a thunk over `__rt_str_smart_cmp` (PHP's `SORT_REGULAR` string ordering, so `"9" < "10"` and `"1e1" == "10"`); `rsort` negates the result so equal elements keep their order |
+| `__rt_usort` | Sort an indexed array of 8-byte payload slots through `__rt_merge_sort` using a user comparison callback (thunk `__rt_msort_cmp_user`); an optional third argument carries a captured-callback environment. Stable, at most `n * ceil(log2 n)` callback calls |
+| `__rt_usort_str` | Same over an indexed string array's 16-byte `[ptr][len]` slots (thunk `__rt_msort_cmp_user_str`): the callback receives both strings as pointer/length pairs; an optional third argument carries a captured-callback environment |
+| `__rt_array_intersect_hash` | `array_intersect()` and `array_diff()` over hash storage: compares each first-operand value's string cast with the second operand's and keeps the first operand's keys |
 
 ### Reference counting
 
@@ -1207,13 +1265,32 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 | `__rt_decref_mixed` | Decrement refcount, deep-free mixed cell if zero | `x0` = mixed pointer | — |
 | `__rt_decref_object` | Decrement refcount, free object if zero | `x0` = object pointer | — |
 | `__rt_gc_note_child_ref` | Add one transient incoming edge to a heap child during cycle counting | `x0` = child pointer | — |
-| `__rt_gc_mark_reachable` | Recursively mark array/hash/object blocks reachable from external roots | `x0` = pointer | — |
+| `__rt_gc_mark_reachable` | Mark array/hash/object blocks reachable from external roots; the outermost call visits a worklist, so the native stack does not grow with the graph | `x0` = pointer | — |
+| `__rt_gc_mark_push` | Queue a freshly marked node for the outermost marking call (off-heap worklist, grown with `realloc`) | `x0` = pointer | — |
+| `__rt_gc_mark_pop` | Take the most recently queued node, or zero when the worklist is empty | — | `x0` = pointer or 0 |
+| `__rt_gc_mark_stack_release` | Free the off-heap worklist and zero its pointer, capacity and count; called once per collection from `__rt_gc_finish_candidates` | — | — |
+| `__rt_free_defer` | Park a dead container on the pending-release list when the stack is nearly exhausted | `x0` = pointer | — |
+| `__rt_free_drain` | Free every parked container in a loop, behind the same exception boundary as a direct child | `x0` = address of the caller's pending-Throwable slot | — |
+| `__rt_free_deferred_dispatch` | Free one parked container through the deep-free routine for its heap kind | `x0` = pointer | — |
 | `__rt_gc_collect_cycles` | Run the targeted cycle collector over heap-backed arrays/hashes/objects | — | — |
 | `__rt_gc_collect_cycles_budgeted` | Automatic unset safe point: collect once the saved per-safe-point scan credit covers `_heap_off` or live bytes reach `_gc_safe_point_live_limit` (always in candidate mode) | — | — |
 | `__rt_mixed_free_deep` | Free a mixed cell and release any nested heap-backed payload; for tag-9 resources, dispatch the kind-specific destructor (kind 1 `close`, kind 2 `__rt_hash_ctx_free`, kind 3 `__rt_pclose`, kind 4 `__rt_closedir`) | `x0` = mixed pointer | — |
 | `__rt_object_free_deep` | Free an object and release heap-backed properties using runtime/class metadata | `x0` = object pointer | — |
 
 Refcounts are stored as a 32-bit value in the uniform 16-byte heap header, at `[user_ptr - 12]`. Each heap allocation starts with refcount 1. When a reference is shared (e.g., assigned to another variable or passed to a function), `__rt_incref` bumps it. When the reference goes away, `__rt_decref_any` can dispatch through the uniform heap-kind tag to the concrete string/array/hash/object/mixed release path. Runtime-thrown Throwable payloads carry the dedicated heap kind `6`, which `__rt_decref_any` and `__rt_object_free_deep` accept and route through the same object release path (issue #448). Arrays, hashes, objects, and boxed mixed cells still use ordinary reference counting first, but when a decref sees a container/object graph that can contain nested heap-backed values, the runtime can invoke `__rt_gc_collect_cycles` to clear transient metadata, count heap-only incoming edges, mark externally reachable blocks, and deep-free the remaining unreachable array/hash/object/mixed island.
+
+### Deeply nested values
+
+**Files:** `arrays/deferred_free.rs`, `arrays/gc_mark_stack.rs`
+
+Releasing a container releases its children, and a child is released through a protected cleanup frame, so a plain recursive release costs about 500 bytes of native stack per nesting level. Two mechanisms keep that bounded:
+
+- **Parked releases.** When a container's refcount reaches zero beneath a deep-cleanup frame and the stack pointer is within 64 KiB of `_stack_limit`, `__rt_decref_array`, `__rt_decref_hash`, `__rt_decref_object`, and `__rt_decref_mixed` jump to `__rt_free_defer` instead of the deep-free routine. The container is dead, so its refcount field holds the link to the next parked container as a heap offset. The enclosing frame calls `__rt_free_drain` before it returns, which frees the parked containers one at a time; containers parked meanwhile join the same list. A chain released from its head keeps PHP's head-to-tail destructor order, because every parent drains its child before returning. Away from the stack floor nothing is parked and the order is exactly the recursive one.
+- **Iterative marking.** `__rt_gc_mark_reachable` sets a node's reachable bit and, when a marking pass is already running, pushes the node onto an off-heap worklist and returns. The outermost call visits the worklist until it is empty, so callers still observe a complete transitive marking. The worklist lives for one collection: `__rt_gc_finish_candidates` frees it, so a hosted PHP extension, whose native state image is discarded at request or module shutdown, never holds the block past a collection.
+
+`_gc_release_suppressed` carries the state of the first mechanism per stack: bit 0 suppresses the collector, bit 1 says a frame that drains the pending list is live, bit 2 says it is already draining. The word is saved and restored whole across fiber switches and protected calls. `gc_status()` reports it as a boolean.
+
+Shapes that cannot be parked (a closure capturing a closure, for instance) still recurse; `__rt_cleanup_invoke` checks `_stack_limit` on entry and ends in the controlled call-stack fatal instead of a raw `SIGSEGV`.
 
 ## Loose-equality routines
 
@@ -1252,14 +1329,26 @@ after each comparison. Key presence is probed (`__rt_hash_get`, or the list boun
 for tag-4 arrays) before a value is read, because a missing key and a stored
 `null` are otherwise indistinguishable.
 
-The depth argument caps recursion (`MAX_LOOSE_EQ_DEPTH`): a cyclic object/array
-graph reports "not equal" instead of running the stack out. PHP instead raises
-`Nesting level too deep - recursive dependency?`, which the runtime has no unwind
-path for from a leaf helper.
+Every nested level checks the stack floor first (`compare/stack_error.rs`): within
+16 KiB of `_stack_limit`, `__rt_mixed_loose_eq_common` and `__rt_array_strict_eq`
+call `__rt_compare_stack_error`, which throws PHP's catchable
+`Error: Maximum call stack size reached during comparison`. Arrays nested a few
+thousand levels therefore compare by value, and only a comparison the stack cannot
+hold raises. The depth argument is a fallback cap (`MAX_LOOSE_EQ_DEPTH`) for
+contexts without a published floor, where the walkers still report "not equal".
+
+`__rt_obj_loose_eq` detects cyclic object graphs without marking objects, since a
+throw abandons frames and could not clear a mark. It remembers one left object of
+the current path in `_cmp_guard_obj` and re-seeds it each time the depth doubles;
+meeting the remembered object again calls `__rt_compare_cycle_error`, which throws
+`Error: Nesting level too deep - recursive dependency?` as PHP does. The frame
+that seeded the object forgets it on return, and every top-level comparison starts
+with none. The owner guards around the property cells release them when either
+error unwinds through the walker.
 
 ## System routines
 
-**Source:** `src/codegen_support/runtime/system/` (50 top-level Rust files plus 61 files in nested JSON, serialization, date, and parsing modules; 111 Rust files recursively)
+**Source:** `src/codegen_support/runtime/system/` (59 top-level Rust files plus 65 files in nested JSON, serialization, date, and parsing modules; 124 Rust files recursively)
 
 ### `__rt_build_argv` — Build $argv array
 
@@ -1285,6 +1374,11 @@ At program start, the OS passes `argc` (argument count) in `x0` and `argv` (poin
 | `__rt_startup_locale` | Select PHP's startup `LC_CTYPE` like php-src's `zend_reset_lc_ctype_locale()`: `setlocale(LC_CTYPE, "C.UTF-8")`, then `"C"` when the libc rejects it. The CLI entry and the `--web` master call it once; library entries leave the host's locale alone | — | — |
 | `__rt_cmd_max_len` | `sysconf(_SC_ARG_MAX)`, or `_POSIX_ARG_MAX` (4096) when it answers `-1`, cached in `_rt_cmd_max_len` on first use | — | `x0` = limit |
 | `__rt_escapeshellarg` / `__rt_escapeshellcmd` | Port php-src's `php_escape_shell_arg()` / `php_escape_shell_cmd()`: bytes below `0x80` go straight to the escaping rules, other bytes are classified with libc `mblen()` under the active `LC_CTYPE` (invalid bytes dropped, multibyte characters copied). The output is reserved from the concat buffer at the worst-case size and published only on success | `x1`/`x2` = string | `x1`/`x2` = escaped string; `x0` = status: 0 ok, 1 NUL byte, 2 input past `ARG_MAX - 3`, 3 result past `ARG_MAX + 1` |
+| `__rt_last_error_record` | Record the last diagnostic for `error_get_last()` at php-src's `php_error_cb` points (before `error_reporting` and `@` apply), keeping private copies of the message and file | type, message, file, line | — |
+| `__rt_error_get_last` / `__rt_error_clear_last` | Return the recorded error as a fresh `["type", "message", "file", "line"]` array or `null`, or free the record | — | `x0` = boxed `Mixed` (get) |
+| `__rt_shutdown_register` | Append a `register_shutdown_function()` entry (retained callable descriptor, boxed argument container, registration scope) to the FIFO queue | descriptor, arguments, scope | — |
+| `__rt_shutdown_hook` / `__rt_shutdown_run` | Run the queue once from every exit path (end of script, `exit()`, fatal exits, uncaught exceptions), before destructors and the output flush; the hook does nothing until something is registered | `x0` = force flag | — |
+| `__rt_shutdown_release` | Drop the queue between `--web` requests | — | — |
 
 ### Call-stack overflow guard
 
@@ -1341,7 +1435,7 @@ backend that registered its handler.
 
 ## Exception routines
 
-**Source:** `src/codegen_support/runtime/exceptions.rs` plus `src/codegen_support/runtime/exceptions/` (23 top-level Rust files plus 2 nested cleanup helpers)
+**Source:** `src/codegen_support/runtime/exceptions.rs` plus `src/codegen_support/runtime/exceptions/` (24 top-level Rust files plus 3 nested cleanup helpers)
 
 elephc lowers exceptions with a small runtime layer around the libc `_setjmp` / `_longjmp` pair on every supported target. These internal boundaries do not save or restore the signal mask, so ordinary protected releases avoid a signal-mask syscall and deliberate PHP signal-mask changes survive a throw. PCNTL dispatch restores its own temporary mask before exception unwinding resumes a handler outside that dispatch; exceptions caught inside a signal handler keep the current masked snapshot active. Codegen publishes the current exception object into `_exc_value`, pushes a handler record into `_exc_handler_top`, and then uses these helpers to unwind, match catch clauses, and resume control flow through `catch` / `finally`.
 
@@ -1390,15 +1484,16 @@ The runtime also resets the concat-buffer cursor before the final `longjmp`, so 
 
 | Routine | What it does | Input | Output |
 |---|---|---|---|
-| `__rt_date` / `__rt_gmdate` | Format a Unix timestamp using PHP date format characters (Y, m, d, H, i, s, l, F, T, e, O, P, …). `__rt_date` decomposes with libc `localtime()`, `__rt_gmdate` with `gmtime()` (UTC); both share the formatter and the static `_day_names`/`_month_names` tables. The `T` token reports `"GMT"` on the gmdate path | `x1`/`x2` = format string, `x0` = timestamp | `x1`/`x2` = formatted string |
+| `__rt_date` / `__rt_gmdate` | Format a Unix timestamp using PHP date format characters (Y, m, d, H, i, s, l, F, T, e, O, P, …). `__rt_date` and `__rt_gmdate` both decompose through `__rt_tm_fill` (local and UTC respectively), share the formatter and the static `_day_names`/`_month_names` tables, and take a real timestamp: the lowering reads the clock for an omitted argument, so `-1` formats as 1969-12-31 23:59:59. Years print with PHP's signed widths (`Y` `-0001`, `y` `-1`, `o`/`U` plain signed, `c`/`r` `-001`) and years past 9999 print every digit. The `T` token reports `"GMT"` on the gmdate path | `x1`/`x2` = format string, `x0` = timestamp | `x1`/`x2` = formatted string |
 | `__rt_mktime` / `__rt_gmmktime` | Create a Unix timestamp from date components (hour, minute, second, month, day, year). Populates a `tm` struct and calls libc `mktime()` (local) or `timegm()` (UTC) | `x0`-`x5` = h, m, s, mon, day, year | `x0` = Unix timestamp |
 | `__rt_strtotime` | Parse trimmed date/time strings through strategy emitters: ISO dates/datetimes (`iso_date`, which first zero-pads a one-digit month/day such as `2020-1-5` into `_strtotime_iso_buf`), `M/D/Y` slash dates (`slash_date`), textual dates like `15 January 2020` (`textual_date`), `@<timestamp>` epoch forms with an optional fraction and one ignored timezone token (`epoch`), `first`/`last day of …` and `first`/`last <weekday> of …` phrases (`first_last_day`), time-only forms, bare keywords (`now`, `today`, `tomorrow`, `yesterday`, `midnight`, `noon`), relative offsets (`+1 day`, `3 months ago`, `a/an <unit>` article forms), and named weekdays with `next` / `last` / `this`. Successful paths populate a `tm` struct and call libc `mktime()`; malformed input returns the `i64::MIN` failure sentinel with a cleared success flag, and callers decide on the flag because `i64::MIN` is also a real timestamp (`@-9223372036854775808`) | `x1`/`x2` = date string | `x0` = Unix timestamp or sentinel, `x1` = success flag (`rax`/`rdx` on x86_64) |
-| `__rt_getdate` / `__rt_localtime` | Decompose a timestamp into PHP's `getdate()` / `localtime()` associative array via libc `localtime()`, defaulting the timezone to UTC through `__rt_tz_init_utc` on first use | `x0` = timestamp | `x0` = assoc array pointer |
+| `__rt_tm_fill` | The one timestamp decomposition behind `date()`, `gmdate()`, `getdate()` and `localtime()`: fills the static `_date_tm_buf` (libc `struct tm` layout plus the full signed 64-bit year at offset 56) for any `i64`. Local time keeps `localtime_r`'s answer when libc has one; otherwise (libc fails outside its `int` year range, and dereferencing that NULL used to crash) only the UTC offset, DST flag and zone name are borrowed from `localtime_r` on a timestamp shifted by whole 400-year Gregorian cycles into a representable window, and the calendar fields come from `civil_from_days` in 64-bit signed arithmetic. UTC never calls libc | `x0` = timestamp, `x1` = 1 for UTC | `x0` = tm buffer |
+| `__rt_getdate` / `__rt_localtime` | Decompose a timestamp into PHP's `getdate()` / `localtime()` associative array via `__rt_tm_fill`, defaulting the timezone to UTC through `__rt_tz_init_utc` on first use | `x0` = timestamp | `x0` = assoc array pointer |
 | `__rt_checkdate` | Validate a Gregorian month/day/year, leap-year aware | `x0`-`x2` = month, day, year | `x0` = 0/1 |
 | `__rt_microtime` / `__rt_hrtime` | Current wall-clock (`gettimeofday`) / monotonic (`clock_gettime`) time, as a float/string or `[sec, nsec]` array | flag | result |
 | `__rt_date_default_timezone_get` / `__rt_date_default_timezone_set` / `__rt_tz_init_utc` | Read / set the process default timezone (`putenv("TZ=…")` + `tzset`); `__rt_tz_init_utc` lazily defaults it to UTC like PHP | — / `x1`/`x2` = id | — |
 
-`DateTimeZone` introspection (`getLocation()`, `getTransitions()`, `listAbbreviations()`) is backed by the bundled **`elephc-tz`** workspace crate, which bakes PHP timelib's IANA timezone tables into committed data files and exposes them through the `elephc_tz_location` / `elephc_tz_transitions` / `elephc_tz_abbreviations` ABI symbols. Like the `elephc-tls` and `elephc-phar` bridges it is linked only into programs that use it. The offset/DST resolution used by `date()`/`gmdate()` themselves is delegated to libc (`localtime`/`gmtime`/`tzset`).
+`DateTimeZone` introspection (`getLocation()`, `getTransitions()`, `listAbbreviations()`) is backed by the bundled **`elephc-tz`** workspace crate, which bakes PHP timelib's IANA timezone tables into committed data files and exposes them through the `elephc_tz_location` / `elephc_tz_transitions` / `elephc_tz_abbreviations` ABI symbols. Like the `elephc-tls` and `elephc-phar` bridges it is linked only into programs that use it. The offset/DST resolution used by `date()`/`getdate()`/`localtime()` themselves is delegated to libc (`localtime_r`/`tzset`) through `__rt_tm_fill`, which computes the calendar fields itself so a timestamp outside libc's range never reaches a NULL result.
 
 ### JSON routines
 
@@ -1512,6 +1607,8 @@ temporary inputs correctly.
 
 The unserializer keeps the fixed runtime-emission order in `unserialize/mod.rs`. Shared diagnostics and per-call context lifecycle are separated from target-specific allowed-class policy parsing, allocation-free validation, recursive decoding, and object-storage/key helpers. The two decoder files are cohesive architecture leaves; every surrounding orchestration or support module remains below the repository's 500-line warning threshold.
 
+Objects are allocated by `__rt_new_by_name`, which gives a class with a dynamic-property tail (`_class_object_dynamic_prop_flags`, always including `stdClass`) its empty hash at the tail slot before property defaults run, exactly as `new C` does. `__rt_obj_store_prop` then keeps a name that matches no declared row in that hash through `__rt_unser_store_entry` (creating the hash if a layout ever lacks one), so an unserialized `stdClass` or `#[AllowDynamicProperties]` object is the same shape as a program-built one. A class without a tail still drops an undeclared name.
+
 Before hydration writes a property slot, `__rt_unser_release_prev_prop` releases the value already there: the class default, or a value written by an earlier duplicate property key. The release is skipped when the metadata word is the uninitialized typed-property sentinel. Strings, arrays/hashes/objects, and reference cells release through the uniform dispatcher, and callable descriptors through their capture-aware helper. Mixed slots are left to the store, which reuses a live box in place so an earlier `R:` slot follows the replacement, while in-band null and uninitialized sentinels are not treated as boxes. Without this step the default Mixed, string, array, and object values of every hydrated property leaked when the parsed value replaced them.
 
 After a parsed value is written into a declared property slot, `__rt_unser_finish_stored_prop` releases the parser box or transfers/retains the payload the slot now owns. Scalar slots copy the payload inline and free the box, string slots transfer or retain the persisted string, and container slots keep the registry box alive until the decoder context completes. An unknown serialized property key defers its parsed value to the same context instead of stranding it.
@@ -1599,7 +1696,7 @@ maps the stored `_preg_last_error` code to PHP's message table.
 
 ## I/O routines
 
-**Source:** `src/codegen_support/runtime/io/` (126 top-level files plus 1 nested response-metadata helper)
+**Source:** `src/codegen_support/runtime/io/` (137 top-level files plus 2 nested response-metadata helpers)
 
 These routines handle file and filesystem operations through target-aware libc/syscall helpers. PHP strings (pointer + length) must be converted to null-terminated C strings before passing to C or OS APIs — `__rt_cstr` handles the primary buffer and also emits `__rt_cstr2` for routines that need a second simultaneous C string.
 
@@ -1610,6 +1707,10 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_cstr` | Convert PHP string (ptr+len) to null-terminated C string |
 | `__rt_fopen` | Open file via target-aware `open()` handling, or return `-1` after emitting a suppressible warning for open failures and invalid modes |
 | `__rt_fgets` | Read line from file descriptor |
+| `__rt_fgets_max` | Bounded line read used by `fgetcsv()`'s `$length`; `__rt_fgets` branches to it with no budget |
+| `__rt_csv_controls` | Validate the `$separator`, `$enclosure`, and `$escape` controls of the CSV functions and pack them into one control word; an invalid control returns a negative code and the call-site lowering raises PHP's `ValueError` |
+| `__rt_csv_parse` | The CSV record parser shared by `str_getcsv()` and `fgetcsv()`, a port of php-src's `php_fgetcsv()` with multi-line quoted fields |
+| `__rt_fd_slot_grow` / `__rt_fd_table_clear` | Grow a per-descriptor runtime table (EOF flags, stream filters, TLS sessions, popen and dir handles) to cover a new fd, or zero-fill a table's entries for the `--web` request reset |
 | `__rt_fgetc` | Read a single byte from a file descriptor (tail-calls `__rt_fread` with length 1) |
 | `__rt_feof` | Check end-of-file flag for a file descriptor |
 | `__rt_fread` | Read N bytes from file descriptor |
@@ -1772,7 +1873,7 @@ These helpers support the compiler-specific pointer builtins.
 
 ## zval bridge routines
 
-**Source:** `src/codegen_support/runtime/zval/` (11 files including `mod.rs`)
+**Source:** `src/codegen_support/runtime/zval/` (12 files including `mod.rs`)
 
 These helpers back the PHP `zval` bridge extension: they convert elephc runtime values (boxed `Mixed` cells, indexed/hash arrays, strings) into PHP `zval` / `zend_string` / `zend_array` structures and back. String and array children are freshly allocated through `__rt_heap_alloc`, so a produced `zval` owns independent PHP-shaped storage.
 
@@ -1840,7 +1941,7 @@ so collection resolves resurrection before notifying unreachable keys.
 | `__rt_weak_reference_retire` | Clear forward and reverse weak-reference identity before object or wrapper storage reuse |
 | `__rt_weak_map_notify` | Retire native weak-reference observers and invoke the registered WeakMap key-retirement callback when needed |
 
-**Source:** `src/codegen_support/runtime/objects/` (19 files)
+**Source:** `src/codegen_support/runtime/objects/` (22 files)
 
 These helpers support `stdClass`, `json_decode()` object results, boxed Mixed property/index access, object destructor dispatch, and dynamic `new $name()` instantiation. `stdClass` instances use a compact `[class_id][hash_ptr]` payload, with dynamic properties stored in a hash of boxed `Mixed` values.
 
@@ -1927,7 +2028,7 @@ Generators are stamped as object heap blocks (heap kind `4`) because `Generator`
 
 ## Fiber routines
 
-**Source:** `src/codegen_support/runtime/fibers/` (4 top-level files plus 4 files in the `api/` subdirectory)
+**Source:** `src/codegen_support/runtime/fibers/` (5 top-level files plus 4 files in the `api/` subdirectory)
 
 These helpers implement PHP 8.1-style cooperative coroutines. They are emitted by the shared runtime on every supported target.
 
@@ -2011,6 +2112,9 @@ they are internal assembly interfaces.
 | `__rt_mb_decode_numericentity_len`, `__rt_mb_encode_numericentity_len` | `strings/mbstring/numericentity_len.rs` | Compute admitted full-range numeric-entity encode or decode lengths. |
 | `__rt_mb_utf8_to_latin1` | `strings/mbstring/utf8_latin1.rs` | Convert admitted UTF-8 codepoints to ISO-8859-1 bytes. |
 | `__rt_mb_strlen_utf8` | `strings/mbstring/utf8_strlen.rs` | Count valid UTF-8 codepoints, returning the fallback sentinel for invalid input. |
+| `__rt_mb_case_utf8` | `strings/mbstring/utf8_case.rs` | Convert UTF-8 case in any `MB_CASE_*` mode into a fresh owned string, substituting invalid sequences. Emitted with the `mb_case` feature. |
+| `__rt_mb_stripos_utf8` | `strings/mbstring/utf8_case.rs` | Find the first or last character position by simple case folding, or report a missing needle or an offset outside the haystack. Emitted with the `mb_case` feature. |
+| `__rt_mb_utf8_next`, `__rt_mb_case_prop`, `__rt_mb_case_map` | `strings/mbstring/utf8_case.rs` | Leaf steps of the two helpers above: decode one sequence, test a property range table, map one codepoint. |
 | `__rt_mbstring_status_diagnostics` | `strings/mbstring.rs` | Translate bridge status into ordinary runtime diagnostics after the Rust state borrow ends. |
 | `__rt_str_transient_base` | `strings/str_persist.rs` | Authenticate an exact live transient-string payload base before adopting it. |
 | `__rt_str_dup_owned` | `strings/strcopy.rs` | Allocate an independent owned copy of string bytes. |
@@ -2251,6 +2355,16 @@ Additionally, the runtime emits static data tables:
 - `_php_uname_mode_len_msg`, `_php_uname_mode_value_msg` — fatal `php_uname()` argument diagnostics for invalid mode strings
 - `_filetype_*`, `_stat_key_*`, `_dirname_*`, `_pathinfo_key_*`, `_parse_url_*`, `_tmpfile_template` — file metadata, path, URL-component, stat-array, and temporary-file lookup strings used by runtime helpers
 - `_locale_utf8_name`, `_locale_env_name` — locale selectors used by runtime helpers that need host locale fallback
+- `_elephc_c_locale`, `_elephc_c_locale_name` - the process-wide `"C"` locale handle `__rt_locale_strtod` passes to `strtod_l`, so numeric parsing ignores `LC_NUMERIC`
+- `_strtok_ptr`, `_strtok_len`, `_strtok_pos`, `_strtok_active` - the string and position `strtok()` continues from across calls
+- `_hebrev_class`, `_hebrev_mirror` - byte-class and bracket-mirror tables used by `hebrev()`
+- `_preg_mark_key` - the `MARK` key `__rt_preg_capture_mark` appends to a compiled `preg_match()` result
+- `_rt_last_error_type`, `_rt_last_error_message`, `_rt_last_error_message_len`, `_rt_last_error_file`, `_rt_last_error_file_len`, `_rt_last_error_line` - the record behind `error_get_last()`; `_rt_last_error_k_*` hold its array keys and `_rt_last_error_unknown` the `Unknown` file name
+- `_rt_shutdown_head`, `_rt_shutdown_tail`, `_rt_shutdown_running`, `_rt_shutdown_hook` - the `register_shutdown_function()` FIFO queue, its run-once flag, and the exit-path hook slot that stays empty until a callback is registered
+- `_rt_tempnam_*` - `tempnam()` notice and error texts, the `/tmp` fallback directory, and path fragments
+- `_std_streams_marked`, `_fd_slot_sink` - the once flag that marks descriptors 0-2 as `php://` streams, and the scratch entry per-descriptor tables return for synthetic fds
+- `_elephc_proc_release_fn` - `elephc_proc_release`'s address, published by `proc_open()` so the shared resource destructor can reap a dropped process without naming the bridge
+- `_ffi_cdata_class_id`, `_ffi_cdata_type_name_offset`, `_ffi_ctype_class_id`, `_ffi_ctype_type_name_offset` - the `FFI\CData`/`FFI\CType` class ids and hidden type-name slot offsets `var_dump()` uses to print `FFI\CData:<C type>`; `(-1, 0)` without FFI
 - `_json_true`, `_json_false`, `_json_null` — JSON keyword strings used by `__rt_json_encode_bool` and `__rt_json_encode_null`
 - `_json_int_max_str`, `_json_int_min_str` — decimal threshold strings used by `JSON_BIGINT_AS_STRING` overflow detection without wrapping through integer parsing
 - `_json_err_msg_0` ... `_json_err_msg_10`, `_json_err_msg_table`, `_json_err_msg_count`, `_json_err_loc_prefix`, `_json_err_loc_colon` — `json_last_error_msg()` lookup data and location-suffix fragments for the supported `JSON_ERROR_*` code range

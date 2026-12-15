@@ -112,6 +112,8 @@ pub(super) fn lower_new_object(
         super::scalar_param_guards::method_guard_description(ctx, class_name.as_str(), "__construct", false),
     );
     let previous_call_site = ctx.call_site_span.replace(expr.span);
+    // `new C(...)` runs the constructor `C` resolves to, whatever its subclasses declare.
+    let previous_exact_binding = ctx.exact_binding_call_site.replace(expr.span);
     let ref_place_rewrite = sig.as_ref().and_then(|signature| {
         super::ref_place_args::rewrite_typed_property_ref_args(ctx, signature, args)
     });
@@ -121,6 +123,7 @@ pub(super) fn lower_new_object(
     let mut operands = lower_args_with_signature(ctx, sig.as_ref(), call_args);
     ctx.call_description = previous_description;
     ctx.call_site_span = previous_call_site;
+    ctx.exact_binding_call_site = previous_exact_binding;
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
     // Publish AFTER argument evaluation: a nested construction executed by an argument
     // (possibly from an included weak file) must not leave its own strictness behind for

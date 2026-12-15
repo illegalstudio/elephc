@@ -131,6 +131,11 @@ pub struct RuntimeFeatures {
     /// all route through `__rt_fopen` and the synthetic-wrapper metadata tables. When
     /// false those helpers and their ~74 KiB of `.bss` are omitted.
     pub user_stream_wrapper: bool,
+    /// True when the program answers UTF-8 case mapping (`mb_strtolower()`, `mb_strtoupper()`,
+    /// `mb_convert_case()`, `mb_stripos()`, `mb_strripos()`) in the native runtime instead of
+    /// the mbstring bridge. Selects `__rt_mb_case_utf8`, `__rt_mb_stripos_utf8` and the
+    /// Unicode case tables they read, about 58 KiB of data.
+    pub mb_case: bool,
 }
 
 impl RuntimeFeatures {
@@ -173,6 +178,7 @@ impl RuntimeFeatures {
             | ((self.sodium as u64) << 20)
             | ((self.pgsql_legacy_resources as u64) << 21)
             | ((self.ffi as u64) << 22)
+            | ((self.mb_case as u64) << 23)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -201,6 +207,7 @@ impl RuntimeFeatures {
             addcslashes: false,
             user_stream_wrapper: false,
             ffi: false,
+            mb_case: false,
         }
     }
 
@@ -231,6 +238,7 @@ impl RuntimeFeatures {
             addcslashes: true,
             user_stream_wrapper: true,
             ffi: true,
+            mb_case: true,
         }
     }
 }
@@ -1279,7 +1287,9 @@ fn function_call_needs_descriptor_invoker(name: &str, args: &[Expr]) -> bool {
         // Literal function names also need argument adaptation: a declared PHP `array`
         // parameter is boxed and cannot receive the regex runtime's raw match array.
         "preg_replace_callback" => return true,
-        "call_user_func" | "call_user_func_array" | "array_map" => args.first(),
+        "call_user_func" | "call_user_func_array" | "array_map" | "register_shutdown_function" => {
+            args.first()
+        }
         "array_filter" | "array_walk" | "array_walk_recursive" | "array_reduce" | "usort"
         | "uasort" | "uksort" | "iterator_apply" | "array_find" | "array_find_key"
         | "array_any" | "array_all" => args.get(1),

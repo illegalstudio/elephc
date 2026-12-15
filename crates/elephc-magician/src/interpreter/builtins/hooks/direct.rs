@@ -147,6 +147,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     IsString,
     /// Dispatches `grapheme_strrev(...)`.
     GraphemeStrrev,
+    /// Dispatches `str_rot13(...)`.
+    StrRot13,
     /// Dispatches gzip/zlib string builtins.
     Gzip,
     /// Dispatches `hash_algos()`.
@@ -352,6 +354,10 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Strtr,
     /// Dispatches `strstr(...)`.
     Strstr,
+    /// Dispatches `stristr(...)`.
+    Stristr,
+    /// Dispatches `strpbrk(...)`.
+    Strpbrk,
     /// Dispatches `substr(...)`.
     Substr,
     /// Dispatches `substr_replace(...)`.
@@ -449,6 +455,7 @@ impl EvalDirectHook {
             Self::IsScalar => eval_builtin_is_scalar(args, context, scope, values),
             Self::IsString => eval_builtin_is_string(args, context, scope, values),
             Self::GraphemeStrrev => eval_builtin_grapheme_strrev(args, context, scope, values),
+            Self::StrRot13 => eval_builtin_str_rot13(args, context, scope, values),
             Self::Gzip => match name {
                 "gzcompress" => eval_builtin_gzcompress(args, context, scope, values),
                 "gzdeflate" => eval_builtin_gzdeflate(args, context, scope, values),
@@ -637,6 +644,8 @@ impl EvalDirectHook {
             Self::Strval => eval_builtin_strval(args, context, scope, values),
             Self::Strtr => eval_builtin_strtr(args, context, scope, values),
             Self::Strstr => eval_builtin_strstr(args, context, scope, values),
+            Self::Stristr => eval_builtin_stristr(args, context, scope, values),
+            Self::Strpbrk => eval_builtin_strpbrk(args, context, scope, values),
             Self::Substr => eval_builtin_substr(args, context, scope, values),
             Self::SubstrReplace => eval_builtin_substr_replace(args, context, scope, values),
             Self::Symbols => eval_builtin_symbols_call(name, args, context, scope, values),

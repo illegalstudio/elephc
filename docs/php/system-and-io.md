@@ -27,7 +27,19 @@ sidebar:
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
 | `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
-| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, see below |
+| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, `include_path` and `max_execution_time`, see below |
+| `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
+| `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
+| `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
+| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
+| `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
+| `get_cfg_var()` | `get_cfg_var(string $option): string\|array\|false` | The configured value of a directive as `--ini` / `elephc.toml` gave it (the last one for a repeated name), or `false`. Outside `--web` it also answers the entries the PHP CLI configures itself (`display_errors` `1`, `html_errors` `0`, `implicit_flush` `1`, `output_buffering` `0`, `max_execution_time` `0`, `max_input_time` `-1`), which `--ini` overrides. Array entries (`name[]=value`) are not modeled and read as `false` |
+| `php_ini_loaded_file()` | `php_ini_loaded_file(): string\|false` | `false`: a compiled program loads no php.ini |
+| `php_ini_scanned_files()` | `php_ini_scanned_files(): string\|false` | `false`: no additional .ini directory is scanned |
+| `error_get_last()` | `error_get_last(): ?array` | The last error that reached PHP's default error path, as `["type", "message", "file", "line"]`, or `null`. As in php-src, an error is recorded under `@` and when `error_reporting()` masks its level, and when a handler from `set_error_handler()` returns `false`, but not when the handler handles it. Diagnostics raised inside `eval()` are recorded too. The record is cleared at the end of every `--web` request |
+| `error_clear_last()` | `error_clear_last(): void` | Forget the last error, so `error_get_last()` returns `null` until the next one |
+| `register_shutdown_function()` | `register_shutdown_function(callable $callback, mixed ...$args): void` | Queue a callback, with the extra arguments, to run when the script ends: after the last statement, on `exit()`/`die()`, after an uncaught exception and after a fatal error, before destructors and the output-buffer flush, in registration order. A callback registered while the queue runs runs in the same pass; `exit()` inside one skips the rest. An exception escaping a callback is reported as uncaught and ends the queue, unless `set_exception_handler()` installed a handler: the handler receives it and the remaining callbacks still run. The callback is resolved where it is registered, so a private method named from inside its class works; a value that is not callable there raises PHP's `TypeError` with php-src's reason, except that a method that exists but that the registering scope cannot call reports `class C does not have a method "m"` instead of PHP's visibility or static-call reason. Extra arguments are positional; a named one from a string-keyed spread raises PHP's `ArgumentCountError`. Under `--web` the queue runs at the end of every request; with `--web-lifecycle=application` it runs once, when the worker shuts down. Not available inside `eval()`, through a run-time function name or as a first-class callable, and a `--emit phpext` extension never runs the queue |
+| `dl()` | `dl(string $extension_filename): bool` | A compiled program has no PHP extension to load at runtime (extensions are linked at build time), so it answers as php-src does with `enable_dl` off: the warning `dl(): Dynamically loaded extensions aren't enabled` and `false` |
 | `exec()` | `exec($command): string` | Execute command, return output |
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
 | `system()` | `system($command): string` | Execute, output to stdout |
@@ -263,6 +275,37 @@ When the reserved arena is smaller than the compiled startup value, restore uses
 the arena's actual startup ceiling instead of leaving a lowered limit in place,
 and the reported string changes only after that restore succeeds.
 
+`include_path` is runtime-mutable too: `set_include_path()`, `ini_set()` and
+`ini_alter()` move it, `ini_restore('include_path')` reinstalls the startup value, and
+`ini_get_all()` reports it in the Core rows with access `7`. As in php-src, `ini_set()` stores
+a value that holds a NUL byte, which `set_include_path()` refuses with a `ValueError`. The
+directive returns to its startup value at the end of every `--web` request.
+
+`max_execution_time` is runtime-mutable as well, through `set_time_limit()`, `ini_set()` and
+`ini_alter()`, and `ini_restore()` reinstalls the startup value (`0` unless `--ini
+max_execution_time=…` sets another). As in php-src the directive keeps the text it was given
+and reads its seconds as `strtol()` does, so `" 12x"` arms twelve seconds and `"abc"` none; a
+value below zero or above 999999999 arms nothing. Setting it restarts the limit from zero. The
+limit counts CPU time on `ITIMER_PROF`, like PHP on Linux and macOS, and a program that reaches
+it ends with PHP's `Fatal error: Maximum execution time of N seconds exceeded` and status 255,
+written where `display_errors` sends errors and only when `error_reporting` includes `E_ERROR`.
+As in php-src, child processes (`exec()`, `proc_open()`, `pcntl_fork()`) start without the
+timer, but `pcntl_exec()` keeps it: the program that replaces the process still receives the
+signal when the remaining time runs out, and ends on it without PHP's error.
+The differences from php-src:
+
+- the error reports `in Unknown on line 0`, because the signal that ends the program does not
+  know the statement it interrupted, and prints no `Stack trace:` block;
+- the program ends at once, so shutdown functions, destructors, the output-buffer flush and
+  `error_get_last()` never see the error;
+- a `--with-monitoring` build counts user CPU time only (`ITIMER_VIRTUAL`), because its sampler
+  owns `ITIMER_PROF`;
+- a library (`--emit cdylib`, `staticlib` or `phpext`) and a `--web` application lifecycle never arm the
+  limit, and a `--web` request writes the error to the server's stdout or stderr rather than the
+  response. A request lifecycle arms the startup limit for each request, counts only the time
+  that request runs, and returns the directive to its startup value when the request ends; an
+  application lifecycle starts every request at the startup value.
+
 ### Availability
 
 `zend_version()`, `php_sapi_name()` and `ini_restore()` are pay-for-use: they
@@ -293,6 +336,10 @@ default-profile CLI binary that is identical to the compiled surface.
 |---|---|---|
 | `date()` | `date($format [, $timestamp]): string` | Format a timestamp (or the current time) in the default timezone using the specifiers below. |
 | `gmdate()` | `gmdate($format [, $timestamp]): string` | Same as `date()` but formats in UTC, so the result is independent of the configured timezone. |
+
+`date()`, `gmdate()`, `getdate()` and `localtime()` accept every 64-bit timestamp, like PHP: they never depend on libc's `gmtime`/`localtime` succeeding. `date('Y-m-d', PHP_INT_MAX)` is `292277026596-12-04`, years past 9999 print all their digits, negative years print with PHP's widths (`Y` `-0001`, `y` `-1`, `c`/`r` `-001`), and `U` is signed. Passing `-1` formats 1969-12-31 23:59:59 (an omitted or `null` timestamp is the only way to ask for "now"). For local time at timestamps beyond libc's range the UTC offset and DST flag are those of the same calendar date in an equivalent year (the Gregorian calendar repeats every 400 years), which PHP only approximates for timestamps near `PHP_INT_MIN`/`PHP_INT_MAX` in zones other than UTC.
+
+Remaining differences: `idate()` is `(int) date()`, so it does not truncate to 32 bits or return `false` for `-1` as PHP does for years beyond the `int` range, and `mktime()`/`gmmktime()` still normalize through libc's `int` year.
 | `idate()` | `idate($format [, $timestamp]): int` | Like `date()` for a single integer-valued specifier, returning an `int` instead of a string (e.g. `idate("Y")`, `idate("U")`). Equivalent to `(int) date($format, $timestamp)`. |
 | `date_default_timezone_set()` | `date_default_timezone_set($timezoneId): bool` | Set the default timezone used by `date()` (and `DateTime::format()`). Accepts any IANA identifier (e.g. `"Europe/Paris"`, `"UTC"`); the UTC offset and daylight-saving transitions are resolved from the system timezone database. Returns `true`. |
 | `date_default_timezone_get()` | `date_default_timezone_get(): string` | Return the current default timezone identifier (defaults to `"UTC"` when none has been set). |
@@ -545,6 +592,20 @@ wrappers are documented in [Streams](streams.md).
 | `chdir()` | `chdir($directory): bool` | Change directory |
 | `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
+
+### Null bytes in paths and commands
+
+A PHP string handed to the operating system as a C string would be silently cut at its first NUL byte, so `is_file("/etc/hosts\0.png")` would test `/etc/hosts`. elephc refuses it the way PHP does, before the string reaches libc:
+
+- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
+- **`false`, no exception**: `file_exists`, `is_file`, `is_dir`, `is_readable`, `is_writable`, `is_writeable`, `is_executable`, `is_link`, `filesize`, `filemtime`, `fileatime`, `filectime`, `fileperms`, `fileowner`, `filegroup`, `fileinode`, `filetype`, `stat`, `lstat`, and the socket openers `fsockopen`, `pfsockopen`, `stream_socket_client`, `stream_socket_server` (for a NUL byte in their host or address). PHP also raises a warning for the metadata readers (`Warning: <fn>(): Filename contains null byte`; everything above except the `file_exists`/`is_*` predicates) and for the socket openers (`Unable to connect to ... (The hostname must not contain null bytes)`); elephc returns the `false` without it, like its other stat and connect failures.
+- **Unchanged**: `basename`, `dirname`, `pathinfo` (they return strings), `getenv` (`false`), `putenv`, and a `fopen()` `$mode`, which PHP truncates too.
+
+The policy is declared once per builtin in the neutral builtin contract (`crates/elephc-builtin-contract/src/path_arguments.rs`), and both backends read that table. The compiler guards the arguments in the shared registry lowering, so a direct call, a first-class callable, `call_user_func()` and a string callable all apply it. The `eval()` interpreter applies the same policy once, where it dispatches a builtin call with evaluated arguments, so interpreted code throws the same `ValueError` or answers the same `false` (the by-reference `fsockopen()` route included). Only `string` operands are checked; an `int` or a `Stringable` object keeps its usual conversion. A literal path without a NUL costs nothing at run time. `hash_file()` follows PHP's wording for the active `--php-version`: up to 8.5 the message names `Argument #1 ($algo)` (php/php-src#23534), from 8.6 `Argument #2 ($filename)`.
+
+The built-in classes and prelude functions that take a path refuse it the same way and name themselves, not the inner builtin, matching php: `SplFileInfo`, `SplFileObject`, `DirectoryIterator`, `FilesystemIterator`, `RecursiveDirectoryIterator`, `GlobIterator` (`<Class>::__construct(): Argument #1 ($filename|$directory|$pattern)`), `Phar` and `PharData`, `ZipArchive::open/addFile/replaceFile/extractTo/addGlob` and `zip_open()`, `getimagesize()`, `exif_imagetype()`, `exif_read_data()`, `exif_thumbnail()`, `iptcembed()`, `imagecreatefrom*()`, `mime_content_type()`, `finfo_open()/finfo_file()/finfo::file()`, `tidy_parse_file()/tidy_repair_file()` and the `tidy` methods, `simplexml_load_file()`, `XMLWriter::openUri()/toUri()` and `xmlwriter_open_uri()`, and `DOMDocument::load()`. The `image<format>()` writers raise php's `TypeError` (`Argument #2 ($file) must not contain null bytes`) for a NUL in `$file`.
+
+Still different from php: the missing `Warning` lines (see above) and a few corners outside this table. `new SimpleXMLElement($file, 0, true)` and `PDO("sqlite:...")` with a NUL byte keep their own diagnostics (php truncates the first and words the second `SQLSTATE[HY000] [14]`), `ZipArchive::addFromString()` and the entry name of `addFile()` return `false` for a NUL byte in the entry name where php returns `true`, and the `opcache_*` file functions are not refused.
 
 ## Symbolic links
 

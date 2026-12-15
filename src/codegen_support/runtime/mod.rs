@@ -67,6 +67,7 @@ pub(crate) use strings::concat_scratch::scratch_capacity as concat_scratch_capac
 pub(crate) use strings::HTTP_QUERY_DEFAULT_SEPARATOR;
 /// Status words `__rt_unpack` reports to the `unpack()` lowering.
 pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
+pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
 #[cfg(test)]
 mod hosted_fatals;
@@ -118,6 +119,10 @@ pub(crate) use arrays::heap_live_bases::emit_reset as emit_heap_live_bases_reset
 /// The call-stack overflow guard's shared symbol name. Codegen's prologue check and the
 /// runtime emitter must name the same `.comm` word or the guard silently never fires.
 pub(crate) use system::STACK_LIMIT_SYMBOL;
+pub(crate) use system::{
+    MAX_TIMEOUT_SECONDS as TIME_LIMIT_MAX_SECONDS, MODE_PROF as TIME_LIMIT_MODE_PROF,
+    MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_WORDS,
+};
 /// PHP's startup `LC_CTYPE` (`__rt_startup_locale`), selected once by each process entry.
 pub(crate) use system::emit_startup_locale_call;
 /// What `__rt_escapeshellarg` / `__rt_escapeshellcmd` report, and the cached

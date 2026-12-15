@@ -25,6 +25,12 @@ fn test_error_mbstring_regex_search_contracts() {
 }
 
 expect_builtin_arity_error!(
+    test_error_strpbrk_wrong_args,
+    "<?php strpbrk('abc');",
+    "strpbrk() takes exactly 2 arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_substr_replace_wrong_args,
     "<?php substr_replace(\"abc\", \"x\");",
     "substr_replace() takes 3 or 4 arguments"
@@ -137,6 +143,13 @@ fn test_error_mb_ereg_match_options_type() {
         "mb_ereg_match() options argument must be string or null",
     );
 }
+
+// Verifies that `str_rot13()` with no arguments produces the correct arity error.
+expect_builtin_arity_error!(
+    test_error_str_rot13_wrong_args,
+    "<?php str_rot13();",
+    "str_rot13() takes exactly 1 argument"
+);
 
 /// Verifies that `grapheme_strrev()` with no arguments produces the correct arity error.
 #[test]
@@ -255,6 +268,15 @@ fn test_error_stripos_wrong_args() {
     expect_error(
         "<?php stripos(\"hi\");",
         "stripos() takes 2 or 3 arguments",
+    );
+}
+
+/// Verifies `stristr()` rejects calls missing the required needle.
+#[test]
+fn test_error_stristr_wrong_args() {
+    expect_error(
+        "<?php stristr(\"hi\");",
+        "stristr() takes 2 or 3 arguments",
     );
 }
 

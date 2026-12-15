@@ -23,6 +23,8 @@ echo "strcspn(@): " . strcspn("user@example.com", "@") . "\n";
 echo "substr(7): " . substr($str, 7) . "\n";
 echo "substr(0, 5): " . substr($str, 0, 5) . "\n";
 echo "strstr(@): " . strstr("user@example.com", "@") . "\n";
+echo "stristr(world): " . stristr($str, "WORLD") . "\n";
+echo "strpbrk(ow): " . strpbrk("hello world", "ow") . "\n";
 echo "index[1]: " . $str[1] . "\n";
 echo "index[-1]: " . $str[-1] . "\n";
 // Reading past the end returns an empty string and warns on stderr:
@@ -73,6 +75,7 @@ echo "chop form-feed: [" . chop("tail\f") . "]\n";
 echo "\n--- Transform ---\n";
 echo "str_repeat: " . str_repeat("ha", 3) . "\n";
 echo "strrev: " . strrev("desserts") . "\n";
+echo "str_rot13: " . str_rot13("Hello, PHP!") . "\n";
 echo "grapheme_strrev: " . grapheme_strrev("A\u{0065}\u{0301}\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}") . "\n";
 echo "str_replace: " . str_replace("World", "PHP", $str) . "\n";
 

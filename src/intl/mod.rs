@@ -460,7 +460,7 @@ fn helper_functions(callback_overrides: &[String]) -> Vec<Stmt> {
                     // through as an integer so procedural entry points can unwrap the object
                     // exactly like the OO method path does.
                     s_if(intl_wrapper_check(), vec![
-                        s_assign("_text", e_cast(CastType::String, e_prop(e_var("value"), "__elephc_handle"))),
+                        s_assign("_text", e_cast(CastType::String, e_method_call(e_var("value"), "__elephc_handle_value", vec![]))),
                         s_return(e_concat_all(vec![e_str("i"), e_call("__elephc_intl_u32be", vec![e_call("strlen", vec![e_var("_text")])]), e_var("_text")])),
                     ], vec![], None),
                     // DateTime values become their timestamp BEFORE the generic __toString
@@ -969,7 +969,7 @@ fn helper_functions(callback_overrides: &[String]) -> Vec<Stmt> {
             .returns(TypeExpr::Bool)
             .body(vec![
                 s_if(e_instance_of(e_var("timezone"), "IntlTimeZone"), vec![
-                    s_return(e_binop(e_prop(e_var("timezone"), "__elephc_handle"), BinOp::StrictNotEq, e_int(0))),
+                    s_return(e_binop(e_method_call(e_var("timezone"), "__elephc_handle_value", vec![]), BinOp::StrictNotEq, e_int(0))),
                 ], vec![], None),
                 s_return(crate::synthetic_class::e_bool(true)),
             ])
@@ -1186,7 +1186,7 @@ fn helper_functions(callback_overrides: &[String]) -> Vec<Stmt> {
             .returns(t_mixed())
             .body(vec![
                 s_return(e_call("__elephc_intl_handle_fail", vec![
-                    e_prop(e_var("object"), "__elephc_handle"),
+                    e_method_call(e_var("object"), "__elephc_handle_value", vec![]),
                     e_var("result"),
                     e_var("prefix"),
                 ])),
@@ -1761,7 +1761,7 @@ fn helper_functions(callback_overrides: &[String]) -> Vec<Stmt> {
             .param("value", t_mixed())
             .returns(t_mixed())
             .body(vec![
-                s_if(handle_test, vec![s_return(e_prop(e_var("value"), "__elephc_handle"))], vec![], None),
+                s_if(handle_test, vec![s_return(e_method_call(e_var("value"), "__elephc_handle_value", vec![]))], vec![], None),
                 s_return(e_var("value")),
             ])
             .build(),
@@ -3283,7 +3283,8 @@ fn bridge_static_body(family: &str, method_name: &str, args: Vec<Expr>) -> Vec<S
 /// Builds `IntlDateFormatter` with its constructor, factories, and ICU-backed methods.
 fn build_date_formatter_class() -> Stmt {
     let mut builder = class("IntlDateFormatter")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)));
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method());
     for (constant, value) in constants_for("IntlDateFormatter") {
         builder = builder.constant(constant, const_value_expr(value));
     }
@@ -3621,7 +3622,7 @@ fn date_formatter_constructor_body() -> Vec<Stmt> {
         s_if(e_binop(e_var("calendar"), BinOp::StrictNotEq, e_null()), vec![
             s_if(e_instance_of(e_var("calendar"), "IntlCalendar"), vec![
                 s_assign("_calendar", e_int(1)),
-                s_assign("_calendar_handle", e_prop(e_var("calendar"), "__elephc_handle")),
+                s_assign("_calendar_handle", e_method_call(e_var("calendar"), "__elephc_handle_value", vec![])),
             ], vec![], Some(vec![
                 s_assign("_calendar", e_cast(CastType::Int, e_var("calendar"))),
             ])),
@@ -3984,7 +3985,8 @@ fn build_transliterator_class() -> Stmt {
     // php-src declares `public readonly string $id`; a child may redeclare it, and
     // `newInstanceWithoutConstructor()` leaves it uninitialized for the first write.
     let mut builder = class("Transliterator")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method())
         .readonly_prop("id", TypeExpr::Str);
     for (constant, value) in constants_for("Transliterator") {
         builder = builder.constant(constant, const_value_expr(value));
@@ -4081,7 +4083,8 @@ fn build_transliterator_class() -> Stmt {
 /// Builds the `IntlDatePatternGenerator` class.
 fn build_date_pattern_generator_class() -> Stmt {
     class("IntlDatePatternGenerator")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method())
         .method(method("__construct")
             .param_default("locale", t_nullable(TypeExpr::Str), e_null())
             .body(vec![
@@ -4141,7 +4144,7 @@ fn build_date_pattern_generator_class() -> Stmt {
 
 /// Builds the `IntlListFormatter` class and its ICU-backed list formatting.
 fn build_list_formatter_class() -> Stmt {
-    let mut builder = class("IntlListFormatter").prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)));
+    let mut builder = class("IntlListFormatter").protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0))).method(handle_accessor_method());
     for (constant, value) in constants_for("IntlListFormatter") {
         builder = builder.constant(constant, const_value_expr(value));
     }
@@ -4261,7 +4264,8 @@ fn build_list_formatter_class() -> Stmt {
 /// Builds the `UConverter` class and its ICU-backed conversion surface.
 fn build_uconverter_class() -> Stmt {
     let mut builder = class("UConverter")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method())
         .static_prop("__elephc_callback_started", t_array(), Some(e_array(vec![])));
     for (constant, value) in constants_for("UConverter") {
         builder = builder.constant(constant, const_value_expr(value));
@@ -4446,7 +4450,7 @@ fn build_uconverter_class() -> Stmt {
 
 /// Builds the `Spoofchecker` class and its ICU-backed checks.
 fn build_spoofchecker_class() -> Stmt {
-    let mut builder = class("Spoofchecker").prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)));
+    let mut builder = class("Spoofchecker").protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0))).method(handle_accessor_method());
     for (constant, value) in constants_for("Spoofchecker") {
         builder = builder.constant(constant, const_value_expr(value));
     }
@@ -4568,7 +4572,8 @@ fn build_spoofchecker_class() -> Stmt {
 /// Builds the `IntlTimeZone` class.
 fn build_time_zone_class() -> Stmt {
     let mut builder = class("IntlTimeZone")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method())
         .prop("valid", TypeExpr::Bool, Some(crate::synthetic_class::e_bool(false)))
         .prop("id", TypeExpr::Str, Some(e_str("")))
         .prop("rawOffset", TypeExpr::Int, Some(e_int(0)))
@@ -4953,6 +4958,17 @@ fn const_value_expr(value: &IntlConstValue) -> Expr {
     }
 }
 
+/// Builds the read-only accessor the procedural helpers and sibling classes use to reach a
+/// wrapper's ICU handle.
+///
+/// The `__elephc_handle` slot itself is `protected`, so PHP code outside the class hierarchy can
+/// neither write nor read it (a public slot let `$fmt->__elephc_handle = 1` bind an object to
+/// another formatter's process-global registry entry). The `__elephc_` prefix keeps this method
+/// out of reflection and `get_class_methods()`.
+fn handle_accessor_method() -> crate::synthetic_class::MethodBuilder {
+    method("__elephc_handle_value").final_().returns(TypeExpr::Int).returning(e_this_prop("__elephc_handle"))
+}
+
 /// Closes a bridge handle exactly once when a synthetic Intl wrapper is destroyed.
 fn handle_destructor_method() -> crate::synthetic_class::MethodBuilder {
     method("__destruct").body(vec![
@@ -4971,7 +4987,8 @@ fn handle_destructor_method() -> crate::synthetic_class::MethodBuilder {
 /// Builds `IntlIterator` with an array-backed iterator protocol.
 fn build_iterator_class() -> Stmt {
     class("IntlIterator")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method())
         .prop("__elephc_items", t_array(), Some(e_array(vec![])))
         .prop("__elephc_keys", t_array(), Some(e_array(vec![])))
         .prop("__elephc_index", TypeExpr::Int, Some(e_int(0)))
@@ -5022,7 +5039,8 @@ fn build_iterator_class() -> Stmt {
 /// Builds the `IntlBreakIterator` class and its navigation surface.
 fn build_break_iterator_class() -> Stmt {
     let mut builder = class("IntlBreakIterator")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method())
         .prop("valid", TypeExpr::Bool, Some(crate::synthetic_class::e_bool(false)))
         .prop("text", t_nullable(TypeExpr::Str), Some(e_null()))
         .prop("type", TypeExpr::Str, Some(e_str("")));
@@ -5564,6 +5582,62 @@ mod tests {
         assert!(declarations.iter().any(|stmt| matches!(&stmt.kind, StmtKind::FunctionDecl { name, .. } if name == "__elephc_intl_invoke_mixed")));
     }
 
+    /// Verifies every synthetic Intl class that owns (or inherits) a native ICU handle is refused
+    /// by `serialize()`/`unserialize()`, keeps the handle slot `protected`, and exposes the
+    /// read-only accessor, so a class added later cannot forget the guard. Also pins that the
+    /// refused list names no class the surface does not declare.
+    #[test]
+    fn every_handle_owning_intl_class_is_refused_and_hides_its_handle() {
+        use crate::parser::ast::Visibility;
+        use crate::codegen_support::runtime::data::NOT_SERIALIZABLE_INTL_CLASSES;
+        use std::collections::{HashMap, HashSet};
+
+        let declarations = declaration_program();
+        let mut parents: HashMap<String, Option<String>> = HashMap::new();
+        let mut own_handle: HashSet<String> = HashSet::new();
+        let mut accessor: HashSet<String> = HashSet::new();
+        for stmt in &declarations {
+            let StmtKind::ClassDecl { name, extends, properties, methods, .. } = &stmt.kind else {
+                continue;
+            };
+            parents.insert(name.clone(), extends.as_ref().map(|parent| parent.as_str().to_string()));
+            if let Some(property) = properties.iter().find(|property| property.name == "__elephc_handle") {
+                assert!(
+                    matches!(property.visibility, Visibility::Protected),
+                    "{name}::$__elephc_handle must be protected so PHP code cannot forge an ICU handle"
+                );
+                own_handle.insert(name.clone());
+            }
+            if methods.iter().any(|method| method.name == "__elephc_handle_value") {
+                accessor.insert(name.clone());
+            }
+        }
+        assert!(!own_handle.is_empty(), "no handle-owning Intl class was found");
+        let owns_handle = |class: &str| -> bool {
+            let mut current = Some(class.to_string());
+            while let Some(name) = current {
+                if own_handle.contains(&name) {
+                    return true;
+                }
+                current = parents.get(&name).cloned().flatten();
+            }
+            false
+        };
+        for class in parents.keys().filter(|class| owns_handle(class)) {
+            assert!(
+                NOT_SERIALIZABLE_INTL_CLASSES.contains(&class.as_str()),
+                "{class} owns an ICU handle but is not in NOT_SERIALIZABLE_INTL_CLASSES"
+            );
+        }
+        for class in &own_handle {
+            assert!(accessor.contains(class), "{class} lacks __elephc_handle_value()");
+        }
+        for class in NOT_SERIALIZABLE_INTL_CLASSES {
+            assert!(parents.contains_key(*class), "{class} is refused but not declared by the Intl surface");
+            assert!(is_intl_class(class), "{class} is not in CLASS_NAMES");
+        }
+    }
+
     /// Verifies the `LC_*` constants follow the target libc's category layout.
     #[test]
     fn lc_constants_follow_the_target_layout() {
@@ -5602,7 +5676,8 @@ fn timezone_arg_expr(name: &str) -> Expr {
 /// Builds `IntlCalendar` with the factory, field accessors, and wall-time surface.
 fn build_calendar_class() -> Stmt {
     let mut builder = class("IntlCalendar")
-        .prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)))
+        .method(handle_accessor_method())
         .prop("valid", TypeExpr::Bool, Some(crate::synthetic_class::e_bool(false)));
     for (constant, value) in constants_for("IntlCalendar") {
         builder = builder.constant(constant, const_value_expr(value));
@@ -6412,7 +6487,7 @@ fn build_gregorian_calendar_class() -> Stmt {
 
 /// Builds the `Collator` class.
 fn build_collator_class() -> Stmt {
-    let mut builder = class("Collator").prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)));
+    let mut builder = class("Collator").protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0))).method(handle_accessor_method());
     for (constant, value) in constants_for("Collator") {
         builder = builder.constant(constant, const_value_expr(value));
     }
@@ -6641,7 +6716,7 @@ fn intl_parse_offset_preamble(caller: &str, index: i64) -> Vec<Stmt> {
 
 /// Builds the `NumberFormatter` class.
 fn build_number_formatter_class() -> Stmt {
-    let mut builder = class("NumberFormatter").prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)));
+    let mut builder = class("NumberFormatter").protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0))).method(handle_accessor_method());
     for (constant, value) in constants_for("NumberFormatter") {
         builder = builder.constant(constant, const_value_expr(value));
     }
@@ -7016,7 +7091,7 @@ fn intl_minimum_arity_guard(caller: &str, minimum: i64) -> Stmt {
 
 /// Builds the `MessageFormatter` class.
 fn build_message_formatter_class() -> Stmt {
-    let mut builder = class("MessageFormatter").prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)));
+    let mut builder = class("MessageFormatter").protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0))).method(handle_accessor_method());
     for (constant, value) in constants_for("MessageFormatter") {
         builder = builder.constant(constant, const_value_expr(value));
     }
@@ -7130,7 +7205,7 @@ fn build_message_formatter_class() -> Stmt {
 
 /// Builds the `ResourceBundle` class.
 fn build_resource_bundle_class() -> Stmt {
-    let mut builder = class("ResourceBundle").prop("__elephc_handle", TypeExpr::Int, Some(e_int(0)));
+    let mut builder = class("ResourceBundle").protected_prop("__elephc_handle", TypeExpr::Int, Some(e_int(0))).method(handle_accessor_method());
     for (constant, value) in constants_for("ResourceBundle") {
         builder = builder.constant(constant, const_value_expr(value));
     }

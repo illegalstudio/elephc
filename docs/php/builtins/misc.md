@@ -15,7 +15,10 @@ sidebar:
 | [`debug_print_backtrace()`](./misc/debug_print_backtrace.md) | `(int $options = 0, int $limit = 0): void` | `void` | ✓ | ✓ |
 | [`define()`](./misc/define.md) | `(string $constant_name, mixed $value): bool` | `bool` | ✓ | ✓ |
 | [`defined()`](./misc/defined.md) | `(string $constant_name): bool` | `bool` | ✓ | ✓ |
+| [`dl()`](./misc/dl.md) | `(string $extension_filename): bool` | `bool` | ✓ | ✓ |
 | [`empty()`](./misc/empty.md) | `(mixed $value): bool` | `bool` | ✓ | ✓ |
+| [`error_clear_last()`](./misc/error_clear_last.md) | `(): void` | `void` | ✓ | ✓ |
+| [`error_get_last()`](./misc/error_get_last.md) | `(): ?array` | `?array` | ✓ | ✓ |
 | [`error_reporting()`](./misc/error_reporting.md) | `(mixed $error_level = null): int` | `int` | ✓ | ✓ |
 | [`extension_loaded()`](./misc/extension_loaded.md) | `(string $extension): bool` | `bool` | ✓ | ✓ |
 | [`func_get_arg()`](./misc/func_get_arg.md) | `(int $position): mixed` | `mixed` | ✓ | ✓ |
@@ -108,6 +111,7 @@ sidebar:
 | [`proc_nice()`](./misc/proc_nice.md) | `(int $priority): bool` | `bool` | ✓ | - |
 | [`proc_open()`](./misc/proc_open.md) | `(array|string $command, array $descriptor_spec, mixed &$pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null): mixed` | `mixed` | ✓ | - |
 | [`proc_terminate()`](./misc/proc_terminate.md) | `(mixed $process, int $signal = 15): bool` | `bool` | ✓ | - |
+| [`register_shutdown_function()`](./misc/register_shutdown_function.md) | `(mixed $callback, ...$args): void` | `void` | ✓ | - |
 | [`restore_error_handler()`](./misc/restore_error_handler.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`restore_exception_handler()`](./misc/restore_exception_handler.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`serialize()`](./misc/serialize.md) | `(mixed $value): string` | `string` | ✓ | ✓ |

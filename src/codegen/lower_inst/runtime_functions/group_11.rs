@@ -52,6 +52,45 @@ pub(super) fn lower(
         RuntimeFnId::Getenv => Some({
             crate::codegen::lower_inst::builtins::system::lower_getenv(ctx, inst)
         }),
+        RuntimeFnId::Dl => Some({
+            crate::codegen::lower_inst::builtins::system::lower_dl(ctx, inst)
+        }),
+        RuntimeFnId::ErrorClearLast => Some({
+            crate::codegen::lower_inst::builtins::system::lower_error_clear_last(ctx, inst)
+        }),
+        RuntimeFnId::ErrorGetLast => Some({
+            crate::codegen::lower_inst::builtins::system::lower_error_get_last(ctx, inst)
+        }),
+        RuntimeFnId::GetCfgVar => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_cfg_var(ctx, inst)
+        }),
+        RuntimeFnId::GetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_include_path(ctx, inst)
+        }),
+        RuntimeFnId::IniParseQuantity => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_parse_quantity(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniLoadedFile => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_loaded_file(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniScannedFiles => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_scanned_files(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniSetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_set_include_path(ctx, inst)
+        }),
+        RuntimeFnId::SetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_set_include_path(ctx, inst)
+        }),
+        RuntimeFnId::SetTimeLimit => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_set_time_limit(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitGet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitSet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_set(ctx, inst)
+        }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),

@@ -30,6 +30,7 @@ mod materialize;
 mod exception;
 mod invoke;
 mod utf8_strlen;
+mod utf8_case;
 mod ascii_case;
 mod kana;
 mod mime_b64;
@@ -57,6 +58,16 @@ mod callback;
 pub fn emit_mb_strlen_utf8(emitter: &mut Emitter) {
     utf8_strlen::emit(emitter);
 }
+
+/// Emits the native UTF-8 case mapping helpers `__rt_mb_case_utf8` and `__rt_mb_stripos_utf8`.
+///
+/// Emitted outside [`emit_mbstring`], for programs whose case calls lower natively and
+/// therefore leave the mbstring bridge runtime out.
+pub fn emit_mb_case_utf8(emitter: &mut Emitter) {
+    utf8_case::emit(emitter);
+}
+
+pub use utf8_case::{mb_case_tables, MB_STRIPOS_BAD_OFFSET};
 
 /// Emits boxed invocation entries with caller strictness/context plus the separate wire-result adapter.
 pub fn emit_mbstring(emitter: &mut Emitter, eval_bridge: bool, mbregex: bool) {

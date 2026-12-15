@@ -150,6 +150,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     IsString,
     /// Dispatches `grapheme_strrev(...)`.
     GraphemeStrrev,
+    /// Dispatches `str_rot13(...)`.
+    StrRot13,
     /// Dispatches gzip/zlib string builtins.
     Gzip,
     /// Dispatches `hash_algos()`.
@@ -356,6 +358,10 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Strtr,
     /// Dispatches `strstr(...)`.
     Strstr,
+    /// Dispatches `stristr(...)`.
+    Stristr,
+    /// Dispatches `strpbrk(...)`.
+    Strpbrk,
     /// Dispatches `substr(...)`.
     Substr,
     /// Dispatches `substr_replace(...)`.
@@ -498,6 +504,7 @@ impl EvalValuesHook {
             Self::IsScalar => one_arg(evaluated_args, values, eval_is_scalar_result),
             Self::IsString => one_arg(evaluated_args, values, eval_is_string_result),
             Self::GraphemeStrrev => one_arg(evaluated_args, values, eval_grapheme_strrev_result),
+            Self::StrRot13 => one_arg(evaluated_args, values, eval_str_rot13_result),
             Self::Gzip => match name {
                 "gzcompress" => eval_gzcompress_result(evaluated_args, values),
                 "gzdeflate" => eval_gzdeflate_result(evaluated_args, values),
@@ -819,11 +826,23 @@ impl EvalValuesHook {
                 [subject, from, to] => eval_strtr_result(*subject, *from, Some(*to), values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::Strpbrk => match evaluated_args {
+                [subject, characters] => eval_strpbrk_result(*subject, *characters, context, values),
+                _ => Err(EvalStatus::RuntimeFatal),
+            },
             Self::Strstr => match evaluated_args {
                 [haystack, needle] => eval_strstr_result(*haystack, *needle, false, values),
                 [haystack, needle, before_needle] => {
                     let before_needle = values.truthy(*before_needle)?;
                     eval_strstr_result(*haystack, *needle, before_needle, values)
+                }
+                _ => Err(EvalStatus::RuntimeFatal),
+            },
+            Self::Stristr => match evaluated_args {
+                [haystack, needle] => eval_stristr_result(*haystack, *needle, false, values),
+                [haystack, needle, before_needle] => {
+                    let before_needle = values.truthy(*before_needle)?;
+                    eval_stristr_result(*haystack, *needle, before_needle, values)
                 }
                 _ => Err(EvalStatus::RuntimeFatal),
             },

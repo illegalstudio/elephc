@@ -8,6 +8,7 @@
 //! - Submodules group focused fixtures for basics, regressions, stack args, copy-on-write and cycle handling, growth, related suites, resource scope-cleanup, by-reference builtin arguments that name a property, static property, or container element, calls that OMIT an optional by-reference argument (whose caller-side cell nothing reads back), the reference a `foreach` loop holds on an object source, the containers an array literal allocates when it defaults a property, boxed or nested, and read-modify-write stores into a typed static property or a property array element.
 //! - Submodules group focused fixtures for basics, regressions, stack args, copy-on-write and cycle handling, growth, related suites, resource scope-cleanup, by-reference builtin arguments that name a property, static property, or container element, calls that OMIT an optional by-reference argument (whose caller-side cell nothing reads back), the reference a `foreach` loop holds on an object source, and the ownership of an array literal whose element is an array-returning builtin call.
 //! - The `assoc_chunk` submodule checks heap balance when `array_chunk()` copies an associative receiver.
+//! - The `deep_release` submodule checks that releasing or collecting deeply nested values stays off the native stack.
 //! - The `mixed_receiver_property_writes` submodule checks the ownership of a property write whose receiver is statically `mixed`.
 //! - The `property_hook_set_owners` submodule checks that a throwing set-hook accessor releases the caller's owning RHS temporary.
 //! - The `declared_int_return_refusals` submodule checks that a refused declared `int` return releases the temporary it returned.
@@ -45,6 +46,7 @@ mod eval_builtin_argument_operands;
 #[path = "runtime_gc/eval_call_adapter_owners.rs"]
 mod eval_call_adapter_owners;
 mod eval_reflection_factory_owners;
+mod eval_reflection_parameter_target_owners;
 mod method_receiver_owners;
 mod file_write_owners;
 mod eval_string_split_owners;
@@ -75,6 +77,10 @@ mod static_local_initializers;
 mod ini_lookup_arguments;
 #[path = "runtime_gc/memory_limit_runtime.rs"]
 mod memory_limit_runtime;
+#[path = "runtime_gc/fatal_display_errors.rs"]
+mod fatal_display_errors;
+#[path = "runtime_gc/memory_fatal_report.rs"]
+mod memory_fatal_report;
 #[path = "runtime_gc/mixed_string_cast_return.rs"]
 mod mixed_string_cast_return;
 #[path = "runtime_gc/stream_registry.rs"]
@@ -214,6 +220,7 @@ mod boxed_array_multisort;
 mod instanceof_operand_owners;
 mod boxed_array_set_comparators;
 mod boxed_array_write_owners;
+mod key_set_callable_owners;
 mod static_callable_string_owners;
 mod boxed_array_implode;
 mod boxed_array_reference_outputs;
@@ -228,6 +235,8 @@ mod boxed_array_key_sort;
 mod boxed_array_usort;
 mod reference_cell_owners;
 mod callable_operand_owners;
+mod first_class_callable_condition_owners;
+mod mixed_string_offset_write_owners;
 mod capture_view_owners;
 mod descriptor_reference_args;
 mod descriptor_callable_owners;
@@ -349,3 +358,7 @@ mod safe_point_budget;
 mod dynamic_first_class;
 #[path = "runtime_gc/closure_factory_storage.rs"]
 mod closure_factory_storage;
+#[path = "runtime_gc/deep_release.rs"]
+mod deep_release;
+#[path = "runtime_gc/property_receiver_arguments.rs"]
+mod property_receiver_arguments;

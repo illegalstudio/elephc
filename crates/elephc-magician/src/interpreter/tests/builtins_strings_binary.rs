@@ -27,6 +27,25 @@ return function_exists("strrev");"#,
     assert_eq!(values.output, "olleH:321:CBA:fed:");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+/// Verifies eval `str_rot13()` rotates ASCII letters through direct, named and callable
+/// paths and leaves NUL and high bytes untouched.
+#[test]
+fn execute_program_dispatches_str_rot13_builtin() {
+    let program = parse_fragment(
+        br#"echo str_rot13("Hello, PHP!"); echo ":";
+echo str_rot13(string: "Abc"); echo ":";
+echo call_user_func("str_rot13", "PHP"); echo ":";
+echo call_user_func_array("str_rot13", ["string" => "Nop"]); echo ":";
+echo bin2hex(str_rot13(hex2bin("0041ff7a"))); echo ":";
+return function_exists("str_rot13");"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    assert_eq!(values.output, "Uryyb, CUC!:Nop:CUC:Abc:004eff6d:");
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
 /// Verifies eval `grapheme_strrev()` reverses UTF-8 grapheme clusters.
 #[test]
 fn execute_program_dispatches_grapheme_strrev_builtin() {

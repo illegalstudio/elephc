@@ -15,6 +15,11 @@
 //!   scalar member, and `callable`, keep their existing rules.
 //! - Sources are boxed: `mixed`, or a union that names the bare `object` type (`object|null`).
 //!   A union of named classes keeps the static rules, which already prove it or refuse it.
+//! - A by-value PARAMETER additionally accepts PHP's `array` contract as a member (`array`,
+//!   `?array`, `array|A|null`): `declared_param_boundary`. Its storage is the boxed
+//!   packed-or-hash payload, so the checked value is bound unchanged. A written `array<T>`,
+//!   and the raw `Array(Mixed)` of a compiler-synthesized `array` hint, are storage contracts
+//!   and stay outside. Returns and typed properties keep the class-only boundary.
 
 use super::PhpType;
 
@@ -25,12 +30,17 @@ pub(crate) struct ObjectBoundary {
     pub(crate) classes: Vec<String>,
     /// Whether the declaration admits `null`.
     pub(crate) nullable: bool,
+    /// Whether the declaration admits a PHP `array` (parameters only, see
+    /// [`declared_param_boundary`]).
+    pub(crate) array: bool,
 }
 
 /// Returns the runtime accept set of a class-like declaration, or `None` for any other type.
 pub(crate) fn declared_object_boundary(expected: &PhpType) -> Option<ObjectBoundary> {
     match expected {
-        PhpType::Object(class) => Some(ObjectBoundary { classes: vec![class.clone()], nullable: false }),
+        PhpType::Object(class) => {
+            Some(ObjectBoundary { classes: vec![class.clone()], nullable: false, array: false })
+        }
         PhpType::Union(members) => {
             let mut classes = Vec::new();
             let mut nullable = false;
@@ -41,10 +51,46 @@ pub(crate) fn declared_object_boundary(expected: &PhpType) -> Option<ObjectBound
                     _ => return None,
                 }
             }
-            (!classes.is_empty()).then_some(ObjectBoundary { classes, nullable })
+            (!classes.is_empty()).then_some(ObjectBoundary { classes, nullable, array: false })
         }
         _ => None,
     }
+}
+
+/// Returns the runtime accept set of a by-value parameter declaration: a class-like
+/// declaration ([`declared_object_boundary`]) or one that also names PHP's `array`.
+///
+/// `array` is recognized only as the boxed contract `PhpType::php_array()`, alone or flattened
+/// into a union with classes and `null`. A lone `Array(_)` or `AssocArray` member is a storage
+/// layout the callee reads raw, which a runtime tag test cannot establish.
+pub(crate) fn declared_param_boundary(expected: &PhpType) -> Option<ObjectBoundary> {
+    if let Some(boundary) = declared_object_boundary(expected) {
+        return Some(boundary);
+    }
+    let PhpType::Union(members) = expected else {
+        return None;
+    };
+    let mut classes = Vec::new();
+    let mut nullable = false;
+    let (mut packed, mut hash) = (false, false);
+    for member in members {
+        match member {
+            PhpType::Object(class) => classes.push(class.clone()),
+            PhpType::Void => nullable = true,
+            PhpType::Array(value) if **value == PhpType::Mixed => packed = true,
+            PhpType::AssocArray { key, value }
+                if **key == PhpType::Mixed && **value == PhpType::Mixed =>
+            {
+                hash = true;
+            }
+            nested if nested.is_php_array() => {
+                packed = true;
+                hash = true;
+            }
+            _ => return None,
+        }
+    }
+    (packed && hash).then_some(ObjectBoundary { classes, nullable, array: true })
 }
 
 /// Returns whether a source type is one whose class only a runtime check can establish.
@@ -67,6 +113,15 @@ pub(crate) fn runtime_object_boundary(expected: &PhpType, actual: &PhpType) -> O
     declared_object_boundary(expected)
 }
 
+/// Returns the runtime check a `mixed` or wider-object `actual` needs when it is bound to a
+/// by-value parameter declared `expected`.
+pub(crate) fn runtime_param_boundary(expected: &PhpType, actual: &PhpType) -> Option<ObjectBoundary> {
+    if !runtime_checked_object_source(actual) {
+        return None;
+    }
+    declared_param_boundary(expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,20 +132,62 @@ mod tests {
         let class = PhpType::Object("Timer".into());
         assert_eq!(
             declared_object_boundary(&PhpType::Union(vec![class.clone(), PhpType::Void])),
-            Some(ObjectBoundary { classes: vec!["Timer".into()], nullable: true })
+            Some(ObjectBoundary { classes: vec!["Timer".into()], nullable: true, array: false })
         );
         assert_eq!(
             declared_object_boundary(&PhpType::Object(String::new())),
-            Some(ObjectBoundary { classes: vec![String::new()], nullable: false })
+            Some(ObjectBoundary { classes: vec![String::new()], nullable: false, array: false })
         );
         for rejected in [
             PhpType::Union(vec![class.clone(), PhpType::Int]),
             PhpType::Union(vec![PhpType::Void]),
             PhpType::Callable,
             PhpType::Mixed,
+            PhpType::php_array(),
         ] {
             assert_eq!(declared_object_boundary(&rejected), None, "{rejected:?}");
         }
+    }
+
+    /// Verifies a by-value parameter also accepts PHP's boxed `array` contract, alone or in a
+    /// union with classes and `null`, and refuses raw array layouts and scalar members.
+    #[test]
+    fn declared_param_boundary_adds_the_boxed_array_contract() {
+        let class = PhpType::Object("Timer".into());
+        let packed = PhpType::Array(Box::new(PhpType::Mixed));
+        let hash = PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        };
+        assert_eq!(
+            declared_param_boundary(&PhpType::php_array()),
+            Some(ObjectBoundary { classes: vec![], nullable: false, array: true })
+        );
+        assert_eq!(
+            declared_param_boundary(&PhpType::Union(vec![packed.clone(), hash.clone(), PhpType::Void])),
+            Some(ObjectBoundary { classes: vec![], nullable: true, array: true })
+        );
+        assert_eq!(
+            declared_param_boundary(&PhpType::Union(vec![class.clone(), PhpType::php_array(), PhpType::Void])),
+            Some(ObjectBoundary { classes: vec!["Timer".into()], nullable: true, array: true })
+        );
+        assert_eq!(
+            declared_param_boundary(&class),
+            Some(ObjectBoundary { classes: vec!["Timer".into()], nullable: false, array: false })
+        );
+        for rejected in [
+            packed.clone(),
+            hash.clone(),
+            PhpType::Array(Box::new(PhpType::Int)),
+            PhpType::Union(vec![packed.clone(), PhpType::Void]),
+            PhpType::Union(vec![packed, hash, PhpType::Str]),
+            PhpType::Iterable,
+            PhpType::Mixed,
+        ] {
+            assert_eq!(declared_param_boundary(&rejected), None, "{rejected:?}");
+        }
+        assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Mixed).is_some());
+        assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Int).is_none());
     }
 
     /// Verifies only `mixed` and unions naming the bare `object` type earn the runtime check.

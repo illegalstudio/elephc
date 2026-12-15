@@ -8,7 +8,9 @@
 //! Key details:
 //! - Every expectation is the PHP 8.5 output of the same fixture.
 //! - Covers the declared-`callable` entry check, `is_callable()`, `call_user_func()`,
-//!   `call_user_func_array()` and invoking the bound value, inside and outside the class.
+//!   `call_user_func_array()` and invoking the bound value, inside and outside the class, and
+//!   the builtins that normalize a callable array they receive (`preg_replace_callback()`,
+//!   `new Fiber()`, `array_map()`).
 
 use crate::support::*;
 
@@ -161,4 +163,29 @@ echo var_export(is_callable(['B', 'p']), true), "\n";
 "#,
     );
     assert_eq!(out, "true true true 2 3\ntrue false false\nfalse\n");
+}
+
+/// Verifies that builtins normalizing a callable-array value resolve it in the calling scope, so
+/// a private method named from inside its class is found (PHP 8.6 output).
+#[test]
+fn test_scope_private_callable_array_values_resolve_in_builtins() {
+    let out = compile_and_run(
+        r#"<?php
+class Worker {
+    public function run(): void {
+        $cb = [$this, 'upper'];
+        echo preg_replace_callback('/[a-c]/', $cb, "abcd"), "\n";
+        $fiber = new Fiber([$this, 'body']);
+        $fiber->start("fiber arg");
+        $pair = [$this, 'double'];
+        echo implode(",", array_map($pair, [1, 2])), "\n";
+    }
+    private function upper(array $m): string { return strtoupper($m[0]); }
+    private function body(string $v): void { echo "fiber: {$v}\n"; }
+    private function double(int $v): int { return $v * 2; }
+}
+(new Worker())->run();
+"#,
+    );
+    assert_eq!(out, "ABCd\nfiber: fiber arg\n2,4\n");
 }

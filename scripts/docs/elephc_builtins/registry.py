@@ -931,6 +931,8 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     # registry records the union-covering `Mixed` for the whole arity, so the
     # documented return type is recovered here (reference PHP's own signature).
     "phpversion": "string|false",
+    # stristr() returns a slice of the original haystack or false on a miss.
+    "stristr": "string|false",
     # array_shift / array_pop return the shifted element which is `mixed`
     # in PHP's loose type system.
     "array_shift": "mixed",

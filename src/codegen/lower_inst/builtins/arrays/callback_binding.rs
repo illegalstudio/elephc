@@ -134,7 +134,11 @@ fn builtin_sort_callback_binding(
     ) || def.spec.semantics.runtime_functions
         == crate::builtins::semantics::BuiltinRuntimeFunctions::One(
             crate::ir::RuntimeFnId::CloneWith,
-        );
+        ) || matches!(
+        def.spec.semantics.runtime_functions,
+        crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)
+            if target.callable_wrapper_reads_caller_strict_types()
+    );
     if takes_invocation_scope {
         return Ok(None);
     }

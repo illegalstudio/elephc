@@ -16,6 +16,9 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     let entry = emitter.target.extern_symbol("elephc_web_application_shutdown_cleanup");
     emitter.label_global(&entry);
     abi::emit_frame_prologue(emitter, 64);
+    // A worker-mode application runs register_shutdown_function() callbacks once, when the worker
+    // ends, while every application owner is still alive.
+    abi::emit_shutdown_functions_call(emitter, false);
     let scope = Scope { arm: 0, x86: 16 };
     let value = abi::int_result_reg(emitter);
     scope.begin(emitter);
@@ -25,7 +28,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         abi::emit_load_symbol_to_reg(emitter, value, &record.init_symbol, 0);
         abi::emit_branch_if_int_result_zero(emitter, &skip);
         abi::emit_store_zero_to_symbol(emitter, &record.init_symbol, 0);
-        release(emitter, scope, &record.symbol, &record.php_type.codegen_repr(), false);
+        release(emitter, scope, &record.symbol, &record.php_type.codegen_repr(), Slot::Local);
         emitter.label(&skip);
     }
     let (properties, hosting) = static_properties_hosting_last(module);
@@ -38,12 +41,12 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         let skip = format!("__rt_web_app_shutdown_property_{index}");
         abi::emit_load_symbol_to_reg(emitter, value, &symbol, 8);
         super::super::emit_branch_if_equals_sentinel(emitter, &skip);
-        release(emitter, scope, &symbol, &ty.codegen_repr(), true);
+        release(emitter, scope, &symbol, &ty.codegen_repr(), Slot::Property);
         emitter.label(&skip);
     }
     for name in &module.data.global_names {
         if !superglobals::is_superglobal(name) && !module.extern_globals.contains_key(name) {
-            release(emitter, scope, &ir_global_symbol(name), &PhpType::Mixed, false);
+            release(emitter, scope, &ir_global_symbol(name), &PhpType::Mixed, Slot::Global);
         }
     }
     if crate::codegen::context::module_uses_pcntl_signal_handlers(module) {
@@ -68,6 +71,9 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     }
     scope.call(emitter, "__rt_stream_registry_cleanup", false);
     scope.call(emitter, "__rt_strtok_release", false);
+    scope.call(emitter, "__rt_include_path_release", false);
+    scope.call(emitter, "__rt_time_limit_release", false);
+    scope.call(emitter, "__rt_error_clear_last", false);
     if crate::codegen::frame::module_binds_extern_callbacks(module) {
         // Native registrations remain callable until every PHP/resource destructor has finished.
         scope.call(emitter, crate::codegen::frame::EXTERN_CALLBACK_RELEASE_LABEL, false);
@@ -85,19 +91,36 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     abi::emit_return(emitter);
 }
 
+/// Storage shape of a root symbol cleared by the shutdown entry.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    /// Static-local value slot: payload word plus a second word that is zeroed.
+    Local,
+    /// Static property slot: payload word plus an uninitialized-property sentinel word.
+    Property,
+    /// Ordinary global: a single 8-byte boxed `Mixed` pointer (`.comm sym, 8, 8`).
+    Global,
+}
+
 /// Clears one symbol before releasing its single owned payload under the shutdown scope.
-fn release(emitter: &mut Emitter, scope: Scope, symbol: &str, ty: &PhpType, property: bool) {
+///
+/// A global owns exactly eight bytes, so the word at offset 8 belongs to whichever symbol the
+/// linker placed next (on Linux that can be an unrelated native-callback descriptor slot) and
+/// must never be written for it.
+fn release(emitter: &mut Emitter, scope: Scope, symbol: &str, ty: &PhpType, slot: Slot) {
     let helper = if *ty == PhpType::Str { Some("__rt_heap_free_safe") }
         else { abi::refcount_release_helper(ty) };
     let Some(helper) = helper else { return };
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
     abi::emit_store_zero_to_symbol(emitter, symbol, 0);
-    if property {
-        let marker = abi::secondary_scratch_reg(emitter);
-        abi::emit_load_int_immediate(emitter, marker, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
-        abi::emit_store_reg_to_symbol(emitter, marker, symbol, 8);
-    } else {
-        abi::emit_store_zero_to_symbol(emitter, symbol, 8);
+    match slot {
+        Slot::Property => {
+            let marker = abi::secondary_scratch_reg(emitter);
+            abi::emit_load_int_immediate(emitter, marker, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+            abi::emit_store_reg_to_symbol(emitter, marker, symbol, 8);
+        }
+        Slot::Local => abi::emit_store_zero_to_symbol(emitter, symbol, 8),
+        Slot::Global => {}
     }
     scope.call(emitter, helper, false);
 }

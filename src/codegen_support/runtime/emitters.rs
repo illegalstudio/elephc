@@ -84,6 +84,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_ltrim(emitter);
     strings::emit_rtrim(emitter);
     strings::emit_strpos(emitter);
+    strings::emit_strpbrk(emitter);
     strings::emit_strrpos(emitter);
     strings::emit_strrchr_pos(emitter);
     strings::emit_strspn(emitter);
@@ -112,6 +113,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_strripos(emitter);
     strings::emit_str_repeat(emitter);
     strings::emit_strrev(emitter);
+    strings::emit_str_rot13(emitter);
     strings::emit_grapheme_strrev(emitter);
     strings::emit_chr(emitter);
     strings::emit_strcmp(emitter);
@@ -177,6 +179,9 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     if features.mbstring || features.eval_bridge {
         strings::emit_mbstring(emitter, features.eval_bridge, features.mbregex);
     }
+    if features.mb_case {
+        strings::emit_mb_case_utf8(emitter);
+    }
     strings::emit_iconv(emitter);
     strings::emit_hash(emitter);
     strings::emit_hash_hmac(emitter);
@@ -236,6 +241,10 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_date_default_timezone(emitter);
     system::emit_checkdate(emitter);
     system::emit_getdate(emitter);
+    system::emit_last_error(emitter);
+    system::emit_ini_config(emitter);
+    system::emit_time_limit(emitter);
+    system::emit_shutdown_functions(emitter);
     system::emit_localtime(emitter);
     system::emit_hrtime(emitter);
     system::emit_mktime(emitter);
@@ -291,7 +300,9 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_exception_matches(emitter);
     exceptions::emit_location(emitter);
     exceptions::emit_report_uncaught_exception(emitter);
-    exceptions::emit_throw_current(emitter);
+    exceptions::emit_memory_fatal_report(emitter);
+    exceptions::emit_fatal_route(emitter);
+    exceptions::emit_throw_current_for(emitter, features.web);
     exceptions::emit_rethrow_current(emitter);
     exceptions::emit_throwable_previous(emitter);
     exceptions::emit_throwable_initialize(emitter);

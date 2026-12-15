@@ -69,7 +69,7 @@ pub fn emit_decref_hash(emitter: &mut Emitter) {
 
     // -- refcount reached zero: deep free the hash table and its owned entries --
     emitter.label("__rt_decref_hash_free");
-    emitter.instruction("b __rt_hash_free_deep");                               // tail-call to deep free hash keys and heap-backed values
+    super::deferred_free::emit_release_or_defer(emitter, "__rt_hash_free_deep");
 
     emitter.label("__rt_decref_hash_skip");
     emitter.instruction("ret");                                                 // return to caller
@@ -115,5 +115,5 @@ fn emit_decref_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // nothing else needs to happen for non-zero refcounts or foreign pointers
 
     emitter.label("__rt_decref_hash_free");
-    emitter.instruction("jmp __rt_hash_free_deep");                             // tail-call to deep free the hash table once the last owner is gone
+    super::deferred_free::emit_release_or_defer(emitter, "__rt_hash_free_deep");
 }

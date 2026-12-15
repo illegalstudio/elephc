@@ -13,6 +13,7 @@
 
 use crate::support::*;
 
+mod array_reference_keys;
 mod buffers;
 mod declaring_class_reflectors;
 mod early_binding;
@@ -6999,6 +7000,21 @@ echo ":"; echo function_exists("strrev");');
     assert_eq!(out, "olleH:321:CBA:fed:1");
 }
 
+/// Verifies eval `str_rot13()` handles direct, named, and callable forms.
+#[test]
+fn test_eval_str_rot13_builtin_call() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo str_rot13("Hello"), ":";
+echo str_rot13(string: "Abc"), ":";
+echo call_user_func("str_rot13", "PHP"), ":";
+echo bin2hex(str_rot13("\x00\xffz")), ":";
+echo function_exists("str_rot13");');
+"#,
+    );
+    assert_eq!(out, "Uryyb:Nop:CUC:00ff6d:1");
+}
+
 /// Verifies eval `chr()` returns single-byte strings directly and by callable dispatch.
 #[test]
 fn test_eval_dispatches_chr_builtin_call() {
@@ -9060,6 +9076,18 @@ echo ":"; echo strrpos("abc", "", -1);');
     assert_eq!(out, "7:7:7:F:1:2");
 }
 
+/// Eval and callable dispatch share `strpbrk`'s binary-safe search and ValueError.
+#[test]
+fn test_eval_dispatches_strpbrk_builtin_call() {
+    let out = compile_and_run(r#"<?php
+eval('echo strpbrk("hello world", "ow"), ":";
+echo strpbrk("ABC", "c") === false ? "F" : "bad"; echo ":";
+echo call_user_func("strpbrk", "abcabc", "cb"); echo ":";
+try { strpbrk("abc", ""); } catch (ValueError $e) { echo "V"; }');
+"#);
+    assert_eq!(out, "o world:F:bcabc:V");
+}
+
 /// Verifies eval `strstr()` returns matching suffixes, prefixes, and false for misses.
 #[test]
 fn test_eval_dispatches_strstr_builtin_call() {
@@ -9075,6 +9103,21 @@ echo ":"; echo function_exists("strstr");');
 "#,
     );
     assert_eq!(out, "@example.com:hel:F:hello:bcabc:a:1");
+}
+
+/// Verifies eval and callable dispatch expose the case-insensitive substring builtin.
+#[test]
+fn test_eval_dispatches_stristr_builtin_call() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo stristr("Hello World", "wOR"); echo ":";
+echo stristr(haystack: "Hello World", needle: "WORLD", before_needle: true); echo ":";
+echo stristr("Hello", "x") === false ? "F" : "bad"; echo ":";
+echo call_user_func("stristr", "AbCd", "BC"); echo ":";
+echo function_exists("stristr");');
+"#,
+    );
+    assert_eq!(out, "World:Hello :F:bCd:1");
 }
 
 /// Verifies eval string boundary builtins support direct and callable byte-string checks.

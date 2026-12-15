@@ -216,6 +216,15 @@ indexed-array root promotion also remain incomplete. These are documented
 call-shape limitations, not missing symbols: all 65 PHP 8.5.10 mbstring functions
 and all 9 constants are registered for native compilation and `eval()`.
 
+A program whose only mbstring calls are UTF-8 case mapping or UTF-8 validation over
+values typed `string` does not carry the mbstring engine: `mb_strtolower()`,
+`mb_strtoupper()`, `mb_convert_case()` with a constant mode, `mb_stripos()`,
+`mb_strripos()` and `mb_check_encoding($s, 'UTF-8')` then run on small native helpers,
+with identical results. This holds while the encoding is omitted, `null` or a literal
+`UTF-8`; any other mbstring call, a dynamic encoding, an untyped operand or an mbstring
+`--ini` setting brings the full engine back, several megabytes of codec tables.
+`examples/unicode-search/main.php` is such a program.
+
 Programs using mbstring retain response MIME metadata when `header()` accepts a
 header, including in CLI builds. Output buffering and `print_r(..., true)` keep
 headers mutable until nonempty bytes reach the final output destination. Startup
@@ -274,8 +283,10 @@ routing and web transport verification remain open.
 | `strrpos()` | `strrpos($haystack, $needle, $offset = 0): int\|false` | Find last occurrence. A non-negative `$offset` starts the search there; a negative one stops it that many bytes before the end. Returns `false` if not found |
 | `stripos()` | `stripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strpos()`. Folding is ASCII-only (`A`-`Z`), so non-ASCII bytes are matched verbatim. `$offset` behaves exactly as in `strpos()` |
 | `strripos()` | `strripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strrpos()`. Folding is ASCII-only (`A`-`Z`). `$offset` behaves exactly as in `strrpos()` |
+| `strpbrk()` | `strpbrk($string, $characters): string\|false` | Return the suffix from the first byte in `$characters`; an empty character set raises `ValueError` |
 | `strstr()` | `strstr($hay, $needle, $before_needle = false): string\|false` | Find first occurrence and return the rest, or the part before it when `$before_needle` is truthy. Returns `false` if not found |
 | `strchr()` | `strchr($hay, $needle, $before_needle = false): string\|false` | Alias of `strstr()` |
+| `stristr()` | `stristr($haystack, $needle, $before_needle = false): string\|false` | Case-insensitive `strstr()`. Searches with ASCII-only case folding and returns the original bytes; `$before_needle` selects the prefix. Returns `false` if not found |
 | `str_replace()` | `str_replace($search, $replace, $subject): string` | Replace all occurrences. Array searches are supported only as a non-empty literal array of strings with a literal replacement and three positional arguments; other array-search forms are rejected during type checking |
 | `str_ireplace()` | `str_ireplace($search, $replace, $subject): string` | Case-insensitive replace |
 | `substr_replace()` | `substr_replace($str, $repl, $start [, $len]): string` | Replace a substring. Negative `$start` counts from the end; a negative `$len` preserves that many trailing bytes after the replacement, matching PHP |
@@ -293,6 +304,7 @@ routing and web transport verification remain open.
 | `str_getcsv()` | `str_getcsv($string, $separator = ",", $enclosure = "\"", $escape = "\\"): array` | Parse one CSV record into an array of strings with the same parser as `fgetcsv()`. A quoted field may span lines. A separator or enclosure that is not one byte, or an escape longer than one byte, throws `\ValueError`. Omitting `$escape` raises PHP 8.4's deprecation. An empty string gives `[""]` (PHP: `[null]`). |
 | `str_split()` | `str_split($str [, $len]): array` | Split into chunks. A `$len` of `0` or less throws `\ValueError`. |
 | `strrev()` | `strrev($str): string` | Reverse a string |
+| `str_rot13()` | `str_rot13(string $string): string` | Rotate ASCII letters by 13 places; punctuation and other bytes are unchanged. Applying it twice restores the original string. |
 | `strrchr()` | `strrchr($haystack, $needle, $before_needle = false): string\|false` | Portion of `$haystack` from the last occurrence of the first byte of `$needle`, or the part before it |
 | `strspn()` | `strspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment made only of bytes from `$characters` |
 | `strcspn()` | `strcspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment with no byte from `$characters` |
@@ -382,7 +394,7 @@ routing and web transport verification remain open.
 | `openssl_get_cipher_methods()` | `openssl_get_cipher_methods($aliases = false): array` | Return PHP's 135-name OpenSSL 3.6.4 default-provider cipher catalog. |
 | `htmlspecialchars()` | `htmlspecialchars($str, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401, $encoding = "UTF-8"): string` | Escape HTML special chars: `&` `<` `>` always, `"` under `ENT_COMPAT`, `'` under `ENT_QUOTES`; `ENT_NOQUOTES` leaves both quotes literal. The single quote is `&#039;` under `ENT_HTML401` and `&apos;` under `ENT_HTML5`, `ENT_XHTML` or `ENT_XML1`. The `ENT_*` flag constants are defined with PHP's values; `$encoding` is accepted but not applied |
 | `htmlentities()` | `htmlentities($str, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401, $encoding = "UTF-8"): string` | Alias for htmlspecialchars |
-| `html_entity_decode()` | `html_entity_decode($str): string` | Decode HTML entities |
+| `html_entity_decode()` | `html_entity_decode($string, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401, $encoding = null): string` | Decode HTML entities with the HTML 4.01 doctype and a UTF-8 encoding; see the incompatibilities in [Types](types.md#known-incompatibilities-with-php) for the decoded entities and the refused flags |
 | `strip_tags()` | `strip_tags(string $string, array\|string\|null $allowed_tags = null): string` | Strip HTML and PHP tags. Comments and PHP tags are always removed. `$allowed_tags` is a string like `"<p><a>"` or an array of tag names (`["p", "a"]`). `<` followed by whitespace is left as literal text (`"1 < 2"`). |
 | `parse_url()` | `parse_url(string $url, int $component = -1): array\|string\|int\|null\|false` | Parse present URL components without decoding them; `PHP_URL_*` selects one component |
 | `urlencode()` | `urlencode($str): string` | URL-encode (spaces as +) |

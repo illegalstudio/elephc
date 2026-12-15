@@ -73,11 +73,11 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
     // procedural surface, `pack`, `preg_grep`, the filter surface, and the ten deprecated
     // procedural zip functions), the FTP, readline and PostgreSQL preludes, the thirteen
     // ext/hash functions the hash prelude provides beyond the incremental four, the version
-    // prelude's `uniqid`, `get_debug_type` and deprecated `socket_set_timeout`, and the 54
-    // date/calendar functions the name resolver rewrites.
+    // prelude's `uniqid`, `get_debug_type` and deprecated `socket_set_timeout`, the ini
+    // prelude's `ini_alter`, and the 54 date/calendar functions the name resolver rewrites.
     let pgsql = elephc_builtin_contract::pgsql_functions();
     assert_eq!(pgsql.len(), 123, "the complete ext/pgsql PHP surface");
-    assert_eq!(exceptional.len(), 574 + pgsql.len() + 137 + 19);
+    assert_eq!(exceptional.len(), 575 + pgsql.len() + 137 + 19);
 
     let mut language_constructs = 0;
     let mut dedicated_syntax = 0;
@@ -120,7 +120,8 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         BTreeSet::from(["func_get_arg", "func_get_args", "func_num_args"])
     );
     assert_eq!(rewrites, 54);
-    assert_eq!(preludes.len(), 511 + pgsql.len() + 137 + 19);
+    // +1 over the previous 511: the ini prelude's `ini_alter`.
+    assert_eq!(preludes.len(), 512 + pgsql.len() + 137 + 19);
     for contract in pgsql {
         assert!(
             preludes.contains(contract.name),

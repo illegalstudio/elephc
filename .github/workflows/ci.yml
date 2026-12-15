@@ -2352,8 +2352,42 @@ jobs:
       - name: Check workflow and composite Action refs
         run: ruby .github/scripts/check_action_pins.rb
 
+  # Pull Requests do not commit the generated documentation: the nightly Repository Stats
+  # workflow regenerates it from main (CONTRIBUTING.md, "Generated documentation"). Two
+  # Pull Requests that each regenerate it always collide on the shared totals and index
+  # rows, so this job rejects any change to those files. It needs no build and fails fast.
+  generated-docs-untouched:
+    name: Generated docs untouched
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A Pull Request runs on its merge commit; its first parent is the base it is
+          # compared with. A merge group fetches its base below.
+          fetch-depth: 2
+
+      - name: Reject changes to generated documentation
+        # Pushes to main are the queue's fast-forward and the bot's own regeneration
+        # commit, neither of which is a contribution to check.
+        if: github.event_name != 'push'
+        env:
+          EVENT: ${{ github.event_name }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if [ "$EVENT" = merge_group ]; then
+            git fetch --no-tags --depth=1 origin "$MERGE_GROUP_BASE"
+            base="$MERGE_GROUP_BASE"
+          else
+            base="$(git rev-parse --verify --quiet 'HEAD^2' >/dev/null && git rev-parse 'HEAD^1')" || {
+              echo "::error::Expected the Pull Request merge commit, found $(git rev-parse HEAD)"
+              exit 1
+            }
+          fi
+          python3 -B scripts/docs/generated_docs.py check --base "$base" --head HEAD
+
   builtins-docs-sync:
-    name: Builtins docs in sync
+    name: Builtins docs generation
     needs: build-curl-tools
     env:
       ELEPHC_DOCS_PREBUILT: '1'
@@ -2374,9 +2408,11 @@ jobs:
         run: python3 scripts/audit_builtin_eir_boundary.py --enforce-target-architecture
 
       - name: Regenerate builtins documentation
-        # Re-run the generator; the committed Markdown pages and JSON registry
-        # must come back byte-identical. A diff means someone changed a builtin
-        # signature, lowering, or area assignment without regenerating docs.
+        # Runs the generator against this change so a builtin it cannot document
+        # (unmapped prelude area, unresolved lowering, invalid contract) fails here.
+        # The output is validated below and uploaded, never compared with the
+        # committed copies: those are refreshed on main by the nightly Repository
+        # Stats workflow, and `generated-docs-untouched` keeps them out of this change.
         run: python3 scripts/docs/extract_builtins.py --render --force
 
       - name: Regenerate the module symbol sections
@@ -2388,8 +2424,8 @@ jobs:
         # Joins the freshly regenerated builtin and symbol registries with the
         # vendored php_baseline.json snapshot and the curated
         # comparison_catalog.toml. Validates catalog evidence and baseline
-        # consistency; the committed page and its compatibility.json twin (read
-        # by the elephc.dev site) must come back byte-identical.
+        # consistency for the page and its compatibility.json twin (read by the
+        # elephc.dev site).
         run: python3 scripts/docs/gen_php_comparison.py
 
       - name: Test builtin contract documentation pipeline
@@ -2404,17 +2440,25 @@ jobs:
       - name: Run PHP comparison generator tests
         run: python3 -m unittest discover -s scripts/docs -p "test_*.py" -v
 
-      - name: Fail if generated docs are out of sync
+      - name: Summarize what the nightly regeneration will publish
+        # Informational: the difference between the committed copies and this change's
+        # output is what lands on main the night after the merge.
         run: |
           changes=$(git status --porcelain -- docs/php docs/internals/builtins scripts/docs/builtin_registry.json scripts/docs/symbol_registry.json)
-          if [ -n "$changes" ]; then
-            echo "Generated docs are out of sync."
-            echo "Run 'python3 scripts/docs/extract_builtins.py --render --force',"
-            echo "'python3 scripts/docs/gen_module_sections.py' and"
-            echo "'python3 scripts/docs/gen_php_comparison.py', then commit the result."
-            echo "$changes"
-            exit 1
-          fi
+          {
+            echo "### Generated documentation"
+            if [ -z "$changes" ]; then
+              echo "No difference from the committed copies."
+            else
+              echo "$(printf '%s\n' "$changes" | wc -l) generated file(s) differ from the committed copies."
+              echo "The nightly Repository Stats workflow publishes them after this change merges;"
+              echo "the full output is in the \`generated-builtin-docs\` artifact."
+              echo
+              echo '```'
+              printf '%s\n' "$changes" | head -n 200
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload generated builtin documentation
         if: ${{ always() }}
@@ -2802,6 +2846,7 @@ jobs:
       - eval-codegen-tests-linux-x86_64
       - eval-codegen-tests-linux-aarch64
       - image-api-sync
+      - generated-docs-untouched
       - builtins-docs-sync
       - tokenizer-tests
       - tokenizer-native-smoke
@@ -2843,7 +2888,7 @@ jobs:
             true/true|true/false|false/false) ;;
             *) echo '::error::Missing or invalid tier outputs'; exit 1 ;;
           esac
-          always="plan build phpext-host-sdk image-api-sync security-audit action-pins benchmark-tooling"
+          always="plan build phpext-host-sdk image-api-sync generated-docs-untouched security-audit action-pins benchmark-tooling"
           run_tier="gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
             build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release

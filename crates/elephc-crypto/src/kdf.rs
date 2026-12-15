@@ -54,22 +54,31 @@ pub fn pbkdf2(
     };
     let raw_length = if binary { length } else { length.div_ceil(2) };
     let blocks = raw_length.div_ceil(digest_size);
-    let mut derived = Vec::with_capacity(blocks * digest_size);
+    // The output is built at its final size, one block at a time. The reservation is
+    // charged against `memory_limit` (the compiled program dies with PHP's memory fatal
+    // past it) and fallible: an unsatisfiable length is refused (`None`), never an abort.
+    // The charge is released when this function returns; the caller copies the key.
+    let mut out = elephc_memory_contract::charged_with_capacity(length)?;
+    let mut folded = vec![0u8; digest_size];
     for block in 1..=blocks {
         let counter = (block as u32).to_be_bytes();
         let mut digest = key.sign(&[salt, &counter]);
-        let mut folded = digest.clone();
+        folded.copy_from_slice(&digest);
         for _ in 1..iterations {
             digest = key.sign(&[&digest]);
             for (acc, byte) in folded.iter_mut().zip(&digest) {
                 *acc ^= byte;
             }
         }
-        derived.extend_from_slice(&folded);
+        let room = length - out.len();
+        if binary {
+            out.extend_from_slice(&folded[..folded.len().min(room)]);
+        } else {
+            let encoded = hex(&folded);
+            out.extend_from_slice(&encoded[..encoded.len().min(room)]);
+        }
     }
-    let mut out = if binary { derived } else { hex(&derived) };
-    out.truncate(length);
-    Some(out)
+    Some(out.into_parts().0)
 }
 
 /// PHP `hash_hkdf($algo, $key, $length, $info, $salt)`, returning raw bytes.
@@ -150,6 +159,32 @@ mod tests {
             pbkdf2("sha256", &long, b"s", 3, 0, false).unwrap(),
             b"713497d53557fa244334579f7b13c07df1f0c4c2f1f46fad201c5804742e127f"
         );
+    }
+
+    /// Lengths that cut the last block (hex and raw) match php byte for byte.
+    #[test]
+    fn pbkdf2_truncated_outputs_match_php() {
+        assert_eq!(
+            pbkdf2("sha256", b"p", b"s", 3, 101, false).unwrap(),
+            b"3c174b26bc748c193e403d2d198cf1a278daad183cc2342a2aaef3af44d55be27acbe613ec7dce3abde193c3ded7830d4cfa6"
+        );
+        let raw = pbkdf2("sha256", b"p", b"s", 3, 101, true).unwrap();
+        assert_eq!(raw.len(), 101);
+        let mut md5 = crate::algos::make("md5").unwrap();
+        md5.update(&raw);
+        assert_eq!(hex_string(&md5.finalize_box()), "8e60cdd58e0fedd650afe7a2a2c7e1b1");
+        assert_eq!(
+            hex_string(&pbkdf2("sha256", b"p", b"s", 3, 33, true).unwrap()),
+            "3c174b26bc748c193e403d2d198cf1a278daad183cc2342a2aaef3af44d55be27a"
+        );
+    }
+
+    /// An unsatisfiable length is refused through a fallible allocation instead of
+    /// aborting the process, before any hashing happens.
+    #[test]
+    fn pbkdf2_refuses_unallocatable_lengths() {
+        assert!(pbkdf2("sha1", b"p", b"s", 1, usize::MAX / 2, true).is_none());
+        assert!(pbkdf2("sha1", b"p", b"s", 1, usize::MAX, false).is_none());
     }
 
     /// Checksums, unknown names and a zero iteration count are refused.

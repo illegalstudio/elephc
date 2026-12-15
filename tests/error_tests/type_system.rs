@@ -392,6 +392,41 @@ fn test_error_mixed_rejected_at_array_return_boundary() {
     );
 }
 
+/// Verifies a `mixed` argument is still refused at the `array` parameter of a method PHP
+/// selects at run time when a subclass overrides it: the caller-side check would read the
+/// static signature, while the override may accept the value.
+#[test]
+fn test_error_mixed_rejected_at_array_param_of_overridden_method() {
+    expect_error(
+        "<?php class A { public function f(array $a): void {} } \
+         class B extends A { public function f(mixed $a): void {} } \
+         function run(A $a, mixed $v): void { $a->f($v); }",
+        "Method A::f parameter $a expects array, got mixed",
+    );
+    expect_error(
+        "<?php class A { public static function f(array $a): void {} \
+         public static function go(mixed $v): void { static::f($v); } } \
+         class B extends A { public static function f(mixed $a): void {} }",
+        "Static method A::f parameter $a expects array, got mixed",
+    );
+}
+
+/// Verifies a `mixed` argument is refused at the parameters of an interface method, whose
+/// call names no single implementation the caller could check the value against.
+#[test]
+fn test_error_mixed_rejected_at_interface_method_params() {
+    expect_error(
+        "<?php interface I { public function f(array $a): void; } \
+         function run(I $i, mixed $v): void { $i->f($v); }",
+        "Method I::f parameter $a expects array, got mixed",
+    );
+    expect_error(
+        "<?php class X {} interface I { public function f(?X $a): void; } \
+         function run(I $i, mixed $v): void { $i->f($v); }",
+        "Method I::f parameter $a expects X|null, got mixed",
+    );
+}
+
 /// Verifies that referencing an undefined variable type-checks and warns at run time.
 #[test]
 fn test_undefined_variable_read_warns_at_runtime() {

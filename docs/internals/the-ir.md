@@ -872,6 +872,8 @@ preserves PHP exponentiation result rules.
 | `ArrayToMixed`, `HashToMixed` | array/hash | `Heap(Mixed)` | `alloc_heap`, `refcount_op` |
 | `ArrayToPointerWords` | owned array bound to a pointer-array slot | `Heap(Array)` with raw `?ptr<T>` words | `reads_heap`, `writes_heap`, `alloc_heap`, `refcount_op` |
 | `MixedCastBool`, `MixedCastInt`, `MixedCastFloat`, `MixedCastString` | `Heap(Mixed)` | scalar/string | `reads_heap`, maybe `alloc_concat`, `may_warn` |
+| `StrNulGuard` | `Str` filesystem/process argument; immediate: the `ValueError` message | the same `Str` (borrowed); throws `ValueError` when a NUL byte is found | `reads_heap`, `alloc_heap`, `may_throw` |
+| `StrNulToEmpty` | `Str` argument of a read-only filesystem query | the same `Str` (borrowed), or the empty string when a NUL byte is found | `reads_heap` |
 | `ScalarParamGuard` | `Heap(Mixed)` bound to a declared `int`/`float`/`string`/`bool` | converted `I64`/`F64` for `int`/`float`, none otherwise | `reads_heap`, `alloc_heap`, `may_throw` |
 
 A boxed operand written as a container element is first projected to the type
@@ -2625,7 +2627,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 |---|---|
 | `MagicConstant::Dir`, `File`, `Function`, `Class`, `Method`, `Namespace`, `Trait` | Must be lowered before EIR to ordinary constants. Raw `MagicConstant` values are rejected by the validator. |
 | `CastType::Int`, `Float`, `String`, `Bool`, `Array` | Selects `Cast(to_php_type)` or a specific scalar/string/array conversion opcode. |
-| `StaticReceiver::Named`, `Self_`, `Static`, `Parent` | Stored in receiver metadata. `Named`, `Self_`, and `Parent` usually resolve before backend lowering; `Static` may require late-static runtime behavior. |
+| `StaticReceiver::Named`, `Generic`, `Self_`, `Static`, `Parent`, `Dynamic` | Stored in receiver metadata. `Named`, `Self_`, and `Parent` usually resolve before backend lowering; `Static` may require late-static runtime behavior. `Generic` is collapsed to `Named` by monomorphization before type checking. `Dynamic` never reaches EIR lowering: constant folding rewrites a string-literal static-property receiver to `Named`, and the type checker rejects every other dynamic receiver. |
 | `InstanceOfTarget::Name` | Fixed class/interface target metadata. |
 | `InstanceOfTarget::Expr` | Dynamic target expression; emits runtime class-string/object target checks. |
 | `CallableTarget::Function` | First-class callable or callable-array metadata for a function. |
@@ -2967,3 +2969,29 @@ This specification closes the first EIR roadmap item because it defines:
 - textual format requirements and examples
 - an exhaustive current `ExprKind`, `BinOp`, and `StmtKind` lowering catalogue
 - validator requirements sufficient for Phase 02
+
+## Property receivers during array_unshift arguments
+
+`array_unshift($object->items, ...$values)` binds the property's managed reference
+cell at the receiver's own argument position, before the value arguments run. The
+cell owns its current array independently of the object, so a temporary object can
+run its destructor before the next argument while argument side effects still update
+the same cell the outer call mutates. Rebinding the object variable during an
+argument must not redirect the call to the replacement object.
+
+The checker promotes the declared array property to a reference slot at its source
+position, before a later by-reference argument can widen the object's local storage.
+EIR then binds a hidden reference alias and publishes its cell owner in the in-flight
+cleanup chain, so an argument that throws retires the lease before a same-frame catch
+runs. After argument evaluation the backend reloads the cell's current payload before
+copy-on-write separation, through the same canonical-reference-aware reader as
+`load_ref_cell`; no property-value snapshot is written back after the call.
+
+Packed arrays of `Mixed` box each prepended value (or retain its existing box) into
+one independent owner that moves into the new slot without an additional release.
+Static properties bind their process-lifetime storage the same way. A readonly
+property raises PHP's `Cannot indirectly modify readonly property` Error at the
+binding point. A receiver whose class the checker cannot name keeps the
+read/mutate/write-back lowering through a hidden local. First-class and string
+callables that resolve to `array_unshift` during lowering use the same capture path;
+by-value callees still snapshot their argument at its evaluation point.

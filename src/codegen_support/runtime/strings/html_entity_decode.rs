@@ -44,7 +44,7 @@ pub fn emit_html_entity_decode(emitter: &mut Emitter) {
     emitter.comment("--- runtime: html_entity_decode ---");
     emitter.label_global("__rt_html_entity_decode");
     emitter.instruction("tst x3, #48");                                         // any HTML5/XML/XHTML doctype bit?
-    emitter.instruction("b.ne __rt_hed_doctype_unsupported");                  // fail closed instead of using the HTML 4.01 table
+    emitter.instruction("b.ne __rt_hed_doctype_unsupported");                   // fail closed instead of using the HTML 4.01 table
 
     // -- reserve the worst-case (unchanged-length) decoded result before writing anything --
     emitter.instruction("sub sp, sp, #48");                                     // allocate spill space for the source string and quote flags
@@ -215,8 +215,8 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: html_entity_decode ---");
     emitter.label_global("__rt_html_entity_decode");
-    emitter.instruction("test rdi, 48");                                         // any HTML5/XML/XHTML doctype bit?
-    emitter.instruction("jnz __rt_hed_doctype_unsupported_x");                 // fail closed instead of using the HTML 4.01 table
+    emitter.instruction("test rdi, 48");                                        // any HTML5/XML/XHTML doctype bit?
+    emitter.instruction("jnz __rt_hed_doctype_unsupported_x");                  // fail closed instead of using the HTML 4.01 table
 
     // -- reserve the worst-case (unchanged-length) decoded result before writing anything --
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer across the reservation and publish calls
@@ -314,7 +314,7 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10b, 59");                                        // does the entity candidate terminate with ';' exactly like `&quot;`?
     emitter.instruction("jne __rt_hed_copy_linux_x86_64");                      // copy the leading '&' literally when the `&quot;` candidate is malformed
     emitter.instruction("test BYTE PTR [rbp - 24], 2");                         // does the policy decode double quotes?
-    emitter.instruction("jz __rt_hed_copy_linux_x86_64");                      // no: leave the entity spelling untouched
+    emitter.instruction("jz __rt_hed_copy_linux_x86_64");                       // no: leave the entity spelling untouched
     emitter.instruction("mov BYTE PTR [r11], 34");                              // write '\"' when the current source span exactly matches the supported `&quot;` entity
     emitter.instruction("add r11, 1");                                          // advance the concat-buffer destination cursor after decoding one supported `&quot;` entity
     emitter.instruction("add rsi, 6");                                          // skip the six source bytes consumed by the decoded `&quot;` entity
@@ -337,7 +337,7 @@ fn emit_html_entity_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10b, 59");                                        // does the entity candidate terminate with ';' exactly like `&#039;`?
     emitter.instruction("jne __rt_hed_copy_linux_x86_64");                      // copy the leading '&' literally when the numeric entity is malformed
     emitter.instruction("test BYTE PTR [rbp - 24], 1");                         // does the policy decode single quotes?
-    emitter.instruction("jz __rt_hed_copy_linux_x86_64");                      // no: leave the entity spelling untouched
+    emitter.instruction("jz __rt_hed_copy_linux_x86_64");                       // no: leave the entity spelling untouched
     emitter.instruction("mov BYTE PTR [r11], 39");                              // write '\\'' when the current source span exactly matches the supported `&#039;` entity
     emitter.instruction("add r11, 1");                                          // advance the concat-buffer destination cursor after decoding one supported `&#039;` entity
     emitter.instruction("add rsi, 6");                                          // skip the six source bytes consumed by the decoded `&#039;` entity

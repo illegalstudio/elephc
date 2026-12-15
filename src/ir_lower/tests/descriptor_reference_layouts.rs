@@ -32,18 +32,27 @@ $value = null; packedNullableRefusalIr($value);
         let value = write.operands[2];
         let replacement = function.value(value).unwrap();
         assert_eq!(replacement.php_type, PhpType::Object("PackedNullableRefusalReplacement".into()), "{name}");
-        assert_eq!(replacement.ownership, crate::ir::Ownership::Owned, "{name}");
+        // The value contains `new`, so the write fetches its receiver late: the fresh object is
+        // rooted in a hidden slot (the only owner) and the setter receives a borrowed reload.
+        assert_eq!(replacement.ownership, crate::ir::Ownership::Borrowed, "{name}");
         assert!(!function.instructions.iter().any(|inst| inst.op == Op::Release
-            && inst.operands.first() == Some(&value)), "{name}: the setter must consume the owner");
-        for (store_index, store) in function.instructions[..write_index].iter().enumerate()
-            .filter(|(_, inst)| inst.op == Op::StoreLocal && inst.operands == [value])
-        {
-            let Some(crate::ir::Immediate::LocalSlot(slot)) = store.immediate else { continue; };
-            assert!(function.instructions[store_index + 1..write_index].iter().any(|inst|
-                inst.op == Op::UnsetLocal
-                    && inst.immediate == Some(crate::ir::Immediate::LocalSlot(slot))),
-                "{name}: a scoped owner must transfer before the consuming setter");
-        }
+            && inst.operands.first() == Some(&value)), "{name}: the borrowed reload is never released");
+        let crate::ir::ValueDef::Instruction { inst: load, .. } = replacement.def
+            else { panic!("{name}: the written value must be a slot reload"); };
+        let Some(crate::ir::Immediate::LocalSlot(slot)) = function.instruction(load).unwrap().immediate
+            else { panic!("{name}: the written value must reload the rooted slot"); };
+        let on_slot = |op: Op| function.instructions.iter().enumerate()
+            .filter(|(_, inst)| inst.op == op
+                && inst.immediate == Some(crate::ir::Immediate::LocalSlot(slot)))
+            .map(|(index, _)| index).collect::<Vec<_>>();
+        let (pushes, pops, releases) = (
+            on_slot(Op::PushCallOperandOwner), on_slot(Op::PopCallOperandOwner),
+            on_slot(Op::ReleaseLocalSlot),
+        );
+        assert_eq!((pushes.len(), pops.len(), releases.len()), (1, 1, 1),
+            "{name}: exactly one owner publication and one retirement");
+        assert!(pushes[0] < write_index && write_index < pops[0] && pops[0] < releases[0],
+            "{name}: the root is published before the write and retired once after it");
         let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
         let refusal = &assembly[assembly.find("__rt_tagged_reference_assignment_error_new").unwrap()..];
         let cleanup = refusal.find("__rt_cleanup_preserve_exception").unwrap();

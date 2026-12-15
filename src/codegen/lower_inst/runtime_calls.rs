@@ -798,6 +798,7 @@ fn unary_string_symbol(runtime: UnaryStringRuntime) -> &'static str {
         UnaryStringRuntime::RawUrlDecode => "__rt_urldecode",
         UnaryStringRuntime::RawUrlEncode => "__rt_rawurlencode",
         UnaryStringRuntime::StripSlashes => "__rt_stripslashes",
+        UnaryStringRuntime::StrRot13 => "__rt_str_rot13",
         UnaryStringRuntime::StrReverse => "__rt_strrev",
         UnaryStringRuntime::StrToLower => "__rt_strtolower",
         UnaryStringRuntime::StrToUpper => "__rt_strtoupper",

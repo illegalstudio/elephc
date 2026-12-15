@@ -73,6 +73,8 @@ mod offset_writes;
 mod mbstring;
 #[path = "strings/mbstring_fast_semantics.rs"]
 mod mbstring_fast_semantics;
+#[path = "strings/mbstring_native_case.rs"]
+mod mbstring_native_case;
 #[path = "strings/mbstring_coercion.rs"]
 mod mbstring_coercion;
 #[path = "strings/mbstring_scalar.rs"]

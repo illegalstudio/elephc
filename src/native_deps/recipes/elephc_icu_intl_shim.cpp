@@ -4190,18 +4190,32 @@ Value grapheme_operation(const std::string &operation, const std::vector<Value> 
             return report(Value::boolean(false), lstart);
         size_t suffix_clusters = suffix_boundaries.size() - 1;
         UnicodeString text = from_utf8(suffix);
-        auto utf16_to_byte = [&](int32_t index) -> int32_t {
-            std::string prefix;
-            text.tempSubString(0, index).toUTF8String(prefix);
-            return int32_t(prefix.size());
-        };
+        // UTF-8 byte offset of every cluster boundary, computed in one forward pass over the
+        // text. Converting a fresh prefix per boundary re-encoded the string from the start
+        // each time, which made the extraction quadratic. A lone surrogate counts three bytes,
+        // the size of the U+FFFD that `toUTF8String()` substitutes for it.
+        std::vector<int32_t> boundary_bytes(suffix_boundaries.size(), 0);
+        {
+            const UChar *units = text.getBuffer();
+            int32_t unit = 0;
+            int32_t byte_offset = 0;
+            for (size_t index = 0; index < suffix_boundaries.size(); index++) {
+                while (unit < suffix_boundaries[index] && unit < text.length()) {
+                    UChar32 point;
+                    U16_NEXT(units, unit, text.length(), point);
+                    byte_offset += U8_LENGTH(point);
+                }
+                boundary_bytes[index] = byte_offset;
+            }
+        }
 
         int32_t end = 0;
+        int32_t end_bytes = 0;
         size_t cluster = 0;
         size_t consumed = 0;
         while (cluster < suffix_clusters && consumed < size_t(size)) {
             int32_t next = suffix_boundaries[cluster + 1];
-            int32_t bytes = utf16_to_byte(next) - utf16_to_byte(suffix_boundaries[cluster]);
+            int32_t bytes = boundary_bytes[cluster + 1] - boundary_bytes[cluster];
             size_t units = 1;
             if (extract_type == 2) {
                 units = 0;
@@ -4215,11 +4229,12 @@ Value grapheme_operation(const std::string &operation, const std::vector<Value> 
             if (consumed + addition > size_t(size)) break;
             consumed += addition;
             end = next;
+            end_bytes = boundary_bytes[cluster + 1];
             cluster++;
         }
         return report(
             Value::from_string(to_utf8(text.tempSubStringBetween(0, end))),
-            int64_t(start) + utf16_to_byte(end));
+            int64_t(start) + end_bytes);
     }
     if (operation == "grapheme_levenshtein") {
         std::string second;
@@ -6533,6 +6548,18 @@ extern "C" int32_t elephc_icu_intl_error_message(int64_t handle, char *buffer,
     if (buffer == nullptr || capacity < message.size()) return U_BUFFER_OVERFLOW_ERROR;
     std::memcpy(buffer, message.data(), message.size());
     return U_ZERO_ERROR;
+}
+
+// Drops the per-request state of the calling thread. A compiled `--web` worker serves many
+// requests on one thread, so php's per-request intl globals (the `Locale::setDefault()` value
+// and the last global error) would otherwise reach the next request. Live handles are not
+// touched: they belong to PHP objects, which the request's destructors already released.
+extern "C" void elephc_icu_intl_request_reset(void) {
+    intl_default_locale.clear();
+    global_error_code = 0;
+    global_error_message = "U_ZERO_ERROR";
+    global_error_context.clear();
+    intl_pending_payload.clear();
 }
 
 extern "C" int64_t elephc_icu_intl_live_count(void) {

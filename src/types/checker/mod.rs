@@ -152,6 +152,20 @@ pub(crate) struct Checker {
     /// Tracks callable signatures inferred for user-function callable parameters,
     /// keyed by (function_name, param_name).
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
+    /// Free-function names (PHP case-folded keys) spelled outside a direct call: string
+    /// literals, literal callable arguments and first-class callables. Such a function can be
+    /// invoked by a path the call-site scan does not see, so the callbacks it receives are
+    /// not exhaustively known (see `Checker::record_callable_param_sig`).
+    pub indirect_function_names: HashSet<String>,
+    /// Set when interpreted code (`eval`, a runtime `include`, Reflection) can call any
+    /// function with any callback.
+    pub callbacks_reach_from_unseen_code: bool,
+    /// Callable-parameter records seeded from a declared `callable(...)` contract rather than
+    /// from a call site; the first call site replaces them.
+    pub callable_param_declared_origin: HashSet<(String, String)>,
+    /// Counts the callable-parameter records written, so a binding step can tell whether
+    /// it recorded anything.
+    pub callable_param_record_events: u64,
     /// Function names written as string literals where a declared `callable` keeps the
     /// string. Runtime string dispatch must reach each of them, including builtins it would
     /// not resolve from an arbitrary runtime name.
@@ -874,6 +888,25 @@ pub(crate) struct Checker {
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
+    /// Whether the program can build objects of its own classes from data it does not write
+    /// itself (`unserialize()`, session decoding, `eval()`): see
+    /// `schema::property_default_selectors::program_can_hydrate_objects`. Every untyped instance
+    /// property of a user class then has a writer of unknown type, so its slot is `Mixed`, and
+    /// no later pass may narrow it again.
+    pub program_can_hydrate_objects: bool,
+    /// Whether the program names the runtime unserializer by any spelling (or injects the
+    /// session decoder), `eval()` excluded: the subset of `program_can_hydrate_objects` that
+    /// lowering and codegen use to keep every declared class and the SPL hooks. Evaluated code
+    /// has its own demand tracking.
+    pub program_names_unserialize: bool,
+    /// Untyped constructor-promoted properties (declaring class, name) that a `new` site has
+    /// already typed from its arguments or from a parameter default. A later site with another
+    /// type widens the slot to `Mixed` instead of overwriting it.
+    pub promoted_property_arg_seen: HashSet<(String, String)>,
+    /// Untyped properties (declaring class, name) some method assigns `null` to. A null-only
+    /// write leaves a `Void` slot unchanged, so a constructor argument typing the slot later
+    /// would otherwise rebind it to a type that cannot hold that write.
+    pub null_written_properties: HashSet<(String, String)>,
     /// Literal `define("NAME", …)` names found while normalizing property defaults, including
     /// calls inside functions the checker does not evaluate.
     ///
@@ -1864,6 +1897,8 @@ fn check_types_on_compiler_stack(
         generic_method_sites: checker.generic_method_sites,
         generic_new_sites: checker.generic_new_sites,
         program_contains_eval: checker.program_contains_eval,
+        program_can_hydrate_objects: checker.program_can_hydrate_objects,
+        program_names_unserialize: checker.program_names_unserialize,
         native_defined_constants: checker.native_defined_constants,
         global_env,
         functions: checker.functions,

@@ -11,6 +11,30 @@ echo "flags ^ 3 = " . ($flags ^ 3) . "\n";   // 6 (binary: 110)
 // Bitwise NOT
 echo "~0 = " . ~0 . "\n";                     // -1
 
+// On two strings, &, |, ^ and ~ work byte by byte.
+// & and ^ keep the shorter length; | pads the shorter string with NUL bytes.
+// The 0x20 bit separates ASCII upper and lower case letters.
+function toggle_case(string $word): string {
+    return $word ^ str_repeat(" ", strlen($word));
+}
+function to_lower(string $word): string {
+    return $word | str_repeat(" ", strlen($word));
+}
+function to_upper(string $word): string {
+    return $word & str_repeat("_", strlen($word));
+}
+echo "toggle_case(\"Elephc\") = " . toggle_case("Elephc") . "\n"; // eLEPHC
+echo "to_lower(\"ELEPHC\") = " . to_lower("ELEPHC") . "\n";       // elephc
+echo "to_upper(\"elephc\") = " . to_upper("elephc") . "\n";       // ELEPHC
+
+// XOR with a key masks a string, and the same key unmasks it
+$key = "k3y";
+$masked = "hi!" ^ $key;
+echo "masked = " . bin2hex($masked) . "\n";                       // 035a58
+echo "unmasked = " . ($masked ^ $key) . "\n";                     // hi!
+echo "strlen(\"ab\" | \"xyz\") = " . strlen("ab" | "xyz") . "\n"; // 3
+echo "~\"\\x0f\\xf0\" = " . bin2hex(~"\x0f\xf0") . "\n";           // f00f
+
 // Shift operators
 echo "1 << 8 = " . (1 << 8) . "\n";           // 256
 echo "256 >> 4 = " . (256 >> 4) . "\n";       // 16

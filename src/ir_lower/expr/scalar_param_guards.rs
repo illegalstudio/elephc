@@ -198,12 +198,15 @@ pub(super) fn method_guard_description(
     let class_name = class_name.trim_start_matches('\\');
     let key = crate::names::php_symbol_key(method);
     let declaring = ctx.classes.get(class_name).and_then(|info| {
-        let implementations = if is_static {
-            &info.static_method_impl_classes
+        // `is_static` describes the call form, not the method: `parent::m()` and `self::m()`
+        // reach instance methods through the static form, so the other table is consulted
+        // before the receiver class is taken for the declaring one.
+        let (form, other) = if is_static {
+            (&info.static_method_impl_classes, &info.method_impl_classes)
         } else {
-            &info.method_impl_classes
+            (&info.method_impl_classes, &info.static_method_impl_classes)
         };
-        implementations.get(&key)
+        form.get(&key).or_else(|| other.get(&key))
     });
     let declaring = declaring.map(String::as_str).unwrap_or(class_name);
     let spelled = ctx.classes.get(declaring)
@@ -252,8 +255,11 @@ pub(super) fn guarded_scalar_param(
         return None;
     }
     // The check uses the signature lowering resolved from the receiver's static class, but PHP
-    // binds the method the object selects at run time: an override may accept more.
-    if !overrides_keep_scalar_param(ctx, description, index, declared) {
+    // binds the method the object selects at run time: an override may accept more. A call
+    // bound without virtual dispatch (`new C(...)`, `parent::m()`) runs that very signature.
+    let exact_binding = ctx.exact_binding_call_site.is_some()
+        && ctx.exact_binding_call_site == ctx.call_site_span;
+    if !exact_binding && !overrides_keep_scalar_param(ctx, description, index, declared) {
         return None;
     }
     if !matches!(
@@ -302,6 +308,14 @@ pub(super) fn box_recorded_array_argument(
         }
         _ => value,
     }
+}
+
+/// Returns whether `description` (`Class::method`) names a method of a class the compiler
+/// injects as PHP-internal (`Exception`, SPL), whose `TypeError` ends at "given" in PHP.
+pub(super) fn is_internal_class_callee(ctx: &LoweringContext<'_, '_>, description: &str) -> bool {
+    description
+        .rsplit_once("::")
+        .is_some_and(|(class, _)| ctx.classes.get(class).is_some_and(|info| info.is_internal))
 }
 
 /// Returns whether `description` (`Class::method`) names a method of an internal URI class.
@@ -396,7 +410,8 @@ pub(super) fn guard_scalar_param(
     let callable = ctx.call_description.clone().unwrap_or_default();
     let source_path = ctx.source_path().unwrap_or("unknown").to_string();
     // PHP's "called in" names the line where the call starts, not the argument's line. An
-    // internal method's refusal (a URI method under `strict_types=1`) has no such suffix.
+    // internal method's refusal (`Exception::__construct()`, a URI method under
+    // `strict_types=1`) has no such suffix.
     let line = ctx.call_site_span.map_or(span.line, |call| call.line);
     let prefix = format!(
         "{}(): Argument #{argument} (${}) must be of type {}, ",
@@ -404,7 +419,7 @@ pub(super) fn guard_scalar_param(
         sig.params[index].0,
         crate::types::diagnostic_names::php_type_name(&declared),
     );
-    let suffix = if is_internal_uri_callee(&callable) {
+    let suffix = if is_internal_uri_callee(&callable) || is_internal_class_callee(ctx, &callable) {
         " given".to_string()
     } else {
         format!(" given, called in {source_path} on line {line}")

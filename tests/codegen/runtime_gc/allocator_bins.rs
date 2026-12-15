@@ -129,7 +129,8 @@ echo count($keep);
     let started = Instant::now();
     let out = compile_and_run_with_flags("elephc_allocator_full", source, &["--heap-size=262144"]);
     assert!(!out.success);
-    assert!(out.stderr.contains("Allowed memory size of"), "{}", out.stderr);
+    // php's fatal goes through the output layer, so it is on stdout.
+    assert!(out.stdout.contains("Allowed memory size of"), "stdout: {} stderr: {}", out.stdout, out.stderr);
     assert!(started.elapsed() < Duration::from_secs(60), "exhaustion took {:?}", started.elapsed());
 }
 

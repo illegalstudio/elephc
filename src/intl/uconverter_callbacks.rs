@@ -13,7 +13,7 @@
 use crate::parser::ast::{BinOp, Stmt, TypeExpr};
 use crate::synthetic_class::{
     e_array, e_binop, e_bool, e_call, e_class_const, e_concat, e_concat_all, e_const, e_index, e_int,
-    e_method_call, e_not, e_null, e_prop, e_str, e_ternary, e_var, function,
+    e_method_call, e_not, e_null, e_str, e_ternary, e_var, function,
     s_array_push, s_assign, s_expr, s_if, s_return, s_while, t_array, t_mixed,
 };
 
@@ -233,7 +233,7 @@ pub(super) fn uconverter_callback_helpers(overrides: &[String]) -> Vec<Stmt> {
         function("__elephc_uconverter_close_callbacks")
             .param("converter", t_mixed())
             .body(vec![
-                s_assign("callback_handle", e_prop(e_var("converter"), "__elephc_handle")),
+                s_assign("callback_handle", e_method_call(e_var("converter"), "__elephc_handle_value", vec![])),
                 s_if(e_call("__elephc_uconverter_callback_state", vec![
                     e_var("callback_handle"), crate::synthetic_class::e_bool(false),
                 ]), vec![
@@ -317,7 +317,7 @@ pub(super) fn uconverter_callback_helpers(overrides: &[String]) -> Vec<Stmt> {
                     None,
                 ),
                 s_assign("cb_error", e_call("__elephc_uconverter_callback_error", vec![])),
-                s_assign("callback_handle", e_prop(e_var("converter"), "__elephc_handle")),
+                s_assign("callback_handle", e_method_call(e_var("converter"), "__elephc_handle_value", vec![])),
                 s_assign("first_callback_pass", e_not(e_call("__elephc_uconverter_callback_state", vec![
                     e_var("callback_handle"), crate::synthetic_class::e_bool(false),
                 ]))),
