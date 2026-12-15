@@ -34,10 +34,17 @@ pub(super) fn eval_debug_backtrace(
         result.index(position, |values| build_backtrace_frame(&frame, options, context, values))?;
     }
     let mut native_index = 0;
-    while limit >= 0 && (limit == 0 || frame_limit + native_index < limit as usize) {
+    let mut emitted = 0;
+    while limit >= 0 && (limit == 0 || frame_limit + emitted < limit as usize) {
         let Some(frame) = result.values().runtime_backtrace_entry(native_index, options)? else { break };
-        result.index(frame_limit + native_index, |_| Ok(frame))?;
         native_index += 1;
+        // The interpreter already reports each `eval()` boundary as a frame of its own.
+        if native_frame_is_eval(frame, result.values())? {
+            result.values().release(frame)?;
+            continue;
+        }
+        result.index(frame_limit + emitted, |_| Ok(frame))?;
+        emitted += 1;
     }
     Ok(result.finish())
 }
@@ -62,16 +69,29 @@ pub(super) fn eval_debug_print_backtrace(
         values.release(rendered)?;
     }
     let mut native_index = 0;
-    while limit >= 0 && (limit == 0 || frame_limit + native_index < limit as usize) {
+    let mut emitted = 0;
+    while limit >= 0 && (limit == 0 || frame_limit + emitted < limit as usize) {
         let Some(frame) = values.runtime_backtrace_entry(native_index, options)? else { break };
-        let rendered = render_native_frame(frame_limit + native_index, frame, options, context, values)?;
+        native_index += 1;
+        // The interpreter already reports each `eval()` boundary as a frame of its own.
+        if native_frame_is_eval(frame, values)? {
+            values.release(frame)?;
+            continue;
+        }
+        let rendered = render_native_frame(frame_limit + emitted, frame, options, context, values)?;
         values.release(frame)?;
         let rendered = values.string(&rendered)?;
         values.echo(rendered)?;
         values.release(rendered)?;
-        native_index += 1;
+        emitted += 1;
     }
     values.null()
+}
+
+/// Whether a native backtrace entry is the `eval()` pseudo-frame the interpreter links into the
+/// native activation chain (`eval` is a language construct, so no user function can be named so).
+fn native_frame_is_eval(frame: RuntimeCellHandle, values: &mut impl RuntimeValueOps) -> Result<bool, EvalStatus> {
+    Ok(native_frame_text(frame, "function", values)? == "eval")
 }
 
 /// Formats one materialized native frame using the same scalar spellings as eval frames.

@@ -448,6 +448,13 @@ pub(crate) const THROWABLE_CREATION_LINE_OFFSET: u64 = 32;
 /// Keeping this flag in the metadata word also preserves it through object cloning.
 pub(crate) const THROWABLE_SCANNED_LOCATION_FLAG: u64 = 1 << 63;
 
+/// Marks a creation line as raised inside `eval()`: bits 32..61 hold a 1-based id into the
+/// process-wide eval site table (`_eval_site_table`, 16-byte `{file ptr, file len}` entries
+/// published by the eval interpreter) and bits 0..31 hold the line inside the evaluated source.
+/// Readers resolve it in `__rt_throwable_location_borrowed`, the single decoder behind
+/// `getFile()`, `getLine()` and the uncaught report; cloning copies the word and keeps the mark.
+pub(crate) const THROWABLE_EVAL_SITE_FLAG: u64 = 1 << 62;
+
 /// Records the prepared CALL SITE as a freshly allocated Throwable's creation location.
 ///
 /// A throw raised by a runtime builtin is created at the call that reached it:

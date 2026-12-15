@@ -25960,10 +25960,16 @@ echo $typed->getValue($object);
         "program unexpectedly succeeded: stdout={:?}",
         out.stdout
     );
-    assert_eq!(
-        out.stdout,
-        "Ada:\nFatal error: Uncaught Error: Typed property \
-EvalAotReflectUninitializedGetTarget::$typed must not be accessed before initialization\nStack trace:\n#0 {main}\n"
+    // php names the eval'd code location (`FILE(7) : eval()'d code:4`) after the message; the
+    // path is the per-test temp directory, so only the stable parts are asserted.
+    assert!(
+        out.stdout.starts_with(
+            "Ada:\nFatal error: Uncaught Error: Typed property \
+EvalAotReflectUninitializedGetTarget::$typed must not be accessed before initialization in "
+        ) && out.stdout.contains("test.php(7) : eval()'d code:4\nStack trace:\n#0 {main}\n  thrown in ")
+            && out.stdout.ends_with("test.php(7) : eval()'d code on line 4\n"),
+        "{}",
+        out.stdout
     );
     assert_eq!(out.stderr, "");
 }
@@ -31345,4 +31351,27 @@ eval($code);
         out,
         "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given\n"
     );
+}
+
+/// `??`, `isset()` and `empty()` read a missing array key quietly in eval code (nested
+/// dimensions included), while a plain read still reports PHP's `Undefined array key` warning.
+#[test]
+fn test_eval_quiet_array_reads_never_warn_but_plain_reads_do() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$a = ['x' => 1];
+$o = [new stdClass()];
+$code = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+echo ($a["nope"] ?? "d1"), "|", ($a["x"]["y"] ?? "d2"), "|", ($a["n"]["m"]["k"] ?? "d3"), "|",
+    isset($a["z"]) ? "s" : "u", "|", empty($a["z"]) ? "e" : "n", "|",
+    isset($a["n"]["m"]) ? "s" : "u", "|", empty($a["n"]["m"]) ? "e" : "n", "|",
+    isset($o[5]->p) ? "s" : "u", "|", empty($o[5]->p) ? "e" : "n", "|", ($o[5]->p ?? "d5"), "|";
+echo ($a["nope"] ?? "d4") . $a["miss"] . "|";
+__ELEPHC_EVAL__ : '';
+eval($code);
+"#,
+    );
+    assert_eq!(out.stdout, "d1|d2|d3|u|e|u|e|u|e|d5|d4|", "{}", out.stderr);
+    assert_eq!(out.stderr.matches("Undefined array key").count(), 1, "{}", out.stderr);
+    assert!(out.stderr.contains("Undefined array key \"miss\""), "{}", out.stderr);
 }

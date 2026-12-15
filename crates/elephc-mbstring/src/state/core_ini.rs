@@ -49,6 +49,9 @@ impl CoreIni {
                 // `open_basedir`: any string is a legal value (php validates the paths only
                 // against real file access); empty means "no restriction" and stays valid.
                 Key::OpenBaseDir => true,
+                // `log_errors` / `error_log`: any string is stored; the compiled prologue and
+                // the `ini_set()` wrapper parse and publish them to the runtime log sink.
+                Key::LogErrors | Key::ErrorLog => true,
                 Key::MaxNesting | Key::MaxVariables => {
                     let (parsed, warning) = numeric::quantity(value);
                     if let Some(warning) = warning {

@@ -70,6 +70,22 @@ pub(in crate::interpreter) fn eval_empty_arg(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
+    // The access chain of an `empty` operand reads quietly, like `??`.
+    let mut spine = Vec::new();
+    crate::interpreter::expressions::quiet_array_spine(arg, &mut spine);
+    let enclosing = context.set_quiet_array_gets(spine);
+    let answer = eval_empty_arg_chain(arg, context, scope, values);
+    context.set_quiet_array_gets(enclosing);
+    answer
+}
+
+/// Evaluates one `empty` operand with its access chain already marked quiet.
+fn eval_empty_arg_chain(
+    arg: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
     if let Some(empty) = nullsafe::evaluate(arg, context, scope, values)? {
         return Ok(empty);
     }

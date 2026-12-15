@@ -492,7 +492,7 @@ return true;"#;
     );
     assert_eq!(
         values.warnings,
-        ["Deprecated: str_getcsv(): the $escape parameter must be provided as its default value will change in  on line 0\n"]
+        ["\nDeprecated: str_getcsv(): the $escape parameter must be provided as its default value will change in  on line 0\n"]
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

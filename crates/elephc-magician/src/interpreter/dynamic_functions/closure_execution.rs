@@ -728,6 +728,7 @@ fn visit_static_var_declarations(
             | EvalStmt::Break
             | EvalStmt::Goto(_)
             | EvalStmt::Label(_)
+            | EvalStmt::Line(_)
             | EvalStmt::ClassDecl(_)
             | EvalStmt::Continue
             | EvalStmt::Echo(_)

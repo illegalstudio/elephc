@@ -27,6 +27,8 @@
 
 pub mod __elephc_builtin_deprecated;
 pub mod __elephc_set_display_errors;
+pub mod __elephc_set_error_log;
+pub mod __elephc_log_uncaught;
 pub mod __elephc_builtin_deprecated_at;
 pub mod __elephc_builtin_notice;
 pub mod __elephc_builtin_warning;

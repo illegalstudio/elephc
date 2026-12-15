@@ -129,6 +129,38 @@ pub(in crate::interpreter) fn eval_array_get_result(
     eval_method_call_result(array, "offsetGet", vec![index], context, values)
 }
 
+/// Reports PHP's `Undefined array key` warning for a plain read that found no element.
+///
+/// Only the value-read expression calls it: `isset()`, `empty()`, `??` and the write paths read
+/// quietly. A null result is a miss only when the key is truly absent, so a stored null stays
+/// silent. Numeric string keys are shown as integers, as PHP normalizes them.
+pub(in crate::interpreter) fn eval_warn_undefined_array_key(
+    array: RuntimeCellHandle,
+    index: RuntimeCellHandle,
+    result: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if !matches!(values.type_tag(array)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) || !values.is_null(result)? {
+        return Ok(());
+    }
+    let exists = values.array_key_exists(index, array)?;
+    let present = values.truthy_raw(exists)?;
+    eval_release_value_quiet(exists, values);
+    if present {
+        return Ok(());
+    }
+    let tag = values.type_tag(index)?;
+    let text = String::from_utf8_lossy(&values.string_bytes(index)?).into_owned();
+    let numeric = text.parse::<i64>().is_ok_and(|number| number.to_string() == text);
+    let key = if tag == EVAL_TAG_INT || (tag == EVAL_TAG_STRING && numeric) { text } else { format!("\"{text}\"") };
+    values.warning(&format!("Warning: Undefined array key {key}\n"))
+}
+
+/// Releases a temporary helper cell, ignoring a release failure (the cell is internal).
+fn eval_release_value_quiet(cell: RuntimeCellHandle, values: &mut impl RuntimeValueOps) {
+    let _ = values.release(cell);
+}
+
 /// Returns whether an object value satisfies PHP's `ArrayAccess` interface.
 pub(in crate::interpreter) fn eval_array_access_object_matches(
     value: RuntimeCellHandle,

@@ -155,10 +155,24 @@ pub(crate) fn web_wrap_stmt() -> Stmt {
             vec![(
                 vec!["\\Throwable"],
                 Some(crate::apm_prelude::WEB_CATCH_VAR),
-                vec![s_expr(e_call(
-                    "elephc_web_handle_uncaught_exception",
-                    vec![],
-                ))],
+                // A real failure (not an `exit()`) is also written to the server error log when
+                // `log_errors` is on, like `php -S`; the status/answer logic stays in the handler.
+                vec![
+                    s_if(
+                        e_binop(
+                            e_call("elephc_web_exit_pending", vec![]),
+                            BinOp::StrictEq,
+                            e_int(0),
+                        ),
+                        vec![s_expr(e_call(
+                            "__elephc_log_uncaught",
+                            vec![crate::synthetic_class::e_var(crate::apm_prelude::WEB_CATCH_VAR)],
+                        ))],
+                        vec![],
+                        None,
+                    ),
+                    s_expr(e_call("elephc_web_handle_uncaught_exception", vec![])),
+                ],
             )],
             Some(vec![s_if(
                 e_binop(
@@ -398,10 +412,22 @@ fn wrap_in_catch_all(program: Program, mut wrapper: Stmt) -> Program {
 const UNCAUGHT_HANDLER: &str = "elephc_web_handle_uncaught_exception";
 
 /// Whether a catch body is a `--web` catch-all's: it answers the exception as uncaught.
+///
+/// The call is looked for through `if` branches too: the catch-all logs the failure under an
+/// `if`, and the AST tail sinking copies the statements after an `if` (the answer included)
+/// into its branches, so the call no longer sits at the top of the body by the time the
+/// constant prescan and the APM pass look for it.
 pub(crate) fn answers_uncaught(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| {
-        matches!(&stmt.kind, StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. })
-            if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER))
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. }) => {
+            name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER)
+        }
+        StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
+            answers_uncaught(then_body)
+                || elseif_clauses.iter().any(|(_, branch)| answers_uncaught(branch))
+                || else_body.as_deref().is_some_and(answers_uncaught)
+        }
+        _ => false,
     })
 }
 
@@ -477,6 +503,17 @@ mod tests {
     use super::*;
 
 
+
+    /// The catch-all is still recognised once the AST tail sinking has copied the answer into
+    /// the branches of the `if` that logs the failure (the constant prescan depends on it).
+    #[test]
+    fn answers_uncaught_sees_the_answer_inside_if_branches() {
+        let answer = || s_expr(e_call(UNCAUGHT_HANDLER, vec![]));
+        let sunk = vec![s_if(e_int(1), vec![answer()], vec![], Some(vec![answer()]))];
+        assert!(answers_uncaught(&sunk));
+        assert!(answers_uncaught(&[answer()]));
+        assert!(!answers_uncaught(&[s_if(e_int(1), vec![s_expr(e_call("other", vec![]))], vec![], None)]));
+    }
 
     /// Parses a PHP fixture before web-prelude injection.
     fn parse(source: &str) -> Program {

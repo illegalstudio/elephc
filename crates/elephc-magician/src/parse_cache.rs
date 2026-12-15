@@ -28,12 +28,12 @@ static EVAL_PARSE_CACHE: OnceLock<Mutex<EvalParseCache>> = OnceLock::new();
 /// Parses an eval fragment, reusing a cached immutable EvalIR program when available.
 pub(crate) fn parse_fragment_cached(code: &[u8]) -> CachedParseResult {
     if !is_cacheable_fragment(code) {
-        return parser::parse_fragment(code).map(Arc::new);
+        return parser::parse_fragment_with_lines(code).map(Arc::new);
     }
     if let Some(result) = lock_eval_parse_cache().lookup(code) {
         return result;
     }
-    let result = parser::parse_fragment(code).map(Arc::new);
+    let result = parser::parse_fragment_with_lines(code).map(Arc::new);
     lock_eval_parse_cache().insert(code.to_vec(), result.clone());
     result
 }

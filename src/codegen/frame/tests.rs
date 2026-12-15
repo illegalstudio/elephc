@@ -167,6 +167,71 @@ fn hidden_argument_snapshot_enables_backtrace_activations_without_a_core_instruc
     assert!(layout.exception_activation_offset.is_some());
 }
 
+/// A runtime-keyed call installs an `iterable` hidden collector; its frame reader must emit on every
+/// target and guard the tail with a heap-kind probe instead of treating a hash as indexed storage.
+#[test]
+fn iterable_hidden_collector_frame_reader_emits_on_every_target() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut module = Module::new(target);
+        let iterable = PhpType::Iterable;
+        let mut function = Function::new(
+            "named_arg_target".to_string(),
+            IrType::Void,
+            PhpType::Void,
+        );
+        function.params = vec![
+            FunctionParam {
+                name: "value".to_string(),
+                ir_type: IrType::I64,
+                php_type: PhpType::Int,
+                by_ref: false,
+                variadic: false,
+            },
+            FunctionParam {
+                name: crate::func_args::HIDDEN_ARGS_PARAM.to_string(),
+                ir_type: IrType::from_php(&iterable),
+                php_type: iterable.clone(),
+                by_ref: false,
+                variadic: true,
+            },
+        ];
+        function.add_local(Some("value".to_string()), IrType::I64, PhpType::Int, LocalKind::PhpLocal);
+        function.add_local(
+            Some(crate::func_args::HIDDEN_ARGS_PARAM.to_string()),
+            IrType::from_php(&iterable),
+            iterable,
+            LocalKind::PhpLocal,
+        );
+        {
+            let mut builder = Builder::new(&mut function);
+            let entry = builder.create_named_block("entry", Vec::new());
+            builder.set_entry(entry);
+            builder.position_at_end(entry);
+            builder.terminate(Terminator::Return { value: None });
+        }
+        module.add_function(function);
+
+        let mut main = Function::new("main".to_string(), IrType::Void, PhpType::Void);
+        main.flags.is_main = true;
+        {
+            let mut builder = Builder::new(&mut main);
+            let entry = builder.create_named_block("entry", Vec::new());
+            builder.set_entry(entry);
+            builder.position_at_end(entry);
+            builder.terminate(Terminator::Return { value: None });
+        }
+        module.add_function(main);
+
+        let asm = generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert!(
+            asm.contains("backtrace_arg_tail_indexed"),
+            "{name}: the iterable collector tail must be guarded by a heap-kind probe\n{asm}"
+        );
+    }
+}
+
 /// Both dynamic constructor opcodes reserve the hand-used receiver register on every target.
 #[test]
 fn dynamic_constructor_frames_preserve_the_nested_receiver_register() {

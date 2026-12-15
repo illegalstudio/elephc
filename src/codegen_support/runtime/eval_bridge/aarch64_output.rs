@@ -279,6 +279,130 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #64");                                     // drop the saved slots
     emitter.instruction("ret");                                                 // return to the Rust interpreter
 
+    // `__elephc_eval_throwable_set_site(cell, site_id, line)`: stamps a Throwable the interpreter
+    // just allocated with its eval site, so `getFile()`/`getLine()` and the uncaught report name
+    // `FILE(N) : eval()'d code`. Non-object cells and non-Throwable objects are left untouched.
+    label_c_global(emitter, "__elephc_eval_throwable_set_site");
+    emitter.instruction("cbz x0, __elephc_eval_set_site_done");                 // a null cell has no object to stamp
+    emitter.instruction("ldr x9, [x0]");                                        // read the boxed Mixed runtime tag
+    emitter.instruction("cmp x9, #6");                                          // only object cells carry a Throwable payload
+    emitter.instruction("b.ne __elephc_eval_set_site_done");                    // leave every other value untouched
+    emitter.instruction("ldr x0, [x0, #8]");                                    // unbox the object pointer
+    emitter.instruction("cbz x0, __elephc_eval_set_site_done");                 // a hollow object cell has nothing to stamp
+    emitter.instruction("lsl x1, x1, #32");                                     // move the site id above the 32-bit line
+    emitter.instruction("orr x1, x1, x2");                                      // merge the line inside the evaluated source
+    emitter.instruction(&format!("orr x1, x1, #{}", crate::codegen_support::sentinels::THROWABLE_EVAL_SITE_FLAG)); // mark the word as an eval-site location
+    emitter.instruction("ldurb w9, [x0, #-8]");                                 // inspect the physical heap kind
+    emitter.instruction("mov x10, #32");                                        // compact Throwables reserve the fixed creation-line word
+    emitter.instruction("cmp w9, #6");                                          // kind six is the compact Throwable payload
+    emitter.instruction("b.eq __elephc_eval_set_site_store");                   // keep the compact storage layout
+    emitter.instruction("ldr x9, [x0]");                                        // ordinary objects carry a runtime class id
+    abi::emit_symbol_address(emitter, "x10", "_class_throwable_line_offsets");
+    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // resolve the private line word after PHP properties
+    emitter.instruction("cbz x10, __elephc_eval_set_site_done");                // non-Throwable objects have no location storage
+    emitter.label("__elephc_eval_set_site_store");
+    emitter.instruction("str x1, [x0, x10]");                                   // stamp the creation location without touching PHP values
+    emitter.label("__elephc_eval_set_site_done");
+    emitter.instruction("ret");                                                 // return to the Rust interpreter
+
+    // `__elephc_eval_frame_reader(record, options, index)`: frame reader of the interpreter's
+    // `eval()` pseudo-frame, linked into the activation chain while a fragment runs. A negative
+    // index builds the `debug_backtrace()` element; otherwise it prints `#N FILE(LINE): eval()`.
+    // The record keeps the call-site word of the `eval()` at `[48]`.
+    label_c_global(emitter, "__elephc_eval_frame_reader");
+    emitter.instruction("sub sp, sp, #64");                                     // reserve locals and the saved frame linkage
+    emitter.instruction("stp x29, x30, [sp, #48]");                             // preserve the walker's frame and return address
+    emitter.instruction("add x29, sp, #48");                                    // establish the reader frame
+    emitter.instruction("ldr x9, [x0, #48]");                                   // load the eval() call-site word published by the interpreter
+    emitter.instruction("str x9, [sp]");                                        // keep it across the helper calls
+    emitter.instruction("str x2, [sp, #8]");                                    // keep the output index or the materialize selector
+    emitter.instruction("cmp x2, #0");                                          // a negative index selects debug_backtrace() materialization
+    emitter.instruction("b.lt __elephc_eval_frame_materialize");                // build the frame hash instead of printing
+    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_hash");
+    emitter.instruction("mov x1, #1");                                          // "#"
+    emitter.instruction("bl __rt_stdout_write");                                // write the frame prefix
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the zero-based frame index
+    emitter.instruction("bl __rt_itoa");                                        // returns pointer in x1 and length in x2
+    emitter.instruction("mov x0, x1");                                          // the write funnel takes the digits pointer in x0
+    emitter.instruction("mov x1, x2");                                          // and their length in x1
+    emitter.instruction("bl __rt_stdout_write");                                // write the frame index
+    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_space");
+    emitter.instruction("mov x1, #1");                                          // " "
+    emitter.instruction("bl __rt_stdout_write");                                // write the separator
+    emitter.instruction("ldr x0, [sp]");                                        // the eval() call-site word
+    abi::emit_symbol_address(emitter, "x1", "_script_source_file");
+    abi::emit_load_symbol_to_reg(emitter, "x2", "_script_source_file_len", 0);
+    emitter.instruction("bl __rt_trace_write_site");                            // write `FILE(LINE` of the eval() call
+    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_close");
+    emitter.instruction("mov x1, #3");                                          // "): "
+    emitter.instruction("bl __rt_stdout_write");                                // close the location
+    abi::emit_symbol_address(emitter, "x0", "_eval_frame_text");
+    emitter.instruction("mov x1, #7");                                          // "eval()\n"
+    emitter.instruction("bl __rt_stdout_write");                                // write the call and end the frame line
+    emitter.instruction("mov x0, xzr");                                         // print mode returns no frame value
+    emitter.instruction("b __elephc_eval_frame_done");                          // share the epilogue
+    emitter.label("__elephc_eval_frame_materialize");
+    emitter.instruction("ldr x0, [sp]");                                        // the eval() call-site word
+    abi::emit_symbol_address(emitter, "x1", "_script_source_file");
+    abi::emit_load_symbol_to_reg(emitter, "x2", "_script_source_file_len", 0);
+    emitter.instruction("bl __rt_trace_decode_site");                           // resolve the effective file and plain line
+    emitter.instruction("str x0, [sp, #24]");                                   // keep the plain line
+    emitter.instruction("str x1, [sp, #32]");                                   // keep the file pointer
+    emitter.instruction("str x2, [sp, #40]");                                   // keep the file length
+    emitter.instruction("mov x0, #4");                                          // capacity for file, line and function
+    emitter.instruction("mov x1, #7");                                          // boxed Mixed values
+    emitter.instruction("bl __rt_hash_new");                                    // allocate the frame hash
+    emitter.instruction("str x0, [sp, #16]");                                   // keep the hash across the inserts
+    emitter.instruction("ldr x1, [sp, #32]");                                   // the file pointer
+    emitter.instruction("ldr x2, [sp, #40]");                                   // the file length
+    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the file name
+    emitter.instruction("mov x3, x0");                                          // pass the boxed value
+    emitter.instruction("mov x4, xzr");                                         // string keys have no high payload word
+    emitter.instruction("ldr x0, [sp, #16]");                                   // the frame hash
+    abi::emit_symbol_address(emitter, "x1", "_eval_frame_text");
+    emitter.instruction("add x1, x1, #7");                                      // the `file` key
+    emitter.instruction("mov x2, #4");                                          // its length
+    emitter.instruction("mov x5, #7");                                          // boxed Mixed value tag
+    emitter.instruction("bl __rt_hash_set");                                    // insert `file`
+    emitter.instruction("str x0, [sp, #16]");                                   // the hash may have moved
+    emitter.instruction("ldr x1, [sp, #24]");                                   // the plain line
+    emitter.instruction("mov x2, xzr");                                         // integers use only the low word
+    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the line
+    emitter.instruction("mov x3, x0");                                          // pass the boxed value
+    emitter.instruction("mov x4, xzr");                                         // string keys have no high payload word
+    emitter.instruction("ldr x0, [sp, #16]");                                   // the frame hash
+    abi::emit_symbol_address(emitter, "x1", "_eval_frame_text");
+    emitter.instruction("add x1, x1, #11");                                     // the `line` key
+    emitter.instruction("mov x2, #4");                                          // its length
+    emitter.instruction("mov x5, #7");                                          // boxed Mixed value tag
+    emitter.instruction("bl __rt_hash_set");                                    // insert `line`
+    emitter.instruction("str x0, [sp, #16]");                                   // the hash may have moved
+    abi::emit_symbol_address(emitter, "x1", "_eval_frame_text");
+    emitter.instruction("mov x2, #4");                                          // "eval"
+    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the function name
+    emitter.instruction("mov x3, x0");                                          // pass the boxed value
+    emitter.instruction("mov x4, xzr");                                         // string keys have no high payload word
+    emitter.instruction("ldr x0, [sp, #16]");                                   // the frame hash
+    abi::emit_symbol_address(emitter, "x1", "_eval_frame_text");
+    emitter.instruction("add x1, x1, #15");                                     // the `function` key
+    emitter.instruction("mov x2, #8");                                          // its length
+    emitter.instruction("mov x5, #7");                                          // boxed Mixed value tag
+    emitter.instruction("bl __rt_hash_set");                                    // insert `function`
+    crate::codegen_support::emit_box_current_owned_value_as_mixed(
+        emitter,
+        &crate::types::PhpType::AssocArray {
+            key: Box::new(crate::types::PhpType::Str),
+            value: Box::new(crate::types::PhpType::Mixed),
+        },
+    );
+    emitter.label("__elephc_eval_frame_done");
+    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the walker's frame and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the reader frame
+    emitter.instruction("ret");                                                 // return the frame value to the walker
+
     label_c_global(emitter, "__elephc_eval_fatal");
     emitter.instruction("mov x2, x1");                                          // move fatal length into the stderr write-length register
     emitter.instruction("mov x1, x0");                                          // move fatal pointer into the stderr write-buffer register
@@ -303,7 +427,11 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_warning_raw");
     emitter.instruction("mov x2, x1");                                          // adapt the already-filtered warning length to the writer ABI
     emitter.instruction("mov x1, x0");                                          // adapt the already-filtered warning pointer to the writer ABI
-    emitter.instruction("b __rt_diag_write");                                   // do not redispatch trigger_error default output
+    emitter.instruction("stp x29, x30, [sp, #-16]!");                           // keep the Rust caller's frame pointer and return address
+    emitter.instruction("bl __rt_diag_write");                                  // do not redispatch trigger_error default output
+    emitter.instruction("bl __rt_log_flush");                                   // end the collected diagnostic for log_errors
+    emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the Rust caller's frame pointer and return address
+    emitter.instruction("ret");                                                 // return to the Rust interpreter
     label_c_global(emitter, "__elephc_eval_record_last_error");
     emitter.instruction("b __rt_last_error_record");                            // record eval's default-path error with the same six C arguments
 

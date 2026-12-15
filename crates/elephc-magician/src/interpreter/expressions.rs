@@ -88,6 +88,23 @@ fn eval_null_coalesce_value(
     }
 }
 
+/// Collects the addresses of the `ArrayGet` nodes on the access spine of a `??` operand: the
+/// array operand of each dimension and the receiver of each property read, but never an index
+/// or argument expression, which PHP evaluates (and warns in) normally.
+pub(in crate::interpreter) fn quiet_array_spine(expr: &EvalExpr, spine: &mut Vec<usize>) {
+    match expr {
+        EvalExpr::ArrayGet { array, .. } => {
+            spine.push(expr as *const EvalExpr as usize);
+            quiet_array_spine(array, spine);
+        }
+        EvalExpr::PropertyGet { object, .. }
+        | EvalExpr::DynamicPropertyGet { object, .. }
+        | EvalExpr::NullsafePropertyGet { object, .. }
+        | EvalExpr::NullsafeDynamicPropertyGet { object, .. } => quiet_array_spine(object, spine),
+        _ => {}
+    }
+}
+
 /// Preserves expression evaluation order while optionally owning the selected result.
 fn eval_expr_with_result_ownership(
     expr: &EvalExpr,
@@ -115,8 +132,13 @@ fn eval_expr_with_result_ownership(
             }
         }
         EvalExpr::ArrayGet { array, index } => {
+            // The array reads on a `??` operand's access spine read without the warning.
+            let quiet = context.is_quiet_array_get(expr as *const EvalExpr as usize);
             with_eval_operands(&[array, index], context, scope, values, |args, context, _, values| {
                 let result = eval_array_get_result(args[0], args[1], context, values)?;
+                if !quiet {
+                    evaluation::eval_warn_undefined_array_key(args[0], args[1], result, values)?;
+                }
                 if result.is_borrowed() { values.retain(result) } else { Ok(result) }
             })
         }
@@ -381,7 +403,12 @@ fn eval_expr_with_result_ownership(
                     None => values.null()?,
                 }
             } else {
-                eval_null_coalesce_value(value, own_result, context, scope, values)?
+                let mut spine = Vec::new();
+                quiet_array_spine(value, &mut spine);
+                let enclosing = context.set_quiet_array_gets(spine);
+                let read = eval_null_coalesce_value(value, own_result, context, scope, values);
+                context.set_quiet_array_gets(enclosing);
+                read?
             };
             if values.is_null(value)? {
                 release_expr_result(value, context, values)?;

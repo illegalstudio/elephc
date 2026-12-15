@@ -188,3 +188,129 @@ build(40);
     assert!(stdout.contains("/main.php on line 5\nStack trace:\n#0 "), "{stdout}");
     assert!(stdout.contains("main.php(12): build(40)\n#1 {main}\n"), "{stdout}");
 }
+
+/// Fixture for the shutdown-function tests: the callback prints what `error_get_last()` holds
+/// (type, message, file name, line) and allocates a small array, after the limit was exceeded.
+const SHUTDOWN_SOURCE: &str = r#"<?php
+register_shutdown_function(function () {
+    $e = error_get_last();
+    echo "SHUT type=", $e['type'], " line=", $e['line'], " file=", basename($e['file']), "\n";
+    echo "SHUT message=", $e['message'], "\n";
+    $a = [1, 2, 3];
+    echo "SHUT alloc=", count($a), " level=", ob_get_level(), "\n";
+});
+ob_start();
+echo "buffered\n";
+$s = str_repeat("x", 3 * 1024 * 1024);
+echo "not reached\n";
+"#;
+
+/// Compiles `source` with a 2 MiB limit and the given compile-time `display_errors`, runs it and
+/// returns raw stdout, raw stderr and the exit code.
+fn run_exhausting_with_display(source: &str, display: &str) -> (String, String, Option<i32>) {
+    let dir = make_cli_test_dir(&format!("elephc_memfatal_shutdown_{display}"));
+    let php_path = dir.join("main.php");
+    fs::write(&php_path, source).unwrap();
+    let compile = elephc_cli_command(&dir)
+        .args(["--ini", "memory_limit=2M", "--ini", &format!("display_errors={display}")])
+        .arg(&php_path)
+        .output()
+        .unwrap();
+    assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
+    let run = run_binary(&dir.join("main"), &dir);
+    fs::remove_dir_all(&dir).unwrap();
+    (
+        String::from_utf8_lossy(&run.stdout).into_owned(),
+        String::from_utf8_lossy(&run.stderr).into_owned(),
+        run.status.code(),
+    )
+}
+
+/// php runs the shutdown functions after the memory fatal: `error_get_last()` returns `E_ERROR`
+/// (1) with the limit message and the failing line, the callback can allocate, no output buffer
+/// is open, its output follows the report, and the exit status is 255. Reference: php 8.5.
+#[test]
+fn test_memory_exhausted_fatal_runs_shutdown_functions_with_the_error_recorded() {
+    let (stdout, stderr, code) = run_exhausting_with_display(SHUTDOWN_SOURCE, "1");
+    assert_eq!(code, Some(255), "{stdout}");
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    assert!(stdout.starts_with("\nFatal error: Allowed memory size of 2097152 bytes exhausted"), "{stdout}");
+    assert!(!stdout.contains("buffered"), "{stdout}");
+    let tail = stdout.split("#0 {main}\n").nth(1).unwrap_or_else(|| panic!("no trace end: {stdout}"));
+    let mut lines = tail.lines();
+    assert_eq!(lines.next(), Some("SHUT type=1 line=11 file=main.php"), "{stdout}");
+    let message = lines.next().unwrap_or_default();
+    assert!(
+        message.starts_with("SHUT message=Allowed memory size of 2097152 bytes exhausted (tried to allocate ")
+            && message.ends_with(" bytes)"),
+        "{stdout}"
+    );
+    assert_eq!(lines.next(), Some("SHUT alloc=3 level=0"), "{stdout}");
+    assert_eq!(lines.next(), None, "{stdout}");
+}
+
+/// With `display_errors` 0 or stderr the report text is routed away from stdout, but the
+/// shutdown function's own output is ordinary output and must reach stdout; the recorded error
+/// is the same in every mode.
+#[test]
+fn test_memory_exhausted_fatal_shutdown_output_survives_display_errors_routing() {
+    for mode in ["0", "stderr"] {
+        let (stdout, stderr, code) = run_exhausting_with_display(SHUTDOWN_SOURCE, mode);
+        assert_eq!(code, Some(255), "{mode}: {stdout}");
+        assert!(stdout.starts_with("SHUT type=1 line=11 file=main.php\nSHUT message=Allowed memory size of 2097152 bytes exhausted (tried to allocate "), "{mode}: {stdout}");
+        assert!(stdout.ends_with("SHUT alloc=3 level=0\n"), "{mode}: {stdout}");
+        assert!(!stdout.contains("Fatal error"), "{mode}: {stdout}");
+        assert!(!stdout.contains("buffered"), "{mode}: {stdout}");
+        if mode == "stderr" {
+            assert!(stderr.contains("Fatal error: Allowed memory size of 2097152 bytes exhausted"), "{stderr}");
+        } else {
+            assert!(stderr.is_empty(), "{stderr}");
+        }
+    }
+}
+
+/// php restores the configured limit for the shutdown functions: an allocation past it inside one
+/// prints a second full report (configured limit, not a lifted one), the remaining shutdown
+/// functions do not run, open buffers are dropped, and the exit status is 255. Reference: php 8.5.
+#[test]
+fn test_memory_exhausted_fatal_inside_a_shutdown_function_reports_again_and_stops() {
+    let source = r#"<?php
+register_shutdown_function(function () {
+    echo "SHUT\n";
+    ob_start();
+    echo "buffered\n";
+    $s = str_repeat("y", 3 * 1024 * 1024);
+    echo "not reached\n";
+});
+register_shutdown_function(function () { echo "SECOND\n"; });
+$s = str_repeat("x", 3 * 1024 * 1024);
+"#;
+    let (stdout, stderr, code) = run_exhausting_with_display(source, "1");
+    assert_eq!(code, Some(255), "{stdout}");
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let report = "Fatal error: Allowed memory size of 2097152 bytes exhausted (tried to allocate 3145728 bytes)";
+    assert_eq!(stdout.matches(report).count(), 2, "{stdout}");
+    let (first, rest) = stdout.split_once("SHUT\n").unwrap_or_else(|| panic!("no SHUT: {stdout}"));
+    assert!(first.contains(report), "{stdout}");
+    assert!(rest.starts_with("\nFatal error: Allowed memory size of 2097152 bytes"), "{stdout}");
+    assert!(rest.contains("main.php on line 6\nStack trace:\n"), "{stdout}");
+    for absent in ["SECOND", "buffered", "not reached"] {
+        assert!(!stdout.contains(absent), "{absent} in {stdout}");
+    }
+}
+
+/// The limit is back to the configured value while the shutdown functions run: an allocation
+/// that fits under it succeeds, and `ini_get('memory_limit')` still reads the configured string.
+#[test]
+fn test_memory_exhausted_fatal_restores_the_limit_for_shutdown_functions() {
+    let source = r#"<?php
+register_shutdown_function(function () {
+    $s = str_repeat("y", 1024 * 1024);
+    echo "SHUT ", strlen($s), " ", ini_get('memory_limit'), "\n";
+});
+$s = str_repeat("x", 3 * 1024 * 1024);
+"#;
+    let (stdout, _stderr, code) = run_exhausting_with_display(source, "0");
+    assert_eq!(code, Some(255), "{stdout}");
+    assert_eq!(stdout, "SHUT 1048576 2M\n");
+}

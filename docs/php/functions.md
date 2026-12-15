@@ -69,7 +69,7 @@ writes
 Fatal error: Maximum call stack size reached. Infinite recursion?
 ```
 
-to stderr and exits with status 255 — the same class of controlled diagnostic
+to the stream `display_errors` selects (stdout by default, after a blank line) and exits with status 255 — the same class of controlled diagnostic
 PHP 8.3+ produces for runaway recursion, and the same exit status PHP uses for
 an uncaught fatal error.
 

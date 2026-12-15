@@ -511,7 +511,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // Active boxed-value validation roots are excluded from PHP-visible sharing counts.
     out.push_str(&comm_directive("_rt_reference_validation_pins_top", 8, target));
     out.push_str(&comm_directive("_php_backtrace_next_line", 8, target));
-    for symbol in ["_rt_diag_pending_ptr", "_rt_diag_pending_len", "_rt_diag_warning_message_len", "_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"] {
+    for symbol in ["_rt_diag_pending_ptr", "_rt_diag_pending_len", "_rt_diag_warning_message_len", "_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line", "_eval_site_table"] {
         out.push_str(&comm_directive(symbol, 8, target));
     }
     for (symbol, value) in [("_rt_warning_prefix", "Warning: "), ("_rt_notice_prefix", "Notice: "), ("_rt_deprecated_prefix", "Deprecated: ")] {
@@ -721,6 +721,32 @@ pub(crate) fn emit_runtime_data_fixed(
     // from _rt_display_errors by __rt_fatal_route_enable once the report starts: 0 ordinary
     // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr).
     out.push_str(".globl _rt_fatal_route\n_rt_fatal_route:\n    .quad 0\n");
+    // Diagnostic log sink (`log_errors` / `error_log`, see runtime/exceptions/error_log.rs).
+    // _rt_log_errors: 0 off (php -n default), non-zero on; the main prologue installs the
+    // compiled value and `ini_set()` republishes it. _rt_log_pass: 1 while a fatal report is
+    // being rendered into the log buffer (the report's second pass is the display copy).
+    // _rt_log_len: bytes accumulated in _rt_log_buf. _rt_error_log_mode: 0 stderr, 1 file,
+    // 2 syslog, derived from the `error_log` string kept NUL-terminated in _rt_error_log_buf.
+    // _rt_error_log_ptr / _rt_error_log_len: the text the prologue points at a literal or the
+    // runtime setter copies into _rt_error_log_buf. _rt_log_acc*: accumulator the frameless
+    // fatal writers (__rt_fatal_raw_write) mirror their display text into until the closing newline.
+    for symbol in ["_rt_log_errors", "_rt_log_pass", "_rt_log_len", "_rt_error_log_mode",
+        "_rt_error_log_len", "_rt_log_acc_len", "_rt_log_buf_ptr", "_rt_log_buf_cap",
+        "_rt_log_acc_ptr", "_rt_log_acc_cap", "_rt_log_acc_display"] {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
+    out.push_str(&comm_directive("_rt_error_log_buf", 4104, target));
+    out.push_str(".globl _rt_log_syslog_name\n_rt_log_syslog_name:\n    .ascii \"syslog\"\n");
+    out.push_str(".globl _rt_log_ident\n_rt_log_ident:\n    .asciz \"php\"\n");
+    out.push_str(".globl _rt_log_time_format\n_rt_log_time_format:\n    .asciz \"[%d-%b-%Y %H:%M:%S \"\n");
+    out.push_str(".globl _rt_log_fopen_mode\n_rt_log_fopen_mode:\n    .asciz \"a\"\n");
+    out.push_str(".globl _rt_log_fatal_prefix\n_rt_log_fatal_prefix:\n    .ascii \"PHP Fatal error:  \"\n");
+    out.push_str(".globl _rt_log_uncaught_prefix\n_rt_log_uncaught_prefix:\n    .ascii \"PHP Fatal error:  Uncaught \"\n");
+    out.push_str(".globl _rt_log_ts_end\n_rt_log_ts_end:\n    .ascii \"] \"\n");
+    out.push_str(".globl _rt_log_space\n_rt_log_space:\n    .ascii \" \"\n");
+    out.push_str(".globl _rt_log_percent_s\n_rt_log_percent_s:\n    .asciz \"%s\"\n");
+    out.push_str(".globl _rt_log_php_prefix\n_rt_log_php_prefix:\n    .ascii \"PHP \"\n");
+    out.push_str(".globl _rt_log_debuginfo_prefix\n_rt_log_debuginfo_prefix:\n    .ascii \"PHP Warning:  Uncaught \"\n");
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to
@@ -1178,6 +1204,9 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_uncaught_exc_object_open", "(Object("),
         ("_uncaught_exc_internal_close", "))\\n"),
         ("_uncaught_internal_serialize_name", "serialize"),
+        // One blob for the eval() pseudo-frame: its trace text (7 bytes) and the three hash keys
+        // (`file` at +7, `line` at +11, `function` at +15) of its debug_backtrace() element.
+        ("_eval_frame_text", "eval()\\nfilelinefunction"),
     ] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
     }
