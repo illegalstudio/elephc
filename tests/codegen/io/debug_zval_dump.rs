@@ -211,3 +211,102 @@ ok
 "##
     );
 }
+
+/// Verifies the name resolves case-insensitively, fully qualified, and from a namespace
+/// through the global fallback.
+#[test]
+fn test_debug_zval_dump_resolves_case_insensitive_and_namespaced_names() {
+    let out = compile_and_run(
+        r##"<?php
+namespace App;
+\DEBUG_ZVAL_DUMP("x");
+Debug_Zval_Dump(1, [2]);
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"string(1) "x" interned
+int(1)
+array(1) packed refcount(1){
+  [0]=>
+  int(2)
+}
+"##
+    );
+}
+
+/// Verifies a dump inside `__debugInfo()` selects its own mode and hands the caller's back:
+/// a nested `var_dump()` prints no counts, and the outer object and its entries keep theirs
+/// after a nested `debug_zval_dump()` finished.
+#[test]
+fn test_debug_zval_dump_keeps_its_mode_across_nested_dumps() {
+    let out = compile_and_run(
+        r##"<?php
+class E { public $q = 1; }
+class D {
+    public $p;
+    public function __construct() { $this->p = str_repeat("x", 2); }
+    public function __debugInfo() {
+        var_dump(new E);
+        debug_zval_dump("in");
+        return ['p' => $this->p];
+    }
+}
+$d = new D;
+debug_zval_dump($d);
+var_dump($d);
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"object(E)#2 (1) {
+  ["q"]=>
+  int(1)
+}
+string(2) "in" interned
+object(D)#1 (1) refcount(1){
+  ["p"]=>
+  string(2) "xx" refcount(1)
+}
+object(E)#2 (1) {
+  ["q"]=>
+  int(1)
+}
+string(2) "in" interned
+object(D)#1 (1) {
+  ["p"]=>
+  string(2) "xx"
+}
+"##
+    );
+}
+
+/// Verifies a constructor-promoted by-reference property, whose slot borrows the variable's
+/// storage instead of holding a counted cell, renders its reference wrapper with the two
+/// owners it has (the property and the variable), as PHP 8.5 prints.
+#[test]
+fn test_debug_zval_dump_borrowed_reference_property() {
+    let out = compile_and_run(
+        r##"<?php
+class P { public function __construct(public string &$t) {} }
+$s = str_repeat("y", 2);
+$p = new P($s);
+debug_zval_dump($p);
+var_dump($p);
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"object(P)#1 (1) refcount(1){
+  ["t"]=>
+  reference refcount(2) {
+    string(2) "yy" refcount(1)
+  }
+}
+object(P)#1 (1) {
+  ["t"]=>
+  &string(2) "yy"
+}
+"##
+    );
+}

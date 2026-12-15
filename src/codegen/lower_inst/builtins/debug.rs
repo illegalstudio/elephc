@@ -398,18 +398,22 @@ fn emit_debug_zval_render(ctx: &mut FunctionContext<'_>, tag: u8) {
 
 /// Calls `__rt_var_dump_value` at column 0 with debug_zval_dump()'s annotations on.
 ///
-/// Entry state: the renderer's tag/low/high arguments are loaded. `_vd_zval` is cleared
-/// afterwards so a later var_dump() prints plain output.
+/// Entry state: the renderer's tag/low/high arguments are loaded. The caller's `_vd_zval`
+/// is put back afterwards: 0 at top level, so a later var_dump() prints plain output, and
+/// the enclosing dump's mode when this call runs inside user code that a dump reached.
 fn emit_debug_zval_call(ctx: &mut FunctionContext<'_>) {
     let scratch = match ctx.emitter.target.arch {
         Arch::AArch64 => "x9",
         Arch::X86_64 => "r10",
     };
     abi::emit_store_zero_to_symbol(ctx.emitter, "_vd_indent", 0);
+    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_vd_zval", 0);
+    abi::emit_push_reg(ctx.emitter, scratch);
     abi::emit_load_int_immediate(ctx.emitter, scratch, 1);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_vd_zval", 0);
     abi::emit_call_label(ctx.emitter, "__rt_var_dump_value");
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_vd_zval", 0);
+    abi::emit_pop_reg(ctx.emitter, scratch);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_vd_zval", 0);
 }
 
 /// Loads a value and returns the PHP type needed for user-visible debug output.
