@@ -110,6 +110,37 @@ while (true) {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A failed `echo` still runs the `register_shutdown_function()` callbacks before exiting 255,
+/// as php-cli's aborted connection does: output is disabled from then on, so the callbacks'
+/// own `echo` and buffered output are dropped instead of failing again, and every queued
+/// callback still runs. Expected stderr and status come from PHP 8.6.
+#[test]
+fn echo_to_closed_pipe_runs_shutdown_functions() {
+    let dir = make_test_dir("elephc_sigpipe_shutdown");
+    let bin = compile(
+        &dir,
+        r#"<?php
+register_shutdown_function(function () {
+    echo "late\n";
+    ob_start();
+    echo "buffered\n";
+    fwrite(STDERR, "first\n");
+});
+register_shutdown_function(function () { fwrite(STDERR, "second\n"); });
+$i = 0;
+while (true) {
+    echo "x\n";
+    if (++$i > 2000000) { fwrite(STDERR, "loop-ended\n"); break; }
+}
+"#,
+        "echo_shutdown",
+    );
+    let (status, stderr) = run_with_closed_stdout(&dir, &bin, "echo_shutdown");
+    assert_eq!(status, "code=255", "stderr: {stderr}");
+    assert_eq!(stderr, "first\nsecond\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// fwrite()/fprintf()/vfprintf() to a closed STDOUT pipe keep the script alive: fwrite()
 /// returns false and the printf family returns the formatted length, each after PHP's
 /// "Write of N bytes failed with errno=32 Broken pipe" notice; the program exits 0.

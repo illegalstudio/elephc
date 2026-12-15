@@ -299,13 +299,17 @@ fn aborts_on_write_failure(emitter: &Emitter, web: bool) -> bool {
 ///
 /// Mirrors php-cli's `sapi_cli_ub_write`: partial writes continue with the remainder,
 /// `EINTR` retries, `EAGAIN` waits in `poll(POLLOUT)` before retrying, and any other
-/// failure (typically `EPIPE` once `SIGPIPE` is ignored) runs the hosted-extension exit
-/// hook and exits with status 255. macOS reports
+/// failure (typically `EPIPE` once `SIGPIPE` is ignored) disables output, runs the
+/// `register_shutdown_function()` callbacks and the hosted-extension exit hook, and exits
+/// with status 255, as php-src's aborted connection does. macOS reports
 /// failure through the carry flag with a positive errno; Linux returns `-errno`.
 fn emit_checked_write_aarch64(emitter: &mut Emitter) {
     let (eintr, eagain) = (EINTR, emitter.platform.would_block_errno());
     // -- checked write loop: [sp] = remaining pointer, [sp, #8] = remaining length --
     emitter.instruction("stp x0, x1, [sp, #-16]!");                             // keep the unwritten pointer and length across the syscall
+    // -- after an aborted write php-src disables output: drop the bytes of every later write --
+    crate::codegen::abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_stdout_aborted", 0); // load the aborted-output flag
+    emitter.instruction("cbnz x9, __rt_stdout_write_complete");                 // stdout already failed for good: discard these bytes
     emitter.label("__rt_stdout_write_retry");
     emitter.instruction("ldp x1, x2, [sp]");                                    // syscall buf/len = the bytes still waiting to reach stdout
     emitter.instruction("cbz x2, __rt_stdout_write_complete");                  // everything has been written
@@ -332,7 +336,12 @@ fn emit_checked_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_stdout_write_retry");                        // retry the same bytes, as php-cli does
     emitter.instruction(&format!("cmp x0, #{}", eagain));                       // non-blocking stdout is momentarily full?
     emitter.instruction("b.eq __rt_stdout_write_wait");                         // wait for room instead of spinning
-    // -- unrecoverable stdout failure: PHP aborts the script with status 255 --
+    // -- unrecoverable stdout failure: PHP aborts the script with status 255, after disabling
+    //    output and running the shutdown functions like php_request_shutdown() --
+    emitter.instruction("mov x9, #1");                                          // aborted = 1
+    crate::codegen::abi::emit_store_reg_to_symbol(emitter, "x9", "_rt_stdout_aborted", 0); // disable output: later writes drop their bytes
+    crate::codegen::abi::emit_shutdown_functions_call(emitter, false);
+    emitter.instruction("bl __rt_ob_flush_all");                                // end buffers a shutdown function opened (their bytes are dropped)
     emitter.instruction(&format!("mov x0, #{}", STDOUT_WRITE_FAILURE_STATUS));  // the exit hook is told the exit status
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down before leaving
     emitter.instruction(&format!("mov x0, #{}", STDOUT_WRITE_FAILURE_STATUS));  // PHP exits 255 when echo output cannot be written
@@ -358,13 +367,18 @@ fn emit_checked_write_aarch64(emitter: &mut Emitter) {
 /// Emits the x86_64 Linux checked `write(1, ptr, len)` loop (incoming rdi = ptr, rsi = len).
 ///
 /// Same contract as the AArch64 loop: partial writes continue, `EINTR` retries, `EAGAIN`
-/// polls, any other `-errno` runs the exit hook and exits with status 255.
+/// polls, any other `-errno` disables output, runs the shutdown functions and the exit hook,
+/// and exits with status 255.
 fn emit_checked_write_x86_64(emitter: &mut Emitter) {
     let (eintr, eagain) = (EINTR, emitter.platform.would_block_errno());
     // -- checked write loop: [rsp] = remaining pointer, [rsp + 8] = remaining length --
     emitter.instruction("sub rsp, 16");                                         // reserve the remaining-bytes scratch slot, keeping rsp 16-byte aligned
     emitter.instruction("mov QWORD PTR [rsp], rdi");                            // remember the unwritten pointer across the syscall
     emitter.instruction("mov QWORD PTR [rsp + 8], rsi");                        // remember the unwritten length across the syscall
+    // -- after an aborted write php-src disables output: drop the bytes of every later write --
+    crate::codegen::abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_stdout_aborted", 0); // load the aborted-output flag
+    emitter.instruction("test r11, r11");                                       // has stdout already failed for good?
+    emitter.instruction("jnz __rt_stdout_write_complete");                      // yes: discard these bytes
     emitter.label("__rt_stdout_write_retry");
     emitter.instruction("mov rsi, QWORD PTR [rsp]");                            // syscall buf = the bytes still waiting to reach stdout
     emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                        // syscall len = the remaining byte count
@@ -384,7 +398,12 @@ fn emit_checked_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_stdout_write_retry");                          // retry the same bytes, as php-cli does
     emitter.instruction(&format!("cmp rax, -{}", eagain));                      // non-blocking stdout is momentarily full?
     emitter.instruction("je __rt_stdout_write_wait");                           // wait for room instead of spinning
-    // -- unrecoverable stdout failure: PHP aborts the script with status 255 --
+    // -- unrecoverable stdout failure: PHP aborts the script with status 255, after disabling
+    //    output and running the shutdown functions like php_request_shutdown() --
+    emitter.instruction("mov r11, 1");                                          // aborted = 1
+    crate::codegen::abi::emit_store_reg_to_symbol(emitter, "r11", "_rt_stdout_aborted", 0); // disable output: later writes drop their bytes
+    crate::codegen::abi::emit_shutdown_functions_call(emitter, false);
+    emitter.instruction("call __rt_ob_flush_all");                              // end buffers a shutdown function opened (their bytes are dropped)
     emitter.instruction(&format!("mov edi, {}", STDOUT_WRITE_FAILURE_STATUS));  // the exit hook is told the exit status
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down before leaving
     emitter.instruction(&format!("mov edi, {}", STDOUT_WRITE_FAILURE_STATUS));  // PHP exits 255 when echo output cannot be written
@@ -564,6 +583,33 @@ mod tests {
             let mut lib = Emitter::new_cdylib(Target::new(platform, arch));
             emit_stdout_write(&mut lib, false, false, false);
             assert!(!lib.output().contains("__rt_stdout_write_retry"), "{platform:?}/{arch:?}");
+        }
+    }
+
+    /// A failed stdout write disables output first, then runs the shutdown functions and the
+    /// buffer drain before the extension exit hook, as php-src's aborted connection does; the
+    /// checked loop drops later writes once the flag is set, so shutdown output cannot fail again.
+    #[test]
+    fn stdout_write_failure_runs_shutdown_functions_with_output_disabled() {
+        for (platform, arch, call) in [
+            (Platform::MacOS, Arch::AArch64, "bl"),
+            (Platform::Linux, Arch::AArch64, "bl"),
+            (Platform::Linux, Arch::X86_64, "call"),
+        ] {
+            let asm = render(platform, arch, false);
+            let position = |needle: &str| {
+                asm.find(needle).unwrap_or_else(|| panic!("{platform:?}/{arch:?}: missing {needle}"))
+            };
+            let retry = position("__rt_stdout_write_retry:");
+            let aborted_check = asm[..retry].rfind("_rt_stdout_aborted").expect("aborted flag read before the loop");
+            assert!(aborted_check > position("__rt_stdout_write_route_normal:"), "{platform:?}/{arch:?}");
+            let failed = position("__rt_stdout_write_failed:");
+            let after = |needle: &str| failed + asm[failed..].find(needle).unwrap_or_else(|| panic!("{platform:?}/{arch:?}: missing {needle}"));
+            let flag = after("_rt_stdout_aborted");
+            let shutdown = after(&format!("{call} __rt_shutdown_hook"));
+            let flush = after(&format!("{call} __rt_ob_flush_all"));
+            let exit_hook = after(&format!("{call} __rt_run_exit_hook"));
+            assert!(flag < shutdown && shutdown < flush && flush < exit_hook, "{platform:?}/{arch:?}");
         }
     }
 

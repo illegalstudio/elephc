@@ -730,6 +730,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // from _rt_display_errors by __rt_fatal_route_enable once the report starts: 0 ordinary
     // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr).
     out.push_str(".globl _rt_fatal_route\n_rt_fatal_route:\n    .quad 0\n");
+    // _rt_stdout_aborted: set once a stdout write fails for good (php-cli's aborted
+    // connection). The checked write then drops every later byte, as php-src disables output,
+    // so the shutdown functions the abort runs cannot fail a second time.
+    out.push_str(".globl _rt_stdout_aborted\n_rt_stdout_aborted:\n    .quad 0\n");
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to
