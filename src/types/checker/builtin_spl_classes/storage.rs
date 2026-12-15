@@ -284,18 +284,30 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
 /// unserialized object never runs the constructor, so no payload can leave an object whose
 /// typed storage is still uninitialized. Subclass members are not restored.
 fn array_serialization_methods(iterator: bool) -> Vec<ClassMethod> {
+    let wire = |iterator_class: Expr| {
+        expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
+            property_access(this_expr(), "flags"),
+            method_call(this_expr(), "getArrayCopy", Vec::new()),
+            empty_array_expr(),
+            iterator_class,
+        ]))
+    };
+    // `ArrayObject` writes its iterator class, or null for `ArrayIterator`, as PHP does.
+    let serialize_body = if iterator {
+        return_body(wire(null_expr()))
+    } else {
+        let class = property_access(this_expr(), "__elephc_iterator_class");
+        vec![
+            if_stmt(
+                binary_expr(class.clone(), BinOp::StrictEq, string_expr("ArrayIterator")),
+                return_body(wire(null_expr())),
+                None,
+            ),
+            return_stmt(wire(class)),
+        ]
+    };
     vec![
-        method_with_body(
-            "__serialize",
-            Vec::new(),
-            Some(array_type()),
-            return_body(expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
-                property_access(this_expr(), "flags"),
-                method_call(this_expr(), "getArrayCopy", Vec::new()),
-                empty_array_expr(),
-                null_expr(),
-            ]))),
-        ),
+        method_with_body("__serialize", Vec::new(), Some(array_type()), serialize_body),
         method_with_body(
             "__unserialize",
             vec![param("data", array_type())],
@@ -370,6 +382,28 @@ fn array_unserialize_body(iterator: bool) -> Vec<Stmt> {
     ];
     if iterator {
         body.push(property_assign_stmt(this_expr(), "position", int_expr(0)));
+    } else {
+        // The restored iterator class goes through the same restore hook `__wakeup()` used to
+        // reach, which the runtime no longer calls once `__unserialize()` exists.
+        body.push(property_assign_stmt(
+            this_expr(),
+            "__elephc_iterator_class",
+            string_expr("ArrayIterator"),
+        ));
+        body.push(if_stmt(
+            binary_expr(
+                function_call("array_key_exists", vec![int_expr(3), var_expr("data")]),
+                BinOp::And,
+                binary_expr(array_access(var_expr("data"), int_expr(3)), BinOp::StrictNotEq, null_expr()),
+            ),
+            vec![property_assign_stmt(
+                this_expr(),
+                "__elephc_iterator_class",
+                function_call("strval", vec![array_access(var_expr("data"), int_expr(3))]),
+            )],
+            None,
+        ));
+        body.push(expr_stmt(method_call(this_expr(), crate::names::ARRAY_OBJECT_RESTORE_HOOK, Vec::new())));
     }
     body
 }
