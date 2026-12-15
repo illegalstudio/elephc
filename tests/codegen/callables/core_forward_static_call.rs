@@ -8,8 +8,9 @@
 //!
 //! Key details:
 //! - Expected output was taken from PHP 8.6.0.
-//! - The forwarding applies to a static method callback known at compile time; any other
-//!   callback is called as `call_user_func*()` calls it.
+//! - The forwarding applies to a static method callback known at compile time, named through
+//!   its class or through an object; any other callback is called as `call_user_func*()`
+//!   calls it.
 
 use crate::support::*;
 
@@ -176,6 +177,58 @@ Error: Cannot call forward_static_call() when no class scope is active
 Error: Cannot call forward_static_call() when no class scope is active
 "##
     );
+}
+
+/// Verifies an object callback naming a static method forwards against the object's runtime
+/// class (a descendant object keeps its own class when the frame is not one of its
+/// descendants), while an instance method keeps its object's class.
+#[test]
+fn test_core_forward_static_call_forwards_object_callbacks() {
+    let out = compile_and_run(
+        r##"<?php
+class A {
+    public static function who() { return static::class; }
+    public function inst() { return static::class; }
+}
+class B extends A {
+    public static function viaObject(A $a) {
+        echo forward_static_call([$a, 'who']), " ";
+        echo forward_static_call_array([$a, 'who'], []), " ";
+        echo forward_static_call([$a, 'inst']), " ";
+        echo forward_static_call([new B, 'who']), "\n";
+    }
+}
+class C extends B {}
+B::viaObject(new A);
+C::viaObject(new A);
+B::viaObject(new C);
+C::viaObject(new B);
+"##,
+    );
+    assert_eq!(out, "B B A B\nC C A C\nC C C B\nC C B C\n");
+}
+
+/// Verifies named `callback:` and `args:` arguments forward like positional ones, in either
+/// order, and still reach a builtin callback.
+#[test]
+fn test_core_forward_static_call_accepts_named_arguments() {
+    let out = compile_and_run(
+        r##"<?php
+class A { public static function who() { return static::class; } }
+class B extends A {
+    public static function named() {
+        echo forward_static_call_array([A::class, 'who'], args: []), " ";
+        echo forward_static_call_array(args: [], callback: [A::class, 'who']), " ";
+        echo forward_static_call(callback: [A::class, 'who']), " ";
+        echo forward_static_call_array(callback: 'strtoupper', args: ['x']), "\n";
+    }
+}
+class C extends B {}
+B::named();
+C::named();
+"##,
+    );
+    assert_eq!(out, "B B B X\nC C C X\n");
 }
 
 /// Verifies the arguments bind as `call_user_func*()` binds them: a by-reference parameter

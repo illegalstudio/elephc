@@ -72,10 +72,14 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     };
     // `forward_static_call*()` is `call_user_func*()` unless its static method callback keeps
     // the caller's called class.
-    let canonical = match super::forward_static_calls::lower_forward_static_call(ctx, canonical, args, expr) {
+    let forwarded_args;
+    let (canonical, args) = match super::forward_static_calls::lower_forward_static_call(ctx, canonical, args, expr) {
         super::forward_static_calls::ForwardStaticCall::Lowered(value) => return value,
-        super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent) => equivalent,
-        super::forward_static_calls::ForwardStaticCall::NotForwarding => canonical,
+        super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
+            forwarded_args = positional;
+            (equivalent, forwarded_args.as_slice())
+        }
+        super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
     };
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;

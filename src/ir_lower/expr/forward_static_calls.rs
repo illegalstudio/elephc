@@ -16,10 +16,17 @@
 //!   `X` or extends it, every called class of this frame extends `X` too; when `X` extends `L`,
 //!   only some do, and a compare chain over `X`'s family picks between the frame's called class
 //!   and `X`; unrelated classes never forward.
+//! - A `[$object, 'm']` callback naming a static method resolves on the object's runtime class,
+//!   which an `instanceof` chain over the declared class's family finds (deepest class first);
+//!   that class then plays the callback class's part. Only a method no descendant redeclares
+//!   takes this path, so one descriptor serves every class of the family.
+//! - Named `callback:` and `args:` arguments become positional first, so the forwarding decision
+//!   and the `call_user_func*()` lowering see a positional call. They stay as written when the
+//!   reordering would run a callback with side effects after the arguments.
 //! - `forward_static_call()` outside a class scope throws `Error` once its arguments are
 //!   evaluated; `forward_static_call_array()` has no such check and calls like
 //!   `call_user_func_array()`.
-//! - Any other callback (a function, a closure, an object method, or one known only at run
+//! - Any other callback (a function, a closure, an instance method, or one known only at run
 //!   time) is handed back to the `call_user_func*()` lowering, which calls it unchanged.
 
 use super::*;
@@ -30,8 +37,9 @@ pub(super) enum ForwardStaticCall {
     NotForwarding,
     /// The call is lowered completely.
     Lowered(LoweredValue),
-    /// The callback never forwards the called class: lower it as this `call_user_func*()`.
-    AsCallUserFunc(&'static str),
+    /// The callback never forwards the called class: lower it as this `call_user_func*()` with
+    /// these (positional where possible) arguments.
+    AsCallUserFunc(&'static str, Vec<Expr>),
 }
 
 /// Intercepts `forward_static_call()` and `forward_static_call_array()` calls.
@@ -49,9 +57,71 @@ pub(super) fn lower_forward_static_call(
     if !array_form && ctx.current_class.is_none() {
         return ForwardStaticCall::Lowered(lower_without_class_scope(ctx, args, expr));
     }
+    let positional = positional_wrapper_args(array_form, args);
+    let args = positional.as_deref().unwrap_or(args);
     match lower_forwarded_static_method(ctx, array_form, args, expr) {
         Some(value) => ForwardStaticCall::Lowered(value),
-        None => ForwardStaticCall::AsCallUserFunc(equivalent),
+        None => ForwardStaticCall::AsCallUserFunc(equivalent, args.to_vec()),
+    }
+}
+
+/// Rewrites the wrapper's named `callback:` and `args:` arguments as positional ones; `None`
+/// keeps the arguments as written (no named wrapper argument, a spread, an unknown name, or a
+/// callback with side effects written after the arguments it would now precede).
+///
+/// Named arguments past a positional or named callback of `forward_static_call()` belong to
+/// the callee, so they stay named.
+fn positional_wrapper_args(array_form: bool, args: &[Expr]) -> Option<Vec<Expr>> {
+    if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+        return None;
+    }
+    if !array_form {
+        let (first, rest) = args.split_first()?;
+        let ExprKind::NamedArg { name, value } = &first.kind else {
+            return None;
+        };
+        if name != "callback" {
+            return None;
+        }
+        let mut positional = vec![value.as_ref().clone()];
+        positional.extend(rest.iter().cloned());
+        return Some(positional);
+    }
+    if !args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) {
+        return None;
+    }
+    let mut slots: [Option<(usize, &Expr)>; 2] = [None, None];
+    for (source_index, arg) in args.iter().enumerate() {
+        let (slot, value) = match &arg.kind {
+            ExprKind::NamedArg { name, value } if name == "callback" => (0, value.as_ref()),
+            ExprKind::NamedArg { name, value } if name == "args" => (1, value.as_ref()),
+            ExprKind::NamedArg { .. } => return None,
+            _ if source_index < 2 => (source_index, arg),
+            _ => return None,
+        };
+        if slots[slot].replace((source_index, value)).is_some() {
+            return None;
+        }
+    }
+    let [Some((callback_index, callback)), Some((_, arguments))] = slots else {
+        return None;
+    };
+    if callback_index != 0 && !callback_is_pure(callback) {
+        return None;
+    }
+    Some(vec![callback.clone(), arguments.clone()])
+}
+
+/// Returns whether evaluating a callback expression has no side effects, so it may move ahead
+/// of the arguments written before it.
+fn callback_is_pure(callback: &Expr) -> bool {
+    match &callback.kind {
+        ExprKind::StringLiteral(_)
+        | ExprKind::Variable(_)
+        | ExprKind::ClassConstant { .. }
+        | ExprKind::FirstClassCallable(_) => true,
+        ExprKind::ArrayLiteral(items) => items.iter().all(callback_is_pure),
+        _ => false,
     }
 }
 
@@ -99,6 +169,19 @@ fn lower_forwarded_static_method(
     if !ctx.local_slots.contains_key(crate::names::CALLED_CLASS_ID_LOCAL) && !ctx.local_slots.contains_key("this") {
         return None;
     }
+    if let Some(callback) = object_static_method_callback(ctx, callback_expr) {
+        let called_class = forwarded_called_class_of_object(ctx, &scope, &callback, expr.span);
+        return Some(call_through_forwarding_descriptor(
+            ctx,
+            array_form,
+            &callback.class_name,
+            &callback.method,
+            called_class,
+            rest,
+            &callback.signature,
+            expr,
+        ));
+    }
     // Every form `static_call_user_func_callback` resolves (a string or array literal, a
     // first-class callable, or a local holding one) evaluates without side effects, so the
     // descriptor built below replaces the callback's own evaluation.
@@ -121,6 +204,30 @@ fn lower_forwarded_static_method(
     } else {
         return None;
     };
+    Some(call_through_forwarding_descriptor(
+        ctx,
+        array_form,
+        &class_name,
+        &method,
+        called_class,
+        rest,
+        &signature,
+        expr,
+    ))
+}
+
+/// Calls `class_name::method` through a `@forward@` descriptor whose operand is `called_class`.
+#[allow(clippy::too_many_arguments)]
+fn call_through_forwarding_descriptor(
+    ctx: &mut LoweringContext<'_, '_>,
+    array_form: bool,
+    class_name: &str,
+    method: &str,
+    called_class: LoweredValue,
+    rest: &[Expr],
+    signature: &FunctionSig,
+    expr: &Expr,
+) -> LoweredValue {
     let data = ctx.intern_string(&format!("@forward@{}::{}", class_name, method));
     let callback = ctx.emit_value(
         Op::CallableValueNew,
@@ -133,11 +240,164 @@ fn lower_forwarded_static_method(
         Op::CallableValueNew.default_effects(),
         Some(expr.span),
     );
-    Some(if array_form {
-        lower_call_user_func_array_from_lowered_callback(ctx, callback, &rest[0], Some(&signature), expr)
+    if array_form {
+        lower_call_user_func_array_from_lowered_callback(ctx, callback, &rest[0], Some(signature), expr)
     } else {
-        lower_call_user_func_from_lowered_callback(ctx, callback, rest, Some(&signature), expr)
+        lower_call_user_func_from_lowered_callback(ctx, callback, rest, Some(signature), expr)
+    }
+}
+
+/// A `[$object, 'm']` callback naming a static method no class of the object's family redeclares.
+struct ObjectStaticMethodCallback<'e> {
+    /// The object expression, evaluated once to find its runtime class.
+    object: &'e Expr,
+    /// The object's declared class, whose implementation of `method` the whole family shares.
+    class_name: String,
+    method: String,
+    signature: FunctionSig,
+    /// The declared class and its descendants, deepest first, with their class ids.
+    family: Vec<(String, u64)>,
+}
+
+/// Recognizes `[$object, 'm']` where `m` is a static method of the object's declared class that
+/// no descendant redeclares; any other shape is `None`.
+fn object_static_method_callback<'e>(
+    ctx: &LoweringContext<'_, '_>,
+    callback: &'e Expr,
+) -> Option<ObjectStaticMethodCallback<'e>> {
+    let ExprKind::ArrayLiteral(items) = &callback.kind else {
+        return None;
+    };
+    let [object, method_expr] = items.as_slice() else {
+        return None;
+    };
+    let ExprKind::StringLiteral(method) = &method_expr.kind else {
+        return None;
+    };
+    if method.contains("::") {
+        return None;
+    }
+    let class_name = instance_callable_object_class(ctx, object)?;
+    let receiver = StaticReceiver::Named(Name::from(class_name.as_str()));
+    static_method_implementation_signature(ctx, &receiver, method)?;
+    let key = php_symbol_key(method);
+    let implementation = |name: &str| {
+        ctx.classes.get(name).map(|info| {
+            info.static_method_impl_classes
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| name.to_string())
+        })
+    };
+    let own_implementation = implementation(&class_name)?;
+    let mut family = Vec::new();
+    for (name, info) in ctx.classes.iter() {
+        if !is_same_or_descendant_class(ctx, name, &class_name) {
+            continue;
+        }
+        if implementation(name).as_deref() != Some(own_implementation.as_str()) {
+            return None;
+        }
+        family.push((class_depth(ctx, name), name.clone(), info.class_id));
+    }
+    family.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.2.cmp(&right.2)));
+    let signature = signature_for_static_callable_binding(
+        ctx,
+        StaticCallableBinding::StaticMethod {
+            receiver,
+            method: method.clone(),
+        },
+    )?;
+    Some(ObjectStaticMethodCallback {
+        object,
+        class_name,
+        method: method.clone(),
+        signature,
+        family: family.into_iter().map(|(_, name, class_id)| (name, class_id)).collect(),
     })
+}
+
+/// Returns how many ancestors a class has.
+fn class_depth(ctx: &LoweringContext<'_, '_>, class_name: &str) -> usize {
+    let mut depth = 0;
+    let mut cursor = ctx.classes.get(class_name).and_then(|info| info.parent.as_deref());
+    while let Some(parent) = cursor {
+        depth += 1;
+        cursor = ctx.classes.get(parent).and_then(|info| info.parent.as_deref());
+    }
+    depth
+}
+
+/// Evaluates the callback's object and picks the called class php-src gives its static method:
+/// the frame's called class when that class is the object's class or one of its descendants,
+/// the object's class otherwise.
+fn forwarded_called_class_of_object(
+    ctx: &mut LoweringContext<'_, '_>,
+    scope: &str,
+    callback: &ObjectStaticMethodCallback<'_>,
+    span: Span,
+) -> LoweredValue {
+    let object = lower_expr(ctx, callback.object);
+    let merge = ctx
+        .builder
+        .create_named_block("forward_static.object_class", vec![(IrType::I64, PhpType::Int)]);
+    for (member, class_id) in &callback.family {
+        let data = ctx.intern_class_name(member);
+        let is_instance = ctx.emit_value(
+            Op::InstanceOf,
+            vec![object.value],
+            Some(Immediate::Data(data)),
+            PhpType::Bool,
+            Op::InstanceOf.default_effects(),
+            Some(span),
+        );
+        let hit = ctx.builder.create_named_block("forward_static.object_hit", Vec::new());
+        let next = ctx.builder.create_named_block("forward_static.object_next", Vec::new());
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: is_instance.value,
+            then_target: hit,
+            then_args: Vec::new(),
+            else_target: next,
+            else_args: Vec::new(),
+        });
+        ctx.builder.position_at_end(hit);
+        let called_class = called_class_for_callback_class(ctx, scope, member, *class_id, span);
+        ctx.builder.terminate(Terminator::Br {
+            target: merge,
+            args: vec![called_class.value],
+        });
+        ctx.builder.position_at_end(next);
+    }
+    // Only the family can reach here; the declared class stands in for anything else.
+    let own_id = callback.family.iter().find(|(name, _)| *name == callback.class_name).map_or(0, |(_, id)| *id);
+    let fallback = called_class_for_callback_class(ctx, scope, &callback.class_name, own_id, span);
+    ctx.builder.terminate(Terminator::Br {
+        target: merge,
+        args: vec![fallback.value],
+    });
+    ctx.builder.position_at_end(merge);
+    release_discarded_branch_value(ctx, object, span);
+    LoweredValue { value: ctx.builder.block_param(merge, 0), ir_type: IrType::I64 }
+}
+
+/// Picks the called class for a static method callback of class `class_name` (id `class_id`):
+/// the frame's called class when it is that class or a descendant, `class_name` otherwise.
+fn called_class_for_callback_class(
+    ctx: &mut LoweringContext<'_, '_>,
+    scope: &str,
+    class_name: &str,
+    class_id: u64,
+    span: Span,
+) -> LoweredValue {
+    if is_same_or_descendant_class(ctx, scope, class_name) {
+        return load_called_class_id(ctx, span);
+    }
+    if is_same_or_descendant_class(ctx, class_name, scope) {
+        if let Some(called_class) = forwarded_called_class_of_descendant(ctx, class_name, span) {
+            return called_class;
+        }
+    }
+    const_class_id(ctx, class_id, span)
 }
 
 /// Loads the frame's called class id.
