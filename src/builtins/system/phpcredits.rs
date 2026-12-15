@@ -32,7 +32,8 @@ builtin! {
     semantics: BuiltinSemantics {
         validation: BuiltinValidation::SignatureOnly,
         result_type: BuiltinResultType::Declared,
-        effects: BuiltinEffects::Static(crate::ir::Effects::OUTPUT),
+        // An output handler can throw while the text is written.
+        effects: BuiltinEffects::Static(crate::ir::Effects::OUTPUT.union(crate::ir::Effects::MAY_THROW)),
         result_ownership: BuiltinResultOwnership::NonHeap,
         requirements: BuiltinRequirements::Static(&[]),
         target_strategy: BuiltinTargetStrategy::EirGraph,
