@@ -179,8 +179,10 @@ before recomputing.
   `call_user_func*()` lowering. A static method callback known at compile time gets a
   `@forward@Class::method` descriptor (`ir_lower::expr::forward_static_calls`) whose operand
   is the called class: the frame's when the lexical class is `Class` or extends it, a compare
-  chain over `Class`'s family when `Class` extends the lexical class. Any other callback is
-  lowered as `call_user_func*()`, so a callback known only at run time does not forward in
+  chain over `Class`'s family when `Class` extends the lexical class. An object callback
+  naming a static method picks the object's run-time class with an `instanceof` chain over
+  its declared class's family, unless a descendant redeclares the method. Any other callback
+  is lowered as `call_user_func*()`, so a callback known only at run time does not forward in
   compiled code (documented). The eval home is Magician, like `call_user_func()`: it is a
   callable-dispatch builtin with no native routine for the runtime bridge, and there every
   resolved static method callback forwards.
