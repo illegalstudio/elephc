@@ -25,7 +25,8 @@ file without the directive accepts.
 `declare(strict_types=0);` is the explicit spelling of PHP's default and changes
 nothing.
 
-The `ticks` and `encoding` directives are accepted and ignored.
+The `ticks` directive works as in PHP (see [Ticks](#ticks) below); the
+`encoding` directive is accepted and ignored.
 Directive values must be PHP literals; `strict_types` must be the first
 statement, use the statement form, and have the integer value `0` or `1`.
 
@@ -62,6 +63,49 @@ declare(ticks=1):
     echo "alternative syntax";
 enddeclare;
 ```
+
+### Ticks
+
+`declare(ticks=N)` makes the statements after it tickable: every N tickable
+statements, the program runs the functions registered with
+[`register_tick_function()`](./system-and-io.md), in registration order. The
+statement form applies to the rest of the file, also past the end of the function
+it is written in; the block form applies to its body only; `ticks=0` turns ticks
+off. Ticks follow where code is written, not where it runs: a function declared
+outside ticking code does not tick when ticking code calls it, and an included
+file or an `eval()` fragment starts with ticks off. All `ticks` values share one
+statement counter, as in PHP. A string value converts like PHP's integer
+conversion (`"2"` is 2).
+
+Which statements tick follows php-src exactly: every statement except labels, `;`,
+standalone `{ }` blocks, `use` and `namespace`, and the function and class
+declarations of the file or namespace scope. `echo`, `global`, `static` and
+`unset()` lists tick once per item. A statement whose generated code already ends
+with a tick gets none of its own, which is why `if (false) { echo 1; }` ticks
+nothing and an `if` whose branch ran ticks once. Loops and `try`/`finally` always
+tick; `for` clauses never do.
+
+```php
+<?php
+
+function profile(string $label): void { echo "[{$label}]"; }
+
+register_tick_function('profile', 'tick');
+
+declare(ticks=2) {
+    $a = 1;
+    $b = 2;   // [tick]
+    $c = 3;
+    $d = 4;   // [tick]
+}
+```
+
+A tick also dispatches pending [PCNTL](./pcntl.md) signals before the tick
+functions run, as PHP does. Tick functions run in methods, closures, generators
+and shutdown functions. A tick function whose own statements tick does not run
+again until it returns, and an exception it throws skips the rest of the list and
+reaches the statement that ticked. `eval()` fragments reject
+`declare(ticks=N)`, and the tick functions cannot be registered from them.
 
 ## if / elseif / else
 
