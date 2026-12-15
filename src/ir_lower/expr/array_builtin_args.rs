@@ -304,7 +304,11 @@ fn box_array_map_mixed_hash_source(
     args: &[Expr],
     mut operands: Vec<crate::ir::ValueId>,
 ) -> Vec<crate::ir::ValueId> {
-    if canonical != "array_map" || operands.len() != 2 {
+    // `array_map(null, $source)` copies its source and keeps the source's own type.
+    if canonical != "array_map"
+        || operands.len() != 2
+        || matches!(ctx.builder.value_php_type(operands[0]), PhpType::Void)
+    {
         return operands;
     }
     let boxes = match ctx.builder.value_php_type(operands[1]).codegen_repr() {

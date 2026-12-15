@@ -2628,3 +2628,27 @@ echo "\n";
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Verifies `array_map(null, $source)` over the sources a real callback maps through the
+/// boxed-array path: the copy keeps the source's own storage, keys and count.
+#[test]
+fn test_array_map_null_callback_over_object_and_mixed_valued_sources() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+final class Box { public function __construct(public int $n) {} }
+$floats = array_map(null, ['u' => 1.5, 'v' => 2.5]);
+foreach ($floats as $k => $v) { echo "$k=$v,"; }
+$hash = array_map(null, ['p' => new Box(1), 'q' => new Box(2)]);
+foreach ($hash as $k => $v) { echo $k, '=', $v->n, ','; }
+$mixed = array_map(null, ['i' => 1, 's' => 'two', 'o' => new Box(3)]);
+echo $mixed['i'], $mixed['s'], $mixed['o']->n, ',';
+$list = array_map(null, [new stdClass()]);
+echo count($list), ',';
+$named = array_map(array: [new Box(4), new Box(5)], callback: null);
+echo count($named), $named[1]->n, "\n";
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "u=1.5,v=2.5,p=1,q=2,1two3,1,25\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
