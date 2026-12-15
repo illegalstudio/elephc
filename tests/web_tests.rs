@@ -4138,6 +4138,9 @@ mod memory_metrics;
 #[path = "web/environment.rs"]
 mod environment;
 
+#[path = "web/getopt.rs"]
+mod getopt;
+
 /// Verifies `--heap-debug` works under `--web`: the flag is set in the master before the workers
 /// fork, and each request ends with the allocator summary on the server's stderr (AIC #68).
 #[test]

@@ -61,6 +61,12 @@ pub(super) fn lower(
         RuntimeFnId::ErrorGetLast => Some({
             crate::codegen::lower_inst::builtins::system::lower_error_get_last(ctx, inst)
         }),
+        RuntimeFnId::Getopt => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt(ctx, inst)
+        }),
+        RuntimeFnId::GetoptRestIndex => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_rest_index(ctx, inst)
+        }),
         RuntimeFnId::GetCfgVar => Some({
             crate::codegen::lower_inst::builtins::ini_config::lower_get_cfg_var(ctx, inst)
         }),

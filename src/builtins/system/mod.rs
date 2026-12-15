@@ -118,6 +118,7 @@ pub mod get_resources;
 pub mod getdate;
 pub mod getenv;
 pub mod getmypid;
+pub mod getopt;
 pub mod gmdate;
 pub mod gmmktime;
 pub mod header;
