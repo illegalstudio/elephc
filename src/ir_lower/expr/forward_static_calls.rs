@@ -22,8 +22,9 @@
 //!   takes this path, so one descriptor serves every class of the family.
 //! - The callback array keeps its object alive through the call in php-src, so the object of a
 //!   `[$object, 'm']` callback stays rooted until the call returns, or until it unwinds.
-//! - Named `callback:` and `args:` arguments become positional first, so the forwarding decision
-//!   and the `call_user_func*()` lowering see a positional call. When `args:` is written first
+//! - Named `callback:` and `args:` arguments, matched by the shared call planner, become
+//!   positional first, so the forwarding decision and the `call_user_func*()` lowering see a
+//!   positional call. When `args:` is written first
 //!   and the callback could observe its evaluation (or change what it computes), the arguments
 //!   are evaluated first into a published temporary that the positional call reads.
 //! - `forward_static_call()` outside a class scope throws `Error` once its arguments are
@@ -60,7 +61,7 @@ pub(super) fn lower_forward_static_call(
     if !array_form && ctx.current_class.is_none() {
         return ForwardStaticCall::Lowered(lower_without_class_scope(ctx, args, expr));
     }
-    let positional = positional_wrapper_args(array_form, args);
+    let positional = positional_wrapper_args(array_form, args, expr.span);
     if let Some(PositionalWrapperArgs { args, arguments_first: true }) = &positional {
         return ForwardStaticCall::Lowered(lower_arguments_first(ctx, args, expr));
     }
@@ -81,46 +82,46 @@ struct PositionalWrapperArgs {
 }
 
 /// Rewrites the wrapper's named `callback:` and `args:` arguments as positional ones; `None`
-/// keeps the arguments as written (no named wrapper argument, a spread, or an unknown name).
+/// keeps the arguments as written (no named argument, a spread, or arguments the shared call
+/// planner refuses, which the checker reports).
 ///
-/// Named arguments past a positional or named callback of `forward_static_call()` belong to
-/// the callee, so they stay named.
-fn positional_wrapper_args(array_form: bool, args: &[Expr]) -> Option<PositionalWrapperArgs> {
-    if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+/// The slots come from `plan_call_args()` against the builtin's signature. The checker refuses
+/// any other named argument, as php-src does, so `forward_static_call()` can only name a
+/// `callback:` written first.
+fn positional_wrapper_args(
+    array_form: bool,
+    args: &[Expr],
+    call_span: crate::span::Span,
+) -> Option<PositionalWrapperArgs> {
+    use crate::types::call_args::PlannedRegularArg;
+    if !crate::types::call_args::has_named_args(args)
+        || args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+    {
         return None;
     }
-    if !array_form {
-        let (first, rest) = args.split_first()?;
-        let ExprKind::NamedArg { name, value } = &first.kind else {
-            return None;
-        };
-        if name != "callback" {
-            return None;
-        }
-        let mut positional = vec![value.as_ref().clone()];
-        positional.extend(rest.iter().cloned());
-        return Some(PositionalWrapperArgs { args: positional, arguments_first: false });
-    }
-    if !args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) {
-        return None;
-    }
-    let mut slots: [Option<(usize, &Expr)>; 2] = [None, None];
-    for (source_index, arg) in args.iter().enumerate() {
-        let (slot, value) = match &arg.kind {
-            ExprKind::NamedArg { name, value } if name == "callback" => (0, value.as_ref()),
-            ExprKind::NamedArg { name, value } if name == "args" => (1, value.as_ref()),
-            ExprKind::NamedArg { .. } => return None,
-            _ if source_index < 2 => (source_index, arg),
-            _ => return None,
-        };
-        if slots[slot].replace((source_index, value)).is_some() {
-            return None;
-        }
-    }
-    let [Some((callback_index, callback)), Some((_, arguments))] = slots else {
+    let name = if array_form { "forward_static_call_array" } else { "forward_static_call" };
+    let sig = crate::types::builtin_call_sig(name)?;
+    let plan = crate::types::call_args::plan_call_args(&sig, args, call_span, false, false).ok()?;
+    let Some(PlannedRegularArg::Source { source_index: callback_index, expr: callback }) =
+        plan.regular_args.first()
+    else {
         return None;
     };
-    let arguments_first = callback_index != 0 && !reordering_is_unobservable(callback, arguments);
+    if !array_form {
+        if *callback_index != 0 {
+            return None;
+        }
+        let mut positional = vec![callback.clone()];
+        positional.extend(args[1..].iter().cloned());
+        return Some(PositionalWrapperArgs { args: positional, arguments_first: false });
+    }
+    if !plan.variadic_args.is_empty() || plan.regular_args.len() != 2 {
+        return None;
+    }
+    let PlannedRegularArg::Source { expr: arguments, .. } = &plan.regular_args[1] else {
+        return None;
+    };
+    let arguments_first = *callback_index != 0 && !reordering_is_unobservable(callback, arguments);
     Some(PositionalWrapperArgs { args: vec![callback.clone(), arguments.clone()], arguments_first })
 }
 
