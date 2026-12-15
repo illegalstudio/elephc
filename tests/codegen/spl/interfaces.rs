@@ -1326,3 +1326,41 @@ e(new Kid());
     );
     assert_eq!(out, "b|Object of class A could not be converted to string\nkid\n");
 }
+
+/// Verifies an implicit `Stringable` object is accepted as a method, constructor, static method
+/// and function parameter default.
+#[test]
+fn test_implicit_stringable_satisfies_a_parameter_default() {
+    let out = compile_and_run(
+        r#"<?php
+class Text { public function __toString(): string { return 'text'; } }
+class Loose { public function __toString() { return 'loose'; } }
+class Consumer {
+    public function __construct(private Stringable $own = new Loose()) {}
+    public function take(Stringable $s = new Text()): string { return 'took ' . $s . ' ' . $this->own; }
+    public static function pick(?Stringable $s = new Loose()): string { return 'picked ' . $s; }
+}
+function plain(Stringable $s = new Text()): string { return 'plain ' . $s; }
+echo (new Consumer())->take(), '|', (new Consumer(new Text()))->take(new Loose()), '|', Consumer::pick(), '|', plain(), "\n";
+"#,
+    );
+    assert_eq!(out, "took text loose|took loose text|picked loose|plain text\n");
+}
+
+/// Verifies echoing an object through an interface or a non-final class releases the string its
+/// `__toString()` built, as echoing a concrete class does.
+#[test]
+fn test_echo_through_an_interface_releases_the_string() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class Text { public function __construct(private int $n) {} public function __toString(): string { return str_repeat('ab', $this->n); } }
+final class Kid extends Text {}
+function show(Stringable $s): void { echo $s, "\n"; }
+function base(Text $s): void { echo $s, "\n"; }
+for ($i = 1; $i < 4; $i++) { show(new Text($i)); base(new Kid($i)); }
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "ab\nab\nabab\nabab\nababab\nababab\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

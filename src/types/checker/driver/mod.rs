@@ -565,6 +565,9 @@ fn check_types_pass(
     errors.extend(case_value_errors);
     checker.box_untyped_interface_method_params();
     report_class_id_inventory(&checker);
+    // A method default (`Stringable $s = new Text()`) is validated here, before the builtin
+    // signatures below are patched.
+    apply_implicit_stringable_interfaces(&mut checker.classes);
     errors.extend(validate_deferred_declaration_defaults(
         &mut checker,
         &flattened_classes,
@@ -590,8 +593,9 @@ fn check_types_pass(
     patch_builtin_generator_signatures(&mut checker);
     patch_builtin_spl_storage_signatures(&mut checker);
     patch_magic_method_signatures(&mut checker);
-    // Before any body is checked: an object passed or returned as `Stringable` must already
-    // satisfy it, or the first pass reports an error the final pass cannot withdraw.
+    // Again before any body is checked, now with the patched builtin and magic signatures: an
+    // object passed or returned as `Stringable` must already satisfy it, or the first pass
+    // reports an error the final pass cannot withdraw.
     apply_implicit_stringable_interfaces(&mut checker.classes);
 
     // Every class, interface and enum is registered, and no body has been checked: a violated
