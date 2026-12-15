@@ -483,6 +483,15 @@ pub(super) fn scoped_constant_value_type_for_ir(
             ExprKind::ArrayLiteralMixed(entries) => {
                 assoc_array_literal_type_from_entries(ctx, entries, &const_expr)
             }
+            // An alias (`const X = self::A`, `parent::A`, `I::A`) holds its target's value. Its
+            // receiver is already bound to the declaring class, so the target is typed in turn;
+            // the syntactic answer is `string` whatever the target holds.
+            ExprKind::ScopedConstantAccess { receiver, name } => {
+                scoped_constant_value_type_for_ir(ctx, receiver, name, &const_expr)
+            }
+            ExprKind::ConstRef(name) => global_constant_array_type_for_ir(ctx, name.as_str(), &const_expr)
+                .map(ir_array_storage_type)
+                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(&const_expr))),
             _ => ir_array_storage_type(infer_expr_type_syntactic(&const_expr)),
         };
     }

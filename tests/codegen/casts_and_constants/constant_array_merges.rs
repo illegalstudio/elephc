@@ -105,3 +105,60 @@ echo g(true), g(false), "|", l(true), l(false), "\n";
     );
     assert_eq!(out, "xbyb|lbnb\n");
 }
+
+/// A class, interface or enum constant that aliases another one is typed by its target, so int
+/// and float elements stay numbers and string elements stay strings.
+#[test]
+fn test_aliased_constant_array_reads_keep_the_element_type() {
+    let out = compile_and_run(
+        r#"<?php
+const GA = [8];
+interface I { const B = [6]; const BB = self::B; }
+class Q implements I {
+    const A = [7]; const X = self::A; const Y = self::A; const XX = self::X;
+    const N = ["k" => ["z" => 3]]; const NX = self::N;
+    const F = [1.5]; const FX = self::F;
+    const S = ["yes"]; const SX = self::S; const SY = self::S;
+    const G = GA; const G2 = GA;
+    const ONE = 1; const ONE2 = self::ONE; const NUL = null; const NUL2 = self::NUL;
+}
+class K extends Q { const A = ["shadow"]; const Z = parent::A; const W = I::BB; }
+enum En { case C; const L = [2]; const M = self::L; const D = self::C; }
+var_dump([Q::X[0]], Q::X[0] ?: Q::Y[0], [Q::XX[0]], [K::X[0]]);
+var_dump([Q::NX["k"]["z"]], [K::Z[0]], [K::W[0]], [En::M[0]]);
+var_dump([Q::FX[0]], Q::FX[0] ?: Q::F[0]);
+var_dump([Q::SX[0]], Q::SX[0] ?: Q::SY[0]);
+var_dump([Q::G[0]], Q::G[0] ?: Q::G2[0]);
+var_dump([Q::ONE2, Q::ONE2], [Q::NUL2], [En::D]);
+"#,
+    );
+    let list = |values: &[&str]| {
+        let items: String = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| format!("  [{index}]=>\n  {value}\n"))
+            .collect();
+        format!("array({}) {{\n{items}}}\n", values.len())
+    };
+    let expected = [
+        list(&["int(7)"]),
+        "int(7)\n".to_string(),
+        list(&["int(7)"]),
+        list(&["int(7)"]),
+        list(&["int(3)"]),
+        list(&["int(7)"]),
+        list(&["int(6)"]),
+        list(&["int(2)"]),
+        list(&["float(1.5)"]),
+        "float(1.5)\n".to_string(),
+        list(&["string(3) \"yes\""]),
+        "string(3) \"yes\"\n".to_string(),
+        list(&["int(8)"]),
+        "int(8)\n".to_string(),
+        list(&["int(1)", "int(1)"]),
+        list(&["NULL"]),
+        list(&["enum(En::C)"]),
+    ]
+    .concat();
+    assert_eq!(out, expected);
+}
