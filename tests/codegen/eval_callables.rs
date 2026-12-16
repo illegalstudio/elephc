@@ -2914,6 +2914,62 @@ E::run("9");
     );
 }
 
+/// Verifies eval's `forward_static_call*()` binds a builtin callback that takes owned arguments
+/// coercively in a fragment that declared `strict_types=1`: a null argument gets the weak-mode
+/// deprecation and is converted, as PHP 8.5 does from the builtin's internal frame (#2826 tracks
+/// the strict binding the other builtin calls of such a fragment are missing).
+#[test]
+fn test_eval_forward_static_call_binds_builtin_callbacks_coercively_in_strict_fragments() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    public static function run($code) {
+        try { var_dump(eval("declare(strict_types=1); " . $code)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    }
+}
+set_error_handler(function ($n, $m) { echo "E$n $m\n"; return true; });
+A::run('return forward_static_call("mb_strlen", null);');
+A::run('return forward_static_call_array("mb_strlen", [null]);');
+A::run('return forward_static_call("mb_substr", "abc", null);');
+"#,
+    );
+    assert_eq!(
+        out,
+        "E8192 mb_strlen(): Passing null to parameter #1 ($string) of type string is deprecated\nint(0)\n\
+         E8192 mb_strlen(): Passing null to parameter #1 ($string) of type string is deprecated\nint(0)\n\
+         E8192 mb_substr(): Passing null to parameter #2 ($start) of type int is deprecated\nstring(3) \"abc\"\n"
+    );
+}
+
+/// Verifies eval's `forward_static_call*()` makes the dynamic call php-src makes of a literal
+/// `func_*()` callback, which throws once the arguments are evaluated, while the literal
+/// `call_user_func*()` forms stay direct calls (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_refuses_func_args_callbacks() {
+    let out = compile_and_run(
+        r#"<?php
+eval('
+function side() { echo "side\n"; return 0; }
+class E { public static function f($x) {
+    try { var_dump(forward_static_call("func_get_arg", side())); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump(forward_static_call_array("func_get_args", [])); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump(forward_static_call("FUNC_NUM_ARGS")); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump(call_user_func("func_num_args"));
+    var_dump(call_user_func_array("func_get_args", []));
+} }
+');
+E::f(5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "side\nError: Cannot call func_get_arg() dynamically\n\
+         Error: Cannot call func_get_args() dynamically\n\
+         Error: Cannot call func_num_args() dynamically\n\
+         int(1)\narray(1) {\n  [0]=>\n  int(5)\n}\n"
+    );
+}
+
 /// Verifies eval's `forward_static_call*()` forwards a static method reached through an object
 /// against the object's runtime class, keeps an instance method's class, and throws the
 /// class-scope `Error` for a `func_*()` callback outside a class (PHP 8.6 output).

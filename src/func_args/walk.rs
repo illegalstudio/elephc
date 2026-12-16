@@ -628,6 +628,13 @@ impl Rewriter {
         if !self.rewrite_introspection {
             return;
         }
+        if let Some(call) = literal_forward_static_call_introspection(name, args) {
+            self.errors.push(CompileError::new(
+                expr.span,
+                &format!("Cannot call {}() dynamically", call.php_name()),
+            ));
+            return;
+        }
         let replacement = IntrospectionCall::from_name(name)
             .map(|call| (call, args.clone()))
             .or_else(|| literal_call_user_func_introspection(name, args));
@@ -723,6 +730,22 @@ fn literal_call_user_func_introspection(
         }
         _ => None,
     }
+}
+
+/// Recognizes `forward_static_call*('func_*', ...)`. php-src compiles only the literal
+/// `call_user_func*()` forms into direct calls, so this callback is a dynamic call, which it
+/// refuses at run time.
+fn literal_forward_static_call_introspection(name: &Name, args: &[Expr]) -> Option<IntrospectionCall> {
+    let function = name.last_segment()?;
+    if !function.eq_ignore_ascii_case("forward_static_call")
+        && !function.eq_ignore_ascii_case("forward_static_call_array")
+    {
+        return None;
+    }
+    let ExprKind::StringLiteral(callback) = &args.first()?.kind else {
+        return None;
+    };
+    IntrospectionCall::from_segment(callback)
 }
 
 /// A direct metadata-only backtrace never needs argument snapshots in caller frames.

@@ -178,6 +178,24 @@ fn test_error_forward_static_call_diagnostics_name_the_called_builtin() {
     );
 }
 
+/// Verifies a literal `func_*()` callback of `forward_static_call*()` is refused as the dynamic
+/// call php-src makes of it, unlike the literal `call_user_func*()` forms.
+#[test]
+fn test_error_forward_static_call_refuses_func_args_callbacks() {
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('func_num_args'); } }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call_array('FUNC_GET_ARGS', []); } }"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('func_get_arg', 0); } }"#,
+        "Cannot call func_get_arg() dynamically",
+    );
+}
+
 /// Verifies that error function exists wrong args.
 #[test]
 fn test_error_function_exists_wrong_args() {
