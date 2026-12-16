@@ -270,6 +270,42 @@ echo "done\n";
     );
 }
 
+/// Verifies an object callback whose object may be `null` (a nullable parameter, a function
+/// returning `?A`) throws php-src's invalid-callback `TypeError` once the arguments are
+/// evaluated, for both wrappers, and still forwards the called class when the object is set
+/// (PHP 8.5 output).
+#[test]
+fn test_core_forward_static_call_refuses_a_null_object_callback() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+function side() { echo "side\n"; return str_repeat("s", 2); }
+function maybe(): ?A { return null; }
+class A { public static function who() { echo "ran ", static::class, "\n"; } }
+class B extends A {
+    public static function run(?A $o): void {
+        try { forward_static_call([$o, "who"], side()); echo "no throw\n"; } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+        try { forward_static_call_array([$o, "who"], [side()]); echo "no throw\n"; } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+        try { forward_static_call([maybe(), "who"]); echo "no throw\n"; } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    }
+}
+B::run(null);
+B::run(new A);
+"##,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    let refused = "TypeError: forward_static_call(): Argument #1 ($callback) must be a valid callback, first array member is not a valid class name or object\n";
+    let refused_array = "TypeError: forward_static_call_array(): Argument #1 ($callback) must be a valid callback, first array member is not a valid class name or object\n";
+    assert_eq!(
+        out.stdout,
+        format!(
+            "side\n{refused}side\n{refused_array}{refused}side\nran B\nno throw\nside\nran B\nno throw\n{refused}"
+        ),
+        "stderr={}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies an object callback naming a static method forwards against the object's runtime
 /// class (a descendant object keeps its own class when the frame is not one of its
 /// descendants), while an instance method keeps its object's class.

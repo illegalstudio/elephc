@@ -321,17 +321,34 @@ fn lower_forwarded_static_method(
         return None;
     }
     if let Some(callback) = object_static_method_callback(ctx, callback_expr) {
-        let (called_class, object_owner) = forwarded_called_class_of_object(ctx, &scope, &callback, expr.span);
-        let result = call_through_forwarding_descriptor(
+        let object = lower_expr(ctx, callback.object);
+        // php-src's callback array keeps the object alive through the arguments and the call.
+        let (object, object_owner) = root_method_receiver(ctx, object, expr.span);
+        // php-src validates the callback once the arguments are evaluated, so the arguments
+        // of a callback whose object may be null are evaluated first, into temporaries the
+        // call then reads.
+        let (rest, argument_owners) = if callback.nullable {
+            evaluate_arguments_into_temps(ctx, rest)
+        } else {
+            (rest.to_vec(), Vec::new())
+        };
+        let function = if array_form { "forward_static_call_array" } else { "forward_static_call" };
+        let invalid_callback = callback.nullable.then_some(function);
+        let called_class =
+            forwarded_called_class_of_object(ctx, &scope, &callback, object, invalid_callback, expr.span);
+        let mut result = call_through_forwarding_descriptor(
             ctx,
             array_form,
             &callback.class_name,
             &callback.method,
             called_class,
-            rest,
+            &rest,
             &callback.signature,
             expr,
         );
+        for slot in argument_owners.into_iter().rev() {
+            result = retire_owner_after_call(ctx, slot, result, expr.span);
+        }
         return Some(match object_owner {
             Some(slot) => retire_owner_after_call(ctx, slot, result, expr.span),
             None => result,
@@ -406,6 +423,8 @@ fn call_through_forwarding_descriptor(
 struct ObjectStaticMethodCallback<'e> {
     /// The object expression, evaluated once to find its runtime class.
     object: &'e Expr,
+    /// Whether the object expression may produce `null`, which is not a valid callback.
+    nullable: bool,
     /// The object's declared class, whose implementation of `method` the whole family shares.
     class_name: String,
     method: String,
@@ -432,7 +451,7 @@ fn object_static_method_callback<'e>(
     if method.contains("::") {
         return None;
     }
-    let class_name = instance_callable_object_class(ctx, object)?;
+    let (class_name, nullable) = instance_callable_object_class_and_nullability(ctx, object)?;
     let receiver = StaticReceiver::Named(Name::from(class_name.as_str()));
     static_method_implementation_signature(ctx, &receiver, method)?;
     let key = php_symbol_key(method);
@@ -465,6 +484,7 @@ fn object_static_method_callback<'e>(
     )?;
     Some(ObjectStaticMethodCallback {
         object,
+        nullable,
         class_name,
         method: method.clone(),
         signature,
@@ -483,19 +503,55 @@ fn class_depth(ctx: &LoweringContext<'_, '_>, class_name: &str) -> usize {
     depth
 }
 
-/// Evaluates the callback's object and picks the called class php-src gives its static method:
-/// the frame's called class when that class is the object's class or one of its descendants,
-/// the object's class otherwise. Also returns the slot rooting the object, which the caller
-/// retires once the call returns.
+/// Evaluates the arguments into owned temporaries, in order, and returns the arguments that read
+/// them with the slots to retire once the call returns.
+fn evaluate_arguments_into_temps(
+    ctx: &mut LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> (Vec<Expr>, Vec<crate::ir::LocalSlotId>) {
+    let mut call_args = Vec::with_capacity(args.len());
+    let mut owners = Vec::with_capacity(args.len());
+    for arg in args {
+        let value_expr = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            ExprKind::Spread(inner) => inner.as_ref(),
+            _ => arg,
+        };
+        let value = lower_expr(ctx, value_expr);
+        let php_type = ctx.builder.value_php_type(value.value);
+        let temp = ctx.declare_synthetic_php_local(php_type.clone());
+        store_value_into_temp(ctx, &temp, php_type, value, arg.span);
+        let slot = ctx.local_slots[&temp];
+        register_owned_call_operand(ctx, slot, arg.span);
+        owners.push(slot);
+        let read = Expr::new(ExprKind::Variable(temp), value_expr.span);
+        call_args.push(match &arg.kind {
+            ExprKind::NamedArg { name, .. } => Expr::new(
+                ExprKind::NamedArg { name: name.clone(), value: Box::new(read) },
+                arg.span,
+            ),
+            ExprKind::Spread(_) => Expr::new(ExprKind::Spread(Box::new(read)), arg.span),
+            _ => read,
+        });
+    }
+    (call_args, owners)
+}
+
+/// Picks the called class php-src gives the static method of an evaluated callback object: the
+/// frame's called class when that class is the object's class or one of its descendants, the
+/// object's class otherwise.
+///
+/// A value no family member matches is `null`. With `invalid_callback` naming the builtin, that
+/// throws php-src's `TypeError` for an invalid callback array; without it the declared class
+/// stands in, as only the family can reach the call.
 fn forwarded_called_class_of_object(
     ctx: &mut LoweringContext<'_, '_>,
     scope: &str,
     callback: &ObjectStaticMethodCallback<'_>,
+    object: LoweredValue,
+    invalid_callback: Option<&str>,
     span: Span,
-) -> (LoweredValue, Option<crate::ir::LocalSlotId>) {
-    let object = lower_expr(ctx, callback.object);
-    // php-src's callback array keeps the object alive through the arguments and the call.
-    let (object, owner) = root_method_receiver(ctx, object, span);
+) -> LoweredValue {
     let merge = ctx
         .builder
         .create_named_block("forward_static.object_class", vec![(IrType::I64, PhpType::Int)]);
@@ -526,7 +582,18 @@ fn forwarded_called_class_of_object(
         });
         ctx.builder.position_at_end(next);
     }
-    // Only the family can reach here; the declared class stands in for anything else.
+    if let Some(function) = invalid_callback {
+        crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+            ctx,
+            "TypeError",
+            &format!(
+                "{function}(): Argument #1 ($callback) must be a valid callback, first array member is not a valid class name or object"
+            ),
+            span,
+            PhpType::Int,
+        );
+    }
+    // Past a throw, or when only the family can reach here, the declared class stands in.
     let own_id = callback.family.iter().find(|(name, _)| *name == callback.class_name).map_or(0, |(_, id)| *id);
     let fallback = called_class_for_callback_class(ctx, scope, &callback.class_name, own_id, span);
     ctx.builder.terminate(Terminator::Br {
@@ -534,7 +601,7 @@ fn forwarded_called_class_of_object(
         args: vec![fallback.value],
     });
     ctx.builder.position_at_end(merge);
-    (LoweredValue { value: ctx.builder.block_param(merge, 0), ir_type: IrType::I64 }, owner)
+    LoweredValue { value: ctx.builder.block_param(merge, 0), ir_type: IrType::I64 }
 }
 
 /// Picks the called class for a static method callback of class `class_name` (id `class_id`):

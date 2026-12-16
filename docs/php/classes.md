@@ -681,7 +681,9 @@ Outside a class, `forward_static_call()` evaluates its arguments and throws
 Compiled code forwards a static method callback known at compile time: an array of a
 literal class name (or `Class::class`, `self::class`) and method name, `Class::method(...)`,
 or a local that holds one. An array of an object and the literal name of a static method
-forwards too, against the object's run-time class, as in PHP. A callback known only at run
+forwards too, against the object's run-time class, as in PHP, and an object that is `null`
+throws PHP's invalid-callback `TypeError` once the arguments are evaluated. An object of a
+class declared in `eval()` is taken for its nearest compiled ancestor (#2820). A callback known only at run
 time, or an object callback whose static method a subclass of the object's declared class
 redeclares, runs like `call_user_func()` does, with the callback's own class.
 Outside a class, compiled code throws the `Error` without validating the callback first,
