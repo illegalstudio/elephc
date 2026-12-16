@@ -299,7 +299,7 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
     if sig.return_type.codegen_repr() == PhpType::Str && !sig.by_ref_return {
         if reference_entries.is_empty() {
             emit_late_static_owned_string_result(
-                ctx, method_key, dynamic_slot,
+                ctx, impl_class, method_key, dynamic_slot,
                 descriptor_entry_slot_offset(visible_arg_types.len()),
             );
         } else {
@@ -316,23 +316,30 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
 }
 
 /// Gives every selected static implementation one owned result without copying an owned string.
-/// A direct call reads the callee's return ownership marker; dynamic overrides select their own
-/// ownership proof using the saved called-class id.
+/// A direct call to a compiled PHP implementation reads the callee's return ownership marker;
+/// dynamic overrides select their own ownership proof using the saved called-class id.
 fn emit_late_static_owned_string_result(
     ctx: &mut FunctionContext<'_>,
+    impl_class: &str,
     method_key: &str,
     dynamic_slot: Option<usize>,
     called_class_offset: usize,
 ) {
-    use crate::codegen::runtime_callable_invoker::method_returns_owned_string;
+    use crate::codegen::runtime_callable_invoker::{compiled_class_method, method_returns_owned_string};
     if dynamic_slot.is_none() {
-        // The one implementation is compiled PHP, so its return path publishes whether it hands
-        // over an owned string; persisting one it already owns would leak the original.
-        let owned = ctx.next_label("static_descriptor_string_owned");
-        abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
-        abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-        abi::emit_php_return_status(ctx.emitter, true);
-        ctx.emitter.label(&owned);
+        // A compiled PHP implementation publishes whether its return path hands over an owned
+        // string, and persisting one it already owns would leak the original. Any other
+        // implementation does not take part in that protocol: its string is always persisted.
+        if compiled_class_method(ctx.module, impl_class, method_key, true).is_some() {
+            let owned = ctx.next_label("static_descriptor_string_owned");
+            abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            abi::emit_php_return_status(ctx.emitter, true);
+            ctx.emitter.label(&owned);
+        } else {
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            abi::emit_php_return_status(ctx.emitter, true);
+        }
         return;
     }
     let mut owned_classes: Vec<_> = ctx.module.class_infos.iter().filter_map(|(name, info)| {
