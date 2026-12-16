@@ -9,6 +9,8 @@ sidebar:
 
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
+| [`assert()`](./misc/assert.md) | `(mixed $assertion, Throwable|string|null $description = null): bool` | `bool` | ✓ | ✓ |
+| [`assert_options()`](./misc/assert_options.md) | `(int $option, mixed $value = null): mixed` | `mixed` | ✓ | ✓ |
 | [`clone()`](./misc/clone.md) | `(object $object, array $withProperties = []): object` | `object` | ✓ | ✓ |
 | [`constant()`](./misc/constant.md) | `(string $name): mixed` | `mixed` | ✓ | ✓ |
 | [`debug_backtrace()`](./misc/debug_backtrace.md) | `(int $options = 1, int $limit = 0): array` | `array` | ✓ | ✓ |
