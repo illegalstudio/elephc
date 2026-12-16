@@ -746,6 +746,7 @@ fn test_unread_constant_cycle_and_repeated_constant_reads() {
     let out = compile_and_run(
         r#"<?php
 class Unread { const A = self::B; const B = self::A; const int C = self::D; const int D = self::C; const OK = 3; }
+trait Reader { const int X = Unread::C; }
 class Base { const A = self::B; const B = 1; }
 class Child extends Base { const B = parent::A + 1; const A = parent::A + self::B; }
 class Twice { const A = 1; const B = self::A + self::A; const C = [self::B, self::B, "a" => [self::A]]; }

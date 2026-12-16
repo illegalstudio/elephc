@@ -691,6 +691,8 @@ pub(crate) struct Checker {
     /// Empty outside a guarded region, and reset per body — a name narrowed in the caller says
     /// nothing about a same-named local in a closure checked inside the branch.
     pub narrowed_local_origins: HashMap<String, NarrowedLocalOrigin>,
+    /// Class-like constants proven not to lead back to themselves.
+    pub(crate) finite_constants: constant_cycles::FiniteConstants,
     /// Monotonic binding revisions distinguish a fresh guard from an intervening store.
     pub next_guard_binding_revision: u64,
     /// Locals of the current body that a `preg_match()` / `preg_match_all()` call wrote its
