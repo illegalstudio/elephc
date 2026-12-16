@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 use crate::ir::{
     Effects, Function, Immediate, InstId, Instruction, IrHeapKind, IrType, LocalKind, LocalSlotId,
-    Module, Op, Ownership, ValueDef, ValueId,
+    Module, Op, Ownership, PassOrigin, ValueDef, ValueId,
 };
 use crate::types::PhpType;
 
@@ -94,11 +94,13 @@ fn find_sites(function: &Function) -> Vec<Site> {
     sites
 }
 
-/// Returns the `?int` a null-as-zero cast read, or `value` itself.
+/// Returns the `?int` an operator's implicit null-as-zero cast read, or `value` itself.
+///
+/// The result of a written `(int)` or `intval()` is an int to PHP too, so it is left alone.
 fn tagged_source(function: &Function, value: ValueId) -> ValueId {
     defining_instruction(function, value)
         .filter(|inst| {
-            inst.op == Op::Cast && inst.immediate == Some(Immediate::CastTarget(IrType::I64))
+            inst.op == Op::Cast && inst.origin == Some(PassOrigin::NullAsZeroOperand)
         })
         .and_then(|inst| inst.operands.first().copied())
         .filter(|source| {

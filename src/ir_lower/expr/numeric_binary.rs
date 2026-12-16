@@ -529,7 +529,10 @@ fn narrow_tagged_scalar_numeric_operand(
     if operand.ir_type != IrType::TaggedScalar || other != IrType::Heap(IrHeapKind::Mixed) {
         return operand;
     }
-    super::unary_logic::lower_tagged_scalar_to_int(ctx, operand, span)
+    let narrowed = super::unary_logic::lower_tagged_scalar_to_int(ctx, operand, span);
+    // Told apart from a written `(int)` cast, whose operand PHP's array `TypeError` names `int`.
+    ctx.builder.set_value_origin(narrowed.value, crate::ir::PassOrigin::NullAsZeroOperand);
+    narrowed
 }
 
 /// Emits a mixed-numeric EIR opcode with the operation immediate required by the backend.

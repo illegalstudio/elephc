@@ -236,6 +236,7 @@ function checkedFirst(mixed $a, int $n): mixed { return ($n - 3) - $a; }
 function both(mixed $a, mixed $b, int $n): mixed { return ($b * $n) - $a; }
 function maybe(mixed $a, ?int $n): mixed { return $a + $n; }
 function maybeFirst(mixed $a, ?int $n): mixed { return $n * $a; }
+function casted(mixed $a, ?int $n): mixed { return $a + (int) $n; }
 function inner(mixed $a, int $n): void {
     for ($i = 0; $i < 3; $i++) {
         try { $x = $a + $n * ($i + 1); echo $x, "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
@@ -253,18 +254,19 @@ foreach ([[1, 2], 7, 2.5] as $a) {
     attempt(fn () => maybe($a, null));
     attempt(fn () => maybe($a, $argc));
     attempt(fn () => maybeFirst($a, null));
+    attempt(fn () => casted($a, null));
     inner($a, $argc);
 }
 "#;
     let array = [
         "array + int", "array + int", "int - array", "int - array", "array * int", "array * int",
         "array + null", "array + null", "array + int", "array + int", "null * array", "null * array",
-        "array + int", "array + int", "array + int",
+        "array + int", "array + int", "array + int", "array + int", "array + int",
     ]
     .map(|operands| format!("Unsupported operand types: {operands}\n"))
     .concat();
-    let int = "int(10)\nint(10)\nint(-9)\nint(-9)\nint(5)\nint(5)\nint(7)\nint(7)\nint(8)\nint(8)\nint(0)\nint(0)\n8\n9\n10\n";
-    let float = "float(5.5)\nfloat(5.5)\nfloat(-4.5)\nfloat(-4.5)\nfloat(0.5)\nfloat(0.5)\nfloat(2.5)\nfloat(2.5)\nfloat(3.5)\nfloat(3.5)\nfloat(0)\nfloat(0)\n3.5\n4.5\n5.5\n";
+    let int = "int(10)\nint(10)\nint(-9)\nint(-9)\nint(5)\nint(5)\nint(7)\nint(7)\nint(8)\nint(8)\nint(0)\nint(0)\nint(7)\nint(7)\n8\n9\n10\n";
+    let float = "float(5.5)\nfloat(5.5)\nfloat(-4.5)\nfloat(-4.5)\nfloat(0.5)\nfloat(0.5)\nfloat(2.5)\nfloat(2.5)\nfloat(3.5)\nfloat(3.5)\nfloat(0)\nfloat(0)\nfloat(2.5)\nfloat(2.5)\n3.5\n4.5\n5.5\n";
     let out = compile_and_run_with_heap_debug(source);
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, format!("{array}{int}{float}"));
