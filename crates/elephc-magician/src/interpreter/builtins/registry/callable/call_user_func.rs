@@ -49,6 +49,8 @@ pub(in crate::interpreter) fn eval_call_user_func_with_call_args_from_scope(
         if let EvaluatedCallable::Named { name, .. } = &callback {
             if let Some(forbidden) = eval_forbidden_dynamic_scope_builtin(name) {
                 if forbidden != "get_defined_vars" || callback_is_object {
+                    // php-src parses the parameters before it refuses the dynamic call.
+                    eval_check_builtin_arity(forbidden, callback_args.len(), context, values)?;
                     return eval_throw_forbidden_dynamic_scope_builtin(forbidden, context, values);
                 }
             }

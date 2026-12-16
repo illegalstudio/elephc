@@ -2970,6 +2970,40 @@ E::f(5);
     );
 }
 
+/// Verifies eval's `forward_static_call*()` throws php-src's `ArgumentCountError` for a
+/// `func_*()` callback whose argument count does not fit, after evaluating the arguments and
+/// before the dynamic-call `Error`, for every spelling of the callback (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_checks_func_args_callback_arity() {
+    let out = compile_and_run(
+        r#"<?php
+eval('
+function side($tag) { echo "side ", $tag, "\n"; return 1; }
+class E { public static function f($x) {
+    try { forward_static_call("func_num_args", side(1)); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call("func_get_arg"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call_array("func_get_args", [side(2)]); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { call_user_func_array("forward_static_call", ["func_get_arg", 0, 1]); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call("\\\\func_num_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call(callback: "func_num_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call_array(args: [], callback: "func_get_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+} }
+');
+E::f(5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "side 1\nArgumentCountError: func_num_args() expects exactly 0 arguments, 1 given\n\
+         ArgumentCountError: func_get_arg() expects exactly 1 argument, 0 given\n\
+         side 2\nArgumentCountError: func_get_args() expects exactly 0 arguments, 1 given\n\
+         ArgumentCountError: func_get_arg() expects exactly 1 argument, 2 given\n\
+         Error: Cannot call func_num_args() dynamically\n\
+         Error: Cannot call func_num_args() dynamically\n\
+         Error: Cannot call func_get_args() dynamically\n"
+    );
+}
+
 /// Verifies eval's `forward_static_call*()` forwards a static method reached through an object
 /// against the object's runtime class, keeps an instance method's class, and throws the
 /// class-scope `Error` for a `func_*()` callback outside a class (PHP 8.6 output).
