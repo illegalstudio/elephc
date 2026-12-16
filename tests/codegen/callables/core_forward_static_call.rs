@@ -14,6 +14,68 @@
 
 use crate::support::*;
 
+/// Verifies namespaced `forward_static_call()` and `forward_static_call_array()` functions
+/// declared in an included file take a `func_*()` string like the same-file declarations do
+/// (PHP 8.5 output).
+#[test]
+fn test_core_user_forward_static_call_functions_from_an_included_file_take_func_args_names() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "lib.php",
+                r#"<?php
+namespace Foo;
+function forward_static_call($c) { echo "user:$c\n"; }
+function forward_static_call_array($c, $a) { echo "user-array:$c\n"; }
+"#,
+            ),
+            (
+                "main.php",
+                r#"<?php
+namespace Foo {
+    require_once 'lib.php';
+    class A {
+        public static function m() {
+            forward_static_call('func_num_args');
+            forward_static_call_array('func_get_args', []);
+        }
+    }
+}
+namespace { Foo\A::m(); }
+"#,
+            ),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "user:func_num_args\nuser-array:func_get_args\n");
+}
+
+/// Verifies a `forward_static_call_array()` declared under a false condition of an included
+/// file is never bound, so the builtin still refuses a `func_*()` callback, as PHP 8.5 throws.
+#[test]
+fn test_core_forward_static_call_func_args_callback_beside_an_included_conditional_forwarder() {
+    let message = compile_files_error_message(
+        &[
+            (
+                "cond.php",
+                r#"<?php
+if (false) { function forward_static_call_array($callback, $args) {} }
+"#,
+            ),
+            (
+                "main.php",
+                r#"<?php
+include_once 'cond.php';
+forward_static_call_array('func_get_args', []);
+"#,
+            ),
+        ],
+        "main.php",
+    )
+    .expect("the func_get_args callback must be refused");
+    assert!(message.contains("Cannot call func_get_args() dynamically"), "{message}");
+}
+
 /// Verifies a namespaced user function named `forward_static_call()` or
 /// `forward_static_call_array()` is called with a `func_*()` string like any other argument
 /// (PHP 8.5 output).

@@ -232,17 +232,17 @@ fn declared_forwarding_functions(program: &[Stmt]) -> HashSet<String> {
 
 /// Calls `visit` with the name of every function a call can resolve to at compile time: the
 /// declarations name resolution binds (`collect_symbols`), at the top level, in namespaces and
-/// in `if` branches.
+/// in `if` branches. An included function is bound through its `FunctionVariantGroup`, whose
+/// name is the public one.
 ///
-/// A function declared in a function or method body, a loop, an `ifdef`, a `switch` or a `try`
-/// is not bound, so a call spelled like it in the global namespace still names the builtin.
+/// A function declared anywhere else (a function or method body, a loop, an `ifdef`, a
+/// `switch`, a `try`, a `declare` block or an included file's conditional) is not bound, so a
+/// call spelled like it in the global namespace still names the builtin.
 fn visit_bound_function_names(stmts: &[Stmt], visit: &mut dyn FnMut(&str)) {
     for stmt in stmts {
         match &stmt.kind {
-            StmtKind::FunctionDecl { name, .. } => visit(name),
-            StmtKind::NamespaceBlock { body, .. }
-            | StmtKind::Synthetic(body)
-            | StmtKind::IncludeOnceGuard { body, .. } => visit_bound_function_names(body, visit),
+            StmtKind::FunctionDecl { name, .. } | StmtKind::FunctionVariantGroup { name, .. } => visit(name),
+            StmtKind::NamespaceBlock { body, .. } => visit_bound_function_names(body, visit),
             StmtKind::If {
                 then_body,
                 elseif_clauses,
