@@ -167,15 +167,28 @@ impl ReceiverPlace {
     /// `Retire`, so the split and the store-back each need an owner to release. Every other
     /// receiver kind needs nothing here; `prepare_consuming_storeback` skips the extra owner while
     /// a dynamic slot is still raw at runtime.
+    ///
+    /// An array the cell already owns alone needs no split: `__rt_array_ensure_unique` would hand
+    /// back the same pointer, and the cell already holds it. Taking the extra owner there would
+    /// force a full copy on every call, so a loop draining an array through a reference would be
+    /// quadratic. For such an array this branches past the split and the store-back; the caller
+    /// places the returned label right after its store-back. The fast path is only taken when the
+    /// load is the stored container itself, not a converted copy that must be published.
     pub(super) fn prepare_ref_cell_consuming_split(
         &self,
         ctx: &mut FunctionContext<'_>,
         value: ValueId,
-    ) -> Result<()> {
-        match self {
-            Self::RefCell(_) => self.prepare_consuming_storeback(ctx, value),
-            _ => Ok(()),
-        }
+    ) -> Result<Option<String>> {
+        let Self::RefCell(slot) = self else {
+            return Ok(None);
+        };
+        let unique = if ref_cell_load_is_stored_container(ctx, *slot, value)? {
+            Some(branch_if_array_unique(ctx, value)?)
+        } else {
+            None
+        };
+        self.prepare_consuming_storeback(ctx, value)?;
+        Ok(unique)
     }
 
     /// Re-prepares a receiver for a second consuming helper after a publish.
@@ -380,6 +393,78 @@ fn value_is_borrowed_ref_cell_load(ctx: &FunctionContext<'_>, value: ValueId) ->
             _ => None,
         })
         .is_some_and(|inst| inst.op == Op::LoadRefCell)
+}
+
+/// Returns whether a ref-cell receiver load is the container its slot stores, unconverted.
+///
+/// Both the cell payload and a dynamic slot's raw storage must already have the receiver's
+/// representation; otherwise the load may be a converted copy that only a store-back publishes.
+fn ref_cell_load_is_stored_container(
+    ctx: &FunctionContext<'_>,
+    slot: LocalSlotId,
+    value: ValueId,
+) -> Result<bool> {
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    if !matches!(value_ty, PhpType::Array(_)) {
+        return Ok(false);
+    }
+    Ok(ctx.ref_cell_payload_type(slot)?.codegen_repr() == value_ty
+        && ctx.local_php_type(slot)?.codegen_repr() == value_ty)
+}
+
+/// Branches past a consuming split when the receiver array is already unique.
+///
+/// Mirrors the early exits of `__rt_array_ensure_unique`: a null pointer, the null-container
+/// sentinel and a refcount of at most one all come back unchanged, so neither the split nor the
+/// store-back has anything to do. Returns the label to place after the store-back.
+fn branch_if_array_unique(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<String> {
+    let unique = ctx.next_label("consuming_split_unique");
+    let array_reg = abi::int_result_reg(ctx.emitter);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(value, array_reg)?;
+    // -- skip the split and its store-back when the array has no other owner --
+    match ctx.emitter.target.arch {
+        crate::codegen::platform::Arch::AArch64 => {
+            ctx.emitter.instruction(                                            // a null array is already unique
+                &format!("cbz {}, {}", array_reg, unique)
+            );
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                scratch,
+                crate::codegen_support::sentinels::NULL_SENTINEL,
+            );
+            ctx.emitter.instruction(                                            // is this the null-container sentinel?
+                &format!("cmp {}, {}", array_reg, scratch)
+            );
+            ctx.emitter.instruction(&format!("b.eq {}", unique));               // the sentinel has no header to split
+            ctx.emitter.instruction(                                            // load the array refcount from its header
+                &format!("ldr w10, [{}, #-12]", array_reg)
+            );
+            ctx.emitter.instruction("cmp w10, #1");                             // does anything besides the cell own it?
+            ctx.emitter.instruction(&format!("b.ls {}", unique));               // a sole owner is mutated in place
+        }
+        crate::codegen::platform::Arch::X86_64 => {
+            ctx.emitter.instruction(                                            // a null array is already unique
+                &format!("test {}, {}", array_reg, array_reg)
+            );
+            ctx.emitter.instruction(&format!("je {}", unique));                 // skip the split for a null array
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                scratch,
+                crate::codegen_support::sentinels::NULL_SENTINEL,
+            );
+            ctx.emitter.instruction(                                            // is this the null-container sentinel?
+                &format!("cmp {}, {}", array_reg, scratch)
+            );
+            ctx.emitter.instruction(&format!("je {}", unique));                 // the sentinel has no header to split
+            ctx.emitter.instruction(                                            // load the array refcount from its header
+                &format!("mov r10d, DWORD PTR [{} - 12]", array_reg)
+            );
+            ctx.emitter.instruction("cmp r10d, 1");                             // does anything besides the cell own it?
+            ctx.emitter.instruction(&format!("jbe {}", unique));                // a sole owner is mutated in place
+        }
+    }
+    Ok(unique)
 }
 
 /// Branches past the code that follows when a dynamic ref-cell slot is still raw at runtime.

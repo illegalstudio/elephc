@@ -131,3 +131,28 @@ echo implode(",", $a), "|", implode(",", $b), "|", implode(",", $cb), "\n";
     assert_eq!(out.stdout, "0,0,3,1,2|9,3,1,2|3,1,2\n");
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// Draining an array through a local reference allocates exactly as a plain local does: a
+/// sole-owned array is popped, shifted and spliced in place instead of copied on every call.
+#[test]
+fn test_pop_shift_splice_through_reference_do_not_copy_a_sole_owner() {
+    let allocs = |n: usize, reference: bool| {
+        let bind = if reference { "$r = &$a;" } else { "$r = 0;" };
+        let target = if reference { "$r" } else { "$a" };
+        let source = format!(
+            r#"<?php
+$a = range(1, {n}); {bind} while ({target}) {{ array_pop({target}); }} unset($r);
+$a = range(1, {n}); {bind} while ({target}) {{ array_shift({target}); }} unset($r);
+$a = range(1, {n}); {bind} while ({target}) {{ array_splice({target}, 0, 1); }}
+echo count($a);
+"#
+        );
+        let out = crate::support::compile_and_run_with_gc_stats(&source);
+        assert!(out.success, "{}", out.stderr);
+        assert_eq!(out.stdout, "0", "{}", out.stderr);
+        crate::support::parse_gc_stats(&out.stderr).0 as i128
+    };
+    let through_reference = allocs(40, true) - allocs(10, true);
+    let plain = allocs(40, false) - allocs(10, false);
+    assert_eq!(through_reference, plain, "a sole-owned array was copied through its reference");
+}
