@@ -6,9 +6,11 @@
 //! - the `#[cfg(test)]` modules of the engine tests.
 //!
 //! Key details:
-//! - The fake compiler imitates the real command line: `elephc check FILE` and `elephc build FILE`, the latter
-//!   writing an executable next to the source with the extension removed. The produced "binary" runs the real
-//!   php on the source, with optional shell text before and after, so a test shapes its output exactly.
+//! - The fake compiler imitates the real command line: `elephc build --check FILE` and `elephc build FILE`, the
+//!   latter writing an executable next to the source with the extension removed. The check hook still sees the
+//!   legacy `check FILE` argument shape (`$2` is the file), so the tests keep one convention. The produced
+//!   "binary" runs the real php on the source, with optional shell text before and after, so a test shapes its
+//!   output exactly.
 //! - The real php is required: `require_php` panics when it is missing instead of skipping the test.
 //! - The directory is removed when the `Fake` is dropped, also when the test fails.
 
@@ -40,7 +42,7 @@ pub fn require_php() -> String {
 pub struct Spec {
     /// Runs before the real php inside the fake php; `"$@"` holds its arguments.
     pub php_hook: String,
-    /// Runs when the fake compiler is called with `check`; default accepts everything.
+    /// Runs when the fake compiler is called with `build --check`; `$2` holds the file. Default accepts everything.
     pub check: String,
     /// Runs when the fake compiler is called with `build`, before the binary is written (may `exit`).
     pub build: String,
@@ -105,7 +107,7 @@ impl Fake {
         };
         let check = if spec.check.is_empty() { "exit 0" } else { spec.check.as_str() };
         let el = format!(
-            "#!/bin/bash\nif [ \"$1\" = check ]; then\n{check}\nfi\nif [ \"$1\" != build ]; then exit 64; fi\nf=\"$2\"\nb=\"${{f%.php}}\"\n{}\ncat > \"$b\" <<'ELEPHC_FAKE_BINARY'\n{bin_body}ELEPHC_FAKE_BINARY\nchmod +x \"$b\"\n",
+            "#!/bin/bash\nif [ \"$1\" = build ] && [ \"$2\" = --check ]; then\nset -- check \"$3\"\nfi\nif [ \"$1\" = check ]; then\n{check}\nexit 0\nfi\nif [ \"$1\" != build ]; then exit 64; fi\nf=\"$2\"\nb=\"${{f%.php}}\"\n{}\ncat > \"$b\" <<'ELEPHC_FAKE_BINARY'\n{bin_body}ELEPHC_FAKE_BINARY\nchmod +x \"$b\"\n",
             spec.build
         );
         self.write_exec("php", &php);

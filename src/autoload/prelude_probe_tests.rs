@@ -102,9 +102,14 @@ fn include_temporary_id(program: &[crate::parser::ast::Stmt]) -> Option<usize> {
 fn probe_restores_local_identities_but_keeps_include_temporaries_monotonic() {
     let project = ProbeProject::new();
     let defines = std::collections::HashSet::new();
-    let seed = crate::resolver::resolve_collecting_includes_continuing(
-        parse("<?php $seed = require 'src/value.php';"), &project.0, &defines,
-    ).unwrap().0;
+    let seed = crate::resolver::resolve_collecting_includes_continuing_from(
+        parse("<?php $seed = require 'src/value.php';"),
+        &project.0,
+        &defines,
+        &project.0.join("seed.php"),
+    )
+    .unwrap()
+    .0;
     let previous_temporary = include_temporary_id(&seed).expect("seed include temporary");
     let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
     assert!(!registry.is_empty());

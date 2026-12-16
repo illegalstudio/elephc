@@ -431,13 +431,69 @@ pub(super) fn reflection_member_constructor_expr(
 pub(super) fn lower_reflection_function_invoke_call(
     ctx: &mut LoweringContext<'_, '_>,
     object_expr: Option<&Expr>,
+    object: LoweredValue,
     method: &str,
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let method_key = php_symbol_key(method);
     let object_expr = object_expr?;
-    let function_name = reflection_function_reflected_target(ctx, object_expr)?;
+    let Some(function_name) = reflection_function_reflected_target(ctx, object_expr) else {
+        // The reflected target is no longer statically known (for example after a global
+        // rebind): read the object's runtime function name and dispatch dynamically.
+        let normalized = reflection_class_new_instance_args(args);
+        if normalized.iter().any(is_spread_arg) {
+            return Some(lower_reflection_function_invoke_unsupported(
+                ctx,
+                &method_key,
+                expr,
+            ));
+        }
+        let forwarded: Vec<Expr> = match method_key.as_str() {
+            "invoke" => args.to_vec(),
+            "invokeargs" => {
+                let Some(single) = normalized.first() else {
+                    return Some(lower_reflection_function_invoke_unsupported(
+                        ctx,
+                        &method_key,
+                        expr,
+                    ));
+                };
+                if normalized.len() != 1 {
+                    return Some(lower_reflection_function_invoke_unsupported(
+                        ctx,
+                        &method_key,
+                        expr,
+                    ));
+                }
+                let array_expr = match &single.kind {
+                    ExprKind::NamedArg { name, value }
+                        if php_symbol_key(name) == "args" =>
+                    {
+                        value.as_ref().clone()
+                    }
+                    ExprKind::NamedArg { .. } => {
+                        return Some(lower_reflection_function_invoke_unsupported(
+                            ctx,
+                            &method_key,
+                            expr,
+                        ))
+                    }
+                    _ => single.clone(),
+                };
+                let span = array_expr.span;
+                vec![Expr::new(ExprKind::Spread(Box::new(array_expr)), span)]
+            }
+            _ => return None,
+        };
+        let name = lower_property_get_from_value(ctx, object, "name", Op::PropGet, expr);
+        return Some(super::descriptor_calls::lower_expr_call_from_value(
+            ctx,
+            name,
+            &forwarded,
+            expr,
+        ));
+    };
     let Some(forwarded_args) = (match method_key.as_str() {
         "invoke" => Some(reflection_function_invoke_args(args)),
         "invokeargs" => reflection_function_invoke_args_array(ctx, args),

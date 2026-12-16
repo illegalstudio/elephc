@@ -932,6 +932,7 @@ impl Checker {
         let saved_ref_params = self.active_ref_params.clone();
         let saved_external_ref_bindings = self.active_external_ref_bindings.clone();
         let saved_globals = self.active_globals.clone();
+        let saved_dynamic_globals = self.dynamic_global_locals.clone();
         let saved_statics = self.active_statics.clone();
         let saved_foreach_keys = self.foreach_key_locals.clone();
         let saved_proven_local_views = std::mem::take(&mut self.proven_local_views);
@@ -953,6 +954,7 @@ impl Checker {
                 .cloned(),
         );
         self.active_globals.clear();
+        self.dynamic_global_locals = crate::global_decls::collect_conditional_global_names(body);
         self.active_statics.clear();
         self.foreach_key_locals.clear();
         self.eval_barrier_active = false;
@@ -1002,6 +1004,7 @@ impl Checker {
         self.active_ref_params = saved_ref_params;
         self.active_external_ref_bindings = saved_external_ref_bindings;
         self.active_globals = saved_globals;
+        self.dynamic_global_locals = saved_dynamic_globals;
         self.active_statics = saved_statics;
         self.foreach_key_locals = saved_foreach_keys;
         self.proven_local_views = saved_proven_local_views;

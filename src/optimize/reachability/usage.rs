@@ -33,6 +33,19 @@ pub struct Usage {
     /// Free-function names spelled outside a direct call (string literals, literal callable
     /// arguments, first-class callables), as PHP case-folded keys.
     pub indirect_functions: HashSet<String>,
+    /// Literal `function_exists` targets: retained declarations whose bodies never execute
+    /// merely from the probe.
+    pub declaration_only_functions: HashSet<String>,
+    /// Literal `method_exists` / class probe targets retained only for existence checks.
+    pub declaration_only_classes: HashSet<String>,
+    /// Classes whose `get_class_vars()` probe keeps property/constant defaults.
+    pub introspection_default_classes: HashSet<String>,
+    /// Literal `method_exists` targets retained structurally rather than behaviorally.
+    pub declaration_only_methods: HashSet<(String, String, bool)>,
+    /// Unknown-class `method_exists` method names retained structurally.
+    pub declaration_only_wildcard_methods: HashSet<(String, bool)>,
+    /// Classes whose every method is retained structurally for a dynamic `method_exists`.
+    pub(crate) probe_method_classes: HashSet<String>,
     pub(crate) scoped_methods: HashSet<(String, String, bool)>,
     pub(crate) wildcard_methods: HashSet<(String, bool)>,
     pub(crate) instantiated_classes: HashSet<String>,
@@ -71,6 +84,13 @@ pub struct Hazards {
     /// A method named `invoke`, `invokeArgs` or `getClosure` is called, the Reflection ways to
     /// run a function with an argument list nothing visible built.
     pub reflection_invoke_name: bool,
+    /// A computed `function_exists`/`is_callable` probe asks about any declared function: keep
+    /// every function declaration shell structurally, never their bodies behaviorally.
+    pub probe_dynamic_functions: bool,
+    /// A computed class probe asks about any declared class: keep every class shell structurally.
+    pub probe_dynamic_classes: bool,
+    /// A computed method probe asks about any class/method: keep every method shell structurally.
+    pub probe_dynamic_methods: bool,
 }
 
 impl Usage {
@@ -78,6 +98,17 @@ impl Usage {
     pub(crate) fn merge(&mut self, other: Self) {
         self.functions.extend(other.functions);
         self.indirect_functions.extend(other.indirect_functions);
+        self.declaration_only_functions
+            .extend(other.declaration_only_functions);
+        self.declaration_only_classes
+            .extend(other.declaration_only_classes);
+        self.introspection_default_classes
+            .extend(other.introspection_default_classes);
+        self.declaration_only_methods
+            .extend(other.declaration_only_methods);
+        self.declaration_only_wildcard_methods
+            .extend(other.declaration_only_wildcard_methods);
+        self.probe_method_classes.extend(other.probe_method_classes);
         self.classes.extend(other.classes);
         self.methods.extend(other.methods);
         self.externs.extend(other.externs);
@@ -105,6 +136,9 @@ impl Usage {
         self.hazards.unseen_callers |= other.hazards.unseen_callers;
         self.hazards.reflection_callable_class |= other.hazards.reflection_callable_class;
         self.hazards.reflection_invoke_name |= other.hazards.reflection_invoke_name;
+        self.hazards.probe_dynamic_functions |= other.hazards.probe_dynamic_functions;
+        self.hazards.probe_dynamic_classes |= other.hazards.probe_dynamic_classes;
+        self.hazards.probe_dynamic_methods |= other.hazards.probe_dynamic_methods;
     }
 
     /// Returns whether a free function is referenced using PHP lookup semantics.
@@ -149,6 +183,7 @@ pub(super) fn scan_executable_program(
 }
 
 /// Scans one function declaration's contract and body without treating the declaration as a root.
+#[cfg(test)]
 pub(super) fn scan_function(stmt: &Stmt, call_signatures: &CallSignatureIndex) -> Usage {
     let mut scanner = Scanner {
         call_signatures: Some(call_signatures),
@@ -174,6 +209,7 @@ pub(super) fn scan_function(stmt: &Stmt, call_signatures: &CallSignatureIndex) -
 }
 
 /// Scans one method's annotations, defaults, attributes, and body in its declaring class.
+#[cfg(test)]
 pub(super) fn scan_method(
     method: &ClassMethod,
     class_name: &str,
@@ -272,6 +308,232 @@ pub(super) fn scan_class_shell(stmt: &Stmt) -> Usage {
     scanner.usage
 }
 
+/// Scans a function declaration's contract and signature types without its executable body.
+pub(super) fn scan_function_shell(stmt: &Stmt, call_signatures: &CallSignatureIndex) -> Usage {
+    let mut scanner = Scanner {
+        call_signatures: Some(call_signatures),
+        ..Scanner::default()
+    };
+    scanner.scan_attributes(&stmt.attributes);
+    if let StmtKind::FunctionDecl {
+        name,
+        params,
+        param_attributes,
+        variadic_type,
+        return_type,
+        ..
+    } = &stmt.kind
+    {
+        scanner.current_function = Some(name.clone());
+        scanner.scan_parameter_attributes(param_attributes);
+        scanner.scan_param_contract(params, variadic_type.as_ref(), return_type.as_ref());
+    }
+    scanner.usage
+}
+
+/// Scans a function declaration's parameter defaults and executable body.
+pub(super) fn scan_function_body(stmt: &Stmt, call_signatures: &CallSignatureIndex) -> Usage {
+    let mut scanner = Scanner {
+        call_signatures: Some(call_signatures),
+        ..Scanner::default()
+    };
+    if let StmtKind::FunctionDecl {
+        name,
+        params,
+        variadic_type,
+        return_type,
+        body,
+        ..
+    } = &stmt.kind
+    {
+        scanner.current_function = Some(name.clone());
+        scanner.current_return_declares_callable =
+            return_type.as_ref().is_some_and(type_expr_declares_callable);
+        scanner.scan_params(params, variadic_type.as_ref(), return_type.as_ref());
+        scanner.scan_nested(body, false);
+    }
+    scanner.usage
+}
+
+/// Scans one method's annotations and signature types without defaults or its body.
+pub(super) fn scan_method_shell(
+    method: &ClassMethod,
+    class_name: &str,
+    parent_class: Option<&str>,
+    call_signatures: &CallSignatureIndex,
+) -> Usage {
+    let mut scanner = Scanner {
+        current_class: Some(class_name.to_string()),
+        parent_class: parent_class.map(str::to_string),
+        call_signatures: Some(call_signatures),
+        ..Scanner::default()
+    };
+    let prior_method = scanner.current_method.replace(method.name.clone());
+    scanner.scan_attributes(&method.attributes);
+    scanner.scan_parameter_attributes(&method.param_attributes);
+    scanner.scan_param_contract(
+        &method.params,
+        method.variadic_type.as_ref(),
+        method.return_type.as_ref(),
+    );
+    scanner.current_method = prior_method;
+    scanner.usage
+}
+
+/// Scans one method's parameter defaults and executable body.
+pub(super) fn scan_method_body(
+    method: &ClassMethod,
+    class_name: &str,
+    parent_class: Option<&str>,
+    call_signatures: &CallSignatureIndex,
+) -> Usage {
+    let mut scanner = Scanner {
+        current_class: Some(class_name.to_string()),
+        parent_class: parent_class.map(str::to_string),
+        call_signatures: Some(call_signatures),
+        ..Scanner::default()
+    };
+    let prior_method = scanner.current_method.replace(method.name.clone());
+    scanner.current_return_declares_callable = method
+        .return_type
+        .as_ref()
+        .is_some_and(type_expr_declares_callable);
+    scanner.scan_params(
+        &method.params,
+        method.variadic_type.as_ref(),
+        method.return_type.as_ref(),
+    );
+    scanner.scan_nested(&method.body, true);
+    scanner.current_method = prior_method;
+    scanner.usage
+}
+
+/// Scans a class-like declaration's type/contract metadata without executable initializers.
+pub(super) fn scan_class_contract(stmt: &Stmt) -> Usage {
+    let mut scanner = Scanner::default();
+    scanner.scan_attributes(&stmt.attributes);
+    match &stmt.kind {
+        StmtKind::ClassDecl {
+            name,
+            extends,
+            implements,
+            trait_uses,
+            properties,
+            constants,
+            ..
+        } => {
+            scanner.current_class = Some(name.clone());
+            scanner.parent_class = extends.as_ref().map(|name| name.as_str().to_string());
+            if let Some(parent) = extends {
+                scanner.record_class(parent.as_str());
+            }
+            for interface in implements {
+                scanner.record_class(interface.as_str());
+            }
+            scanner.scan_trait_uses(trait_uses);
+            for property in properties {
+                scanner.scan_attributes(&property.attributes);
+                if let Some(ty) = &property.type_expr { scanner.scan_type(ty); }
+            }
+            for constant in constants {
+                scanner.scan_attributes(&constant.attributes);
+                if let Some(ty) = &constant.type_expr { scanner.scan_type(ty); }
+            }
+        }
+        StmtKind::EnumDecl {
+            name,
+            backing_type,
+            cases,
+            implements,
+            trait_uses,
+            constants,
+            ..
+        } => {
+            scanner.current_class = Some(name.clone());
+            if let Some(ty) = backing_type { scanner.scan_type(ty); }
+            for interface in implements { scanner.record_class(interface.as_str()); }
+            scanner.scan_trait_uses(trait_uses);
+            for case in cases { scanner.scan_attributes(&case.attributes); }
+            for constant in constants {
+                scanner.scan_attributes(&constant.attributes);
+                if let Some(ty) = &constant.type_expr { scanner.scan_type(ty); }
+            }
+        }
+        StmtKind::InterfaceDecl {
+            name,
+            extends,
+            properties,
+            constants,
+            ..
+        } => {
+            scanner.current_class = Some(name.clone());
+            for parent in extends { scanner.record_class(parent.as_str()); }
+            for property in properties {
+                scanner.scan_attributes(&property.attributes);
+                if let Some(ty) = &property.type_expr { scanner.scan_type(ty); }
+            }
+            for constant in constants {
+                scanner.scan_attributes(&constant.attributes);
+                if let Some(ty) = &constant.type_expr { scanner.scan_type(ty); }
+            }
+        }
+        StmtKind::TraitDecl {
+            name,
+            trait_uses,
+            properties,
+            constants,
+            ..
+        } => {
+            scanner.current_class = Some(name.clone());
+            scanner.scan_trait_uses(trait_uses);
+            for property in properties {
+                scanner.scan_attributes(&property.attributes);
+                if let Some(ty) = &property.type_expr { scanner.scan_type(ty); }
+            }
+            for constant in constants {
+                scanner.scan_attributes(&constant.attributes);
+                if let Some(ty) = &constant.type_expr { scanner.scan_type(ty); }
+            }
+        }
+        _ => {}
+    }
+    scanner.usage
+}
+
+/// Scans executable class initializer expressions (property defaults, constant values, enum cases).
+pub(super) fn scan_class_initializers(stmt: &Stmt) -> Usage {
+    let mut scanner = Scanner::default();
+    match &stmt.kind {
+        StmtKind::ClassDecl { name, properties, constants, .. } => {
+            scanner.current_class = Some(name.clone());
+            for property in properties {
+                if let Some(default) = &property.default { scanner.scan_expr(default); }
+            }
+            for constant in constants { scanner.scan_expr(&constant.value); }
+        }
+        StmtKind::EnumDecl { name, cases, constants, .. } => {
+            scanner.current_class = Some(name.clone());
+            for case in cases {
+                if let Some(value) = &case.value { scanner.scan_expr(value); }
+            }
+            for constant in constants { scanner.scan_expr(&constant.value); }
+        }
+        StmtKind::InterfaceDecl { name, constants, .. } => {
+            scanner.current_class = Some(name.clone());
+            for constant in constants { scanner.scan_expr(&constant.value); }
+        }
+        StmtKind::TraitDecl { name, properties, constants, .. } => {
+            scanner.current_class = Some(name.clone());
+            for property in properties {
+                if let Some(default) = &property.default { scanner.scan_expr(default); }
+            }
+            for constant in constants { scanner.scan_expr(&constant.value); }
+        }
+        _ => {}
+    }
+    scanner.usage
+}
+
 #[derive(Default)]
 struct Scanner<'a> {
     usage: Usage,
@@ -287,6 +549,8 @@ struct Scanner<'a> {
     /// True while scanning the parsed source of a literal `eval`, where an `include` is a
     /// runtime lookup rather than something the resolver already inlined.
     in_eval_fragment: bool,
+    /// Whether the enclosing declaration returns a declared callable value.
+    current_return_declares_callable: bool,
 }
 
 /// Checker-validated signatures used to recognize callable and by-reference arguments.
@@ -460,7 +724,13 @@ impl Scanner<'_> {
         }
         match &stmt.kind {
             StmtKind::Echo(e) | StmtKind::Throw(e) | StmtKind::ExprStmt(e)
-            | StmtKind::ConstDecl { value: e, .. } | StmtKind::Return(Some(e)) => self.scan_expr(e),
+            | StmtKind::ConstDecl { value: e, .. } => self.scan_expr(e),
+            StmtKind::Return(Some(e)) => {
+                if self.current_return_declares_callable {
+                    self.record_declared_callable_literal(e);
+                }
+                self.scan_expr(e);
+            }
             StmtKind::Include { path: e, .. } => {
                 // The resolver inlines every include it can read before this walk runs, so one
                 // that is still here resolves at runtime. Inside a literal eval fragment that is
@@ -665,9 +935,13 @@ impl Scanner<'_> {
                 }
                 // Parameter attributes name classes like `scan_function` records them inline.
                 let prior_function = self.current_function.replace(name.clone());
+                let prior_return_callable = self.current_return_declares_callable;
+                self.current_return_declares_callable =
+                    return_type.as_ref().is_some_and(type_expr_declares_callable);
                 self.scan_parameter_attributes(param_attributes);
                 self.scan_params(params, variadic_type.as_ref(), return_type.as_ref());
                 self.scan_nested(body, true);
+                self.current_return_declares_callable = prior_return_callable;
                 self.current_function = prior_function;
             }
             StmtKind::ClassDecl { name, methods, .. }
@@ -750,10 +1024,16 @@ impl Scanner<'_> {
     /// Scans one class method contract and body.
     fn scan_method(&mut self, method: &ClassMethod) {
         let prior_method = self.current_method.replace(method.name.clone());
+        let prior_return_callable = self.current_return_declares_callable;
+        self.current_return_declares_callable = method
+            .return_type
+            .as_ref()
+            .is_some_and(type_expr_declares_callable);
         self.scan_attributes(&method.attributes);
         self.scan_parameter_attributes(&method.param_attributes);
         self.scan_params(&method.params, method.variadic_type.as_ref(), method.return_type.as_ref());
         self.scan_nested(&method.body, true);
+        self.current_return_declares_callable = prior_return_callable;
         self.current_method = prior_method;
     }
 
@@ -774,6 +1054,20 @@ impl Scanner<'_> {
                 self.usage.instantiated_classes.insert(class);
             }
         }
+    }
+
+    /// Scans parameter and return types without evaluating parameter defaults.
+    fn scan_param_contract(
+        &mut self,
+        params: &[(String, Option<TypeExpr>, Option<Expr>, bool)],
+        variadic: Option<&TypeExpr>,
+        ret: Option<&TypeExpr>,
+    ) {
+        for (_, ty, _, _) in params {
+            if let Some(ty) = ty { self.scan_type(ty); }
+        }
+        if let Some(ty) = variadic { self.scan_type(ty); }
+        if let Some(ty) = ret { self.scan_type(ty); }
     }
 
     /// Scans parameter defaults and records declared receiver domains for the body scan.
@@ -884,6 +1178,18 @@ impl Scanner<'_> {
         }
     }
 
+}
+
+/// Returns whether a type expression declares a callable return/value slot.
+pub(super) fn type_expr_declares_callable(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named(name) => name.as_str().eq_ignore_ascii_case("callable"),
+        TypeExpr::Nullable(inner) => type_expr_declares_callable(inner),
+        TypeExpr::Union(types) | TypeExpr::Intersection(types) => {
+            types.iter().any(type_expr_declares_callable)
+        }
+        _ => false,
+    }
 }
 
 /// Returns whether a declared local type excludes every object representation.

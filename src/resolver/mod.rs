@@ -112,7 +112,7 @@ pub fn resolve_collecting_includes(
 ///
 /// This is the ROOT resolution of a compile, so it starts the included-file source identities
 /// over (`Span::reset_source_ids`). A file loaded later in the same compile resolves its own
-/// includes through [`resolve_collecting_includes_continuing`] instead.
+/// includes through [`resolve_collecting_includes_continuing_from`] instead.
 pub fn resolve_collecting_includes_with_defines(
     program: Program,
     base_dir: &Path,
@@ -121,23 +121,24 @@ pub fn resolve_collecting_includes_with_defines(
     crate::compiler_stack::with_compiler_stack(|| {
         Span::reset_source_ids();
         crate::parser::stmt::params::forget_included_param_lines();
-        resolve_collecting_includes_with_defines_inner(program, base_dir, defines)
+        resolve_collecting_includes_with_defines_inner(program, base_dir, defines, &[])
     })
 }
 
-/// Resolves the includes of a file loaded INTO an ongoing compile (an autoloaded class file).
-///
-/// Unlike [`resolve_collecting_includes_with_defines`] it keeps the source identities the
-/// compile already handed out, so a file this pulls in never reuses the identity of another
-/// file of the same program. Rewinding here gave an autoloaded file's includes the identities of
-/// the entry's includes, so span-keyed checker results leaked between them (issue #1445).
-pub(crate) fn resolve_collecting_includes_continuing(
+/// Continuing resolution for an autoloaded file. Unlike
+/// [`resolve_collecting_includes_with_defines`] it keeps the source identities the compile
+/// already handed out, so a file this pulls in never reuses the identity of another file of
+/// the same program. The file itself seeds the include chain, so a broken include inside it
+/// marks the autoloaded file as a withheld ancestor.
+pub(crate) fn resolve_collecting_includes_continuing_from(
     program: Program,
     base_dir: &Path,
     defines: &HashSet<String>,
+    root: &Path,
 ) -> Result<(Program, Vec<PathBuf>), CompileError> {
     crate::compiler_stack::with_compiler_stack(|| {
-        resolve_collecting_includes_with_defines_inner(program, base_dir, defines)
+        let chain = [root.to_path_buf()];
+        resolve_collecting_includes_with_defines_inner(program, base_dir, defines, &chain)
     })
 }
 
@@ -149,14 +150,15 @@ fn resolve_collecting_includes_with_defines_inner(
     program: Program,
     base_dir: &Path,
     defines: &HashSet<String>,
+    initial_chain: &[PathBuf],
 ) -> Result<(Program, Vec<PathBuf>), CompileError> {
     if !has_includes(&program) {
         return Ok((program, Vec::new()));
     }
 
-    let discovery = discover_include_declarations(&program, base_dir, defines)?;
+    let discovery = discover_include_declarations(&program, base_dir, defines, initial_chain)?;
     let mut declared_once: HashSet<PathBuf> = HashSet::new();
-    let mut include_chain: Vec<PathBuf> = Vec::new();
+    let mut include_chain: Vec<PathBuf> = initial_chain.to_vec();
     let mut state = ResolveState::with_conditional_defines(defines);
     let resolved = resolve_stmts(
         program,
@@ -174,11 +176,20 @@ fn resolve_collecting_includes_with_defines_inner(
         return Ok((resolved, included_files));
     }
 
-    let prelude_span = discovery
-        .declarations
-        .first()
-        .map(|stmt| stmt.span)
-        .unwrap_or_else(Span::dummy);
+    // The prelude wrapper is synthetic. In scan mode, borrowing the first declaration's
+    // span would make the wrapper look like it came from that declaration's file, so a
+    // file with a broken include could take the whole prelude (and every healthy file's
+    // declarations) with it. Builds keep the historical span so their diagnostics and
+    // passes see exactly what they saw before scan existed.
+    let prelude_span = if crate::scanner::session_active() {
+        Span::dummy()
+    } else {
+        discovery
+            .declarations
+            .first()
+            .map(|stmt| stmt.span)
+            .unwrap_or_else(Span::dummy)
+    };
     let mut resolved_with_prelude = vec![Stmt::new(
         StmtKind::NamespaceBlock {
             name: None,

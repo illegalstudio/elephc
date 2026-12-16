@@ -559,20 +559,25 @@ fn collect_refs_expr(expr: &Expr, out: &mut HashSet<String>) {
             let trimmed = canonical.trim_start_matches('\\');
             match trimmed {
                 "spl_autoload_call" | "spl_autoload" => {
-                    push_literal_fqn(args.first(), out);
+                    push_literal_fqn(call_argument_for_parameter(args, 0, "class"), out);
                 }
                 "class_exists" | "interface_exists" | "trait_exists" | "enum_exists" => {
                     // The autoload-controlling second arg only triggers when
                     // omitted or when it is a literal truthy value. A dynamic
                     // expression must not be guessed as true at AOT time.
-                    let triggers_autoload = match args.get(1).map(|arg| &arg.kind) {
+                    let triggers_autoload = match call_argument_for_parameter(args, 1, "autoload")
+                        .map(|arg| &arg.kind)
+                    {
                         None => true,
                         Some(ExprKind::BoolLiteral(b)) => *b,
                         Some(ExprKind::IntLiteral(n)) => *n != 0,
                         Some(_) => false,
                     };
                     if triggers_autoload {
-                        push_literal_fqn(args.first(), out);
+                        push_literal_fqn(
+                            call_argument_for_parameter(args, 0, "class"),
+                            out,
+                        );
                     }
                 }
                 _ => {}
@@ -708,6 +713,23 @@ fn push_name(name: &crate::names::Name, out: &mut HashSet<String>) {
     if !trimmed.is_empty() {
         out.insert(trimmed.to_string());
     }
+}
+
+/// Returns the argument bound to a named or positional parameter for autoload analysis.
+fn call_argument_for_parameter<'a>(
+    args: &'a [crate::parser::ast::Expr],
+    position: usize,
+    parameter: &str,
+) -> Option<&'a crate::parser::ast::Expr> {
+    if let Some(value) = args.iter().find_map(|arg| match &arg.kind {
+        ExprKind::NamedArg { name, value } if name == parameter => Some(value.as_ref()),
+        _ => None,
+    }) {
+        return Some(value);
+    }
+    args.iter()
+        .filter(|arg| !matches!(arg.kind, ExprKind::NamedArg { .. }))
+        .nth(position)
 }
 
 /// Extract a literal string FQN from an expression argument (used for `class_exists` etc.).
