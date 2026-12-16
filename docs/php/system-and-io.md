@@ -403,11 +403,16 @@ The differences from php-src:
   `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
   `strict_types` (php binds those calls by the calling file); an object of a class declared in
   `eval()` is converted instead of refused when it has no `__toString()`;
-- the callback is resolved where it is installed, by the `assert_options()`, `ini_set()`,
-  `ini_alter()` or `ini_restore()` call, and the startup callback when `{main}` starts, not
-  where `assert()` runs (a private method installed inside its class stays callable). A
-  callback stored through `call_user_func()`, a variable function or `eval()` is called only
-  after a later direct call of one of those functions.
+- the callback is resolved once, when it is installed, not where `assert()` runs. A direct
+  `assert_options()` call resolves it in its own scope, so a private method it installs inside
+  its class as an array callable stays callable (a `'Class::method'` string naming one is
+  refused, #2504). `ini_set()`, `ini_alter()` and `ini_restore()` resolve it in the
+  global scope, whether they are called directly, through `call_user_func()`, a variable
+  function or `eval()`, so a private or protected method is refused there (#2824). The startup
+  callback is resolved when `{main}` starts. A callback `assert_options()` stores through
+  `call_user_func()`, a variable function or `eval()` is called only after a later direct
+  `assert_options()` call or an `ini_set()`, `ini_alter()` or `ini_restore()` of an `assert.*`
+  directive.
 - `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
   exception report (#2785).
 

@@ -14,6 +14,8 @@
 //!   in that site's scope, and the descriptor `Op::NormalizeCallable` builds is bound. A value
 //!   that cannot be called records php-src's `Invalid callback NAME, REASON` text instead, which
 //!   `assert()` raises as an `Error`.
+//! - The ini wrappers are prelude functions, so a callback `ini_set()`, `ini_alter()` or
+//!   `ini_restore()` stores is bound in the wrapper's global scope, whoever calls them (#2824).
 //! - A callback stored where nothing binds it (a dynamic `assert_options()` call or `eval()`)
 //!   stays pending: the next binding site takes it, and until then `assert()` does not call it.
 //! - An error handler can throw for the `ini_set()` deprecation. php-src stores the callback
