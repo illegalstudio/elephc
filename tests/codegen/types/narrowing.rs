@@ -1102,3 +1102,20 @@ const WHILE_EXITS: &str = "\
 [{\"k\":7},{\"k\":7},{\"k\":7},\"k=7,\",{\"k\":7,\"0\":1,\"z\":2},\"s1\",\"abc3\"]\n\
 59n7n7\n\
 ";
+
+/// Verifies a local that a closure can rewrite keeps its declared type after a `while`, so the
+/// value the closure stored can be returned, whether it was captured before or after the loop.
+#[test]
+fn test_while_exit_condition_does_not_narrow_a_captured_reference() {
+    let out = compile_and_run(
+        r#"<?php
+function before(mixed $v): string { $set = function () use (&$v) { $v = "ok"; }; while (!is_array($v)) { $v = []; } $set(); return $v; }
+function after(mixed $v): string { while (!is_array($v)) { $v = []; } $set = function () use (&$v) { $v = "ok"; }; $set(); return $v; }
+function change(mixed &$v): void { $v = "ok"; }
+function passed(mixed $v): string { while (!is_array($v)) { $v = []; } change($v); return $v; }
+function aliased(mixed $v): string { $r = &$v; while (!is_array($v)) { $v = []; } $r = "ok"; return $v; }
+echo before(1), after(1), passed(1), aliased(1), "\n";
+"#,
+    );
+    assert_eq!(out, "okokokok\n");
+}

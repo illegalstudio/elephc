@@ -1340,7 +1340,8 @@ impl Checker {
     /// evaluate it to false, so `while (!is_array($v)) { ... }` leaves `$v` an array. The local
     /// keeps its storage, as it does after an `if` whose branches all diverge. A local left
     /// holding only the sentinel the loop waited for (`!== false`, `!== null`) keeps its
-    /// declared type: no later read gains from knowing that.
+    /// declared type: no later read gains from knowing that. So does a local that code behind a
+    /// later call can rewrite, through a by-reference capture or another alias.
     fn keep_loop_exit_complement(
         &mut self,
         condition: &Expr,
@@ -1350,6 +1351,7 @@ impl Checker {
         for guard in self.guard_narrowings(condition, env)? {
             if Self::narrowed_place_key_is_property(&guard.var)
                 || matches!(guard.else_ty, PhpType::Void | PhpType::False)
+                || !self.local_binding_is_unaliased(&guard.var)
             {
                 continue;
             }
