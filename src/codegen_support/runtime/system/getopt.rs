@@ -26,11 +26,13 @@
 //!   the `Array to string conversion` warning, an object's `__toString()`, and the `Error` an
 //!   object without one throws. The name is cut at its first NUL byte as php-src's `estrdup()`
 //!   copy is.
-//! - That conversion runs PHP code that can throw. While the long options are converted, a
-//!   cleanup record in the exception activation chain points `__rt_getopt_unwind` at this
-//!   frame, which then releases the table, the names already copied, the projected long
-//!   options and the value being converted. Each owner slot is cleared before its normal
-//!   release, so a throw never releases anything twice.
+//! - That conversion runs PHP code that can throw, or reassign the variable the borrowed cell
+//!   came from, which would free its array: the walk holds its own reference to the long
+//!   options (an indexed array's projection, or the hash retained), as php-src's by-value
+//!   parameter does. While the long options are converted, a cleanup record in the exception
+//!   activation chain points `__rt_getopt_unwind` at this frame, which then releases the
+//!   table, the names already copied, that reference and the value being converted. Each
+//!   owner slot is cleared before its normal release, so a throw never releases anything twice.
 //! - The table of options lives in one heap block of 32-byte entries: the option byte (0 for
 //!   a long option), how much value it takes (0 none, 1 required, 2 optional), and the
 //!   long name's heap copy and length. The block and the copies are freed before returning.
@@ -218,7 +220,7 @@ fn emit_unwind(emitter: &mut Emitter) {
     load_unwound(&mut a, ret, OPTS);
     a.call("__rt_heap_free");
     a.label("table_released");
-    a.note("-- the indexed array's hash projection --");
+    a.note("-- the long options hash: an indexed array's projection or a retained hash --");
     load_unwound(&mut a, ret, LONG_OWNED);
     a.bri(Cond::Eq, ret, 0, "done");
     a.call("__rt_decref_hash");
@@ -234,7 +236,10 @@ fn load_unwound(a: &mut Asm<'_>, dst: &str, slot: usize) {
     a.load_word(dst, dst, 0);
 }
 
-/// Turns the `$long_options` cell into a hash to walk, and counts its entries into `CURSOR`.
+/// Turns the `$long_options` cell into a hash this frame owns, and counts its entries into
+/// `CURSOR`. The cell is borrowed, and converting an entry runs PHP code that can reassign the
+/// variable it came from, so the walk keeps its own reference: an indexed array's projection,
+/// or a retained hash. `LONG_OWNED` holds it until the pass releases it or a throw unwinds.
 fn load_long_options(a: &mut Asm<'_>) {
     let [t0, ..] = a.t;
     let ret = a.ret;
@@ -254,7 +259,12 @@ fn load_long_options(a: &mut Asm<'_>) {
     a.store(ret, LONG_HASH);
     a.jmp("long_count");
     a.label("long_hash");
+    a.note("-- a hash is retained: the conversions run PHP code that can drop the caller's --");
     a.store(low, LONG_HASH);
+    a.load(ret, LONG_HASH);
+    a.call("__rt_incref");
+    a.load(ret, LONG_HASH);
+    a.store(ret, LONG_OWNED);
     a.label("long_count");
     let table = a.arg(0);
     a.load(table, LONG_HASH);

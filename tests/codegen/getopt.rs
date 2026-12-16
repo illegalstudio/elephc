@@ -196,6 +196,62 @@ echo implode(",", array_keys(\getopt("a"))), "\n";
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
+/// A `__toString()` that reassigns or edits the variable holding `$long_options` leaves the
+/// parse reading the array it was given, as php-src's by-value parameter does, for a hash and
+/// for an indexed array, and a throw after the drop releases it.
+#[test]
+fn test_getopt_keeps_long_options_a_conversion_drops() {
+    let source = r#"<?php
+class Drop {
+    public function __construct(private string $name, private bool $throws = false) {}
+    public function __toString(): string {
+        if ($this->name === "named") {
+            $GLOBALS['named'] = null;
+        } elseif ($this->name === "listed") {
+            $GLOBALS['listed'] = null;
+        } else {
+            $GLOBALS['thrown'] = null;
+        }
+        $GLOBALS['noise'] = str_repeat("z", 40);
+        if ($this->throws) {
+            throw new RuntimeException("dropped");
+        }
+        return "b";
+    }
+}
+class Edit {
+    public function __toString(): string {
+        $GLOBALS['edited']['second'] = "zz";
+        $GLOBALS['edited'][] = "added";
+        return "b";
+    }
+}
+for ($i = 0; $i < 20; $i++) {
+    $named = ["first" => new Drop("named"), "second" => str_repeat("c", 2), "third" => "d:"];
+    $fromNamed = getopt("", $named);
+    $listed = [new Drop("listed"), str_repeat("c", 2), "d:"];
+    $fromListed = getopt("", $listed);
+    $edited = ["first" => new Edit(), "second" => str_repeat("c", 2), "third" => "d:"];
+    $fromEdited = getopt("", $edited);
+    $thrown = ["first" => new Drop("thrown", true), "second" => str_repeat("c", 2)];
+    try {
+        getopt("", $thrown);
+    } catch (RuntimeException $e) {
+        $message = $e->getMessage();
+    }
+}
+echo implode(",", array_keys($fromNamed)), " ", $fromNamed["d"], "\n";
+echo implode(",", array_keys($fromListed)), "\n";
+echo implode(",", array_keys($fromEdited)), " ", $edited["second"], ",", $edited[0], "\n";
+echo $message, " ", var_export($named, true), var_export($thrown, true), "\n";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["--b", "--cc", "--d=x", "--zz"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "b,cc,d x\nb,cc,d\nb,cc,d zz,added\ndropped NULLNULL\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Repeated options, converted long options and both result shapes release everything.
 #[test]
 fn test_getopt_releases_its_results() {
