@@ -36,7 +36,7 @@ pub(super) fn lower_echo_if_flag_set(ctx: &mut FunctionContext<'_>, inst: &Instr
             ctx.emitter.instruction(&format!("and {result}, {result}, {scratch}")); // keep the selected flag bits
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("and {result}, {scratch}"));         // keep the selected flag bits
+            ctx.emitter.instruction(&format!("and {result}, {scratch}"));       // keep the selected flag bits
         }
     }
     let skip = ctx.next_label("echo_if_flag_skip");
