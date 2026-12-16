@@ -124,6 +124,16 @@ libc = "0.2"
 stacker = "0.1"
 bitflags = "2"
 serde_json = "1"
+# SIMD newline and byte search over the listing text (`crate::linker::inhouse`). Already in the
+# lock as a transitive dependency, so this pins no new version.
+memchr = "2"
+# Writes the user program's object file directly (`crate::linker::inhouse`): handing the system
+# assembler a large text listing was the biggest share of build and test CPU. Already in the
+# lock as a transitive dependency; only its Mach-O writer features are enabled here.
+object = { version = "0.37", default-features = false, features = ["write_std", "macho"] }
+# The hasher rustc itself uses for short, non-adversarial, internal keys; see `crate::fast_hash`.
+# Already in the lock as a transitive dependency, so this pins no new version.
+rustc-hash = "1.1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 # `elephc monitor https://…` verifies the certificate before speaking the probe

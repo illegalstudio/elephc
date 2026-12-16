@@ -75,8 +75,28 @@ pub(super) fn default_macos_library_paths() -> Vec<&'static str> {
         .collect()
 }
 
+/// Reads the `Version` key of `<sdk_path>/SDKSettings.json`, the value `xcrun --show-sdk-version`
+/// reports, without spawning a process. Returns `None` for a missing or unreadable file.
+fn sdk_settings_version(sdk_path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(Path::new(sdk_path).join("SDKSettings.json")).ok()?;
+    parse_sdk_settings_version(&text)
+}
+
+/// Extracts the non-empty `Version` string from SDKSettings.json text.
+fn parse_sdk_settings_version(text: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    let version = json.get("Version")?.as_str()?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
 /// Returns the version of the named Apple SDK, with the existing `15.0` fallback.
-pub(super) fn macos_sdk_version(sdk: &str) -> String {
+///
+/// The version is read from the resolved SDK's `SDKSettings.json`: a `xcrun` spawn costs about as
+/// much as a fifth of the link itself. `xcrun` stays the fallback for an SDK without that file.
+pub(super) fn macos_sdk_version(sdk: &str, sdk_path: &str) -> String {
+    if let Some(version) = sdk_settings_version(sdk_path) {
+        return version;
+    }
     match Command::new("xcrun")
         .args(["--sdk", sdk, "--show-sdk-version"])
         .output()
@@ -93,9 +113,80 @@ pub(super) fn macos_sdk_version(sdk: &str) -> String {
     }
 }
 
+/// Returns the developer directory that contains `sdk_path` (`<dir>/SDKs/...` for the Command
+/// Line Tools, `<dir>/Platforms/<name>.platform/Developer/SDKs/...` for Xcode), if recognisable.
+fn developer_dir_of_sdk(sdk_path: &str) -> Option<&str> {
+    if let Some(index) = sdk_path.find("/Platforms/") {
+        return Some(&sdk_path[..index]);
+    }
+    let index = sdk_path.find("/SDKs/")?;
+    Some(&sdk_path[..index])
+}
+
+/// Returns the candidate toolchain `ld` paths for an SDK, most specific first.
+fn direct_linker_candidates(sdk_path: &str) -> Vec<std::path::PathBuf> {
+    let Some(dir) = developer_dir_of_sdk(sdk_path) else {
+        return Vec::new();
+    };
+    let dir = Path::new(dir);
+    vec![
+        dir.join("Toolchains/XcodeDefault.xctoolchain/usr/bin/ld"),
+        dir.join("usr/bin/ld"),
+    ]
+}
+
+/// Returns the real toolchain linker belonging to the resolved SDK, bypassing `/usr/bin/ld`.
+///
+/// `/usr/bin/ld` is a selector stub that resolves the developer directory and then execs the real
+/// linker; calling the real one directly saves that hop on every link (measured 6-12 ms wall and
+/// 10-14 ms CPU of roughly 60). `DEVELOPER_DIR` and `TOOLCHAINS` are honoured by the stub only, so
+/// when either is set the stub is kept. `None` keeps the plain `ld` lookup.
+pub(super) fn direct_linker(sdk_path: &str) -> Option<std::path::PathBuf> {
+    if std::env::var_os("DEVELOPER_DIR").is_some() || std::env::var_os("TOOLCHAINS").is_some() {
+        return None;
+    }
+    direct_linker_candidates(sdk_path)
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The version comes from the SDK settings file's `Version` key.
+    #[test]
+    fn sdk_settings_version_is_read_from_the_version_key() {
+        let text = r#"{"DisplayName":"macOS 27.2","Version":"27.2","CanonicalName":"macosx27.2"}"#;
+        assert_eq!(parse_sdk_settings_version(text).as_deref(), Some("27.2"));
+        assert_eq!(parse_sdk_settings_version(r#"{"Version":""}"#), None);
+        assert_eq!(parse_sdk_settings_version(r#"{"DisplayName":"x"}"#), None);
+        assert_eq!(parse_sdk_settings_version("not json"), None);
+    }
+
+    /// A missing settings file yields `None` so the caller falls back to `xcrun`.
+    #[test]
+    fn missing_sdk_settings_file_has_no_version() {
+        assert_eq!(sdk_settings_version("/nonexistent/elephc/MacOSX.sdk"), None);
+    }
+
+    /// The Command Line Tools and Xcode SDK layouts map to their toolchain linkers.
+    #[test]
+    fn direct_linker_candidates_cover_clt_and_xcode_layouts() {
+        let clt = direct_linker_candidates("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
+        assert_eq!(
+            clt.last().unwrap().to_str().unwrap(),
+            "/Library/Developer/CommandLineTools/usr/bin/ld"
+        );
+        let xcode = direct_linker_candidates(
+            "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk",
+        );
+        assert_eq!(
+            xcode.first().unwrap().to_str().unwrap(),
+            "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld"
+        );
+        assert!(direct_linker_candidates("/somewhere/else").is_empty());
+    }
 
     /// Verifies an empty SDK result yields an actionable Xcode tools hint.
     #[test]

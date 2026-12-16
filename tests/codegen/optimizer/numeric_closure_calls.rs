@@ -30,7 +30,6 @@ fn run(source: &str, optimized: bool) -> (String, String) {
         assert!(php.status.success(), "{}", String::from_utf8_lossy(&php.stderr));
         assert_eq!(stdout.as_bytes(), php.stdout, "actual PHP oracle");
     }
-    fs::remove_dir_all(dir).unwrap();
     (stdout, stderr)
 }
 
@@ -111,7 +110,6 @@ fn test_numeric_closure_calls_all_supported_targets() {
             assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
             let asm = fs::read_to_string(path.with_extension("s")).unwrap();
             assert_eq!(asm.contains("__eir_numeric_closure_"), optimized, "{target}");
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }
@@ -188,7 +186,6 @@ fn test_numeric_closure_calls_preserve_monitoring_identity() {
         assert!(asm.contains("__eir_numeric_closure_"), "{target}");
         assert!(asm.matches("instrument: enter (--instrument)").count() >= 3, "original and specialized PHP entries retain hooks on {target}");
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Neither literal nor dynamic lookup can discover private entries, including a collision suffix.
@@ -247,7 +244,6 @@ echo NumericClosureCaller::total($argc * 1000);
         assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
         assert!(fs::read_to_string(path.with_extension("s")).unwrap().contains("__eir_numeric_closure_"), "{target}");
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Scalar calls exposed before and after counter specialization share one private body.
@@ -269,7 +265,6 @@ echo late_numeric_entry($argc * 1000);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let ir = String::from_utf8(output.stdout).unwrap();
     assert_eq!(ir.lines().filter(|line| line.trim_start().starts_with("function __eir_numeric_closure_")).count(), 1, "{ir}");
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Distinct physical closure symbols cannot inherit a case-folded owner's numeric body.

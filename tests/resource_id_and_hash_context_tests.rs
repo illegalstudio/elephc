@@ -75,13 +75,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -190,7 +188,6 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     write_fixture_files(&dir);
     let bin = compile(&dir, source, prefix, &[]);
     assert_eq!(run_binary_in(&dir, &bin), expected);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Compiles `source` once, runs the resulting binary TWICE, and returns both stdouts.
@@ -204,7 +201,6 @@ fn run_twice(prefix: &str, source: &str) -> (String, String) {
     let bin = compile(&dir, source, prefix, &[]);
     let first = run_binary_in(&dir, &bin);
     let second = run_binary_in(&dir, &bin);
-    let _ = fs::remove_dir_all(&dir);
     (first, second)
 }
 
@@ -236,7 +232,6 @@ fn assert_program_output_and_clean_heap(prefix: &str, source: &str, expected_std
         stderr.contains("leak summary: clean"),
         "heap summary is not clean:\n{stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Runs `source` under `--heap-debug` and asserts stdout plus an EXACT live-block count.
@@ -269,7 +264,6 @@ fn assert_program_output_and_live_blocks(
         stderr.contains(&format!("live_blocks={expected_live_blocks}")),
         "expected exactly {expected_live_blocks} live blocks:\n{stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// PHP source that opens two files and a directory, dumping each resource.
@@ -541,7 +535,6 @@ echo hash_final($c), "\n";
         !stdout.contains("d41d8cd98f00b204e9800998ecf8427e"),
         "a digest reached stdout after the context was spent: {stdout}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Regression pin: digests, `hash_copy()` independence and binary mode are unchanged.
@@ -1039,7 +1032,6 @@ echo $n, "\n";
         stderr.contains("leak summary: clean"),
         "heap summary is not clean:\n{stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Returns the assembly slice between two labels, including the start and excluding the end.

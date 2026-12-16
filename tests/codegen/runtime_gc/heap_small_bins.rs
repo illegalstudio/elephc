@@ -58,12 +58,6 @@ fn instrument(runtime: &str, label: &str, counter: &str) -> String {
 #[test]
 fn test_heap_small_bins_persistent_churn_has_bounded_probes() {
     let dir = make_cli_test_dir("elephc_small_bin_probes");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        /// Removes only this harness's uniquely allocated directory on success or failure.
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-    }
-    let _cleanup = Cleanup(dir.clone());
     let (user, runtime, requirements) =
         compile_source_to_asm_with_options("<?php", &dir, 8 * 1024 * 1024, false, false);
     let runtime = instrument(&runtime, "__rt_heap_alloc_small_bin_scan", "_small_bin_alloc_probes");

@@ -79,10 +79,9 @@ mod string_write_offsets;
 mod runtime_class_messages;
 mod literal_parameter_guards;
 pub(in crate::codegen) use literal_parameter_guards::{
-    emit_boxed_literal_parameter_guard, emit_invoker_class_name_lookup,
-    refuse_invoker_argument_loaded, refuse_invoker_argument_static,
+    emit_boxed_literal_parameter_guard, emit_invoker_refuse_argument_helper,
+    INVOKER_REFUSE_ARGUMENT_HELPER,
 };
-pub(in crate::codegen) use objects::RUNTIME_TAGS;
 mod scoped_constants;
 mod static_locals;
 mod static_properties;

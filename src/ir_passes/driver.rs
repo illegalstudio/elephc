@@ -1,7 +1,7 @@
 //! Purpose:
 //! Fixed-point driver for mutating EIR transformation passes. Runs the
 //! applicable registered passes over each function repeatedly until none reports
-//! a change, re-validating the function after every pass that runs in debug/test builds.
+//! a change, re-validating the function after every pass that reports a change in debug/test builds.
 //!
 //! Called from:
 //! - `crate::pipeline::compile()` via `optimize_module`, after AST-to-EIR
@@ -19,7 +19,8 @@
 //!   (or expose calls) so the next round can inline more. The first round
 //!   reproduces the previous "inline once, then optimize" behavior; later rounds
 //!   only add optimization, never change semantics.
-//! - Validation after each applicable pass and the per-function non-convergence
+//! - Validation after each pass that reports a change (plus one when a function's
+//!   run ends, for a pass that changed it without reporting) and the per-function non-convergence
 //!   panic are gated on `debug_assertions`, so they are active in `cargo build`/
 //!   `cargo test` and compile out of `--release`. In release, hitting either
 //!   iteration cap simply stops and proceeds with the current IR.
@@ -407,10 +408,31 @@ fn for_each_function(
     changed
 }
 
+/// Safety net for a pass that changes the function without reporting it.
+///
+/// Passes are validated right after they report a change, so only passes that ran and
+/// reported nothing can leave unchecked IR behind. One validation when the driver leaves
+/// catches that case; the panic cannot name a pass because none reported a change.
+#[cfg(debug_assertions)]
+fn validate_unreported_changes(function: &Function, unvalidated: bool) {
+    if !unvalidated {
+        return;
+    }
+    if let Err(error) = crate::ir::validate_function(function) {
+        panic!(
+            "EIR pass driver left invalid IR in function '{}': {:?}; no reporting pass is to \
+             blame, so a pass changed the function without reporting it",
+            function.name, error
+        );
+    }
+}
+
 /// Runs the given passes over one function to a fixed point, returning whether the
 /// function was modified at all (so the module-level loop can detect convergence).
-/// After each pass that runs, in debug/test builds, the function is re-validated
-/// and any malformed IR panics naming the offending pass. Non-convergence within
+/// After each pass that reports a change, in debug/test builds, the function is
+/// re-validated and any malformed IR panics naming the offending pass; one more
+/// validation when the driver leaves covers a pass that changed the function
+/// without reporting it. Non-convergence within
 /// the cap panics in debug and stops (keeping current IR) in release.
 pub fn run_function_passes(
     function: &mut Function,
@@ -418,6 +440,9 @@ pub fn run_function_passes(
     data: &mut DataPool,
 ) -> bool {
     let mut modified = false;
+    // True while a pass has run since the last validation without reporting a change.
+    #[cfg(debug_assertions)]
+    let mut unvalidated = false;
     for _ in 0..MAX_PASS_ITERATIONS {
         let mut changed = false;
         for pass in passes {
@@ -426,17 +451,24 @@ pub fn run_function_passes(
             }
             let pass_changed = pass.run(function, data);
             #[cfg(debug_assertions)]
-            if let Err(error) = crate::ir::validate_function(function) {
-                panic!(
-                    "EIR pass '{}' produced invalid IR in function '{}': {:?}",
-                    pass.name(),
-                    function.name,
-                    error
-                );
+            if pass_changed {
+                if let Err(error) = crate::ir::validate_function(function) {
+                    panic!(
+                        "EIR pass '{}' produced invalid IR in function '{}': {:?}",
+                        pass.name(),
+                        function.name,
+                        error
+                    );
+                }
+                unvalidated = false;
+            } else {
+                unvalidated = true;
             }
             changed |= pass_changed;
         }
         if !changed {
+            #[cfg(debug_assertions)]
+            validate_unreported_changes(function, unvalidated);
             return modified;
         }
         modified = true;

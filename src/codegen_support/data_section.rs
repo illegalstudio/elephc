@@ -110,6 +110,8 @@ pub struct DataSection {
     static_local_dedup: HashMap<String, usize>,
     extern_callback_slots: Vec<String>,
     invoker_owner_visitors: HashMap<usize, String>,
+    shared_helpers: std::collections::HashSet<&'static str>,
+    dense_words: std::collections::HashSet<String>,
 }
 
 impl DataSection {
@@ -131,7 +133,14 @@ impl DataSection {
             static_local_dedup: HashMap::new(),
             extern_callback_slots: Vec::new(),
             invoker_owner_visitors: HashMap::new(),
+            shared_helpers: std::collections::HashSet::new(),
+            dense_words: std::collections::HashSet::new(),
         }
+    }
+
+    /// Claims the right to emit one module-level helper routine; true only for the first caller.
+    pub(crate) fn claim_shared_helper(&mut self, label: &'static str) -> bool {
+        self.shared_helpers.insert(label)
     }
 
     /// Shares one physical-slot visitor among invokers with the same argument count.
@@ -238,6 +247,16 @@ impl DataSection {
         self.comm_dedup.contains_key(label)
     }
 
+    /// Like [`Self::add_words`], but the record is written six words per `.quad` directive.
+    ///
+    /// Meant for long homogeneous tables whose text size matters; the layout in memory is the
+    /// same as the one-word-per-line form.
+    pub fn add_words_dense(&mut self, words: Vec<DataWord>) -> String {
+        let label = self.add_words(words);
+        self.dense_words.insert(label.clone());
+        label
+    }
+
     /// Adds words to the current runtime or metadata collection.
     pub fn add_words(&mut self, words: Vec<DataWord>) -> String {
         if let Some(label) = self.word_dedup.get(&words) {
@@ -307,6 +326,21 @@ impl DataSection {
         }
         for (label, words) in &self.word_entries {
             out.push_str(&format!(".p2align 3\n.globl {}\n{}:\n", label, label));
+            if self.dense_words.contains(label) {
+                // Six words per directive keeps the eval native inventory rows compact.
+                for chunk in words.chunks(6) {
+                    let operands = chunk
+                        .iter()
+                        .map(|word| match word {
+                            DataWord::U64(value) => format!("{}", value),
+                            DataWord::Symbol(symbol) => symbol.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push_str(&format!("    .quad {}\n", operands));
+                }
+                continue;
+            }
             for word in words {
                 match word {
                     DataWord::U64(value) => {

@@ -11,12 +11,7 @@
 use super::*;
 
 /// Removes only the directory allocated for the cross-target emitter fixture.
-struct DispatchDirectory(std::path::PathBuf);
-
-impl Drop for DispatchDirectory {
-    /// Cleans source and generated assembly on success and assertion failure.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
+struct DispatchDirectory(crate::support::TestDir);
 
 /// Selects a function's main body without including adjacent functions or runtime data.
 fn function_body<'a>(assembly: &'a str, name: &str) -> &'a str {

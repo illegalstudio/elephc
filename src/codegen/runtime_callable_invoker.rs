@@ -284,8 +284,9 @@ fn emit_runtime_callable_invoker_impl(
     invoker: &RuntimeCallableInvoker<'_>,
     catch_native_throws: bool,
 ) {
+    ensure_invoker_ref_cell_value_helper(emitter, data);
     let call_reg = abi::nested_call_reg(emitter);
-    let escape_label = format!("{}_eval_escape", local_label_prefix(invoker.label, emitter.target));
+    let escape_label = format!("{}_eval_escape",local_label_prefix(invoker.label, emitter.target));
     let argument_owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, invoker.sig.params.len());
     let frame_size = argument_owners.frame_size();
     let owner_visitor = prepare_invoker_owner_visitor(
@@ -354,18 +355,26 @@ fn emit_runtime_callable_invoker_impl(
     } else {
         emit_boxed_invoker_return(emitter, &ret_ty);
     }
-    ctx.argument_owners.finish_return(emitter);
-    emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
-    ctx.argument_owners.unlink_frame(emitter);
+    if ctx.argument_owners.shares_exit_routines() {
+        ctx.argument_owners.emit_shared_exit_normal(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
+    } else {
+        ctx.argument_owners.finish_return(emitter);
+        emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
+        ctx.argument_owners.unlink_frame(emitter);
+    }
     // Restore before tearing down the frame (and on the escape path below): the boxed
     // Mixed result travels in return registers, which these loads never touch.
     emit_invoker_callee_saved_restores(emitter);
     abi::emit_frame_restore(emitter, frame_size);
     abi::emit_return(emitter);
     emitter.label(&escape_label);
-    emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
-    ctx.argument_owners.release_all(emitter);
-    ctx.argument_owners.unlink_frame(emitter);
+    if ctx.argument_owners.shares_exit_routines() {
+        ctx.argument_owners.emit_shared_exit_escape(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
+    } else {
+        emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
+        ctx.argument_owners.release_all(emitter);
+        ctx.argument_owners.unlink_frame(emitter);
+    }
     if catch_native_throws {
         emit_null_invoker_result(emitter);
     }
@@ -1695,8 +1704,68 @@ fn emit_box_loaded_invoker_ref_cell_value_as_mixed(
     emit_materialize_invoker_ref_cell_value_as_mixed(ref_cell_reg, tag_reg, emitter, ctx);
 }
 
+/// Module label of the shared routine that turns a ref-cell payload into an owned Mixed cell.
+///
+/// Every by-value Mixed argument of every descriptor invoker used to inline this decode (about
+/// forty lines per site); the sites now call one global routine instead.
+const INVOKER_REF_CELL_VALUE_HELPER: &str = "__elephc_invoker_ref_cell_value";
+
 /// Retains an already boxed Mixed source or boxes one raw ref-cell payload.
+///
+/// Calls the shared routine: the cell pointer travels in the first raw hash register and the
+/// source tag in the second (`x1`/`x2`, `rdi`/`rsi`), the owned Mixed cell comes back in the
+/// integer result register. Like the inline sequence it replaced, it clobbers every caller-saved
+/// register and preserves the callee-saved scratch registers the invoker body uses.
 fn emit_materialize_invoker_ref_cell_value_as_mixed(
+    ref_cell_reg: &str,
+    source_tag_reg: &str,
+    emitter: &mut Emitter,
+    _ctx: &mut InvokerEmitContext,
+) {
+    let (cell_arg, tag_arg, _) = raw_hash_value_regs(emitter);
+    if ref_cell_reg == cell_arg && source_tag_reg == tag_arg {
+        // already in place
+    } else if ref_cell_reg == tag_arg || source_tag_reg == cell_arg {
+        // the two moves would overwrite each other's source: go through the stack
+        abi::emit_push_reg_pair(emitter, ref_cell_reg, source_tag_reg);
+        abi::emit_pop_reg_pair(emitter, cell_arg, tag_arg);
+    } else {
+        if ref_cell_reg != cell_arg {
+            abi::emit_reg_move(emitter, cell_arg, ref_cell_reg);
+        }
+        if source_tag_reg != tag_arg {
+            abi::emit_reg_move(emitter, tag_arg, source_tag_reg);
+        }
+    }
+    abi::emit_call_label(emitter, INVOKER_REF_CELL_VALUE_HELPER);
+}
+
+/// Emits the shared ref-cell materialization routine once per module.
+///
+/// The body is the former per-site sequence, run in its own frame (the call would otherwise
+/// leave the x86_64 stack misaligned for the boxing calls inside it).
+fn ensure_invoker_ref_cell_value_helper(emitter: &mut Emitter, data: &mut DataSection) {
+    if !data.claim_shared_helper(INVOKER_REF_CELL_VALUE_HELPER) {
+        return;
+    }
+    let (cell_arg, tag_arg, _) = raw_hash_value_regs(emitter);
+    let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 0);
+    let mut ctx = InvokerEmitContext::new(
+        INVOKER_REF_CELL_VALUE_HELPER, owners, false, false, Vec::new(), emitter.target);
+    let scope = emitter.begin_out_of_line();
+    emitter.blank();
+    emitter.comment("shared invoker ref-cell value materialization");
+    emitter.raw(".align 2");
+    emitter.label_global(INVOKER_REF_CELL_VALUE_HELPER);
+    abi::emit_frame_prologue(emitter, 16);
+    emit_materialize_invoker_ref_cell_value_inline(cell_arg, tag_arg, emitter, &mut ctx);
+    abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
+    emitter.end_out_of_line(scope);
+}
+
+/// Inline form of the ref-cell materialization: retains a boxed Mixed source or boxes the payload.
+fn emit_materialize_invoker_ref_cell_value_inline(
     ref_cell_reg: &str,
     source_tag_reg: &str,
     emitter: &mut Emitter,
@@ -4050,7 +4119,13 @@ mod tests {
                 let escape_label = format!("{}_eval_escape", local_label_prefix(invoker.label, target));
                 assert!(escape_label.starts_with(target.platform.local_label_prefix()), "{name}");
                 let escape = asm.split_once(&format!("{escape_label}:")).unwrap().1;
-                assert_eq!(escape.matches("__rt_cleanup_invoke").count(), 2, "{name}: {eval_boundary}");
+                // The owner releases (one guarded cleanup per slot) run in the shared escape routine.
+                assert_eq!(escape.matches("__rt_cleanup_invoke").count(), 0, "{name}: {eval_boundary}");
+                assert_eq!(escape.matches(crate::codegen_support::runtime::INVOKER_EXIT_ESCAPE).count(), 1,
+                    "{name}: {eval_boundary}");
+                assert_eq!(asm.matches(crate::codegen_support::runtime::INVOKER_EXIT_NORMAL).count(), 1,
+                    "{name}: {eval_boundary}");
+                assert_eq!(asm.matches("__elephc_invoker_args_abort").count() >= 1, true, "{name}");
                 assert_eq!(escape.contains("__rt_throw_current"), !eval_boundary, "{name}: {eval_boundary}");
             }
         }
@@ -4152,7 +4227,7 @@ mod tests {
                 Arch::X86_64 => ("r12", "r13", format!("je {label}")),
             };
 
-            emit_materialize_invoker_ref_cell_value_as_mixed(
+            emit_materialize_invoker_ref_cell_value_inline(
                 ref_cell_reg,
                 source_tag_reg,
                 &mut emitter,
@@ -4183,10 +4258,105 @@ mod tests {
                 Arch::AArch64 => ("x19", "x20", "ldr x20, [x19, #8]"),
                 Arch::X86_64 => ("r12", "r13", "mov r13, QWORD PTR [r12 + 8]"),
             };
-            emit_materialize_invoker_ref_cell_value_as_mixed(storage, source_tag, &mut emitter, &mut ctx);
+            emit_materialize_invoker_ref_cell_value_inline(storage, source_tag, &mut emitter, &mut ctx);
             let assembly = emitter.output();
             assert!(assembly.contains(load_tag), "{name}: {assembly}");
             assert!(assembly.find(load_tag).unwrap() < assembly.find("__rt_mixed_from_value").unwrap(), "{name}");
+        }
+    }
+
+    /// Every site calls the one shared ref-cell routine instead of inlining the decode, on every target.
+    #[test]
+    fn invoker_ref_cell_value_sites_call_one_shared_routine_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
+            let mut ctx = InvokerEmitContext::new("shared_ref_cell", owners, false, false, Vec::new(), target);
+            let mut data = DataSection::new();
+            let (source_cell, source_tag, move_cell, move_tag) = match target.arch {
+                Arch::AArch64 => ("x19", "x20", "mov x1, x19", "mov x2, x20"),
+                Arch::X86_64 => ("r12", "r13", "mov rdi, r12", "mov rsi, r13"),
+            };
+            for _ in 0..3 {
+                emit_materialize_invoker_ref_cell_value_as_mixed(source_cell, source_tag, &mut emitter, &mut ctx);
+                ensure_invoker_ref_cell_value_helper(&mut emitter, &mut data);
+            }
+            let asm = emitter.output();
+            let trimmed: Vec<&str> = asm.lines().map(str::trim_start).collect();
+            let count_of = |text: &str| {
+                trimmed.iter().filter(|line| **line == text || line.starts_with(&format!("{text} "))).count()
+            };
+            assert_eq!(count_of(move_cell), 3,
+                "{name}: each site moves the cell register into the first argument register: {asm}");
+            assert_eq!(count_of(move_tag), 3,
+                "{name}: each site moves the tag register into the second argument register: {asm}");
+            assert_no_foreign_arch_registers(name, target.arch, &asm);
+            assert_eq!(asm.matches("__rt_mixed_from_value").count(), 1, "{name}: one boxing sequence in total");
+            let definitions = asm.lines()
+                .filter(|line| !line.starts_with(' ') && line.ends_with(&format!("{INVOKER_REF_CELL_VALUE_HELPER}:")))
+                .count();
+            assert_eq!(definitions, 1, "{name}: the routine is emitted exactly once: {asm}");
+            let calls = asm.lines().filter(|line| {
+                line.trim_start().starts_with("bl ") || line.trim_start().starts_with("call ")
+            }).filter(|line| line.ends_with(INVOKER_REF_CELL_VALUE_HELPER)).count();
+            assert_eq!(calls, 3, "{name}: {asm}");
+        }
+    }
+
+    /// Fails when `asm` names a register of the architecture other than `arch` (token-wise, so
+    /// labels and symbols that merely contain a register-like substring do not count).
+    fn assert_no_foreign_arch_registers(name: &str, arch: Arch, asm: &str) {
+        const X86_REGS: &[&str] = &[
+            "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp", "r8", "r9", "r10", "r11", "r12",
+            "r13", "r14", "r15",
+        ];
+        for token in asm.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let aarch64_reg = token.len() > 1
+                && (token.starts_with('x') || token.starts_with('w'))
+                && token[1..].chars().all(|c| c.is_ascii_digit());
+            match arch {
+                Arch::X86_64 => assert!(!aarch64_reg, "{name}: AArch64 register `{token}` in x86_64 output: {asm}"),
+                Arch::AArch64 => assert!(!X86_REGS.contains(&token), "{name}: x86_64 register `{token}` in AArch64 output: {asm}"),
+            }
+        }
+    }
+
+    /// The call-site argument set-up handles sources already in place and sources that swap the
+    /// argument registers, with the target's own register names.
+    #[test]
+    fn invoker_ref_cell_value_site_argument_setup_handles_coinciding_registers() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let (cell_arg, tag_arg) = match target.arch {
+                Arch::AArch64 => ("x1", "x2"),
+                Arch::X86_64 => ("rdi", "rsi"),
+            };
+            let site = |cell: &str, tag: &str| {
+                let mut emitter = Emitter::new(target);
+                let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
+                let mut ctx = InvokerEmitContext::new("coinciding_ref_cell", owners, false, false, Vec::new(), target);
+                emit_materialize_invoker_ref_cell_value_as_mixed(cell, tag, &mut emitter, &mut ctx);
+                emitter.output()
+            };
+
+            let in_place = site(cell_arg, tag_arg);
+            assert!(!in_place.contains("mov ") && !in_place.contains("stp ") && !in_place.contains("rsp"),
+                "{name}: sources already in the argument registers need no set-up: {in_place}");
+            assert!(in_place.contains(INVOKER_REF_CELL_VALUE_HELPER), "{name}: {in_place}");
+            assert_no_foreign_arch_registers(name, target.arch, &in_place);
+
+            let swapped = site(tag_arg, cell_arg);
+            let (store, load) = match target.arch {
+                Arch::AArch64 => ("stp x2, x1, [sp, #-16]!", "ldp x1, x2, [sp], #16"),
+                Arch::X86_64 => ("mov QWORD PTR [rsp], rsi", "mov rdi, QWORD PTR [rsp]"),
+            };
+            assert!(swapped.contains(store) && swapped.contains(load),
+                "{name}: swapped sources must go through the stack: {swapped}");
+            assert!(swapped.find(store).unwrap() < swapped.find(load).unwrap()
+                && swapped.find(load).unwrap() < swapped.find(INVOKER_REF_CELL_VALUE_HELPER).unwrap(),
+                "{name}: {swapped}");
+            assert_no_foreign_arch_registers(name, target.arch, &swapped);
         }
     }
 

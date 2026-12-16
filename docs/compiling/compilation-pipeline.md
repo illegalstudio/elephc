@@ -226,7 +226,59 @@ behind a flag.
 
 ## Tail: assemble and link
 
-The generated assembly is written out and assembled into an object file. Only
+The generated assembly is written out and assembled into an object file. On
+macOS AArch64 the compiler assembles in its own process (the in-tree assembler,
+`src/linker/inhouse/`), for both the program and the cached runtime object: the
+system `as` spends most of a build's CPU matching each instruction against its
+aliases. The in-tree assembler handles the subset of the assembly language the
+code generator writes and writes the object `as` would write: byte for byte in
+most programs, and otherwise identical apart from the order of the local symbols
+in the symbol table (`as` lists them in the order it first met them, the in-tree
+writer in address order); a
+listing that uses anything outside that subset, and every other target (iOS,
+Linux, x86-64), goes to the system assembler exactly as before.
+`ELEPHC_ASM=system` forces the system assembler, `ELEPHC_ASM_VERIFY=1`
+assembles with both and fails the build if the two objects differ, and
+`ELEPHC_ASM_TRACE=1` (or a file path) reports every in-tree success and every
+fallback with its reason. A cached runtime object is reused whichever assembler
+built it, so point `ELEPHC_RUNTIME_CACHE_DIR` at a fresh directory when
+verifying.
+
+On macOS the link step runs the toolchain's own `ld` and trims two costs that
+used to be paid on every link. The SDK version for `-platform_version` is read
+from the resolved SDK's `SDKSettings.json` (`Version`; `xcrun --show-sdk-version`
+is only the fallback). The linker is the real `ld` found next to the resolved SDK
+(`<developer dir>/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld`, or
+`<developer dir>/usr/bin/ld` for the Command Line Tools) rather than the
+`/usr/bin/ld` selector stub that only resolves the developer directory and execs
+that same binary. When `DEVELOPER_DIR` or `TOOLCHAINS` is set, or the real linker
+is not where expected, the plain `ld` lookup is kept, so those variables keep
+selecting the toolchain.
+
+For macOS arm64 executables `ld` would otherwise read the SDK's `libSystem.tbd`
+umbrella plus about forty re-exported tbd files on every link, about a third of
+the linker's CPU. elephc instead generates, once per SDK, one flat
+`libSystem.tbd` holding the same arm64 exports with the same install name and
+versions, and passes its directory as the `-syslibroot`; nothing else in the link
+line changes, and the linked binary is byte-identical to the one linked against
+the real SDK. The stub lives under
+`<runtime cache dir>/libsystem-stub/<key>/usr/lib/libSystem.tbd` (the runtime
+object cache, so `ELEPHC_RUNTIME_CACHE_DIR` moves it), keyed by the SDK path, the
+SDK version, and the size and modification time of the SDK's `libSystem.tbd`, and
+is published by rename so concurrent builds never read a partial file. It applies
+only to executables for macOS arm64 whose link needs no SDK library other than
+libSystem and no framework, because `-syslibroot` also roots those lookups
+(programs linking bridges that need `-liconv`, CoreFoundation and the like use
+the real SDK). Every failure falls back to the real SDK link, exactly as before:
+a tbd that cannot be read or is not tbd version 4, a `$ld$` directive that could
+apply to the deployment target, a cache directory that cannot be written, or a
+link that fails with the stub. `ELEPHC_LIBSYSTEM=sdk` forces the real SDK,
+`ELEPHC_LIBSYSTEM_VERIFY=1` links both ways and fails the build if the outputs
+differ beyond `LC_UUID` and the code-signature blob, and
+`ELEPHC_LIBSYSTEM_TRACE=1` (or a file path) reports every stub link and fallback.
+iOS targets and Linux never use the stub.
+
+Only
 on a final-link path, logical [managed native
 requirements](native-dependencies.md) are resolved read-only from the project
 lock and verified cache receipts. Those exact archives, the cached runtime

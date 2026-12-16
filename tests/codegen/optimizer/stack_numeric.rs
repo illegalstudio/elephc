@@ -110,7 +110,6 @@ fn run_with_oracle(source: &str, php_source: &str, optimized: bool) -> (String, 
         );
         assert_eq!(stdout.as_bytes(), php.stdout, "actual PHP oracle");
     }
-    fs::remove_dir_all(dir).unwrap();
     (stdout, stderr)
 }
 
@@ -137,7 +136,6 @@ fn return_boundary_failure(source: &str, optimized: bool) {
         assert!(message.contains("TypeError"), "{message}");
         assert!(message.contains("Return value must be of type int, float returned"), "{message}");
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// An accumulator has constant heap allocations rather than one numeric cell per iteration.
@@ -244,7 +242,6 @@ sum_echo($argc + 1000);
         "the scalar rhs must not be boxed:\n{body}"
     );
     assert_eq!(run(source, true).0, "500500|");
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// A TaggedScalar array element narrows to null-as-zero int and keeps the accumulator cell.
@@ -318,7 +315,6 @@ sum_tagged_rhs($argc + 9);
         "a typed-array count must not publish a diagnostic site:\n{condition}"
     );
     assert_eq!(run(source, true).0, "45|10");
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// A missing int element is null-as-zero, and a tagged scalar sum still promotes to float.
@@ -470,7 +466,6 @@ function numeric_triple(int $n, int $seed, int $step): void {
                     "smulh x9, x0, x10"
                 }));
             }
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }
@@ -560,7 +555,6 @@ fn test_stack_numeric_typed_chain_emits_on_all_supported_targets() {
                 // float throws there, as does every other refused value.
                 assert!(assembly.contains("ret_boundary_int_refuse"), "{target}");
             }
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }

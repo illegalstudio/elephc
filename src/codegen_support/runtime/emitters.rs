@@ -215,6 +215,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     callables::emit_function_exists_lookup(emitter);
     callables::emit_callable_descriptor_release(emitter);
     callables::emit_callable_invoke_owned_args(emitter);
+    callables::emit_invoker_exits(emitter);
     callables::emit_throw_named_parameter_overwrite(emitter);
     callables::emit_throw_unknown_named_parameter(emitter);
     callables::emit_throw_positional_after_named(emitter);

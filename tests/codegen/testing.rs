@@ -500,5 +500,4 @@ exit($runner->finish());
             &*requirements
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

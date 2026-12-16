@@ -29,7 +29,6 @@ fn compile_and_run_with_flags(prefix: &str, source: &str, flags: &[&str]) -> Pro
         String::from_utf8_lossy(&compile.stderr)
     );
     let run = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(&dir).unwrap();
     let (stdout, stderr) = split_display_diagnostics(
         String::from_utf8_lossy(&run.stdout).into_owned(),
         String::from_utf8_lossy(&run.stderr).into_owned(),
@@ -498,7 +497,6 @@ fn test_ini_set_memory_limit_lowering_covers_both_architectures() {
             String::from_utf8_lossy(&output.stderr)
         );
         let asm = fs::read_to_string(dir.join("main.s")).expect("expected assembly output");
-        let _ = fs::remove_dir_all(&dir);
         assert!(
             asm.contains("__elephc_set_memory_limit()"),
             "{target}: the runtime setter was not emitted"

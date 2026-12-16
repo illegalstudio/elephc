@@ -407,7 +407,11 @@ If `--timings` is enabled, elephc prints the duration of each major phase to std
 
 elephc then invokes the system tools:
 
-On macOS, elephc drives the Apple toolchain directly:
+On macOS AArch64 the assembly step runs inside the compiler (`src/linker/inhouse/`):
+the user program and the runtime object are encoded and written as Mach-O objects
+without starting `as`, and a listing the in-tree assembler does not model is handed
+to the system `as` (see [Tail: assemble and link](../compiling/compilation-pipeline.md#tail-assemble-and-link)
+for the switches). On macOS elephc otherwise drives the Apple toolchain directly:
 
 ```bash
 as -arch arm64 -o file.o file.s
@@ -415,6 +419,12 @@ ld -arch arm64 -e _main -o file file.o -lSystem -syslibroot /path/to/sdk
 ```
 
 On Linux, elephc invokes the native assembler/linker for the requested target.
+
+On macOS the `ld` above is the toolchain's real linker, invoked directly, and an
+arm64 executable that needs no SDK library besides libSystem is linked against a
+cached flat `libSystem.tbd` instead of the SDK's umbrella (the output is
+byte-identical); see [Tail: assemble and link](../compiling/compilation-pipeline.md#tail-assemble-and-link)
+for the conditions, the fallback, and the `ELEPHC_LIBSYSTEM*` switches.
 
 - **`as`** (assembler) converts the user assembly text mnemonics into binary machine code, producing an object file (`.o`)
 - **`ld`** (linker) resolves label addresses, links the user object together with the cached runtime object, required bridge staticlibs, and requested system libraries, and produces the final native executable (Mach-O on macOS, ELF on Linux)

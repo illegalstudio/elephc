@@ -838,7 +838,6 @@ fn test_pcntl_signal_named_omitted_restart_uses_signal_aware_default() {
         false,
         false,
     );
-    let _ = fs::remove_dir_all(&dir);
     #[cfg(target_arch = "aarch64")]
     assert!(user_asm.contains("cmp x0, #14"));
     #[cfg(target_arch = "x86_64")]

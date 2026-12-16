@@ -19,14 +19,12 @@ fn check_ini_retirement(source: &str, expected: &str) {
         let compiled = elephc_cli_command(&directory).args([mode, "--heap-debug"])
             .arg(&php).output().expect("compile INI retirement fixture");
         if !compiled.status.success() {
-            fs::remove_dir_all(&directory).expect("remove failed INI retirement fixture");
             panic!("{mode}: {}", String::from_utf8_lossy(&compiled.stderr));
         }
         let output = run_binary(&directory.join("main"), &directory);
         let oracle = std::env::var_os("ELEPHC_PHP_CHECK").map(|_| {
             Command::new("php").arg("-n").arg(&php).output()
         });
-        fs::remove_dir_all(&directory).expect("remove INI retirement fixture");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{mode}: {stderr}");
         assert_eq!(output.stdout, expected.as_bytes(), "{mode}: {stderr}");

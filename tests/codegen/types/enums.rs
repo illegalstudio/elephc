@@ -135,7 +135,6 @@ fn run_enum_sixth_review_ir_off(source: &str) -> String {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).expect("enum fixture UTF-8")
     });
-    let _ = fs::remove_dir_all(&dir);
     result.unwrap_or_else(|failure| std::panic::resume_unwind(failure))
 }
 

@@ -12,7 +12,6 @@
 //!   The legacy sentinel default is covered by the rest of the suite and must keep passing.
 
 use super::*;
-use std::fs;
 
 /// The integer PHP_INT_MAX-1 (== the legacy null sentinel bit pattern) must echo as itself
 /// under the tagged representation.
@@ -506,7 +505,6 @@ fn compile_and_run_tagged_with_heap_debug(source: &str) -> crate::support::Progr
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(dir);
     output
 }
 

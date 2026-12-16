@@ -10,14 +10,7 @@
 use super::*;
 
 /// Removes this fixture's temporary directory on success and assertion failures.
-struct FixtureDirectory(std::path::PathBuf);
-
-impl Drop for FixtureDirectory {
-    /// Retires only the exact directory created for this fixture.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct FixtureDirectory(crate::support::TestDir);
 
 /// Preserves source evaluation order and catchable errors when the arithmetic result is unused.
 #[test]

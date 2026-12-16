@@ -115,7 +115,7 @@ pub(crate) fn compile_source_to_asm_with_options(
     heap_size: usize,
     gc_stats: bool,
     heap_debug: bool,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     compile_source_to_asm_with_counters(source, dir, heap_size, gc_stats, false, heap_debug)
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn compile_source_to_asm_with_native_reference_validation(
     dir: &Path,
     heap_size: usize,
     heap_debug: bool,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     let (user, runtime, requirements) = try_compile_source_to_asm_with_capabilities(
         source, dir, &HashSet::new(), heap_size, false, false, heap_debug,
         default_null_repr(), false, true, elephc::php_version::PhpVersion::default(),
@@ -141,7 +141,7 @@ pub(crate) fn compile_source_to_asm_with_counters(
     gc_stats: bool,
     counters: bool,
     heap_debug: bool,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     compile_source_to_asm_with_options_and_regex(
         source,
         dir,
@@ -162,7 +162,7 @@ fn compile_source_to_asm_with_options_and_regex(
     counters: bool,
     heap_debug: bool,
     with_regex: bool,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     compile_source_to_asm_with_defines_repr_regex_and_php_version(
         source,
         dir,
@@ -191,7 +191,7 @@ pub(crate) fn compile_source_to_asm_with_defines(
     heap_size: usize,
     gc_stats: bool,
     heap_debug: bool,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     compile_source_to_asm_with_defines_repr(
         source,
         dir,
@@ -223,7 +223,7 @@ pub(crate) fn compile_source_to_asm_with_defines_repr(
     gc_stats: bool,
     heap_debug: bool,
     null_repr: elephc::codegen::NullRepr,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     compile_source_to_asm_with_defines_repr_regex_and_php_version(
         source,
         dir,
@@ -249,7 +249,7 @@ pub(crate) fn compile_source_to_asm_with_defines_repr_and_php_version(
     heap_debug: bool,
     null_repr: elephc::codegen::NullRepr,
     php_version: elephc::php_version::PhpVersion,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     compile_source_to_asm_with_defines_repr_regex_and_php_version(
         source,
         dir,
@@ -277,7 +277,7 @@ fn compile_source_to_asm_with_defines_repr_regex_and_php_version(
     null_repr: elephc::codegen::NullRepr,
     with_regex: bool,
     php_version: elephc::php_version::PhpVersion,
-) -> (String, String, TestLinkRequirements) {
+) -> (String, RuntimeAsm, TestLinkRequirements) {
     let (user_asm, runtime_asm, link_requirements) = try_compile_source_to_asm_with_defines_repr(
         source,
         dir,
@@ -307,8 +307,7 @@ pub(crate) fn compile_source_expect_backend_error(source: &str) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
     let (user_asm, _runtime_asm, _link_requirements) = try_compile_source_to_asm_with_defines_repr(
         source,
         &dir,
@@ -321,7 +320,6 @@ pub(crate) fn compile_source_expect_backend_error(source: &str) -> String {
         false,
         elephc::php_version::PhpVersion::default(),
     );
-    let _ = fs::remove_dir_all(&dir);
     match user_asm {
         Ok(_) => panic!("expected the EIR backend to reject this program, but it compiled"),
         Err(error) => error.to_string(),
@@ -355,7 +353,7 @@ fn try_compile_source_to_asm_with_defines_repr(
     php_version: elephc::php_version::PhpVersion,
 ) -> (
     std::result::Result<String, elephc::codegen::CodegenIrError>,
-    String,
+    RuntimeAsm,
     TestLinkRequirements,
 ) {
     try_compile_source_to_asm_with_capabilities(
@@ -380,7 +378,7 @@ fn try_compile_source_to_asm_with_capabilities(
     php_version: elephc::php_version::PhpVersion,
 ) -> (
     std::result::Result<String, elephc::codegen::CodegenIrError>,
-    String,
+    RuntimeAsm,
     TestLinkRequirements,
 ) {
     elephc::compiler_stack::with_compiler_stack(|| {
@@ -416,9 +414,12 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     php_version: elephc::php_version::PhpVersion,
 ) -> (
     std::result::Result<String, elephc::codegen::CodegenIrError>,
-    String,
+    RuntimeAsm,
     TestLinkRequirements,
 ) {
+    // The whole in-process compile is CPU-bound; one machine-wide token bounds how many run
+    // at once across every test process on this machine.
+    let _cpu_token = super::machine_slots::acquire();
     elephc::codegen::set_null_repr(null_repr);
     let frontend_phase = fixture_phase_timing("frontend");
     elephc::codegen::set_compile_profile(php_version, false);
@@ -794,10 +795,9 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         runtime_features.addcslashes |= output.addcslashes;
     }
     let user_asm = generated_user_asm.map(|output| output.asm);
-    let runtime_phase = fixture_phase_timing("runtime-asm");
-    let runtime_asm =
-        elephc::codegen::generate_runtime_with_features(heap_size, target(), runtime_features);
-    drop(runtime_phase);
+    // Generated only when something dereferences it: a runtime object found on disk by its
+    // build-identity alias never needs the 2.8 MB assembly text.
+    let runtime_asm = RuntimeAsm::new(heap_size, runtime_features, null_repr, php_version);
     let link_requirements = TestLinkRequirements::new(
         check_result.required_libraries,
         elephc::codegen::link_requirements_for_runtime_features(runtime_features),
@@ -957,8 +957,7 @@ pub(crate) fn compile_harness_expect_failure(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, heap_size, false, true);
@@ -973,7 +972,6 @@ pub(crate) fn compile_harness_expect_failure(
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     stderr
 }
 
@@ -985,8 +983,7 @@ pub(crate) fn compile_harness_and_run(source: &str, heap_size: usize, harness: &
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, heap_size, false, false);
@@ -1001,7 +998,6 @@ pub(crate) fn compile_harness_and_run(source: &str, heap_size: usize, harness: &
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     stdout
 }
 
@@ -1016,8 +1012,7 @@ pub(crate) fn compile_harness_and_run_with_heap_debug(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, heap_size, false, true);
@@ -1032,7 +1027,6 @@ pub(crate) fn compile_harness_and_run_with_heap_debug(
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     stdout
 }
 
@@ -1044,8 +1038,7 @@ pub(crate) fn compile_and_run_with_gc_stats(source: &str) -> ProgramOutput {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, true, false);
@@ -1059,7 +1052,6 @@ pub(crate) fn compile_and_run_with_gc_stats(source: &str) -> ProgramOutput {
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1071,8 +1063,7 @@ pub(crate) fn compile_and_run_with_counters(source: &str) -> ProgramOutput {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_counters(source, &dir, 8_388_608, false, true, false);
@@ -1086,7 +1077,6 @@ pub(crate) fn compile_and_run_with_counters(source: &str) -> ProgramOutput {
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1127,8 +1117,7 @@ pub(crate) fn compile_and_run_capture_with_env(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options_and_regex(
@@ -1145,7 +1134,6 @@ pub(crate) fn compile_and_run_capture_with_env(
         env,
     );
 
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1168,8 +1156,7 @@ pub(crate) fn compile_and_run_capture_merged_with_heap(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options_and_regex(
@@ -1184,7 +1171,6 @@ pub(crate) fn compile_and_run_capture_merged_with_heap(
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1196,8 +1182,7 @@ pub(crate) fn compile_and_run_capture_merged_with_php_version(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_defines_repr_and_php_version(
@@ -1219,7 +1204,6 @@ pub(crate) fn compile_and_run_capture_merged_with_php_version(
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1254,8 +1238,7 @@ fn compile_and_run_capture_with_regex_options(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options_and_regex(
@@ -1282,7 +1265,6 @@ fn compile_and_run_capture_with_regex_options(
         )
     };
 
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1361,8 +1343,7 @@ fn compile_and_capture_per_argv(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_argv_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_argv_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, heap_debug);
@@ -1381,8 +1362,6 @@ fn compile_and_capture_per_argv(
         let _phase = fixture_phase_timing("diagnostics");
         super::diagnostics::preserve_heap_failures(source, &user_asm, &outputs, argvs);
     }
-    let _phase = fixture_phase_timing("cleanup");
-    let _ = fs::remove_dir_all(&dir);
     (outputs, user_asm)
 }
 
@@ -1401,8 +1380,7 @@ fn compile_heap_debug_with_asm(source: &str, heap_size: usize) -> (ProgramOutput
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, heap_size, false, true);
@@ -1417,7 +1395,6 @@ fn compile_heap_debug_with_asm(source: &str, heap_size: usize) -> (ProgramOutput
     );
 
     super::diagnostics::preserve_heap_failure(source, &user_asm, &output);
-    let _ = fs::remove_dir_all(&dir);
     (output, user_asm)
 }
 
@@ -1429,8 +1406,7 @@ pub(crate) fn compile_and_run_with_heap_debug_tagged(source: &str) -> ProgramOut
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_hd_tagged_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_hd_tagged_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) = compile_source_to_asm_with_defines_repr(
         source,
@@ -1451,7 +1427,6 @@ pub(crate) fn compile_and_run_with_heap_debug_tagged(source: &str) -> ProgramOut
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1515,8 +1490,7 @@ fn compile_and_run_with_options(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options_and_regex(
@@ -1552,7 +1526,6 @@ fn compile_and_run_with_options(
         }
     }
 
-    let _ = fs::remove_dir_all(&dir);
     if raw {
         elephc_out
     } else {
@@ -1599,11 +1572,10 @@ pub(crate) fn compile_and_run_with_php_ini(source: &str, ini: &str) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!(
+    let dir = TestDir::create(std::env::temp_dir().join(format!(
         "elephc_test_php_ini_{}_{:?}_{}",
         pid, tid, id
-    ));
-    fs::create_dir_all(&dir).unwrap();
+    )));
     let ini_path = dir.join("php.ini");
     fs::write(&ini_path, ini).unwrap();
 
@@ -1619,7 +1591,6 @@ pub(crate) fn compile_and_run_with_php_ini(source: &str, ini: &str) -> String {
         &[],
         &[("PHPRC", ini_path.as_os_str())],
     );
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1639,8 +1610,7 @@ pub(crate) fn compile_and_run_with_env(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_env_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_env_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, requirements) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
@@ -1654,7 +1624,6 @@ pub(crate) fn compile_and_run_with_env(
         &[],
         env,
     );
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1667,11 +1636,10 @@ pub(crate) fn compile_and_run_with_regex_and_php_version(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!(
+    let dir = TestDir::create(std::env::temp_dir().join(format!(
         "elephc_test_regex_php_version_{}_{:?}_{}",
         pid, tid, id
-    ));
-    fs::create_dir_all(&dir).unwrap();
+    )));
     let (user_asm, runtime_asm, requirements) =
         compile_source_to_asm_with_defines_repr_regex_and_php_version(
             source,
@@ -1694,7 +1662,6 @@ pub(crate) fn compile_and_run_with_regex_and_php_version(
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1706,11 +1673,10 @@ pub(crate) fn compile_and_run_with_php_version(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!(
+    let dir = TestDir::create(std::env::temp_dir().join(format!(
         "elephc_test_php_version_{}_{:?}_{}",
         pid, tid, id
-    ));
-    fs::create_dir_all(&dir).unwrap();
+    )));
 
     let (user_asm, runtime_asm, requirements) =
         compile_source_to_asm_with_defines_repr_and_php_version(
@@ -1732,7 +1698,6 @@ pub(crate) fn compile_and_run_with_php_version(
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -1753,8 +1718,7 @@ fn compile_and_run_with_repr(source: &str, null_repr: elephc::codegen::NullRepr)
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_tagged_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_tagged_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) = compile_source_to_asm_with_defines_repr(
         source,
@@ -1795,7 +1759,6 @@ fn compile_and_run_with_repr(source: &str, null_repr: elephc::codegen::NullRepr)
         }
     }
 
-    let _ = fs::remove_dir_all(&dir);
     normalize_display_stdout(elephc_out)
 }
 
