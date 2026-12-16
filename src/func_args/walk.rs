@@ -64,6 +64,9 @@ pub(super) struct Rewriter {
     saw_backtrace: bool,
     /// True for the backtrace detector, which must not walk compiler-injected prelude bodies.
     detect_only: bool,
+    /// True inside a class-like member body, where `forward_static_call()` has a class scope:
+    /// a method, or a closure created in one. A function declared in a method body has none.
+    class_scope: bool,
 }
 
 impl Rewriter {
@@ -76,6 +79,7 @@ impl Rewriter {
             rewrite_introspection,
             saw_backtrace: false,
             detect_only: false,
+            class_scope: false,
         }
     }
 
@@ -268,6 +272,7 @@ impl Rewriter {
                 ..
             } => {
                 let label = format!("function '{}'", name);
+                let outer = std::mem::replace(&mut self.class_scope, false);
                 self.walk_function_scope(
                     label,
                     params,
@@ -276,6 +281,7 @@ impl Rewriter {
                     variadic_type,
                     body,
                 );
+                self.class_scope = outer;
             }
             StmtKind::ClassDecl {
                 name,
@@ -308,6 +314,7 @@ impl Rewriter {
     /// Rewrites every method body of a class, trait, interface or enum. Each method is its
     /// own argument frame.
     fn walk_methods(&mut self, owner: &str, methods: &mut [ClassMethod]) {
+        let outer = std::mem::replace(&mut self.class_scope, true);
         for method in methods.iter_mut() {
             let label = format!("method '{}::{}'", owner, method.name);
             let ClassMethod {
@@ -327,6 +334,7 @@ impl Rewriter {
                 body,
             );
         }
+        self.class_scope = outer;
     }
 
     /// Walks a function-like body in its own argument frame and installs its argument snapshot.
@@ -628,11 +636,8 @@ impl Rewriter {
         if !self.rewrite_introspection {
             return;
         }
-        if let Some(call) = literal_forward_static_call_introspection(name, args) {
-            self.errors.push(CompileError::new(
-                expr.span,
-                &format!("Cannot call {}() dynamically", call.php_name()),
-            ));
+        if let Some(message) = self.forward_static_call_introspection_refusal(name, args) {
+            self.errors.push(CompileError::new(expr.span, &message));
             return;
         }
         let replacement = IntrospectionCall::from_name(name)
@@ -645,6 +650,55 @@ impl Rewriter {
             Ok(kind) => expr.kind = kind,
             Err(error) => self.errors.push(error),
         }
+    }
+
+    /// Returns the diagnostic for a `forward_static_call*()` call whose callback is the literal
+    /// name of `func_get_args()`, `func_get_arg()` or `func_num_args()`, `None` for any other
+    /// call.
+    ///
+    /// php-src compiles only the literal `call_user_func*()` forms into direct calls, so this
+    /// callback is a dynamic call that always throws once the arguments are evaluated: an
+    /// `ArgumentCountError` when their number does not fit the function, otherwise the
+    /// dynamic-call `Error`. It is refused here with that message, as a direct call with the
+    /// wrong arity is; the dynamic-call message stands for a count known only at run time.
+    /// `forward_static_call()` outside a class scope is left to the lowering, which throws
+    /// php-src's scope `Error` first.
+    fn forward_static_call_introspection_refusal(&self, name: &Name, args: &[Expr]) -> Option<String> {
+        let function = name.last_segment()?;
+        let array_form = if function.eq_ignore_ascii_case("forward_static_call") {
+            false
+        } else if function.eq_ignore_ascii_case("forward_static_call_array") {
+            true
+        } else {
+            return None;
+        };
+        if !array_form && !self.class_scope {
+            return None;
+        }
+        let (callback_index, callback) = wrapper_argument(args, 0, "callback")?;
+        let ExprKind::StringLiteral(callback) = &callback.kind else {
+            return None;
+        };
+        let call = IntrospectionCall::from_segment(callback.strip_prefix('\\').unwrap_or(callback))?;
+        let given = if array_form {
+            wrapper_argument(args, 1, "args").and_then(|(_, list)| static_list_length(list))
+        } else {
+            let mut forwarded = args.iter().enumerate().filter(|(index, _)| *index != callback_index);
+            forwarded
+                .all(|(_, arg)| !matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)))
+                .then(|| args.len() - 1)
+        };
+        let expected = call.arity();
+        Some(match given {
+            Some(given) if given != expected => format!(
+                "{}() expects exactly {} argument{}, {} given",
+                call.php_name(),
+                expected,
+                if expected == 1 { "" } else { "s" },
+                given
+            ),
+            _ => format!("Cannot call {}() dynamically", call.php_name()),
+        })
     }
 
     /// Validates that `call` can be rewritten in the current scope and, if so, marks the
@@ -732,20 +786,31 @@ fn literal_call_user_func_introspection(
     }
 }
 
-/// Recognizes `forward_static_call*('func_*', ...)`. php-src compiles only the literal
-/// `call_user_func*()` forms into direct calls, so this callback is a dynamic call, which it
-/// refuses at run time.
-fn literal_forward_static_call_introspection(name: &Name, args: &[Expr]) -> Option<IntrospectionCall> {
-    let function = name.last_segment()?;
-    if !function.eq_ignore_ascii_case("forward_static_call")
-        && !function.eq_ignore_ascii_case("forward_static_call_array")
-    {
-        return None;
+/// Returns a wrapper builtin's argument with its index: the positional one at `position`, or
+/// the one named `name`.
+fn wrapper_argument<'a>(args: &'a [Expr], position: usize, name: &str) -> Option<(usize, &'a Expr)> {
+    if let Some(arg) = args.get(position) {
+        if !matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)) {
+            return Some((position, arg));
+        }
     }
-    let ExprKind::StringLiteral(callback) = &args.first()?.kind else {
-        return None;
-    };
-    IntrospectionCall::from_segment(callback)
+    args.iter().enumerate().find_map(|(index, arg)| match &arg.kind {
+        ExprKind::NamedArg { name: label, value } if label == name => Some((index, value.as_ref())),
+        _ => None,
+    })
+}
+
+/// Returns the number of elements of a list literal without spreads, `None` for any other
+/// expression.
+fn static_list_length(list: &Expr) -> Option<usize> {
+    match &list.kind {
+        ExprKind::ArrayLiteral(items)
+            if items.iter().all(|item| !matches!(item.kind, ExprKind::Spread(_))) =>
+        {
+            Some(items.len())
+        }
+        _ => None,
+    }
 }
 
 /// A direct metadata-only backtrace never needs argument snapshots in caller frames.

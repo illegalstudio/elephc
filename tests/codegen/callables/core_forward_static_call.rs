@@ -14,6 +14,29 @@
 
 use crate::support::*;
 
+/// Verifies a `func_*()` callback outside a class meets `forward_static_call()`'s class-scope
+/// check first, in a function or at top level, whatever its spelling, as in PHP 8.5.
+#[test]
+fn test_core_forward_static_call_func_args_callback_outside_a_class_throws_the_scope_error() {
+    let out = compile_and_run(
+        r##"<?php
+function side($tag) { echo "side ", $tag, "\n"; return 1; }
+function plain() {
+    try { forward_static_call('func_num_args', side(1)); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+plain();
+try { forward_static_call('\func_get_arg'); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { forward_static_call(callback: 'FUNC_GET_ARGS'); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        "side 1\nError: Cannot call forward_static_call() when no class scope is active\n\
+         Error: Cannot call forward_static_call() when no class scope is active\n\
+         Error: Cannot call forward_static_call() when no class scope is active\n"
+    );
+}
+
 /// Verifies a forwarded call hands back the string its method returns without leaking it: an
 /// owned result (`implode()`, `strtoupper()`) is taken over, a borrowed one is copied once.
 #[test]

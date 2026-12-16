@@ -1871,9 +1871,32 @@ pub(crate) fn check_forward_static_call(
     env: &TypeEnv,
 ) -> Result<PhpType, CompileError> {
     infer_call_user_func_args(checker, args, env)?;
+    if checker.current_class.is_none() && names_func_args_construct(args) {
+        // php-src accepts this callable, then throws its class-scope `Error` without calling
+        // it; the lowering throws that `Error` once the arguments are evaluated.
+        return Ok(PhpType::Mixed);
+    }
     checker.with_weak_param_binding(|checker| {
         check_call_user_func_callback(checker, "forward_static_call", args, span, env)
     })
+}
+
+/// Returns whether a `forward_static_call()` callback, positional or named `callback:`, is the
+/// literal name of `func_get_args()`, `func_get_arg()` or `func_num_args()`, which have no
+/// callable signature.
+fn names_func_args_construct(args: &[Expr]) -> bool {
+    let callback = args.iter().find_map(|arg| match &arg.kind {
+        ExprKind::NamedArg { name, value } if name == "callback" => Some(value.as_ref()),
+        ExprKind::NamedArg { .. } | ExprKind::Spread(_) => None,
+        _ => Some(arg),
+    });
+    let Some(ExprKind::StringLiteral(name)) = callback.map(|callback| &callback.kind) else {
+        return false;
+    };
+    let name = name.strip_prefix('\\').unwrap_or(name);
+    ["func_get_args", "func_get_arg", "func_num_args"]
+        .iter()
+        .any(|construct| name.eq_ignore_ascii_case(construct))
 }
 
 /// Infers the callback and the arguments of a `call_user_func`-shaped call.

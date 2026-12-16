@@ -677,10 +677,13 @@ User::make();
 Outside a class, `forward_static_call()` evaluates its arguments and throws
 `Error: Cannot call forward_static_call() when no class scope is active`;
 `forward_static_call_array()` has no such check and calls like `call_user_func_array()`.
-A `func_get_args()`, `func_get_arg()` or `func_num_args()` callback is a dynamic call, which
-PHP refuses with `Error: Cannot call func_num_args() dynamically` once the arguments are
-evaluated; `eval()` throws it too, and compiled code refuses it at compile time with that
-message (see [Functions](./functions.md)).
+A `func_get_args()`, `func_get_arg()` or `func_num_args()` callback is a dynamic call: once
+the arguments are evaluated, PHP throws an `ArgumentCountError` when their number does not
+fit the function (`func_num_args() expects exactly 0 arguments, 1 given`), and otherwise
+refuses with `Error: Cannot call func_num_args() dynamically`. `eval()` throws both. Compiled
+code refuses such a callback at compile time with PHP's message, the dynamic-call one when the
+number of arguments is known only at run time; a `forward_static_call()` outside a class
+still throws the class-scope `Error` above (see [Functions](./functions.md)).
 
 Compiled code forwards a static method callback known at compile time: an array of a
 literal class name (or `Class::class`, `self::class`) and method name, `Class::method(...)`,

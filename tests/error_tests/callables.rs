@@ -194,6 +194,40 @@ fn test_error_forward_static_call_refuses_func_args_callbacks() {
         r#"<?php class A { public static function run($x) { forward_static_call('func_get_arg', 0); } }"#,
         "Cannot call func_get_arg() dynamically",
     );
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('\func_num_args'); } }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+    expect_error(
+        r#"<?php class A { public static function run($x) { $f = function () { forward_static_call(callback: 'func_num_args'); }; } }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+    expect_error(
+        r#"<?php forward_static_call_array(args: [], callback: 'func_get_args');"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php function f(array $a) { forward_static_call_array('func_get_args', $a); }"#,
+        "Cannot call func_get_args() dynamically",
+    );
+}
+
+/// Verifies a `func_*()` callback whose argument count PHP's signature refuses is reported
+/// with php-src's `ArgumentCountError` message, which it throws before the dynamic-call check.
+#[test]
+fn test_error_forward_static_call_func_args_callback_arity() {
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('func_num_args', 1); } }"#,
+        "func_num_args() expects exactly 0 arguments, 1 given",
+    );
+    expect_error(
+        r#"<?php trait T { public function run() { forward_static_call('func_get_arg'); } }"#,
+        "func_get_arg() expects exactly 1 argument, 0 given",
+    );
+    expect_error(
+        r#"<?php forward_static_call_array('\FUNC_GET_ARGS', [1]);"#,
+        "func_get_args() expects exactly 0 arguments, 1 given",
+    );
 }
 
 /// Verifies that error function exists wrong args.
