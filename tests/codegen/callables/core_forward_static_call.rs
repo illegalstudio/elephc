@@ -428,6 +428,42 @@ B::plain();
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Verifies an argument that throws frees the object callback and the arguments evaluated
+/// before it first to last, as php-src does, and that an argument array literal releases the
+/// items it already built, in and out of a class scope.
+#[test]
+fn test_core_forward_static_call_releases_its_operands_like_php_when_an_argument_throws() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class D { public function __construct(public string $n) {} public function __destruct() { echo "d{$this->n}\n"; } }
+class A {
+    public function __construct(public string $n = "") {}
+    public function __destruct() { echo "obj {$this->n}\n"; }
+    public static function who() { echo "who\n"; }
+}
+function boom() { throw new Exception("boom"); }
+class B extends A {
+    public static function run(): void {
+        try { forward_static_call([new A("x"), "who"], new D("5"), new D("6"), boom()); } catch (Exception $e) { echo "caught 1\n"; }
+        try { forward_static_call_array([new A("a"), "who"], [new D("3"), boom()]); } catch (Exception $e) { echo "caught 2\n"; }
+        try { forward_static_call_array([new A("b"), "who"], ["k" => new D("4"), "j" => boom()]); } catch (Exception $e) { echo "caught 3\n"; }
+        try { forward_static_call_array(args: [new D("7"), boom()], callback: [new A("c"), "who"]); } catch (Exception $e) { echo "caught 4\n"; }
+    }
+}
+B::run();
+try { forward_static_call(["A", "who"], new D("1"), new D("2"), boom()); } catch (Error $e) { echo "caught 5\n"; } catch (Exception $e) { echo "caught 6\n"; }
+"##,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "obj x\nd5\nd6\ncaught 1\nobj a\nd3\ncaught 2\nobj b\nd4\ncaught 3\nd7\ncaught 4\nd1\nd2\ncaught 6\n",
+        "stderr={}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies an object callback naming a static method forwards against the object's runtime
 /// class (a descendant object keeps its own class when the frame is not one of its
 /// descendants), while an instance method keeps its object's class.
