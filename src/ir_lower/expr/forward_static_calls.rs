@@ -285,13 +285,7 @@ fn lower_without_class_scope(
             None => release_discarded_branch_value(ctx, value, arg.span),
         }
     }
-    // The owner records form a stack that the cleanup releases newest first.
-    for slot in owners.iter().rev() {
-        unregister_owned_call_operand(ctx, *slot, expr.span);
-    }
-    for slot in owners.iter().rev() {
-        register_owned_call_operand(ctx, *slot, expr.span);
-    }
+    stack_owners_for_release_in_order(ctx, &owners, expr.span);
     crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
         ctx,
         "Error",
@@ -324,14 +318,13 @@ fn lower_forwarded_static_method(
         let object = lower_expr(ctx, callback.object);
         // php-src's callback array keeps the object alive through the arguments and the call.
         let (object, object_owner) = root_method_receiver(ctx, object, expr.span);
-        // php-src validates the callback once the arguments are evaluated, so the arguments
-        // of a callback whose object may be null are evaluated first, into temporaries the
-        // call then reads.
-        let (rest, argument_owners) = if callback.nullable {
-            evaluate_arguments_into_temps(ctx, rest)
-        } else {
-            (rest.to_vec(), Vec::new())
-        };
+        // php-src validates the callback once the arguments are evaluated, then frees the
+        // callback and the arguments first to last when the call returns or throws. The
+        // arguments are evaluated into owned temporaries the call reads, and the owner records
+        // are stacked so that the cleanup and the retirement below release them in that order.
+        let (rest, argument_owners) = evaluate_arguments_into_temps(ctx, rest);
+        let owners = object_owner.into_iter().chain(argument_owners).collect::<Vec<_>>();
+        stack_owners_for_release_in_order(ctx, &owners, expr.span);
         let function = if array_form { "forward_static_call_array" } else { "forward_static_call" };
         let invalid_callback = callback.nullable.then_some(function);
         let called_class =
@@ -346,13 +339,10 @@ fn lower_forwarded_static_method(
             &callback.signature,
             expr,
         );
-        for slot in argument_owners.into_iter().rev() {
+        for slot in owners {
             result = retire_owner_after_call(ctx, slot, result, expr.span);
         }
-        return Some(match object_owner {
-            Some(slot) => retire_owner_after_call(ctx, slot, result, expr.span),
-            None => result,
-        });
+        return Some(result);
     }
     // Every form `static_call_user_func_callback` resolves (a string or array literal, a
     // first-class callable, or a local holding one) evaluates without side effects, so the
@@ -501,6 +491,22 @@ fn class_depth(ctx: &LoweringContext<'_, '_>, class_name: &str) -> usize {
         cursor = ctx.classes.get(parent).and_then(|info| info.parent.as_deref());
     }
     depth
+}
+
+/// Restacks owner records pushed in the order of `owners` so that the cleanup, which releases
+/// the innermost record first, releases them in that same order, as php-src frees a call's
+/// arguments first to last. Retiring them in that order pops the innermost record each time.
+fn stack_owners_for_release_in_order(
+    ctx: &mut LoweringContext<'_, '_>,
+    owners: &[crate::ir::LocalSlotId],
+    span: Span,
+) {
+    for slot in owners.iter().rev() {
+        unregister_owned_call_operand(ctx, *slot, span);
+    }
+    for slot in owners.iter().rev() {
+        register_owned_call_operand(ctx, *slot, span);
+    }
 }
 
 /// Evaluates the arguments into owned temporaries, in order, and returns the arguments that read

@@ -306,6 +306,46 @@ B::run(new A);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Verifies an object callback frees the object and then the arguments first to last, as
+/// php-src does, whether the call returns, throws for a null object or goes through the array
+/// form.
+#[test]
+fn test_core_forward_static_call_releases_an_object_callback_like_php() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class D { public function __construct(public string $n) {} public function __destruct() { echo "d{$this->n}\n"; } }
+class A {
+    public function __construct(public string $n = "") {}
+    public function __destruct() { echo "obj {$this->n}\n"; }
+    public static function who() { echo "who\n"; }
+}
+class B extends A {
+    public static function run(?A $o): void {
+        try { forward_static_call([$o, "who"], new D("1"), new D("2")); } catch (TypeError $e) { echo "caught\n"; }
+        echo "--\n";
+    }
+    public static function plain(): void {
+        forward_static_call([new A("v"), "who"], new D("1"), new D("2"));
+        echo "--\n";
+        forward_static_call_array([new A("w"), "who"], [new D("3"), new D("4")]);
+        echo "--\n";
+    }
+}
+B::run(null);
+B::run(new A("p"));
+B::plain();
+"##,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "d1\nd2\ncaught\n--\nwho\nd1\nd2\n--\nobj p\nwho\nobj v\nd1\nd2\n--\nwho\nobj w\nd3\nd4\n--\n",
+        "stderr={}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies an object callback naming a static method forwards against the object's runtime
 /// class (a descendant object keeps its own class when the frame is not one of its
 /// descendants), while an instance method keeps its object's class.
