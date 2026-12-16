@@ -251,6 +251,16 @@ to crates.io with the nine workspace crates it depends on: `builtin-contract`, `
 `[workspace.dependencies]`; `scripts/ci/set_workspace_version.py` is the only thing that
 changes that version. Every other crate stays `publish = false`.
 
+A workspace crate the compiler starts to build with (a normal, build or optional dependency of it
+or of one of those nine; dev-dependencies do not count) must be published with it, and crates.io
+accepts it only once a maintainer has registered it: reserved the name and set `release.yml` as its
+trusted publisher. The root `Cargo.toml` lists the registered crates in
+`[workspace.metadata.crates-io] registered`, and `scripts/ci/check_published_crates.py` (run by
+the `crate-package` job, and with `--registry` by the release before it publishes anything) fails
+for a crate missing there. Do not add a name to that list yourself: ask a maintainer in the pull
+request to register the crate, and they add it. Declare the crate in `[workspace.dependencies]`
+with the exact version, and give it `version.workspace = true` without `publish = false`.
+
 The published compiler crate carries only what `include` in the root `Cargo.toml` lists, and
 Cargo never packages files of a nested crate. Non-test code under `src/` must therefore not
 `include_str!`/`include_bytes!`/`#[path]` into `crates/`: a file both the compiler and a bridge

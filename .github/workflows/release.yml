@@ -749,6 +749,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
+      # Stops before anything is published when a crate the compiler builds with is missing from
+      # crates.io, instead of publishing the crates ahead of it and failing on that one.
+      - name: Check the published crates exist on crates.io
+        run: python3 -B scripts/ci/check_published_crates.py --registry
+
       - name: Download the bridge bundle index
         uses: actions/download-artifact@v8
         with:

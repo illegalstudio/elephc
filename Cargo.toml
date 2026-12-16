@@ -333,6 +333,24 @@ elephc-tidy = { path = "crates/elephc-tidy" }
 elephc-uri = { path = "crates/elephc-uri" }
 elephc-proc = { path = "crates/elephc-proc" }
 
+# The crates a maintainer has registered on crates.io: name reserved, and this repository's
+# release.yml set as trusted publisher. scripts/ci/check_published_crates.py fails when the
+# compiler builds with a workspace crate missing here. Only a maintainer adds a name, after
+# registering the crate; a contributor who needs a new one asks in the pull request.
+[workspace.metadata.crates-io]
+registered = [
+    "elephc",
+    "elephc-builtin-contract",
+    "elephc-chopper",
+    "elephc-generics",
+    "elephc-monitoring-contract",
+    "elephc-pcntl",
+    "elephc-phar",
+    "elephc-probe",
+    "elephc-process-context",
+    "elephc-reference",
+]
+
 # mysqli needs three things the upstream `mysql` client tracks but does not expose — the OK
 # packet's server status flags, COM_REFRESH, and COM_DEBUG — so the bridge links a copy of
 # mysql 28.0.4 with those methods added (see third_party/mysql-28.0.4/ELEPHC_PATCH.md).

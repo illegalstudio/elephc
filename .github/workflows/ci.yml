@@ -241,7 +241,7 @@ jobs:
           VERIFIED_REUSE_RUN: ${{ steps.reuse.outputs.run-id }}
           WORKFLOW_FILE: ci.yml
           EXTENDED_LABEL: ci:package
-          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/(set_workspace_version|strip_package_sources)\.py$|\.github/workflows/(ci|release)\.yml$)
+          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/(set_workspace_version|strip_package_sources|check_published_crates)\.py$|\.github/workflows/(ci|release)\.yml$)
         run: bash scripts/ci/plan_tiers.sh
 
       - name: Choose optional PDO coverage
@@ -2340,6 +2340,13 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      # A crate the compiler builds with is published with it, and crates.io accepts it only once
+      # a maintainer has registered it: the check fails, naming the crate, until the root
+      # Cargo.toml lists it under [workspace.metadata.crates-io].
+      - name: Check the published crates are registered on crates.io
+        if: needs.plan.outputs.package == 'true'
+        run: python3 -B scripts/ci/check_published_crates.py
 
       # The release strips comments and test modules from the compiler sources before publishing,
       # so the dry run packages and builds the same stripped sources.
