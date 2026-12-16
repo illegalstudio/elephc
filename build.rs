@@ -75,6 +75,20 @@ pub(crate) fn released_build_id(index: &str) -> Option<&str> {
     }
 }
 
+/// The path under `root` to watch for the release bundle index: the index when it exists, else
+/// the `release/` directory it is written to when that exists, else none.
+///
+/// Cargo reruns a build script that watches a missing path on every build, and a rerun
+/// recompiles the whole compiler, so a checkout without the index must not watch it.
+pub(crate) fn index_watch_path(root: &Path) -> Option<PathBuf> {
+    let index = root.join("release").join("bridge-bundles.json");
+    if index.exists() {
+        return Some(index);
+    }
+    let directory = root.join("release");
+    directory.is_dir().then_some(directory)
+}
+
 /// Publishes a source-derived runtime-emitter identity to `runtime_cache`.
 fn main() {
     let mut state = 0xcbf2_9ce4_8422_2325;
@@ -91,7 +105,9 @@ fn main() {
     // The release writes the bridge bundle index here before publishing the crate, so a
     // published compiler verifies bundles against checksums it carries (see `crate::bundles`).
     // A checkout has no such file and embeds an empty index.
-    println!("cargo:rerun-if-changed=release/bridge-bundles.json");
+    if let Some(path) = index_watch_path(Path::new("")) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     let index = fs::read_to_string("release/bridge-bundles.json").unwrap_or_default();
     let build_id = released_build_id(&index).map_or_else(|| format!("{state:016x}"), str::to_owned);
     println!("cargo:rustc-env=ELEPHC_RUNTIME_BUILD_ID={build_id}");

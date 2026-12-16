@@ -289,3 +289,18 @@ fn build_script_adopts_the_release_build_id() {
     let broken = std::panic::catch_unwind(|| build_script::released_build_id("{\"compiler_build_id\": \"xyz\"}"));
     assert!(broken.is_err(), "a malformed id must fail the build");
 }
+
+/// `build.rs` watches the release index only through a path that exists: a missing watched
+/// path makes Cargo rerun the script, and recompile the compiler, on every build.
+#[test]
+fn build_script_watches_only_existing_index_paths() {
+    let root = std::env::temp_dir().join(format!("elephc_index_watch_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create scratch");
+    assert_eq!(build_script::index_watch_path(&root), None, "a checkout has neither");
+    fs::create_dir_all(root.join("release")).expect("create release dir");
+    assert_eq!(build_script::index_watch_path(&root), Some(root.join("release")));
+    fs::write(root.join("release/bridge-bundles.json"), "{}").expect("write index");
+    assert_eq!(build_script::index_watch_path(&root), Some(root.join("release/bridge-bundles.json")));
+    let _ = fs::remove_dir_all(&root);
+}
