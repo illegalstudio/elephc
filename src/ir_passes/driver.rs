@@ -378,7 +378,7 @@ fn run_module_function_passes(module: &mut Module, passes: &[Box<dyn IrPass>]) -
 /// Calls `visit` on every function-like body of the module with the shared literal pool.
 ///
 /// Returns true when any call did.
-fn for_each_function(
+pub(super) fn for_each_function(
     module: &mut Module,
     mut visit: impl FnMut(&mut Function, &mut DataPool) -> bool,
 ) -> bool {

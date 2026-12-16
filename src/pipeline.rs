@@ -1493,6 +1493,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     if ir_opt {
         ir_passes::optimize_module(&mut ir_module);
     }
+    // A throw for an array operand must be correct with and without the optimizer.
+    ir_passes::guard_array_operator_operands(&mut ir_module);
     timings.record_since("ir-opt", phase_started);
     // The shape merge has now folded everything the EIR comparison could prove identical, so what
     // remains is the measured case for widening it: candidates whose lowered bodies agree.

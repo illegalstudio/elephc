@@ -222,3 +222,51 @@ Unsupported operand types: string - array | [4,8.5,8,10,11]\n\
 Unsupported operand types: array + int | [8,3.5,4,2,1]\n\
 Unsupported operand types: null + array | [7,2.5,3,1,0]\n\
 ";
+
+/// An operand computed or read beside an array is released when the operator throws, and a null
+/// `?int` is named `null`.
+///
+/// Covers inner arithmetic on either side, a product of two `mixed` values and a `catch` in the
+/// same frame.
+#[test]
+fn test_mixed_operator_releases_a_computed_operand_and_names_a_null() {
+    let source = r#"<?php
+function addChecked(mixed $a, int $n): mixed { return $a + $n * 3; }
+function checkedFirst(mixed $a, int $n): mixed { return ($n - 3) - $a; }
+function both(mixed $a, mixed $b, int $n): mixed { return ($b * $n) - $a; }
+function maybe(mixed $a, ?int $n): mixed { return $a + $n; }
+function maybeFirst(mixed $a, ?int $n): mixed { return $n * $a; }
+function inner(mixed $a, int $n): void {
+    for ($i = 0; $i < 3; $i++) {
+        try { $x = $a + $n * ($i + 1); echo $x, "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    }
+}
+function attempt(callable $call): void {
+    for ($i = 0; $i < 2; $i++) {
+        try { var_dump($call()); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    }
+}
+foreach ([[1, 2], 7, 2.5] as $a) {
+    attempt(fn () => addChecked($a, $argc));
+    attempt(fn () => checkedFirst($a, $argc));
+    attempt(fn () => both(2, $a, $argc));
+    attempt(fn () => maybe($a, null));
+    attempt(fn () => maybe($a, $argc));
+    attempt(fn () => maybeFirst($a, null));
+    inner($a, $argc);
+}
+"#;
+    let array = [
+        "array + int", "array + int", "int - array", "int - array", "array * int", "array * int",
+        "array + null", "array + null", "array + int", "array + int", "null * array", "null * array",
+        "array + int", "array + int", "array + int",
+    ]
+    .map(|operands| format!("Unsupported operand types: {operands}\n"))
+    .concat();
+    let int = "int(10)\nint(10)\nint(-9)\nint(-9)\nint(5)\nint(5)\nint(7)\nint(7)\nint(8)\nint(8)\nint(0)\nint(0)\n8\n9\n10\n";
+    let float = "float(5.5)\nfloat(5.5)\nfloat(-4.5)\nfloat(-4.5)\nfloat(0.5)\nfloat(0.5)\nfloat(2.5)\nfloat(2.5)\nfloat(3.5)\nfloat(3.5)\nfloat(0)\nfloat(0)\n3.5\n4.5\n5.5\n";
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, format!("{array}{int}{float}"));
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
