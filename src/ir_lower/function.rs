@@ -3289,9 +3289,11 @@ fn direct_closure_return_assoc_literal_type(
 /// (user, extern, and span-guarded builtin metadata). Locals resolve from captures and
 /// parameters; methods and static calls resolve through `direct_closure_return_expr_type`,
 /// whose arms for them answer from metadata or `Mixed`; a property resolves only on a
-/// capture or parameter of a known class. An element read is `None`: the body's resolver
-/// types every element read as possibly `null` (a missing key), which is never int-like.
-/// Anything unresolved is `None` (a `Mixed` key), never the syntactic `int` fallback.
+/// capture or parameter of a known class. An element read is `None` here, stricter than the
+/// body's resolver: `proven_local_key_leaf_type` answers the array's element type, which
+/// misses PHP's `""` key for an element that is not there (the known limitation in
+/// `docs/php/types.md`). Anything unresolved is `None` (a `Mixed` key), never the syntactic
+/// `int` fallback.
 fn direct_closure_return_key_leaf_type(
     key: &crate::parser::ast::Expr,
     captures: &[(String, PhpType, bool)],
