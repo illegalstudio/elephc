@@ -243,6 +243,7 @@ fn preflight_reports_the_tools_a_build_needs() {
 /// needs a bridge (hashing, through `elephc_crypto`) from that tree's build output.
 #[test]
 fn auto_bridges_link_from_the_compiler_source_tree() {
+    stage_source_tree_crypto();
     let dir = test_dir("auto_bridges");
     let source = Source::code_at("<?php echo hash('crc32b', 'elephc');", dir.join("digest.php"));
     let output = Compiler::with_options(CompileOptions::new().output_dir(dir.join("out")))
@@ -252,6 +253,39 @@ fn auto_bridges_link_from_the_compiler_source_tree() {
     let run = std::process::Command::new(&binary).output().expect("run the program");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "94af1b2a");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Puts the crypto bridge where a source build of this compiler leaves it, which is where
+/// `Bridges::Auto` looks.
+///
+/// A checkout already has it there, or `Bridges::Auto` builds it on demand. An archived CI
+/// shard runs these tests beside a fresh checkout whose `target/` is empty, and may not run
+/// cargo, so the copy that came with the same build is staged there. Its modification time is
+/// set to now, so the compiler does not take the sources checked out earlier for newer and
+/// try to rebuild it.
+fn stage_source_tree_crypto() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = match std::env::var_os("CARGO_TARGET_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => root.join(dir),
+        None => root.join("target"),
+    };
+    let staged = output.join("debug").join("libelephc_crypto.a");
+    if staged.is_file() || output.join("release").join("libelephc_crypto.a").is_file() {
+        return;
+    }
+    let built = built_bridge_dir().join("libelephc_crypto.a");
+    if !built.is_file() {
+        return;
+    }
+    fs::create_dir_all(output.join("debug")).expect("create the source tree's Cargo output");
+    let partial = output.join("debug").join(format!("libelephc_crypto.a.{}.partial", std::process::id()));
+    fs::copy(&built, &partial).expect("copy the crypto bridge");
+    fs::File::options()
+        .write(true)
+        .open(&partial)
+        .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+        .expect("date the staged crypto bridge");
+    fs::rename(&partial, &staged).expect("stage the crypto bridge");
 }
 
 /// A managed native package the program needs but no project declares fails as
@@ -294,8 +328,20 @@ fn elephc_bin() -> PathBuf {
     path.join("elephc")
 }
 
-/// The host's real crypto bridge archive, built through the source tree when it is missing.
+/// The directory of the `elephc` binary built with these tests, which holds the host bridge
+/// archives of the same build: `target/debug` in a checkout, the extracted target in an
+/// archived CI shard.
+fn built_bridge_dir() -> PathBuf {
+    elephc_bin().parent().expect("the elephc binary has a directory").to_path_buf()
+}
+
+/// The host's real crypto bridge archive: the one built with these tests, else the source
+/// tree's Cargo output, else built through the source tree.
 fn host_crypto_archive() -> PathBuf {
+    let built = built_bridge_dir().join("libelephc_crypto.a");
+    if built.is_file() {
+        return built;
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)

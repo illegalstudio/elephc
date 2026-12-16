@@ -2290,7 +2290,7 @@ mod tests {
         let rel = ".github/workflows/ci-build-ios.yml";
         let body = std::fs::read_to_string(root.join(rel)).expect("read ci-build-ios workflow");
         let build_start = body
-            .find("cargo build --locked --target \"$triple\"")
+            .find("cargo build --locked --profile \"$cargo_profile\" --target \"$triple\"")
             .unwrap_or_else(|| panic!("{rel} has no cross-target bridge build"));
         let build_tail = &body[build_start..];
         let build_end = build_tail
