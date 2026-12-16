@@ -1236,6 +1236,36 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/first") {
     );
 }
 
+/// Verifies the tick functions die with the request that registered them: the destructor of
+/// an object only a tick function's arguments hold prints into that response, not into the
+/// next one (`php -S` answers `reg;[dtor a]`, then `plain;`).
+#[test]
+fn web_tick_functions_are_released_at_the_end_of_their_request() {
+    let dir = make_test_dir("web_tick_release");
+    let src = r#"<?php
+class T {
+    public function __construct(public string $n) {}
+    public function __destruct() { echo "[dtor {$this->n}]"; }
+}
+if (($_SERVER["REQUEST_URI"] ?? "") === "/reg") {
+    register_tick_function(function ($t) {}, new T('a'));
+    echo "reg;";
+} else {
+    echo "plain;";
+}
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/reg");
+    let r2 = http_get(&addr, "/plain");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(r1.ends_with("reg;[dtor a]"), "first response body: {:?}", r1);
+    assert!(r2.ends_with("plain;"), "second response body: {:?}", r2);
+}
+
 /// Verifies that "Hello World" is served as the response body.
 #[test]
 fn web_server_serves_echo_body() {

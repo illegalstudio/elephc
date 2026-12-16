@@ -837,6 +837,9 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     let (static_properties, hosting_tables) =
         super::runtime_metadata::static_properties_hosting_last(ctx.module);
     emit_main_static_property_cleanup(ctx, static_properties);
+    // The objects only a tick function's arguments or receiver keep alive are destructed after
+    // the script's variables, as php-src's `zend_call_destructors()` reaches them last.
+    abi::emit_call_label(ctx.emitter, "__rt_tick_release");
     // Collect PHP cycles while eval declarations and hosted extension state are alive.
     emit_shutdown_cycle_collection(ctx.emitter);
     emit_eval_context_epilogue_cleanup(ctx);
@@ -1260,10 +1263,14 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
         }
     }
     abi::emit_jump(ctx.emitter, WEB_SHUTDOWN_RESUME_LABEL);
-    // A destructor's exit skips the destructors still pending, as in php: zero the static locals
-    // and globals without releasing them, or their destructors would run in the next request.
+    // A destructor's exit skips the destructors still pending, as in php: zero the static locals,
+    // globals and tick functions without releasing them, or their destructors would run in the
+    // next request.
     ctx.emitter.label(WEB_CLEANUP_FORGET_LABEL);
     abi::emit_call_label(ctx.emitter, "__rt_web_forget_roots");
+    for symbol in crate::codegen_support::runtime::TICK_WORDS {
+        abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
+    }
     abi::emit_jump(ctx.emitter, WEB_CLEANUP_RESUME_LABEL);
 }
 
@@ -1498,6 +1505,9 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // Function static locals and ordinary globals die with the request, after the locals as
         // in php: their destructors run here, inside the request, not at the next one's reset.
         abi::emit_call_label(ctx.emitter, "__rt_web_release_roots");
+        // So do the tick functions, after the globals as in the CLI epilogue: what only their
+        // arguments or receivers keep alive is destructed into this request's response.
+        abi::emit_call_label(ctx.emitter, "__rt_tick_release");
         if !ctx.web_cleanup_resume_defined {
             ctx.web_cleanup_resume_defined = true;
             ctx.emitter.label(WEB_CLEANUP_RESUME_LABEL);

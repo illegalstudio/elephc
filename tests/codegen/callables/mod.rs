@@ -35,6 +35,7 @@ mod core_ini_config;
 mod core_time_limit;
 mod core_assert;
 mod core_shutdown_functions;
+mod core_tick_functions;
 mod core_warning_fragments;
 mod core_reflection_regressions;
 mod core_native_subclasses;

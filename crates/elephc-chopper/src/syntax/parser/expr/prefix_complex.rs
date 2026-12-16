@@ -342,7 +342,10 @@ pub(super) fn parse_closure(
         *pos += 1;
     }
     let return_type = parse_optional_closure_return_type(tokens, pos, span)?;
-    let body = parse_block(tokens, pos)?;
+    let body = {
+        let _body = crate::syntax::parser::ticks::body_start();
+        parse_block(tokens, pos)?
+    };
     let span = if crate::syntax::parser::runtime_fragment() {
         Span::with_end_from(span, tokens[*pos - 1].1.span)
     } else {

@@ -74,7 +74,10 @@ fn test_declare_single_statement_parses_to_synthetic_body() {
 fn test_declare_accepts_php_literal_value_kinds() {
     let stmts = parse_source("<?php declare(ticks=1.5, encoding=\"UTF-8\"); echo 1;");
     assert_eq!(stmts.len(), 2);
-    assert!(matches!(stmts[0].kind, StmtKind::Synthetic(ref body) if body.is_empty()));
+    // `ticks=1.5` converts to 1 and turns ticks on, so the directive is followed by its tick.
+    assert!(matches!(stmts[0].kind, StmtKind::Synthetic(ref body)
+        if body.len() == 1 && matches!(&body[0].kind, StmtKind::ExprStmt(Expr {
+            kind: ExprKind::FunctionCall { name, .. }, .. }) if name.parts == ["__elephc_tick"])));
 }
 
 /// Verifies directive matching is case-insensitive like PHP keyword handling.
@@ -477,7 +480,7 @@ fn test_declare_strict_types_after_leading_declare_forms() {
         assert_eq!(stmts.len(), 3, "{prefix}");
         assert!(stmts[0].strict_types, "main script prefix: {prefix}");
         assert!(stmts[2].strict_types, "main script suffix: {prefix}");
-        assert!(matches!(stmts[2].kind, StmtKind::Echo(_)));
+        assert!(matches!(elephc::parser::ticks::untick(&stmts[2]).kind, StmtKind::Echo(_)), "{prefix}");
     }
 }
 
@@ -500,12 +503,14 @@ fn test_declare_related_empty_statements_parse_as_noops() {
         if matches!(&then_body[0].kind, StmtKind::Synthetic(body) if body.is_empty())));
 }
 
-/// Returns the single statement a bare leading `declare` body produced.
+/// Returns the single statement a bare leading `declare` body produced, without the tick
+/// `declare(ticks=1)` runs after it.
 fn declare_body_stmt(stmt: &Stmt) -> &Stmt {
-    match &stmt.kind {
+    let body = match &stmt.kind {
         StmtKind::Synthetic(body) if body.len() == 1 => &body[0],
         _ => stmt,
-    }
+    };
+    elephc::parser::ticks::untick(body)
 }
 
 /// Assignment preludes in the main-script prefix take the final strict flag; closures keep theirs.
