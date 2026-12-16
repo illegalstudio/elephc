@@ -366,16 +366,7 @@ impl Scanner<'_> {
             "method_exists" => self.method_exists(args),
             // The `assert.callback` callback is called when an assertion fails: a value given to
             // `assert_options(ASSERT_CALLBACK, ...)` or `ini_set('assert.callback', ...)` names it.
-            "assert_options" if may_name_assert_callback(first) => {
-                if let Some(value) = normalized.get(1) {
-                    self.scan_callable_argument(value);
-                }
-            }
-            "ini_set" | "ini_alter" if may_name_assert_callback_directive(first) => {
-                if let Some(value) = normalized.get(1) {
-                    self.scan_callable_argument(value);
-                }
-            }
+            "assert_options" | "ini_set" | "ini_alter" => self.scan_assert_callback_install(&key, args),
             "get_class_methods" => self.usage.hazards.dynamic_method = true,
             "class_exists" | "interface_exists" | "enum_exists" | "trait_exists" => self.literal_class_or_hazard(first),
             "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize"
@@ -520,11 +511,19 @@ impl Scanner<'_> {
         }
     }
 
-    /// Follows the `assert.callback` value an indirect call of `installer` (`ini_set`,
-    /// `ini_alter` or `assert_options`) stores, given the arguments that call receives.
+    /// Follows the `assert.callback` value a call of `installer` (`ini_set`, `ini_alter` or
+    /// `assert_options`) stores, given the arguments that call receives.
+    ///
+    /// Spreads of literal arrays are flattened as the lowering flattens them. A spread left in
+    /// the option's place may name `assert.callback` and supply its value only at run time, so
+    /// it keeps every callable.
     fn scan_assert_callback_install(&mut self, installer: &str, args: &[Expr]) {
-        let forwarded = self.normalized_function_arguments(installer, args);
+        let expanded = crate::ir_lower::expand_static_call_spread_args(args);
+        let forwarded = self.normalized_function_arguments(installer, &expanded);
         let option = forwarded.first().map(unwrap_named_arg);
+        if option.is_some_and(|option| matches!(option.kind, ExprKind::Spread(_))) {
+            return self.unresolved_callable_hazard();
+        }
         let may_name = if installer == "assert_options" {
             may_name_assert_callback(option)
         } else {

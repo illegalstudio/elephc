@@ -1287,6 +1287,51 @@ var_dump(assert(false, "assert_options"));
     assert_eq!(out, "a_cb ini_set\nbool(false)\nc_cb assert_options\nbool(false)\n");
 }
 
+/// `ini_set()` and `assert_options()` given their arguments through a spread of a literal
+/// array, indexed or keyed by parameter name, store `assert.callback` as the written-out call
+/// does, so the callback stays in the program and a failed assertion calls it as PHP 8.5.12
+/// does.
+#[test]
+fn test_core_assert_callback_installed_through_a_literal_spread_is_kept() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function a_cb($file, $line, $code, $description = "none") { echo "a_cb ", $description, "\n"; }
+function c_cb($file, $line, $code, $description = "none") { echo "c_cb ", $description, "\n"; }
+function e_cb($file, $line, $code, $description = "none") { echo "e_cb ", $description, "\n"; }
+ini_set("assert.exception", "0");
+ini_set(...["assert.callback", "a_cb"]);
+var_dump(assert(false, "indexed"));
+ini_set(...["option" => "assert.callback", "value" => "e_cb"]);
+var_dump(assert(false, "named"));
+assert_options(...[ASSERT_CALLBACK, "c_cb"]);
+var_dump(assert(false, "assert_options"));
+"##,
+    );
+    assert_eq!(
+        out,
+        "a_cb indexed\nbool(false)\ne_cb named\nbool(false)\nc_cb assert_options\nbool(false)\n"
+    );
+}
+
+/// An `ini_set()` given its arguments through a spread known only at run time may store
+/// `assert.callback`, so every callable stays in the program and the failed assertion calls
+/// the one it names, as PHP 8.5.12 does.
+#[test]
+fn test_core_assert_callback_installed_through_a_runtime_spread_is_kept() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function d_cb($file, $line, $code, $description = "none") { echo "d_cb ", $description, "\n"; }
+ini_set("assert.exception", "0");
+$args = ["assert.callback", "d_cb"];
+ini_set(...$args);
+var_dump(assert(false, "dynamic"));
+"##,
+    );
+    assert_eq!(out, "d_cb dynamic\nbool(false)\n");
+}
+
 /// An `ini_set()` whose directive is known only at run time can store `assert.callback`, so
 /// the callback it names stays in the program even when nothing else calls it, and a failed
 /// assertion calls it as PHP 8.5.12 does.
