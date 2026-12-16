@@ -12,14 +12,16 @@
 use super::*;
 use crate::synthetic_class::{e_call, e_ternary};
 
-/// `setTimestamp(int $timestamp)` — sets the stored UNIX timestamp.
+/// `setTimestamp(int $timestamp)` — sets the stored UNIX timestamp and, like PHP's
+/// `php_date_timestamp_set()`, resets the microseconds to 0.
 pub(super) fn make_set_timestamp(mutable: bool) -> ClassMethod {
     method(
         "setTimestamp",
         vec![("timestamp".to_string(), Some(TypeExpr::Int), None, false)],
         Some(late_static_return()),
-        result_tail(
+        result_tail_micro(
             Expr::new(ExprKind::Variable("timestamp".to_string()), dummy()),
+            Some(Expr::new(ExprKind::IntLiteral(0), dummy())),
             mutable,
         ),
     )

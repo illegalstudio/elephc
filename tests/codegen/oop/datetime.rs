@@ -1158,8 +1158,8 @@ echo DateTime::createFromTimestamp(1718452800)->format("Y-m-d H:i:s"), "|",
 }
 
 /// Verifies sub-second support: set/getMicrosecond, `format('u')`/`format('v')` reflecting the stored
-/// microseconds (escaped `\u` stays literal), preservation across a mutable setTimestamp and an
-/// immutable operation chain, the `createFromFormat('u')` specifier, and `DateInterval->f` (always
+/// microseconds (escaped `\u` stays literal), the reset to 0 by a mutable setTimestamp, preservation
+/// across an immutable operation chain, the `createFromFormat('u')` specifier, and `DateInterval->f` (always
 /// 0.0 at second resolution).
 #[test]
 fn test_datetime_microseconds() {
@@ -1182,7 +1182,34 @@ echo "|", $iv->f;
     );
     assert_eq!(
         out,
-        "123456|12:00:00.123456|12:00:00.123|12:00:00 u|123456|2025-03-04.000007|654321|0"
+        "123456|12:00:00.123456|12:00:00.123|12:00:00 u|0|2025-03-04.000007|654321|0"
+    );
+}
+
+/// Regression (#2409): `setTimestamp()` / `date_timestamp_set()` reset the microseconds to 0 on
+/// both classes, as PHP's `php_date_timestamp_set()` does, while `setISODate()` (which delegates to
+/// `setTimestamp()`) keeps them. The immutable receiver is left untouched.
+#[test]
+fn test_datetime_set_timestamp_resets_microseconds() {
+    let out = compile_and_run(
+        r#"<?php
+$d = new DateTime("2024-01-02 03:04:05.123456", new DateTimeZone("UTC"));
+$d->setTimestamp($d->getTimestamp());
+echo $d->format("u"), "|";
+$im = new DateTimeImmutable("2024-01-02 03:04:05.250000", new DateTimeZone("UTC"));
+echo $im->setTimestamp(1700000000)->format("u"), "|", $im->format("u"), "|";
+$p = new DateTime("2024-01-02 03:04:05.5", new DateTimeZone("UTC"));
+date_timestamp_set($p, 1700000000);
+echo $p->format("U.u"), "|";
+$iso = new DateTime("2024-01-01 09:30:15.654321", new DateTimeZone("UTC"));
+$iso->setISODate(2024, 10, 3);
+echo $iso->format("Y-m-d H:i:s.u"), "|";
+echo $im->setISODate(2026, 1, 1)->format("Y-m-d H:i:s.u");
+"#,
+    );
+    assert_eq!(
+        out,
+        "000000|000000|250000|1700000000.000000|2024-03-06 09:30:15.654321|2025-12-29 03:04:05.250000"
     );
 }
 
