@@ -69,6 +69,7 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        let record_events_at_entry = self.callable_param_record_events;
         let effective_arg_count = args
             .iter()
             .filter(|a| !matches!(a.kind, ExprKind::Spread(_)))
@@ -147,10 +148,27 @@ impl Checker {
             if call_declares_callable {
                 self.record_static_callable_literals(arg);
             }
-            let actual_ty = self.infer_type(arg, caller_env)?;
+            let supplied_reference_for_inference = param_idx < regular_param_count
+                && effective_sig.ref_params.get(param_idx).copied().unwrap_or(false)
+                && !default_args.get(param_idx).copied().unwrap_or(false);
+            // PHP creates an undefined variable when it is passed to a by-reference parameter.
+            // The reference writes a fresh value, so there is no undefined read to diagnose.
+            let actual_ty = match self.infer_type(arg, caller_env) {
+                Ok(ty) => ty,
+                Err(error)
+                    if supplied_reference_for_inference
+                        && error.message.starts_with("Undefined variable: $") =>
+                {
+                    PhpType::Mixed
+                }
+                Err(error) => return Err(error),
+            };
             let can_widen_by_ref_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
                 || self.boxed_reference_promotion_pending(arg, span);
             if matches!(arg.kind, ExprKind::Spread(_)) {
+                self.record_spread_scalar_guard_arg_site(
+                    effective_sig, param_idx, regular_param_count, arg.span,
+                );
                 continue;
             }
             if param_idx < regular_param_count {
@@ -370,6 +388,14 @@ impl Checker {
                 }
             }
             param_idx += 1;
+        }
+        // Binding an argument can change a callable parameter's merged record, which walks the
+        // callee again; the result type is then the one that walk inferred, not the one the
+        // signature read at entry carried.
+        if self.callable_param_record_events != record_events_at_entry {
+            if let Some(fresh) = self.functions.get(name) {
+                return Ok(fresh.return_type.clone());
+            }
         }
         Ok(sig.return_type.clone())
     }

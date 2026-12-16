@@ -87,8 +87,10 @@ fn run_with_oracle(source: &str, php_source: &str, optimized: bool) -> (String, 
         "status {}: {}",
         result.status, String::from_utf8_lossy(&result.stderr)
     );
-    let stdout = String::from_utf8(result.stdout).unwrap();
-    let stderr = String::from_utf8(result.stderr).unwrap();
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8(result.stdout).unwrap(),
+        String::from_utf8(result.stderr).unwrap(),
+    );
     assert!(
         stderr.contains("HEAP DEBUG: leak summary: clean"),
         "{stderr}"
@@ -554,7 +556,9 @@ fn test_stack_numeric_typed_chain_emits_on_all_supported_targets() {
             let assembly = fs::read_to_string(path.with_extension("s")).unwrap();
             if optimized {
                 assert!(assembly.contains("stack_numeric_overflow"), "{target}");
-                assert!(assembly.contains("ret_boundary_int_float_fail"), "{target}");
+                // The declared-int return boundary's shared refusal tail: an out-of-range
+                // float throws there, as does every other refused value.
+                assert!(assembly.contains("ret_boundary_int_refuse"), "{target}");
             }
             fs::remove_dir_all(dir).unwrap();
         }

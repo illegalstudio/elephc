@@ -312,18 +312,18 @@ pub(super) fn eval_reflection_aot_class_flags(
         flags |= EVAL_REFLECTION_CLASS_FLAG_ITERABLE;
     }
     if is_class && !is_enum && flags & EVAL_REFLECTION_CLASS_FLAG_ABSTRACT == 0 {
-        if eval_reflection_aot_lifecycle_method_allows_public_reflection(
-            runtime_class_name,
-            "__construct",
-            values,
-        )? {
+        let contract = elephc_builtin_contract::lookup_class(runtime_class_name)
+            .filter(|_| flags & EVAL_REFLECTION_CLASS_FLAG_INTERNAL != 0);
+        if contract.is_some_and(|class| !class.method_is_php_visible("__construct"))
+            || eval_reflection_aot_lifecycle_method_allows_public_reflection(
+                runtime_class_name, "__construct", values,
+            )? {
             flags |= EVAL_REFLECTION_CLASS_FLAG_INSTANTIABLE;
         }
-        if eval_reflection_aot_lifecycle_method_allows_public_reflection(
-            runtime_class_name,
-            "__clone",
-            values,
-        )? {
+        if contract.is_none_or(|class| class.cloneable)
+            && eval_reflection_aot_lifecycle_method_allows_public_reflection(
+                runtime_class_name, "__clone", values,
+            )? {
             flags |= EVAL_REFLECTION_CLASS_FLAG_CLONEABLE;
         }
     }

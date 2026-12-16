@@ -32,7 +32,7 @@ mod generator_identity;
 /// `CheckResult::local_binding_decision_spans()` explicitly, which is what stops a production
 /// caller from quietly losing the tail-sinking guard.
 fn eliminate_dead_code(program: Program) -> Program {
-    super::eliminate_dead_code(program, HashSet::new())
+    super::eliminate_dead_code(program, HashSet::new(), HashSet::new())
 }
 
 /// Prunes constant control flow over a hand-built AST that no checker ever saw.

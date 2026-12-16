@@ -27,6 +27,32 @@ impl Checker {
         }
     }
 
+    /// Reports whether `arg` unpacks an int-keyed hash local whose checked value type may not
+    /// describe its storage.
+    ///
+    /// Lowering holds every value of a hash with an entry bound by reference boxed, while its
+    /// checked value type is still the source's. A by-reference parameter or capture can hold
+    /// values stored by code outside the body. An untyped variadic either fills first must
+    /// collect `mixed` values.
+    pub(super) fn spreads_reference_entry_hash(
+        &self,
+        arg: &Expr,
+        env: &crate::types::TypeEnv,
+    ) -> bool {
+        let ExprKind::Spread(inner) = &arg.kind else {
+            return false;
+        };
+        let ExprKind::Variable(name) = &inner.kind else {
+            return false;
+        };
+        (self.reference_entry_locals.contains(name)
+            || self.active_external_ref_bindings.contains(name))
+            && matches!(
+                env.get(name),
+                Some(PhpType::AssocArray { key, .. }) if **key == PhpType::Int
+            )
+    }
+
     /// Returns true if any named argument in `args` does not correspond to a
     /// declared regular (non-variadic) parameter in `regular_params`.
     ///
@@ -102,6 +128,9 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        if !self.can_name_function(name) {
+            return Err(self.unresolved_function_call_error(name, span));
+        }
         if let Some(extern_name) = self.canonical_extern_function_name_folded(name) {
             return self.check_extern_function_call(&extern_name, args, span, caller_env);
         }
@@ -166,6 +195,12 @@ impl Checker {
             return self.rewalk_failed_function_body_at_call(name, args, span, caller_env);
         }
 
+        if let Some(decl) = self.fn_decls.get(name) {
+            if decl.internal_prelude {
+                check_prelude_function_arity(name, args, decl.variadic.is_some(), span)?;
+            }
+        }
+
         if let Some(mut sig) = self.functions.get(name).cloned() {
             if let Some(reason) = sig.deprecation.as_deref() {
                 let message = if reason.is_empty() {
@@ -178,8 +213,17 @@ impl Checker {
             }
             let mut effective_sig =
                 Self::callable_sig_for_declared_params(&sig, &sig.declared_params);
-            let tidy_validation = self.tidy_strict_adapter_signature(Some(name), None, None, &effective_sig);
-            let validation_sig = tidy_validation.as_ref().unwrap_or(&effective_sig);
+            let strict_validation = self.prelude_strict_adapter_signature(Some(name), None, None, &effective_sig);
+            let validation_sig = strict_validation.as_ref().unwrap_or(&effective_sig);
+            // Before planning: the plan rewrites a literal unpack into spread-element
+            // projections that the resolved binding loop leaves to runtime.
+            self.require_strict_types_static_spread_bindings(
+                validation_sig,
+                args,
+                span,
+                caller_env,
+                &format!("Function '{}'", name),
+            )?;
             let plan = self.plan_named_call_args(
                 validation_sig,
                 args,
@@ -228,8 +272,8 @@ impl Checker {
                 effective_sig =
                     Self::callable_sig_for_declared_params(&sig, &sig.declared_params);
             }
-            let tidy_validation = self.tidy_strict_adapter_signature(Some(name), None, None, &effective_sig);
-            let validation_sig = tidy_validation.as_ref().unwrap_or(&effective_sig);
+            let strict_validation = self.prelude_strict_adapter_signature(Some(name), None, None, &effective_sig);
+            let validation_sig = strict_validation.as_ref().unwrap_or(&effective_sig);
             return self.check_normalized_resolved_function_call(
                 name,
                 &sig,
@@ -399,11 +443,31 @@ impl Checker {
             if let ExprKind::Spread(_) = &arg.kind {
                 for i in arg_idx..decl.params.len() {
                     if let Some(type_ann) = decl.param_types.get(i).and_then(|t| t.as_ref()) {
-                        let declared_ty = self.resolve_declared_param_type_hint(
+                        let declared_ty = self.resolve_declared_param_storage_hint(
                             type_ann,
                             decl.span,
                             &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                            decl.ref_params.get(i).copied().unwrap_or(false),
                         )?;
+                        // The fileinfo prelude widens its ABI slot so its body can raise PHP's
+                        // own TypeError. The CALL still binds against the declaration, which is
+                        // what `declare(strict_types=1)` compares.
+                        self.require_strict_types_param_binding(
+                            &declared_ty,
+                            &ty,
+                            arg.span,
+                            &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                        )?;
+                        let declared_ty = if self
+                            .fn_decls
+                            .get(name)
+                            .is_some_and(|decl| decl.internal_prelude)
+                        {
+                            crate::fileinfo_prelude::abi::widened_function_param(name, i)
+                                .unwrap_or(declared_ty)
+                        } else {
+                            declared_ty
+                        };
                         // `validate_callable_spread_elements` above has already established that
                         // this spread is eligible for runtime descriptor validation. Only that
                         // projected Mixed value may be unboxed into a declared Callable slot, and
@@ -413,13 +477,24 @@ impl Checker {
                             && !decl.ref_params.get(i).copied().unwrap_or(false)
                             && declared_ty.codegen_repr() == PhpType::Callable
                             && ty.codegen_repr() == PhpType::Mixed;
-                        if !descriptor_projected_callable {
+                        // A boxed unpack slot bound to a class-like or `array` parameter is
+                        // checked at run time by EIR lowering (`boxed_slot_object_param`), which
+                        // is also what a call checked after this signature is resolved relies on.
+                        let runtime_checked_slot = !decl.ref_params.get(i).copied().unwrap_or(false)
+                            && crate::types::object_boundary::runtime_param_boundary(&declared_ty, &ty)
+                                .is_some();
+                        if !descriptor_projected_callable && !runtime_checked_slot {
                             self.require_compatible_arg_type(
                                 &declared_ty,
                                 &ty,
                                 arg.span,
                                 &format!("Function '{}' parameter ${}", name, decl.params[i]),
                             )?;
+                        }
+                        // A spread element bound to a declared scalar is checked at run time
+                        // from its value; record the spread so the call stays observable.
+                        if matches!(declared_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool) {
+                            self.record_scalar_guard_arg_site(arg.span);
                         }
                         param_types.push((decl.params[i].clone(), declared_ty));
                     } else if matches!(ty, PhpType::Never) {
@@ -456,19 +531,27 @@ impl Checker {
                     ));
                 }
                 if ty == PhpType::Callable {
-                    if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        // A callback with no known signature must not leave another caller's
+                        // record standing as if it described this one too.
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 if is_callable_array_type(&ty) {
-                    if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_array_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 let param_name = decl
@@ -481,13 +564,37 @@ impl Checker {
                     .get(arg_idx)
                     .and_then(|annotation| annotation.as_ref())
                     .map(|annotation| {
-                        self.resolve_declared_param_type_hint(
+                        self.resolve_declared_param_storage_hint(
                             annotation,
                             decl.span,
                             &format!("Function '{}' parameter ${}", name, param_name),
+                            decl.ref_params.get(arg_idx).copied().unwrap_or(false),
                         )
                     })
                     .transpose()?;
+                // The fileinfo prelude widens its ABI slot so its body can raise PHP's own
+                // TypeError. The CALL still binds against the declaration, which is what
+                // `declare(strict_types=1)` compares.
+                if let Some(declared) = declared_ty.as_ref() {
+                    self.require_strict_types_param_binding(
+                        declared,
+                        &ty,
+                        arg.span,
+                        &format!("Function '{}' parameter ${}", name, param_name),
+                    )?;
+                }
+                let declared_ty = if self
+                    .fn_decls
+                    .get(name)
+                    .is_some_and(|decl| decl.internal_prelude)
+                {
+                    declared_ty.map(|ty| {
+                        crate::fileinfo_prelude::abi::widened_function_param(name, arg_idx)
+                            .unwrap_or(ty)
+                    })
+                } else {
+                    declared_ty
+                };
                 if supplied_reference {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
@@ -707,10 +814,12 @@ impl Checker {
                 let deferred_scope_error =
                     crate::types::deferred_defaults::deferred_error_message(default_expr).is_some();
                 if let Some(type_ann) = decl.param_types.get(i).and_then(|t| t.as_ref()) {
-                    let declared_ty = self.resolve_declared_param_type_hint(
+                    let by_ref = decl.ref_params.get(i).copied().unwrap_or(false);
+                    let declared_ty = self.resolve_declared_param_storage_hint(
                         type_ann,
                         decl.span,
                         &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                        by_ref,
                     )?;
                     let default_ty = if deferred_scope_error {
                         declared_ty.clone()
@@ -730,6 +839,22 @@ impl Checker {
                     } else {
                         self.infer_type(default_expr, caller_env)?
                     };
+                    // An untyped by-reference parameter is semantically mixed (see the
+                    // supplied-argument branch above): its OMITTED default must keep the same
+                    // canonical cell shape, or a `&$q = null` parameter is specialized to
+                    // `Void` and the caller's by-reference cell is built for a type that pushes
+                    // no payload, corrupting the frame.
+                    //
+                    // A `null` default does not make a BY-VALUE parameter null-only either:
+                    // PHP still accepts any value there, so it stays mixed. Typing it `Void`
+                    // narrowed the body to a type no argument can satisfy and rejected
+                    // `new C($m)` / `strlen($m)` after an `is_null($m)` guard.
+                    let ty = if decl.ref_params.get(i).copied().unwrap_or(false)
+                        || matches!(ty, PhpType::Void | PhpType::Never)
+                    {
+                        PhpType::Mixed
+                    } else {
+                        ty                    };
                     param_types.push((decl.params[i].clone(), ty));
                 }
             }
@@ -751,8 +876,12 @@ impl Checker {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
                 let variadic_elem_ty = if args.len() > decl.params.len() {
-                    self.infer_type(&args[decl.params.len()], caller_env)
-                        .unwrap_or(PhpType::Int)
+                    let first = &args[decl.params.len()];
+                    if self.spreads_reference_entry_hash(first, caller_env) {
+                        PhpType::Mixed
+                    } else {
+                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
+                    }
                 } else {
                     PhpType::Int
                 };
@@ -1031,4 +1160,77 @@ fn is_callable_array_type(ty: &PhpType) -> bool {
         PhpType::AssocArray { value, .. } => value.as_ref() == &PhpType::Callable,
         _ => false,
     }
+}
+
+/// Returns the statically known positional argument count.
+///
+/// Returns `None` when a spread's length is not knowable at compile time. String-keyed
+/// arrays map to named arguments and are left to the call planner.
+fn static_positional_arg_count(args: &[crate::parser::ast::Expr]) -> Option<usize> {
+    if args.iter().any(|arg| matches!(arg.kind, crate::parser::ast::ExprKind::NamedArg { .. })) {
+        return None;
+    }
+    if !args.iter().any(|arg| matches!(arg.kind, crate::parser::ast::ExprKind::Spread(_))) {
+        return Some(args.len());
+    }
+    // Reuse the shared literal-array/nested-unpack rules instead of maintaining a second copy
+    // in the checker. The helper declines dynamic spreads and nested unpacks.
+    crate::types::call_args::expand_planned_positional_spreads(args).map(|expanded| expanded.len())
+}
+
+/// Enforces the PHP-internal maximum arity for a compiler-injected prelude function.
+///
+/// PHP user functions tolerate surplus positional arguments, but the internal functions a
+/// prelude models (`token_get_all`, `token_name`, …) do not. The neutral contract owns the
+/// boundary, so this uses the same minimum/maximum fields as the registry-backed builtins.
+fn check_prelude_function_arity(
+    name: &str,
+    args: &[crate::parser::ast::Expr],
+    declared_variadic: bool,
+    span: crate::span::Span,
+) -> Result<(), CompileError> {
+    let Some(contract) = elephc_builtin_contract::lookup(name) else {
+        return Ok(());
+    };
+    if contract.kind != elephc_builtin_contract::BuiltinKind::PreludeProvided {
+        return Ok(());
+    }
+    // A named argument needs the call planner, and a dynamic spread length is only known
+    // at run time. A statically sized array spread is different: its positional count is
+    // final here, and PHP internals reject surplus elements before the call runs.
+    if args.iter().any(|arg| matches!(
+        arg.kind,
+        crate::parser::ast::ExprKind::NamedArg { .. }
+    )) {
+        return Ok(());
+    }
+    let Some(arg_count) = static_positional_arg_count(args) else {
+        return Ok(());
+    };
+    let required = contract.min_args.unwrap_or_else(|| {
+        contract.params.iter().take_while(|param| param.default.is_none()).count()
+    });
+    let maximum = contract.max_args.or_else(|| {
+        (contract.variadic.is_none()).then_some(contract.params.len())
+    });
+    // Too-few arguments already have a canonical message on the ordinary user-function path;
+    // this check exists only because PHP internals reject surplus arguments that a user
+    // function would accept.
+    // A variadic prelude declaration deliberately accepts extra positional arguments so its
+    // body can raise PHP's exact runtime ArgumentCountError.
+    let Some(maximum) = maximum.filter(|_| !declared_variadic) else {
+        return Ok(());
+    };
+    if arg_count <= maximum {
+        return Ok(());
+    }
+    let expected = if required == maximum {
+        format!("{maximum}")
+    } else {
+        format!("{required} to {maximum}")
+    };
+    Err(CompileError::new(
+        span,
+        &format!("Function '{}' expects {} arguments, got {}", name, expected, arg_count),
+    ))
 }

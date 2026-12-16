@@ -96,7 +96,26 @@ pub(in crate::interpreter) fn eval_reflection_function_method_metadata_result(
         return Ok(None);
     };
     let method_key = method_name.to_ascii_lowercase();
+    let module = match &target {
+        EvalReflectionFunctionMethodTarget::Function { name, .. }
+            if context.native_function(&name.to_ascii_lowercase()).is_some_and(|function| function.is_internal()) =>
+            elephc_builtin_contract::lookup(name).map(|contract| contract.module),
+        EvalReflectionFunctionMethodTarget::Method { declaring_class: Some(class), .. } =>
+            elephc_builtin_contract::lookup_class(class).map(|contract| contract.module),
+        _ => None,
+    }.filter(|module| module.is_php());
     match method_key.as_str() {
+        "getextensionname" => {
+            eval_reflection_bind_no_args(evaluated_args)?;
+            match module {
+                Some(module) => values.string(module.registered_name()).map(Some),
+                None => values.bool_value(false).map(Some),
+            }
+        }
+        "isinternal" | "isuserdefined" => {
+            eval_reflection_bind_no_args(evaluated_args)?;
+            values.bool_value((method_key == "isinternal") == module.is_some()).map(Some)
+        }
         "getshortname" => {
             eval_reflection_bind_no_args(evaluated_args)?;
             values
@@ -127,7 +146,7 @@ pub(in crate::interpreter) fn eval_reflection_function_method_metadata_result(
                 values,
             )
         }
-        "isinternal" | "isgenerator" | "hastentativereturntype" => {
+        "isgenerator" | "hastentativereturntype" => {
             eval_reflection_false_metadata_result(evaluated_args, values)
         }
         "returnsreference" => {
@@ -162,10 +181,6 @@ pub(in crate::interpreter) fn eval_reflection_function_method_metadata_result(
             values
                 .bool_value(eval_reflection_function_method_return_type(&target).is_some())
                 .map(Some)
-        }
-        "isuserdefined" => {
-            eval_reflection_bind_no_args(evaluated_args)?;
-            values.bool_value(true).map(Some)
         }
         "isvariadic" => {
             eval_reflection_bind_no_args(evaluated_args)?;

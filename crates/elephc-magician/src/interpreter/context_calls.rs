@@ -499,3 +499,15 @@ pub fn execute_context_member_exists(
     values.release(result)?;
     Ok(exists)
 }
+
+/// Returns the row or its pending PHP exception to the native invocation.
+pub fn execute_context_pgsql_fetch(
+    context: &mut ElephcEvalContext, arguments: &[RuntimeCellHandle], values: &mut impl RuntimeValueOps,
+) -> Result<Option<EvalOutcome>, EvalStatus> {
+    match eval_pgsql_fetch_object(arguments, context, values) {
+        Ok(row) => Ok(row.map(EvalOutcome::Value)),
+        Err(EvalStatus::UncaughtThrowable) => context.take_pending_throw().map(EvalOutcome::Throwable)
+            .map(Some).ok_or(EvalStatus::UncaughtThrowable),
+        Err(status) => Err(status),
+    }
+}

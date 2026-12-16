@@ -109,3 +109,37 @@ echo gettype(conditional($argc));
             && inst.immediate == Some(Immediate::CastTarget(IrType::I64))), "{control}");
     }
 }
+
+/// A declared `int` return marks an owned returned temporary, which no cleanup root covers, so
+/// its refusal hands it to the unwinder; the accepting path publishes nothing. A returned local
+/// stays owned by its slot and is not marked.
+#[test]
+fn integer_destinations_declared_int_return_marks_owned_temporary() {
+    let module = super::lower_source(r#"<?php
+function mk(int $i): mixed { return [$i]; }
+function owned(int $i): int { return mk($i); }
+function borrowed(mixed $v): int { return $v; }
+function arith(int $i): int { return $i * 2 + 1; }
+echo owned($argc), borrowed($argc), arith($argc);
+"#);
+    let prefix = |name: &str| {
+        let f = function(&module, name);
+        let index = f.instructions.iter().position(|inst| inst.op == Op::ReturnBoundaryMixedToInt).unwrap();
+        // No owner is published for the checked value anywhere in the function: only the
+        // refusal tail links one, at run time.
+        let operand = f.instructions[index].operands[0];
+        assert!(
+            !f.instructions.iter().any(|inst| {
+                matches!(inst.op, Op::PushCallOperandOwner | Op::PopCallOperandOwner)
+                    && inst.operands.contains(&operand)
+            }),
+            "{name}"
+        );
+        let Some(Immediate::Data(data)) = f.instructions[index].immediate else { panic!("boundary message") };
+        module.data.strings[data.as_raw() as usize].clone()
+    };
+    let marker = crate::ir::RETURN_INT_RELEASE_ON_REFUSAL;
+    assert_eq!(prefix("owned"), format!("{marker}owned(): Return value must be of type int, "));
+    assert_eq!(prefix("arith"), format!("{marker}arith(): Return value must be of type int, "));
+    assert_eq!(prefix("borrowed"), "borrowed(): Return value must be of type int, ");
+}

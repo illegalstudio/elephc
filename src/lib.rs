@@ -8,6 +8,8 @@
 //! Key details:
 //! - Public module boundaries here are part of the crate-facing compiler API.
 
+pub use elephc_chopper::syntax::{compiler_stack, lexer, names, parser, span};
+
 pub mod autoload;
 /// Local Cargo source inputs shared by bridge discovery and integration-test builders.
 #[doc(hidden)]
@@ -22,13 +24,16 @@ pub mod codegen;
 #[doc(hidden)]
 pub mod codegen_support;
 /// The stack depth a compiler run needs, and the wrapper that supplies it.
-pub mod compiler_stack;
 /// Conditional compilation directives.
 pub mod conditional;
+/// Shared trailing-timezone parsing for date builtins and the optimizer.
+mod date_time_zone;
 /// `ext/curl` easy-handle standard-library prelude injection (`CurlHandle` + `curl_*`).
 pub mod curl_prelude;
 /// Termwind-facing DOM HTML subset (`DOMDocument::loadHTML` and node walk).
 pub mod dom_html_prelude;
+/// Applies `zend.assertions` to the direct `assert()` calls of a program.
+pub mod assertions;
 /// Error and warning reporting.
 pub mod errors;
 mod eval_aot;
@@ -44,11 +49,21 @@ pub mod generics;
 pub mod goto_lowering;
 /// The program-wide set of names some body declares `global`, shared by the checker and lowering.
 pub(crate) mod global_decls;
+mod doctor;
+mod init;
 mod progress;
+/// Semantic terminal palette, color capability detection, and glyph fallbacks.
+pub(crate) mod terminal_style;
+/// PHP `ext/filter` standard-library prelude injection.
+pub mod filter_prelude;
 /// Immutable BCMath Number standard-library prelude injection.
 pub mod bcmath_prelude;
 /// PHP ext/gmp standard-library prelude injection.
 pub mod gmp_prelude;
+pub mod sodium_prelude;
+pub mod password_prelude;
+pub mod parse_str_prelude;
+pub mod proc_prelude;
 pub mod random_prelude;
 pub mod uri_prelude;
 /// Incremental hashing standard-library prelude injection.
@@ -69,9 +84,12 @@ pub mod ir_passes;
 #[doc(hidden)]
 pub mod link_plan;
 /// Lexer for tokenizing PHP source.
-pub mod lexer;
+/// Shared mbstring and Core INI startup argument resolution.
+pub mod mbstring_startup;
 /// Conditionally-injected `DateTimeZone::listIdentifiers` filtering prelude.
 pub mod list_id_prelude;
+/// PHP `setlocale` standard-library prelude injection.
+pub mod locale_prelude;
 /// Magic constant substitution.
 pub mod magic_constants;
 /// Curated project-native dependency management and artifact resolution.
@@ -80,7 +98,6 @@ pub mod native_deps;
 /// Namespace and use resolution.
 pub mod name_resolver;
 /// Name resolution and mangling.
-pub mod names;
 /// Compile-time implementation of PHP's numeric-string grammar.
 pub(crate) mod numeric_string;
 /// Compile-time OPcache introspection data (directive matrix).
@@ -95,7 +112,6 @@ pub mod apm_prelude;
 /// Optimizer passes.
 pub mod optimize;
 /// Parser for PHP syntax.
-pub mod parser;
 /// Selected PHP compatibility version for version-sensitive compiler surfaces.
 pub mod php_version;
 /// PDO (SQLite) standard-library prelude injection.
@@ -116,10 +132,9 @@ pub mod resolver;
 /// Physical source-file classification and per-file language profiles.
 pub mod source;
 /// Source span tracking.
-pub mod span;
 /// `--strict-php` mode state and PHP-compatibility audit pass.
 pub mod strict_php;
-mod string_bytes;
+pub use elephc_chopper::syntax::string_bytes;
 /// Canonical HTTP-request superglobal set and shared type helper.
 pub mod superglobals;
 /// Rust builder for the synthetic PHP class surfaces the compiler injects itself.
@@ -132,11 +147,22 @@ pub mod types;
 /// Conditionally-injected timezone-introspection prelude (extern + marshalling).
 pub mod tz_prelude;
 pub mod xml_prelude;
+/// Managed ICU-backed `ext/intl` synthetic AST surface.
+pub mod intl;
 mod simplexml_prelude;
 pub mod tidy_prelude;
+pub mod sysv_prelude;
 pub mod fileinfo_prelude;
-pub mod locale_prelude;
+pub mod ftp_prelude;
+pub mod readline_prelude;
+pub mod zip_prelude;
+pub mod pgsql_prelude;
+mod phpinfo_table;
+pub mod pack_prelude;
+pub mod ffi_prelude;
 pub mod tokenizer_prelude;
+/// TOKEN_PARSE validation through the compiler AST parser.
+pub use elephc_chopper::syntax::tokenizer_validation;
 /// Conditionally-injected `var_export` prelude (elephc-PHP rendering function).
 pub mod var_export_prelude;
 /// Conditionally-injected `preg_grep()` prelude.
@@ -176,6 +202,8 @@ pub(crate) mod pprof_encode;
 pub(crate) mod probe_key;
 /// The `[ini]` table of the project's `elephc.toml`.
 pub(crate) mod project_ini;
+/// The `[monitoring]` and `[apm]` tables of the project's `elephc.toml`.
+pub(crate) mod project_monitoring;
 /// `elephc repl`: an eval-backed PHP session from a cached native host.
 pub(crate) mod repl;
 /// The cached runtime object linked beside generated user code.

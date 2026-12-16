@@ -164,8 +164,8 @@
 //! private constructor, no factory). The real AOT class therefore works correctly inside
 //! `eval()`: `new CURLFile(...)` constructs it through the ordinary native-class fallback,
 //! `get_class()` reports `CURLFile`, `instanceof` matches, the three getters and two setters
-//! dispatch, and `multipart.rs` reads its properties. `curl_file_create()` likewise resolves
-//! to the AOT prelude function, which is a plain alias of the constructor.
+//! dispatch, and `multipart.rs` reads its properties. The `curl_file_create()` registry
+//! binding forwards to the AOT prelude function, which is an alias of the constructor.
 //!
 //! THE CLASSES ARE ALWAYS THERE WHEN THIS MODULE IS. A program that reaches the eval curl
 //! surface at all has, by construction, been linked with `elephc_curl`
@@ -218,9 +218,8 @@
 //! and hand back a genuine, apparently-working AOT object — which then failed confusingly
 //! the moment it met an eval-owned easy handle (the "TWO DISTINCT OBJECT SPACES"
 //! consequence documented above). Both predicates and all six checks are gone: every
-//! `curl_multi_*`/`curl_share_*` name now has a real eval home answered by the builtin
-//! registry before any fallback runs, and `CURLFile`/`CURLStringFile`/`curl_file_create()`
-//! are deliberately served BY that fallback for the data-class reason spelled out above.
+//! `curl_*` name now has an eval home answered by the builtin registry. The
+//! `CURLFile` and `CURLStringFile` classes use the native-class fallback.
 
 mod callbacks;
 mod handle;
@@ -232,6 +231,7 @@ mod curl_errno;
 mod curl_error;
 mod curl_escape;
 mod curl_exec;
+mod curl_file_create;
 mod curl_getinfo;
 mod curl_init;
 mod curl_multi_add_handle;
@@ -267,6 +267,7 @@ pub(in crate::interpreter) use curl_errno::*;
 pub(in crate::interpreter) use curl_error::*;
 pub(in crate::interpreter) use curl_escape::*;
 pub(in crate::interpreter) use curl_exec::*;
+pub(in crate::interpreter) use curl_file_create::*;
 pub(in crate::interpreter) use curl_getinfo::*;
 pub(in crate::interpreter) use curl_init::*;
 pub(in crate::interpreter) use curl_multi_add_handle::*;
@@ -327,6 +328,7 @@ pub(in crate::interpreter) fn eval_builtin_curl_declared_call(
         "curl_error" => eval_builtin_curl_error(args, context, scope, values),
         "curl_escape" => eval_builtin_curl_escape(args, context, scope, values),
         "curl_exec" => eval_builtin_curl_exec(args, context, scope, values),
+        "curl_file_create" => eval_builtin_curl_file_create(args, context, scope, values),
         "curl_getinfo" => eval_builtin_curl_getinfo(args, context, scope, values),
         "curl_init" => eval_builtin_curl_init(args, context, scope, values),
         "curl_multi_add_handle" => {
@@ -383,6 +385,7 @@ pub(in crate::interpreter) fn eval_curl_declared_values_result(
         "curl_error" => eval_curl_error_values_result(evaluated_args, context, values),
         "curl_escape" => eval_curl_escape_values_result(evaluated_args, context, values),
         "curl_exec" => eval_curl_exec_values_result(evaluated_args, context, values),
+        "curl_file_create" => eval_curl_file_create_values_result(evaluated_args, context, values),
         "curl_getinfo" => eval_curl_getinfo_values_result(evaluated_args, context, values),
         "curl_init" => eval_curl_init_values_result(evaluated_args, context, values),
         "curl_multi_add_handle" => {

@@ -313,6 +313,7 @@
         "^\\.config/",
         "^Dockerfile",
         "^scripts/",
+        "^tools/",
         "^benchmark/"
       ]
     }

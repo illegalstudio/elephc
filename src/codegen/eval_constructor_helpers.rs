@@ -168,6 +168,9 @@ fn collect_eval_constructor_slots(module: &Module) -> Vec<EvalConstructorSlot> {
     let mut classes = module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in classes {
+        if crate::ftp_prelude::is_session_class(class_name, class_info) {
+            continue;
+        }
         collect_class_constructor_slot(module, class_name, class_info, &emitted_methods, &mut slots);
     }
     slots

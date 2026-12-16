@@ -12,7 +12,8 @@ archives into a target- and toolchain-specific cache.
 
 The catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, nghttp2 1.70.0,
 libssh2 1.11.1, curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
-libmagic 5.46, and the libcrypto-only `openssl-crypto` 3.6.4 package.
+libmagic 5.46, the libcrypto-only `openssl-crypto` 3.6.4 package, bzip2 1.0.8,
+XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22, and libpq 18.7.
 Programs using `preg_*`, `RegexIterator`, or `RecursiveRegexIterator` require
 PCRE2 at final link time. Mbstring uses the same managed package only when a
 program selects its custom output MIME-pattern provider. The contract-owned
@@ -60,6 +61,39 @@ Declare them with `elephc native add libmagic` or
 `elephc native add openssl-crypto`; their force-enable flags are
 `--with-fileinfo` and `--with-openssl`.
 
+`elephc native add libsodium` installs the static archive for the [Sodium
+extension](../php/sodium.md) and the Argon2 password provider. The core bcrypt
+provider uses the `elephc_password` bridge and works without a native package.
+
+`elephc native add libpq` installs the PostgreSQL client for the [procedural
+PostgreSQL extension](../php/pgsql.md). The recipe builds `libpq.a`,
+`libpgcommon_shlib.a`, and `libpgport_shlib.a` in that link order, followed by
+the managed OpenSSL archives. Building libpq requires a C toolchain, GNU Make,
+Perl, Bison, and Flex.
+
+libzip is the engine behind PHP's `ext/zip`: `--with-zip`, or any program whose
+link plan pulls in `elephc_zip`, requires the managed `libzip.a` plus its
+`bzip2`, `xz` (LZMA), `zlib`, and OpenSSL dependency archives at final link
+time. The resolver orders every managed archive after the packages that
+reference it, so a program combining zip with curl or the cipher bridge keeps
+each shared zlib/OpenSSL archive behind all of its dependents. `elephc native
+add libzip` declares the whole chain; its recipe builds libzip with CMake, so
+`cmake` must be available when the package is first materialized. The build is
+hermetic: every compression and crypto backend is resolved from the catalog
+prefixes, never a system `-lzip`, `-lbz2`, `-llzma`, or `-lcrypto`. libzip pins
+OpenSSL 3.5.8 (`libssl.a` + `libcrypto.a`); the OpenSSL cipher bridge pins its
+separate 3.6.4 `libcrypto.a`. A program that selects both links both static
+OpenSSL builds; they are not merged. The CMake version is not part of the
+libzip artifact identity; CI pins 3.28.3 through the image and
+`scripts/ci/ensure_cmake.sh`, while a developer's local CMake can differ. That
+PATH is part of the native toolchain fingerprint, so a producer and its consumers
+must expose CMake from the same directory or they rebuild instead of reusing the
+cache. The same holds for every other PATH entry: the repository's CI shards
+add the `forbid-consumer-builds` guard directory, so `ci-build-host.yml` adds
+that directory too, and `scripts/ci/run_test_shard.py` fails a codegen shard
+that rebuilt a package the restored cache already held. Temporary directories
+are not part of that fingerprint.
+
 `elephc native add oniguruma` installs the pinned Oniguruma library and the
 versioned mbregex provider, with the provider archive before `libonig.a` in link
 order. The package supports all five compiler targets. The shared mbregex engine
@@ -74,7 +108,7 @@ From the project directory:
 
 ```bash
 elephc native add pcre2
-elephc main.php
+elephc build main.php
 ./main
 ```
 
@@ -145,7 +179,8 @@ manifest and the catalog and never rewrites it.
 project or cache. `native prune` is the one explicit global-cache cleanup
 command; it never changes `elephc.toml` or `elephc.lock`. `native remove` remains
 project-only and never silently deletes shared cached data. `elephc native
---help` and each verb's `--help` work without a project.
+--help` / `elephc native help`, and each verb's `--help` / `-h`, work without a
+project.
 
 ## Project discovery and files
 
@@ -218,7 +253,7 @@ env:
   ELEPHC_NATIVE_CACHE: ${{ runner.temp }}/elephc-native
 steps:
   - run: elephc native install --locked --target "${{ matrix.target }}"
-  - run: elephc --target "${{ matrix.target }}" main.php
+  - run: elephc build --target "${{ matrix.target }}" main.php
 ```
 
 This example deliberately shows the three targets with native CI runners. Add
@@ -294,13 +329,31 @@ installation, so it does not race publication of the same cache key; the
 currently selected fingerprint is retained. Source archives remain
 content-addressed and reusable.
 
-Downloads use HTTPS and are bounded and hashed before publication. After four
-failed attempts ending in HTTP 502, 503, or 504, a catalogued GitHub release
-source can be fetched through GitHub's release asset API. Elephc resolves the
-exact tag and filename, then verifies the same catalog size and SHA-256. This
-fallback uses no GitHub token and makes at most two API calls; API
-errors, including rate limits, fail the install so it can be retried later.
-Offline installs never contact either endpoint.
+Downloads use HTTPS and are bounded and hashed before publication. A final
+status outside 200–299 is rejected before the body is saved, including the
+non-standard HTTP 618 GitHub returns for an expired release-asset redirect.
+Transient failures are retried from the original catalog URL (four attempts).
+That includes connect timeouts, connection resets, other transport errors,
+and HTTP 403, 408, 429, and 5xx responses. HTTP 618 uses a longer jittered
+backoff of about 30 seconds so a cached redirect can expire; each retry
+requests that catalog URL again and does not reuse the signed redirect. After
+those attempts still end in HTTP 502, 503, 504, or 618, a catalogued GitHub
+release source can be fetched through GitHub's release asset API, which issues
+a fresh redirect. Elephc resolves the exact tag and filename, then verifies the
+same catalog size and SHA-256. A checksum or size mismatch, or a connection
+reset while reading the body, retries that whole download twice more and logs
+the received status and size, or the read error, before failing. The API
+fallback uses no GitHub token and makes at most two API calls on each download
+attempt; API errors, including rate limits, fail the install so it can be
+retried later. Offline installs never contact either endpoint.
+
+GMP's catalog entry also lists `https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz`
+as a mirror of `https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz`. The lock still
+records only the canonical URL, size, and SHA-256. After the canonical host
+exhausts its transport retries (connect timeout, connection reset, or another
+non-HTTP transport failure), the mirror is downloaded and checked against that
+same size and SHA-256. An HTTP error from the canonical URL does not switch
+mirrors.
 
 Sources are gzip- or xz-compressed tarballs; the container format is fixed by the catalog
 URL, and xz sources (libxml2) are inflated by a pure-Rust decoder under the
@@ -355,26 +408,27 @@ or archives:
   output (or the executable hash when a tool has no usable version output);
 - the selected macOS SDK version from `xcrun`;
 - fixed recipe flags such as `CFLAGS=-fPIC`; and
-- the allowlisted tool-launch environment (`PATH`, temporary-directory
-  variables, `SYSTEMROOT`, and fixed C locale).
+- the allowlisted tool-launch environment that selects tools or system
+  libraries (`PATH`, `SYSTEMROOT`, and a fixed C locale).
 
-Changing Clang/GCC, binutils, Xcode/SDK, a command path, or one of those
-allowlisted values intentionally selects a different cache directory. The old
+`TMPDIR`, `TMP`, and `TEMP` are passed through to the compiler so it has a
+temporary directory. They are not fingerprinted. They differ across machines
+and across GitHub-hosted macOS images that share one Xcode, and the retained
+artifacts are the staging prefix, not those temporary files.
+
+Changing Clang/GCC, binutils, Xcode/SDK, a command path, `PATH`, or
+`SYSTEMROOT` intentionally selects a different cache directory. The old
 artifact is not ABI-assumed compatible and can later be removed with `native
 prune`.
 
-For CI, cache the native root with at least the target and runner/toolchain image
-in the outer cache key:
-
-```yaml
-- uses: actions/cache@v4
-  with:
-    path: ${{ runner.temp }}/elephc-native
-    key: native-${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('elephc.lock') }}
-```
-
-The internal fingerprint still prevents an unsafe hit after a compiler or SDK
-bump; the outer key controls restore efficiency rather than compatibility.
+For CI, the outer cache key includes the target, the lock and recipe hashes,
+and a stamp of `cc`, `ar`, `ranlib`, and the Apple SDK
+(`scripts/ci/native_toolchain_stamp.py`). A compiler or SDK change is a cache
+miss followed by one rebuild. The stamp omits `PATH`, so a producer and a
+shard that disagree on `PATH` still restore the cache and
+`scripts/ci/run_test_shard.py` fails that shard. The stamp also omits the
+runner image label: image rollouts that do not change the compiler must keep
+sharing artifacts.
 
 ## Five dependency mechanisms
 

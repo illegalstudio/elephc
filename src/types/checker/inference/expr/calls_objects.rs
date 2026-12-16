@@ -113,6 +113,10 @@ impl Checker {
                 if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
                     return Ok(PhpType::Mixed);
                 }
+                // `~` on a string flips every byte (`crate::ir_lower::string_bitwise`).
+                if ty == PhpType::Str {
+                    return Ok(PhpType::Str);
+                }
                 if !matches!(ty, PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Void) {
                     return Err(CompileError::new(
                         expr.span,
@@ -197,6 +201,7 @@ impl Checker {
                 captures,
                 capture_refs,
                 by_ref_return: _,
+                ..
             } => {
                 if *is_static {
                     body_must_not_use_this(body, expr.span)?;
@@ -359,7 +364,11 @@ impl Checker {
             ExprKind::ObjectClassName { object } => {
                 let object_type = self.infer_type(object, env)?;
                 let object_only = match &object_type {
-                    PhpType::Object(_) => true,
+                    // A callable is a Closure object (or an invokable object) at runtime;
+                    // get_class() answers for it, and refuses an implicit string or array
+                    // callable the way PHP does. A declared `callable` keeps the value it was
+                    // given, so the same runtime lookup answers for it.
+                    PhpType::Object(_) | PhpType::Callable | PhpType::DeclaredCallable => true,
                     // PHP allows `$value::class` through a nullable object type; a null value
                     // raises the same runtime error `get_class(null)` does, which the lowering
                     // already reaches. A union with any other non-object member stays refused.
@@ -396,6 +405,12 @@ impl Checker {
                     crate::parser::ast::StaticReceiver::Generic(_) => unreachable!(
                         "StaticReceiver::Generic must be instantiated by generics::classes"
                     ),
+                    crate::parser::ast::StaticReceiver::Dynamic(_) => {
+                        return Err(CompileError::new(
+                            expr.span,
+                            "Dynamic class access is not supported for `new`",
+                        ));
+                    }
                     crate::parser::ast::StaticReceiver::Self_ => {
                         self.current_class.clone().ok_or_else(|| {
                             CompileError::new(

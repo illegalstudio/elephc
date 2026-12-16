@@ -82,6 +82,53 @@ echo count($m);
     assert_eq!(out, "2");
 }
 
+/// `array_combine()` with arrays of different lengths throws PHP's `ValueError` before reading
+/// any value. The helpers read `values[i]` per key without a bound check, so a shorter values
+/// array used to be read past its end: scalar values came back as stale heap words and object
+/// values crashed. The scalar and refcounted helpers both run here, three times each, under
+/// heap debug: the throw must release both owned operands, exactly like the matching calls.
+/// Expected output copied from `php` 8.5.
+#[test]
+fn test_array_combine_length_mismatch_throws_value_error_and_stays_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P { public function __construct(public int $n) {} }
+$k4 = []; for ($i = 0; $i < 4; $i++) { $k4[] = "k" . $i; }
+$k2 = ["k0", "k" . strlen("x")];
+for ($round = 0; $round < 3; $round++) {
+    try { var_dump(array_combine(["a", "b", "c"], [7])); } catch (ValueError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump(array_combine(["a", "b"], [7, 8, 9])); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+    try { var_dump(array_combine($k4, [new P(1), new P(2)])); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+}
+$ok = array_combine($k2, [new P(5), new P(6)]);
+echo count($ok), " ", $ok["k1"]->n, "\n";
+var_dump(array_combine(["x", "y"], [1, 2]));
+"#,
+    );
+    assert_eq!(out.stdout, r#"ValueError: array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+ValueError: array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+ValueError: array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+2 6
+array(2) {
+  ["x"]=>
+  int(1)
+  ["y"]=>
+  int(2)
+}
+"#, "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "array_combine() length mismatch leaked: {}",
+        out.stderr
+    );
+}
+
 /// Tests `array_flip($array)` — inverts values-to-keys on `[10, 20, 30]`, producing a map
 /// with 3 entries. Verifies count only.
 #[test]

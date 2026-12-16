@@ -25,7 +25,7 @@ use crate::codegen_support::runtime::data::{
     UNSER_OBJECT_STRING_ERROR_PREFIX, UNSER_OBJECT_STRING_ERROR_SUFFIX,
 };
 use crate::codegen_support::sentinels::{
-    emit_throwable_creation_line_unknown, x86_64_heap_kind_word,
+    emit_throwable_creation_line_from_call_site, x86_64_heap_kind_word,
 };
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -664,6 +664,12 @@ fn emit_sprintf_warnings_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // resume string formatting with the literal Array
 
+    // The integer/float cast lowering calls this warning through the target-neutral spelling
+    // the AArch64 emitter publishes. On this target the body lives behind the `_x64` name, so
+    // expose a jump alias: the caller already placed the object, kind, eval context, and
+    // callable-descriptor arguments in rdi/rsi/rdx/rcx.
+    emitter.label_global("__rt_sprintf_warn_object_numeric");
+    emitter.instruction("jmp __rt_sprintf_warn_object_numeric_x64");            // reuse the full object/Closure warning body
     emitter.label_global("__rt_sprintf_warn_object_numeric_x64");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish an aligned warning frame
@@ -779,7 +785,7 @@ fn emit_sprintf_string_error_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x10, x11, [sp, #16]");                             // recover the persisted message pair
     emitter.instruction("stp x10, x11, [x0, #8]");                              // store Error message pointer and length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
-    emit_throwable_creation_line_unknown(emitter, "x0");
+    emit_throwable_creation_line_from_call_site(emitter, "x0");
     emitter.instruction("str xzr, [x0, #40]");                                  // previous Throwable defaults to null
     abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame linkage before unwinding
@@ -846,7 +852,7 @@ fn emit_sprintf_string_error_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // recover persisted message byte length
     emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // store Error message byte length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
-    emit_throwable_creation_line_unknown(emitter, "rax");
+    emit_throwable_creation_line_from_call_site(emitter, "rax");
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous Throwable defaults to null
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
     emitter.instruction("leave");                                               // restore the caller frame before unwinding
@@ -885,6 +891,9 @@ mod tests {
         assert!(x64.contains("_iterable_array_str"), "{x64}");
         assert!(x64.contains("__rt_sprintf_warn_array_to_string_x64"), "{x64}");
         assert!(x64.contains("__rt_sprintf_warn_object_numeric_x64"), "{x64}");
+        // The integer/float cast lowering calls the target-neutral spelling on every target;
+        // x86_64 publishes it as a jump alias over the `_x64` body.
+        assert!(x64.contains("__rt_sprintf_warn_object_numeric:"), "{x64}");
         assert!(x64.contains("__rt_sprintf_throw_string_error_x64"), "{x64}");
     }
 

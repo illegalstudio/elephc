@@ -7,6 +7,7 @@
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via
 //!   `crate::codegen_support::runtime::io`.
+//! - The FTP prelude through `elephc_stream_path_has_user_wrapper`.
 //! - The `readfile()` builtin (and future path-based builtins) before choosing
 //!   their wrapper vs filesystem code path.
 //!
@@ -25,6 +26,10 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 /// rsi = path length (x86_64). Output: x0 / rax = 1 when the path begins with a
 /// `scheme://` whose scheme matches a registered wrapper protocol, else 0.
 pub fn emit_path_is_wrapper(emitter: &mut Emitter) {
+    let c_entry = emitter.target.extern_symbol("elephc_stream_path_has_user_wrapper");
+    emitter.label_global(&c_entry);
+    abi::emit_jump(emitter, "__rt_path_is_wrapper");
+
     if emitter.target.arch == Arch::X86_64 {
         emit_path_is_wrapper_linux_x86_64(emitter);
         return;
@@ -74,7 +79,9 @@ pub fn emit_path_is_wrapper(emitter: &mut Emitter) {
     emitter.instruction("cmp x15, x9");                                         // compared every protocol byte?
     emitter.instruction("b.ge __rt_piw_yes");                                   // full match — the scheme is a registered wrapper
     emitter.instruction("ldrb w16, [x13, x15]");                                // stored protocol byte
+    emitter.instruction("orr w16, w16, #0x20");                                 // lowercase the stored scheme byte
     emitter.instruction("ldrb w17, [x0, x15]");                                 // path scheme byte
+    emitter.instruction("orr w17, w17, #0x20");                                 // lowercase the path scheme byte
     emitter.instruction("cmp w16, w17");                                        // do the bytes match?
     emitter.instruction("b.ne __rt_piw_slot_next");                             // protocol byte differs — try the next slot
     emitter.instruction("add x15, x15, #1");                                    // advance the compare index
@@ -99,6 +106,9 @@ fn emit_path_is_wrapper_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov rax, rdi");                                        // path pointer → scan base register
     emitter.instruction("mov rdx, rsi");                                        // path length → scan bound register
+    for reg in ["r12", "r13", "r14", "r15"] {
+        emitter.instruction(&format!("push {reg}"));                            // preserve callee-saved registers for the C entry point
+    }
 
     // -- scan the path for the "://" scheme separator (rax=ptr, rdx=len) --
     emitter.instruction(&format!("mov r9d, {}", MIN_WRAPPER_SCHEME_LEN));       // scheme scan index: a one-letter scheme is never a wrapper
@@ -143,7 +153,9 @@ fn emit_path_is_wrapper_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r15, r9");                                         // compared every protocol byte?
     emitter.instruction("jge __rt_piw_yes_x86");                                // full match — the scheme is a registered wrapper
     emitter.instruction("movzx ecx, BYTE PTR [r13 + r15]");                     // stored protocol byte
+    emitter.instruction("or cl, 0x20");                                         // lowercase the stored scheme byte
     emitter.instruction("movzx r8d, BYTE PTR [rax + r15]");                     // path scheme byte
+    emitter.instruction("or r8b, 0x20");                                        // lowercase the path scheme byte
     emitter.instruction("cmp cl, r8b");                                         // do the bytes match?
     emitter.instruction("jne __rt_piw_slot_next_x86");                          // protocol byte differs — try the next slot
     emitter.instruction("inc r15");                                             // advance the compare index
@@ -154,8 +166,12 @@ fn emit_path_is_wrapper_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_piw_yes_x86");
     emitter.instruction("mov eax, 1");                                          // matched a registered wrapper scheme
-    emitter.instruction("ret");                                                 // return true
+    abi::emit_jump(emitter, "__rt_piw_return_x86");
     emitter.label("__rt_piw_no_x86");
     emitter.instruction("xor eax, eax");                                        // not a registered wrapper scheme
-    emitter.instruction("ret");                                                 // return false
+    emitter.label("__rt_piw_return_x86");
+    for reg in ["r15", "r14", "r13", "r12"] {
+        emitter.instruction(&format!("pop {reg}"));                             // restore the caller's registers before returning the result
+    }
+    emitter.instruction("ret");                                                 // return the wrapper lookup result
 }

@@ -109,6 +109,18 @@ bodies, including flattened trait methods, because EIR lowers those retained cop
 The checker validates bounds and variance, and records resolved call, construction,
 and method sites in `CheckResult`. Site keys include the enclosing body scope and
 source span, so one template coordinate can select different instantiations.
+A `new` written in a parameter default has no checker site: the declaration validates the
+default syntactically and a call that omits the argument checks it in the caller's scope. The
+class-instantiating pass therefore resolves it itself, through the walker's
+`enter_param_default`/`transform_constructed_class` hooks, to the instantiation the parameter's
+rewritten type names, or else to the template's bare reading.
+
+Once the fixed point settles, `generics::php_names` gives every instantiation of a PHPDoc
+class or constructor template its template's written name as `ClassInfo::php_name`. The
+compiled name stays the class identity everywhere in the compiler; the runtime class-name table
+(`_class_name_entries`) and materialized `::class` strings use the PHP name, and the one
+instantiation marked `owns_php_name` (the bare reading, or else a sole instantiation) also
+answers `_classes_by_name` lookups and `class_exists()` for it.
 Typed arrays retain their declared element or key/value storage, and callable
 signatures carry inference information while keeping ordinary descriptor storage.
 
@@ -208,6 +220,8 @@ Shape 1 has one further top-level exclusion of its own, `Checker::program_global
 
    A PARAMETER is never marked (it is already bound when the body starts, at a type the frame's ABI fixed), but a by-value closure CAPTURE — the other pre-bound shape — is: suppressing its mark strands the value the capture owns. Its warning is withheld when replaying the name's assignments from the capture's INCOMING type merges cleanly, because the advice to compile with `--strict-locals` would be false there; the mark and its boxed store sites stay either way.
 
+**Regex capture outputs.** A local written by `preg_match()` / `preg_match_all()` is recorded in `Checker::regex_output_locals` with the statement list the call ran in (`current_statement_block`, a fresh number for every nested list `check_body_flow` walks). EIR lowering keeps such an output in a typed array slot, so the checker follows it more closely than other array locals. `capture_output_type()` in `src/builtins/system/preg_match.rs` picks the slot type from the call's source arguments alone, and EIR lowering and the backend read the same answer: `preg_match()` writes the boxed `array<mixed>` when `$flags` or `$offset` is passed, and also when `$matches` is captured from a pattern that may report a `(*MARK:name)` (anything but a string literal without `(*`), because a marked match returns hash storage with a `MARK` key and only boxed-array consumers dispatch on the heap kind; otherwise it writes `array<string>`. An `if` statement snapshots its type on entry and restores it before each sibling arm (`snapshot_conditional_flow_inputs`), so a rebind in one arm does not widen what the `else` sees. The typed `array<array<string>>` capture can also still be rebound the way the `array<mixed>` output it replaced could: when the ordinary merge fails, `merge_local_assignment_type` keeps `array<mixed>` for another array stored by a statement of the capture's own statement list, and binds `mixed` for anything else. An assignment inside an expression always takes the `mixed` side, because a loop condition is inferred under the number of the list the loop stands in and may not run at all. A store that makes the output `mixed` is filed in `mixed_storage_store_sites` and in `regex_output_rebind_sites`, which becomes `CheckResult::branch_boxed_store_sites`. The site has two readers. Lowering boxes the value there, in statement and expression form. DCE gives no tail to a branch statement that contains such a site, because the path that skips the store still holds the capture array, and a tail checked against `mixed` cannot always be lowered for that array.
+
 **Storage-only numeric re-bind.** A COMPATIBLE statement-form reassignment can also end a binding, silently and for storage alone. A frame slot is typed by everything ever stored into it, so `for ($i = $n - 1; …; $i--)` after `for ($i = 0; $i < $n; $i++)` used to widen the one slot both loops shared to boxed `Mixed` (a checked `int - int` is `mixed` until proven), and the first loop, whose own updates are provably integer, ran boxed too. `merge_local_assignment_type` therefore records the assignment in `local_retype_sites` when `splits_numeric_binding` holds: both the binding's type and the assigned type are numeric (`int`, `float`, the `int|float` an increment leaves, or `mixed`), they differ, and the assigned value cannot borrow the old binding's cell (a raw `int`/`float`, or a fresh arithmetic result), because the re-bind releases the old occupant before the store retains the new value. Eligibility is shape 2's (`local_binding_is_killable`, statement form, a span that names a node), plus the program-global veto, and parameters are excluded (`Checker::local_parameter_names`): backtrace frames read a parameter's current argument value from the first slot of its name. Unlike shape 2 nothing typing-visible changes: the environment still takes the MERGED type and no warning is filed, so `--strict-locals` does not affect it. EIR lowering re-binds the slot at the same `rebind_local_for_retype` point; it skips the `zero_local_slot` a numeric slot does not need (raw scalar storage, or a boxed slot `release_local_slot` just cleared), and `checked_int_sink` accepts a retirement no later access can reach, so the old binding can still narrow to a raw integer. `get_defined_vars()` orders a name by the first slot that ever carried it, so this re-bind, like a retype or an `unset` kill, leaves the variable at the position PHP keeps for it.
 
 `--strict-locals` turns shapes 2 and 3 back into the hard error:
@@ -249,6 +263,16 @@ $x = "hello";  // ← Type error: cannot reassign $x from int to string (declare
 ```
 
 This is intentional — it lets the compiler know exactly what a declared `$x` is at every point, without needing runtime type tags.
+
+### Runtime-checked class and array parameters
+
+**Files:** `src/types/object_boundary.rs`, `src/types/param_binding.rs`, `src/ir_lower/object_boundary_checks.rs`, `src/ir_lower/expr/call_arg_coercion.rs`
+
+`types_compatible` refuses a `mixed` argument at every non-scalar declaration, because the static rules cannot prove what the box holds. PHP decides that binding when the call runs, so `classify_param_binding` answers `ParamBinding::ObjectGuard` when `runtime_param_boundary` finds a boundary the lowering can test: a class, an interface, `object`, a nullable or union of those (`declared_object_boundary`), and, for a by-value parameter only, PHP's `array` contract alone or in such a union (`declared_param_boundary`, with `ObjectBoundary::array` set). A user-written `array` hint is the boxed union of the packed and hash representations, so the callee slot already holds the caller's box and the check needs no storage rewrite. A compiler-synthesized `array` hint is the raw `Array(Mixed)` representation and is not a boundary.
+
+The checker accepts the binding (`require_bound_param_arg_type`); EIR lowering emits the test at the call site through `guard_runtime_object_value` (an `Array` type predicate, then the null and `instanceof` tests of the class members) with a cold block that throws PHP's `TypeError`. The same boundary drives the deferred checks that keep PHP's evaluate-all-arguments-then-check order and the element checks of unpacked arguments. The optimizer learns about the check in two ways: `optimize::exception_flow::declared_entry_check` treats every call into a class-like parameter as able to throw unless its arguments are fresh objects, while an `array` parameter, which a statically typed array always satisfies, is reported argument by argument: `require_strict_types_param_binding` records the `mixed` argument (or the spread that may supply it) in `CheckResult::scalar_guard_arg_sites`, the set that already keeps a runtime-checked scalar binding `may_throw`. Returns and typed properties use `declared_object_boundary` only: an `array` return or property still refuses `mixed`.
+
+Which callee gets which rules is `CalleeParamBinding` in `src/types/checker/functions/call_validation.rs`. A callee declared in user source is `Coercive`: every rewrite `lower_args_with_signature` performs is available. A method of a compiler-injected class (`Exception`, SPL, reflection) is `InjectedClass`: several of those lower through bespoke emitters that read an operand in its declared storage, so the checker accepts a `mixed` argument only where it reaches the callee in storage a typed argument already uses. That is an already boxed class-like parameter (`?Throwable $previous`), where the slot holds the same box, and the generic `array` parameter (raw `array<mixed>`, as in `ArrayIterator::__construct`): a declared `array` argument is already unboxed into it by `unbox_array_param_storage`, and `guard_unproven_array_argument` runs the array test first for an operand that is not proven to be one. A raw `Object` parameter of an injected class stays on the strict rules, because accepting it would need an unbox the bespoke emitters do not all perform. A name that is not a registered class (an interface) is `Strict`: its call names no single callee whose lowering the checker could rely on. A user method PHP selects from the receiver's runtime class (`$o->m()`, `static::m()`) is `CoerciveLateBound` when a class below the receiver has its own implementation: it is `Coercive`, except that a runtime-typed argument is refused at an `array` parameter, because the caller-side check reads the static signature while the selected override may declare a wider parameter. Calls bound without virtual dispatch (`new C(...)`, `parent::m()`, `self::m()`, `C::m()`) keep the full `Coercive` rules; lowering marks them with `exact_binding_call_site` so their scalar checks survive an override as well.
 
 ## Statement checks
 
@@ -317,6 +341,99 @@ for ($i = 0; $i < 3; $i++) {
 The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is
 untouched (issue #562).
+
+A keyed write does not widen the value payload of a local **declared**
+`array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
+are known, so it can only type a guarded value `mixed`:
+`if (!is_bool($v)) { throw … } $map[$k] = $v;` used to record an
+`array<K, mixed>` contract and box the declared map for the whole loop, where the
+same write outside a loop is checked against the declaration. The body check
+decides instead: the value is the declared type at the write, or
+`check_array_assign` reports `cannot store … into $map declared as …`. Appends
+keep their widening rule.
+
+### Element value views
+
+A value can be one type to the checker and a boxed `Mixed` cell to EIR. The
+by-value binding of a `foreach` over a hash is always handed out boxed, a
+guard-narrowed `mixed` local keeps its boxed slot, and a branch merge
+(`$c ? $v : 0`) materializes in a boxed temp. Each is still `int`, `float`,
+`bool`, `string` or a concrete array in the type environment.
+
+Writing such a value as a container element is where the two layers used to part:
+EIR widened the container to boxed payloads for the boxed operand, the checker
+kept the concrete element type, and everything compiled against the checker's
+type read boxed cells as raw payloads. A typed property store was refused by the
+backend; a return, a parameter and a declared local were not, so
+`function f() { $src = ['a' => 5]; $out = []; foreach ($src as $v) { $out[] = $v; } return $out; }`
+returned a list `implode()` printed as pointers.
+
+`record_element_value_view()` (`src/types/checker/element_values.rs`) therefore
+records, for every value written by `$a[] = …`, `$a[$k] = …` or an array literal
+element, the type the checker proved for it
+(`CheckResult::element_value_views`). The key is the body scope, the value's
+span and the local the value reads, `None` when the value is not one plain
+variable: a synthesized node can share its span with its first operand, so the
+local is part of a site's identity. EIR lowering projects a boxed
+operand to that type before it is stored (see
+[The IR](the-ir.md#conversions-and-boxing)), so the container keeps the storage
+its checked type promises.
+
+The checked type of a local is not always a proof of what its cell holds. In
+permissive mode `$t = null; if ($c) { $t = "s"; }` reads `string` afterwards,
+while the boxed cell can still hold the `null`, and casting that box would store
+`""`. A view is therefore published only for a value the checker can prove:
+
+- **The type** is `int`, `float`, `bool` or `string`, or the value is a `foreach`
+  binding whose own storage is a concrete array or hash. A type guard proves a
+  value is an array, never which layout the array has.
+- **A plain local** must be flow-stable, definitely bound, and either
+  - the key or by-value value variable of an array `foreach` still being
+    checked, not stored to since it was bound (it holds an element of the
+    source), or
+  - read inside an open guard region that has not stored it, or after a guard
+    that exits on every other path (`if (!is_bool($v)) { throw … }`): the guard
+    tested the runtime tag.
+
+  The loop binding and the kept complement are recorded in
+  `Checker::proven_local_views` and end at the first store to the name; a loop
+  binding also ends with its loop, after which the name holds whatever it held
+  before a source that turned out to be empty. A plain copy (`$x = $v`) carries
+  the proof to the copy, which holds the same value. A closure body starts with
+  no proofs: a by-value capture is a boxed parameter there, and the closure's
+  signature is inferred from that storage.
+
+  A body that may not run (an `if` arm, a `switch` case, a `try` or `catch`
+  block, a loop body, a `for` update) is a proof scope. A proof recorded inside
+  it is dropped when the body ends, so the copy in
+  `if ($c) { $t = $v; } else { $out[] = $t; }` proves nothing in the `else` arm
+  or after the `if`; a proof the body ends stays ended for every enclosing
+  scope. The code after the statement keeps the proofs every path to it holds:
+  what all the arms of an `if` chain with an `else` that fall through ended
+  with, and what a `try` body and its `catch` blocks that complete ended with,
+  minus the names a `finally` block stores.
+- **A branch merge** (`?:`, `??`, `match`) is as proven as its arms, and a
+  literal arm is its own type. A scalar merge also publishes its type on each
+  proven local its arms read, each arm judged on its own, so the arms produce the
+  scalar themselves and the merge is concrete: a literal's storage is predicted
+  from its items before any of them is lowered, and a boxed merge temp would
+  have been stored raw. Reading a proven local as the scalar it holds is exact
+  whatever its sibling arm is, so `$c ? $v : strlen($s)` projects `$v` although
+  the call is not itself a proof. Any other expression publishes nothing: its
+  operand is concrete already, or boxed for a reason this pass cannot see.
+- **Every authoritative visit** to the site agrees. A conflicting visit disables
+  that key for good, and loop-storage probes publish nothing.
+
+A `global` binding and a local a closure captured by reference are boxed cells
+other code can rewrite, so their checked type is neither the stored operand nor
+a proof. `Checker::element_storage_type` makes such a source contribute `mixed`
+to the element type of the container it is written into, for scalar and array
+payloads: the checker's container widens exactly where lowering boxes it. A
+keyed write of one into a declared map is refused by name, with the cast that
+fixes it.
+
+A value the checker types `mixed`, or a type the container does not store, is
+not affected: both layers still widen the container together.
 
 ## Expression type inference
 
@@ -584,6 +701,8 @@ Parameters without a type hint start from an `Int` fallback and are specialized 
 
 The same accumulation applies to instance-method and static-method parameters. Closure parameters specialize to the first observed argument type but do not widen to a union, so a closure invoked with incompatible argument types is rejected rather than coerced.
 
+Constructors are the exception: a `new` expression does not specialize the constructor's parameters, and constructor calls are checked after the method bodies. An untyped constructor parameter is therefore `mixed`, with or without a default: the default is not evidence, because `new C("text")` is valid for `$a = []`, and a type taken from it let that string reach code compiled for an array. The argument is passed boxed and keeps its runtime type, a method call on it is dispatched from the runtime class, and each typed boundary the body forwards it to (`parent::__construct($message, $code, $previous)`, a typed method, a typed property) checks the value at run time (see [Runtime-checked class and array parameters](#runtime-checked-class-and-array-parameters)).
+
 Source instance interface methods have no body or concrete call-site type to infer from. Their untyped parameters and untyped returns use `Mixed` at the interface ABI. Untyped parameters in the corresponding implementing methods also keep `Mixed` storage instead of being specialized by direct calls. A declared implementation parameter cannot narrow an untyped interface parameter. This gives interface dispatch one stable argument layout while concrete return values are boxed by the interface wrapper when needed.
 
 After a method body stabilizes, its inferred return type and callable-return metadata are propagated to every inheriting class view that dispatches to that implementation. Calls through a child type therefore use the same return ABI as the inherited method body.
@@ -767,7 +886,9 @@ guards and boxing warnings do not depend on whether its caller was written in PH
 
 The guarded receiver may be a variable, a simple instance property (`$var->prop`, `$this->prop`), or a simple static property (`self::$p`, `Cls::$p`). `static::$p` is never narrowed, because late static binding can select a subclass that redeclares the property. Property narrowings are stored under a synthetic environment key and are conservatively dropped after anything that could mutate the property — a property assignment, any call, or loop-body entry — and dropped per-object when the root local is rebound. A call keeps the narrowing of a `readonly` property of `$this` (declared `readonly` or in a `readonly` class): an initialized readonly property cannot be written again, and `$this` cannot be rebound. Any other root may be rebound by the call (a by-reference parameter, a `=&` alias, a global, a by-reference closure capture), and PHP 8.3+ can reinitialize a readonly property while cloning, so a call drops the fact for every other root and in any hierarchy that declares `__clone`. Properties backed by PHP 8.4 `get` hooks or `__get` are never narrowed, because two reads may produce different values. Guard detection never raises a diagnostic of its own: a receiver whose type cannot be inferred is simply not narrowed.
 
-Compound guards are composed in `src/types/checker/stmt_check/narrowing/conditions.rs`. Each guarded binding has true and false types. The right operand is analyzed under the left operand's true facts for `&&`, or false facts for `||`. The two paths that can produce false for `&&` (or true for `||`) are joined, so facts that hold on only one path do not escape. Negation swaps the outcomes recursively. Unknown calls and writes conservatively discard earlier facts before composing the right operand. Statement branches, ternaries, while bodies and short-circuit operands consume the same guard sets.
+Compound guards are composed in `src/types/checker/stmt_check/narrowing/conditions.rs`. Each guarded binding has true and false types. The right operand is analyzed under the left operand's true facts for `&&`, or false facts for `||`. The two paths that can produce false for `&&` (or true for `||`) are joined, so facts that hold on only one path do not escape. Negation swaps the outcomes recursively. Statement branches, ternaries, while bodies and short-circuit operands consume the same guard sets.
+
+A right operand that is not a known pure predicate can still run code, so the earlier facts are kept one binding at a time. `src/types/checker/stmt_check/narrowing/operand_writes.rs` walks the operand and collects the locals it can rebind directly: assignment targets, increments, `unset` operands, arguments bound to by-reference parameters and by-reference closure captures. A function call consults the callee's signature; a method or constructor call is resolved by name across every known class and interface, so an argument counts as written when any method of that name takes it by reference. A fact about a local survives when the operand does not write that local and the local has no alias (`local_binding_is_unaliased`), because code behind a call can reach a local only through an alias. A reference element of an array literal is such an alias (`$bucket = [&$x]`, recorded in `Checker::reference_element_locals`): the array carries the shared cell into any callee, by value as well. This is what lets `$path === false || !is_dir($path)` and `$value !== false && accepts($value)` narrow `$path` and `$value` after the condition. Facts about property places are always discarded by such an operand, since any user code may write them. An operand the walk does not understand (`eval`, `parse_str`, a `match`, an include) discards every earlier fact. So does a call whose callee is named by a value (`$f(...)`, `(expr)(...)`, `call_user_func` with anything but a literal function name): a callable string the compiler resolves can name `eval`.
 
 Local coalescing assignments retain the existing assignment compatibility checks, then publish the non-null part of the binding when the default excludes null. A default that may execute joins its effects on other locals, just like an ordinary coalescing expression; a stable already non-null target keeps the skipped-default state. This changes the local's flow view while its nullable parameter storage remains available to EIR lowering.
 
@@ -853,6 +974,24 @@ Property assignments and `unset()` record the same checked receiver view. A writ
 Silent classification resolves instance and static property receiver types from class metadata before applying the checked view. Dynamic unset names use declared user/extern return types and retain existing builtin string hints, because a generic builtin contract may be wider than a checked string result.
 
 Static write chains fetch their receiver after evaluating the RHS and runtime name. Those effects can replace the object after an `instanceof` guard, so delayed interface receivers use a temporary boxed runtime view instead of applying the earlier concrete-class fact. The static slot keeps its declared interface type. Each selected child transfers the receiver lease to the next view, preserving cleanup on both normal and exceptional paths.
+
+#### Stores that narrow a union, and the joins that keep them
+
+A plain `=` into a union-typed local records the stored member as the read view (`store_narrowing::narrow_local_to_stored_value`, called from `check_assign_value_type`), exactly as a coalescing store does: `function z(DateTimeZone|string $tz): DateTimeZone { $tz = new DateTimeZone('UTC'); return $tz; }` returns the object. The union stays the slot's contract in `Checker::guarded_union_types`, so codegen keeps the boxed slot and a later store of another member is still measured against the union. The store qualifies only when it is proved non-null (a checker type alone is not a proof: `$x = $a[99]` reads null under a `string` type), strictly narrower than the union, and made to a local that passes `local_flow_read_is_stable`. The arithmetic `int|float` union is left alone: it is the checker's model of integer overflow rather than a choice of members, and the loop-storage analysis reads a counter reset by `$i = 0` with that type.
+
+Three joins carry that fact out of a conditional:
+
+- **`if` ... `else`.** No path skips the construct, so `exclude_conditional_read_entry` drops the entry view from the read join and the arms alone decide it. Physical storage still joins with the entry contract. `observe_flow_snapshot` marks a local changed whenever an arm's read differs from the entry view, even when the join equals it: the shared environment otherwise keeps the LAST arm's narrowed view, and `if ($b) { $tz = new DateTimeZone('UTC'); } else { $tz = 'x'; }` would read `string`.
+- **A single guarded `if`.** The then-branch exit joins with the guard complement, as in the lazy-initialization shape above, for any union a stable local holds.
+- **An `if`/`elseif` chain without `else`.** `stmt_check::chain_join::ChainJoin` joins what every clause that falls out of the chain left with the fall-through, which holds the complement of every guard instead of the entry type. `function wrap(int|string|array $v): array { if (is_int($v)) { $v = [$v]; } elseif (is_string($v)) { $v = [$v]; } return $v; }` leaves an array on all three paths. Its candidates are the union-typed stable locals the conditions name; one qualifies when a guard narrowed the union it entered the chain with (a condition that rebinds it first does not) and a falling-through clause left something other than the view it started with. A clause that cannot fall through contributes no exit, and a chain whose clauses all diverge keeps the complement itself.
+
+Every one of these publishes only a join strictly narrower than the union (`Checker::union_join_is_narrower`, judged by value so a reordered union is not narrower), and only as a read. `Checker::publish_narrowed_union_join` runs after the conditional flow is published and keeps a contract wider than the union the construct started with: after `if (is_string($x)) { return; }` the slot of an `A|B|string $x` still holds `A|B|string`, and a join over the remaining `A|B` must not turn a later `$x = 's'` into a rejected store.
+
+The chain join is also what carries a lazily initialized nullable local past its null arm: in `if ($layout === null) { $layout = new Layout(); } elseif ($resize) { $layout->resize(); }` the `elseif` body and the fall-through both start from the complement, so every exit is `Layout`. A property place is not a candidate. Property facts are not isolated between sibling clauses the way tracked local reads are, so a property keeps the single-clause join only.
+
+Guards see `iterable` as `array|Traversable` when it is a union member (`guard_true_part` / `guard_false_part` in `stmt_check::narrowing`): `is_array` keeps the array half and its complement keeps `Traversable`; an `instanceof` keeps the tested class, and the complement of `instanceof Traversable` keeps the array half. The complement of a narrower class keeps the whole member. A lone `iterable` VIEW of a boxed union slot splits the same way, since it is that union's one remaining member (`local_slot_is_boxed_union`); this is what the second guard of `if (is_string($v)) { ... } elseif (!is_array($v)) { ... }` tests. A local typed plain `iterable` is left alone: its raw slot is not read per member, so the backend could not read it as one half.
+
+Two things make the stores in those chains provable. `stored_value_is_non_null` accepts `explode()` and `iterator_to_array()` results: their catalog return is `mixed` because the element types depend on the arguments, while a successful call always returns an array (a zero-length separator and a non-traversable source raise instead). And the lowering hands `iterator_to_array()`, `iterator_count()` and `iterator_apply()` the raw payload of a boxed source (`ir_lower::expr::boxed_iterable_source`): a union-typed local stays in its boxed slot when a guard narrows it to `iterable` or to a `Traversable` object, while those helpers dispatch on a raw array, hash or object pointer, so an `Op::MixedUnbox` to `iterable` bridges the two on every target. `iterator_to_array()` qualifies only for the mixed-payload results its helper builds from an `iterable` source, so a source typed as an array with raw elements keeps its existing lowering.
 
 #### Assigning inside a guarded region
 
@@ -1023,6 +1162,7 @@ pub struct ClassInfo {
     pub abstract_methods: HashSet<String>,        // declared abstract; codegen trims method_impl_classes to EMITTED bodies, so absence there does not mean abstract
     pub vtable_methods: Vec<String>,
     pub vtable_slots: HashMap<String, usize>,
+    pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>, // slots retired by optional-parameter widening
     pub static_method_visibilities: HashMap<String, Visibility>,
     pub final_static_methods: HashSet<String>,
     pub static_method_declaring_classes: HashMap<String, String>,
@@ -1035,7 +1175,7 @@ pub struct ClassInfo {
 }
 ```
 
-`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
+`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. When an instance override appends trailing optional parameters to the method it replaces (`f(bool $x = true)` over `f()`), callers compiled against the ancestor still pass the ancestor's argument count, so the override cannot take over the inherited slot. The checker instead *retires* that slot: it stays at the ancestor's index under a generated `vtable_methods` key (`f#abi<inherited param count>`, never a PHP identifier), recorded in `narrowed_vtable_slots` with the method key and the ancestor's signature, and the method key gets a new, wider slot that callers through the override's own type use. Codegen fills a retired slot with an EIR adapter (`ir_lower::function::lower_narrowed_vtable_adapters`) that has the ancestor's ABI and calls the override with only the arguments it received, so ordinary call lowering supplies the appended defaults and `func_num_args()` still counts what the caller passed. The adapter dispatches through the wider slot, so a deeper override that inherits the retired slot runs its own body. Reachability pruning keeps a retired slot exactly as long as its method's slot. Interface implementations get the same widening through their per-class interface method entries (`MethodAbiPlan::OptionalDefaults`). An interface that combines parent interfaces keeps an earlier parent's widened declaration over a later parent's narrower one (`K extends J, I` where `J` widens `I::f`); as in PHP, the reverse order is rejected. The accepted shape is `ParameterWidening::TrailingOptional` in `schema/validation.rs`: every inherited position matches exactly and each appended position has a default; static methods, magic methods and appended variadics keep the exact-shape rule, and only final enums use the full call-shape widening. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
 
 ### Declaring and implementing classes
 
@@ -1120,7 +1260,7 @@ For abstract methods, the checker keeps the inherited signature but intentionall
 
 A used trait's abstract methods are requirements on the class, not declarations of it. Right after trait flattening, the driver calls `collect_trait_method_requirements` (`src/types/checker/schema/classes/trait_requirements.rs`) and stores the result in `Checker::trait_method_requirements`: for each trait-using class, the method keys its traits declare abstract (through nested trait uses, plus the `as` aliases of those methods, which flattening makes abstract too) and the method keys its own body declares. While methods are applied to the schema, a flattened abstract method that is such a requirement, not re-declared by the class body, and already implemented by an inherited method is skipped instead of registered, so it reads neither as a re-abstraction nor as an override of a final method. The inherited signature is still checked against the requirement: parameters may only widen, a by-reference return must be kept, and a declared return type must be honoured. An inherited method with lower visibility still satisfies it, as in PHP. `#[\Override]` on a method that implements a trait requirement finds its target there as well.
 
-Flattening (`src/types/traits/expand.rs` and `merge.rs`) treats an abstract trait method as a requirement, never as a conflict with another trait's method. Within one `use A, B` or across separate `use` statements, a concrete method of the same name and kind (static or instance) satisfies it, and a second abstract declaration of it adds nothing. Each such pair goes through `merge::check_trait_requirement`, which for now accepts only an identical signature (parameter types, by-reference flags, optionality, variadic, return type and by-reference return; visibility is not compared, as in PHP). Any other pair is rejected rather than silently merged. An abstract method of the other kind is kept, so the schema reports the static/instance mismatch. The requirement walk follows the same composition. A requirement that another trait used in the same trait implements is satisfied for that trait's users, unless `insteadof` excludes that implementation. Only a class's own `use` list keeps such a requirement, so `#[\Override]` on the class method finds its target only there.
+Flattening (`src/types/traits/expand.rs` and `merge.rs`) treats an abstract trait method as a requirement, never as a conflict with another trait's method. Within one `use A, B` or across separate `use` statements, a concrete method of the same name and kind (static or instance) satisfies it, and a second abstract declaration of it adds nothing. Two abstract declarations go through `merge::check_abstract_redeclaration`, which for now accepts only an identical signature (parameter types, by-reference flags, optionality, variadic, return type and by-reference return; visibility is not compared, as in PHP), and rejects any other pair rather than merging it silently. A concrete implementation is checked later against every requirement it satisfies, with PHP's compatibility rules, by `validate_class_trait_requirements` and `validate_enum_trait_requirements` (`src/types/checker/schema/enum_traits.rs`). An abstract method of the other kind is kept, so the schema reports the static/instance mismatch. The requirement walk follows the same composition. A requirement that another trait used in the same trait implements is satisfied for that trait's users, unless `insteadof` excludes that implementation. Only a class's own `use` list keeps such a requirement, so `#[\Override]` on the class method finds its target only there.
 
 When checking property access (`$obj->prop`), the type checker validates that:
 - The variable is an `Object` type
@@ -1133,7 +1273,7 @@ Ordinary member access on a nullable union is also accepted when the union resol
 
 When checking static property access (`ClassName::$prop`, `self::$prop`, `parent::$prop`, or `static::$prop`), the checker resolves the receiver to a class scope, verifies the static property exists, applies visibility rules against the declaring class, and enforces declared property types on assignment. Static property storage is keyed by the effective declaring class: inherited static properties share the parent slot until a subclass redeclares the property, at which point the subclass gets its own slot. Non-private redeclarations must keep invariant declared types, cannot reduce visibility, and cannot override `final`; private redeclarations are independent. Codegen handles late-bound `static::$prop` dispatch and reports a runtime fatal error if the called class resolves to a private redeclared slot outside the current method scope.
 
-When checking property writes, explicitly declared property types stay fixed. Defaults, direct assignments, array writes, and constructor assignments routed through untyped parameters must be compatible with the declared property type. Nullable and union property types use the same boxed mixed runtime representation as typed locals, while untyped properties keep the existing inference and refinement behavior.
+When checking property writes, explicitly declared property types stay fixed. Defaults, direct assignments, array writes, and constructor assignments routed through untyped parameters must be compatible with the declared property type. Nullable and union property types use the same boxed mixed runtime representation as typed locals, while untyped properties keep the existing inference and refinement behavior, except in a program that can hydrate objects from data. A type fact must hold for every writer, and `unserialize()` names the class and the values in its payload: the schema pass (`widen_untyped_properties_for_hydration` in `schema/property_default_selectors.rs`) types every untyped, non-reference instance property of every non-internal class `Mixed` (a null-only slot becomes a boxed null), and the write refinement (`refine_object_property_type`) and constructor-argument propagation (`propagate_constructor_arg_type`) leave those slots alone. The program "can hydrate" when the pre-check walk of the program finds a call to `unserialize`, the name `unserialize` as a string literal, as a literal concatenation, or as a first-class callable (`array_map('unserialize', …)`, `call_user_func`, `$f = 'unserialize'`), an `eval()` call, or the web prelude's session decoder `__elephc_session_decode`. The spellings are decided by one predicate (`types::hydration::expr_names_unserialize`) that the reachability scan shares, and the lowered module carries the checker's answer (`Module::can_hydrate_objects`: that fact, or a lowered direct runtime unserializer call), so the classes kept in the runtime tables for hydration by name and the typing of the untyped properties cannot drift apart. A function name built at run time is not seen by the walk (it is not compilable today either); as an internal invariant check the runtime refuses a value a concretely typed untyped slot cannot hold (see the memory model).
 
 Constructor-promoted properties reach the checker as ordinary class properties plus synthetic constructor assignments produced by the parser. This lets promoted parameter type hints, defaults, visibility, readonly checks, and by-reference parameter validation reuse the same `FunctionSig`, property metadata, and constructor-to-property mapping used by handwritten constructor assignments. The checker records by-reference promoted properties in `reference_properties`, which codegen uses to store an alias pointer instead of an owned property value.
 
@@ -1144,6 +1284,22 @@ When checking method calls, it verifies the method exists, enforces method visib
 Methods declared to return PHP's late-bound `static` type (alone, nullable, or inside a union) keep their exact return syntax in `late_static_method_returns` / `late_static_static_method_returns`. At each call site the checker re-resolves that preserved syntax against the concrete receiver: `$child->create()` on a method inherited from a parent that returns `static` types as the child class, not the declaring class. The nominal `FunctionSig` return type stays the concrete declaring class or interface for compatibility checks.
 
 When checking `new ClassName(...)`, it also rejects interfaces and abstract classes before codegen.
+
+### Backed enum case values
+
+Since PHP 8.2 a backed case's value may be a constant expression, not only a literal: `case Focused = Glyphs::BAR;`, `case Ns = PREFIX . 'ns';`, `case Big = 1 << K::SHIFT;`. `build_enum_info` (`src/types/checker/schema/enums.rs`) reduces each value to an int or string literal in three steps, and only then checks it against the backing type and for duplicates.
+
+1. **Forbidden forms first.** `validate_constant_expression` (`src/types/checker/schema/const_expr_forms.rs`) walks the expression as written, before any constant is bound. It goes pre-order and left to right, like php-src's `zend_compile_const_expr`, and reports PHP's own messages:
+   - "Constant expression contains invalid operations" for variables, calls, `match`, assignments, `instanceof` and other non-constant nodes;
+   - "New expressions are not supported in this context";
+   - `"static::" is not allowed in compile-time constants` and "static::class cannot be used for compile-time class name resolution";
+   - "Object casts are not supported in this context";
+   - "Closures in constant expressions must be static".
+
+   This check must run before folding. Folding prunes the branch a bound constant decides, and that would hide a forbidden form PHP rejects.
+2. **Which branches the check skips.** A branch of `?:`, short `?:`, `??`, `&&` or `||` is skipped only when PHP itself decides it at compile time. That is the case when the deciding operand folds from literals and predefined (persistent) constants alone, operators, casts, array reads and int/string concatenation included, and a literal array (list or keyed) counts as known, truthy when non-empty, as long as every key is an int, string, bool or integral float (an array key is PHP's fatal "Illegal offset type", a fractional float or `null` key a deprecation, and an unkeyed entry after the `PHP_INT_MAX` key throws "Cannot add element to the array as the next element is already occupied", so those arrays stay undecided), under `!`, `(bool)`, `&&` and `||` too: `true ? 1 : $x`, `['k' => 1] ? 1 : $x`, `('n' . 1) ? 1 : $x`, `PHP_INT_SIZE ? 2 : strlen('b')`. User `const`/`define()` constants never decide a branch. Class constants don't either, which matches php-src with opcache enabled (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`). Without opcache, php-src substitutes a class constant only when the class was declared earlier in the same file, so the result would depend on declaration order. elephc follows the order-independent rule, so `C::YES ? 1 : $x` is rejected.
+3. **Constant lookup.** `fold_backing_value` (`src/types/checker/schema/enum_backing.rs`) binds constants through the shared `property_default_selectors::bind_constants` pass that property defaults also use. That covers class and interface constants (inherited ones included), source `const` declarations collected by the driver (`collect_global_constants`, which also walks namespace blocks and `require_once` include guards), and predefined constants. Classes and interfaces are built before enums, so their constants exist at this point. The enum's own constants (`self::X`) do not exist yet.
+4. **Folding order.** `bind_constants` folds each node with the optimizer's PHP-equivalent constant folder and prunes literal branches. That folder joins only string literals, so `join_int_concats` then joins `.` concatenations with an int operand, bottom-up, and refolds each enclosing operator and array read (`['n' . C::ONE][0]`). Branches are pruned once more, because a just-joined condition can decide a ternary whose other branch is not a literal: `('n' . 1) ? 6 : $v`. A value that does not end as an int or string literal is rejected with "Enum int/string backing values must be integer/string literals". The literal then goes through the duplicate-value check.
 
 ### Built-in coroutine and iterator classes
 

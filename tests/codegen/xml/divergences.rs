@@ -5,7 +5,7 @@
 //! silently closes or widens a divergence fails a test and forces the docs to move with it.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_ext xml::divergences` through Rust's test harness.
+//! - `cargo test --test codegen_tests xml::divergences` through Rust's test harness.
 //!
 //! Key details:
 //! - Each PHP transcript was taken with `php` 8.5.10 (libxml2 2.15.3) on the same source;
@@ -311,30 +311,6 @@ $w->writeElement("out"); var_dump($w->flush());
         "the two schemes fail through the stream layer, once per open: {}",
         out.stderr
     );
-}
-
-/// `XMLWriter::toStream()` does not detect a closed resource: it hands back a writer that
-/// accepts content and flushes without an error (the byte count reported for a closed
-/// handle is platform-dependent: 0 on Linux, the buffered length on macOS), where PHP
-/// throws `TypeError`; an open stream receives PHP's bytes.
-#[test]
-fn test_xmlwriter_to_stream_does_not_detect_a_closed_resource() {
-    if skip_without_xml_native("test_xmlwriter_to_stream_does_not_detect_a_closed_resource") {
-        return;
-    }
-    let out = compile_and_run(
-        r#"<?php
-$h = fopen("php://memory", "w+");
-fclose($h);
-try { $w = XMLWriter::toStream($h); var_dump($w instanceof XMLWriter); var_dump($w->writeElement("s")); var_dump(is_int($w->flush())); } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
-$g = fopen("php://memory", "w+");
-$w = XMLWriter::toStream($g); $w->writeElement("ok"); var_dump($w->flush()); rewind($g); var_dump(stream_get_contents($g));
-"#,
-    );
-    // PHP 8.5.10:
-    //   "TypeError: XMLWriter::toStream(): supplied resource is not a valid stream
-    //    resource\nint(5)\nstring(5) \"<ok/>\"\n"
-    assert_eq!(out, "bool(true)\nbool(true)\nbool(true)\nint(5)\nstring(5) \"<ok/>\"\n");
 }
 
 /// `xml_parse_into_struct()`'s `$values` / `$index` are typed `mixed` — they still report

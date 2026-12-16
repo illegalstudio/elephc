@@ -314,6 +314,26 @@ echo $p->doSomething(1, 2, 3);
     assert_eq!(out, "called:doSomething:1,2,3");
 }
 
+/// Verifies a DIRECT `$obj->__call($name, $args)` invocation reads object elements of the
+/// argument array. The magic-dispatch path specializes `__call`'s array parameter from the
+/// call site, but a direct call used to leave the `Array(Never)` placeholder in place, so
+/// every element read lowered as `Never` and returned null.
+#[test]
+fn test_magic_call_direct_invocation_reads_object_argument() {
+    let out = compile_and_run(
+        r#"<?php
+class Proxy {
+    public function __call(string $method, array $args): string {
+        return $method . ":" . get_class($args[0]) . ":" . $args[1];
+    }
+}
+$payload = new stdClass();
+echo (new Proxy())->__call("handle", [$payload, "tail"]);
+"#,
+    );
+    assert_eq!(out, "handle:stdClass:tail");
+}
+
 /// Verifies `__callStatic` is invoked for undefined static methods, receiving the
 /// method name and argument list.
 #[test]
@@ -926,4 +946,25 @@ var_dump($child->{$name});
 "#,
     );
     assert_eq!(out, "string(4) \"text\"\nint(42)\nstring(8) \"declared\"\n");
+}
+
+/// A runtime property name still stores into a declared public slot before `__set` runs.
+#[test]
+fn test_dynamic_property_name_prefers_declared_public_slot_over_magic_set() {
+    let out = compile_and_run(
+        r#"<?php
+class MagicPublicSlot {
+    public $x = 1;
+    public $log = [];
+    public function __set($name, $value) {
+        $this->log[] = $name;
+    }
+}
+$object = new MagicPublicSlot();
+$name = 'x';
+$object->$name = 42;
+var_dump($object->x, $object->log);
+"#,
+    );
+    assert_eq!(out, "int(42)\narray(0) {\n}\n");
 }

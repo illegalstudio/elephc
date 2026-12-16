@@ -7,7 +7,8 @@
 //!
 //! Key details:
 //! - php-src's pcre extension does not call `setlocale`; PCRE2 receives character
-//!   tables for the current libc locale through `pcre2_maketables` in the native shim.
+//!   tables for the current libc locale through `pcre2_maketables` in the native shim,
+//!   once `LC_CTYPE` is neither `C` nor the startup `C.UTF-8` (`__rt_startup_locale`).
 //! - Forcing `C.UTF-8` here would overwrite a user `setlocale(LC_CTYPE, ...)` and make
 //!   `ctype_*` observe the wrong locale after any `preg_*` call.
 

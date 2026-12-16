@@ -361,7 +361,7 @@ pub(in crate::types::checker) fn class_forbids_dynamic_properties(
     class_name: &str,
 ) -> bool {
     let class_name = class_name.trim_start_matches('\\');
-    elephc_builtin_contract::is_internal_readonly_class(class_name)
+    elephc_builtin_contract::internal_class_forbids_dynamic_properties(class_name)
         || checker
             .classes
             .get(class_name)
@@ -373,6 +373,23 @@ pub(in crate::types::checker) fn class_forbids_dynamic_properties(
 /// Runs after every body has been checked, so the recorded set is complete and the class map has
 /// its final parent links for the subclass expansion.
 pub(in crate::types::checker) fn reserve_scope_dynamic_property_storage(checker: &mut Checker) {
+    // An injected pg_fetch_object can initialize empty user classes by attaching the row
+    // directly before calling their constructor, including otherwise readonly classes.
+    if checker.fn_decls.contains_key("pg_fetch_object")
+        && checker.extern_functions.contains_key("elephc_pg_value")
+    {
+        for (name, info) in &mut checker.classes {
+            if checker.declared_classes.contains(name)
+                && info.properties.is_empty()
+                && !info.methods.contains_key("__set")
+                && elephc_builtin_contract::lookup_class(name).is_none()
+                && !checker.enums.contains_key(name)
+                && !checker.packed_classes.contains_key(name)
+            {
+                info.scope_dynamic_property_storage = true;
+            }
+        }
+    }
     let targets = std::mem::take(&mut checker.scope_dynamic_mutation_targets);
     if targets.is_empty() && !checker.program_contains_eval {
         return;
@@ -477,7 +494,7 @@ fn reserve_property_hash_storage(checker: &mut Checker, class_name: &str) {
     let Some(info) = checker.classes.get_mut(class_name) else {
         return;
     };
-    if info.is_readonly_class || elephc_builtin_contract::is_internal_readonly_class(class_name) {
+    if info.is_readonly_class || elephc_builtin_contract::internal_class_forbids_dynamic_properties(class_name) {
         return;
     }
     if info.has_property_hash_storage() {

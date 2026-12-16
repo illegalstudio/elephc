@@ -25,6 +25,12 @@ use crate::codegen_support::RuntimeFeatures;
 /// are available when branches are assembled.
 pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     diagnostics::emit_diagnostics(emitter, features);
+    // The filter bridge is linked by any program that injects its prelude, and by the
+    // eval bridge's dynamic catalog. Emit the stubs in both cases; `filter_regex` only
+    // tail-calls PCRE2 when the regex feature is selected.
+    if features.filter || features.eval_bridge {
+        super::filter_regex::emit_filter_regex(emitter, features);
+    }
 
     // Shared numeric coercions. Emitted first because string, array, and cast helpers all
     // branch into `__rt_php_float_to_int` for PHP's float→int rules.
@@ -43,7 +49,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_string_offset_warning(emitter);
     strings::emit_itoa_into(emitter);
     strings::emit_resource_to_string(emitter);
-    strings::emit_resource_type_name(emitter);
+    strings::emit_resource_type_name(emitter, features.pgsql_legacy_resources);
     strings::emit_resource_write_stdout(emitter);
     strings::emit_php_num_scan(emitter);
     strings::emit_ftoa(emitter);
@@ -52,6 +58,8 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_str_append(emitter, features.mbstring || features.eval_bridge);
     strings::emit_atoi(emitter);
     strings::emit_str_eq(emitter);
+    strings::emit_locale_strtod(emitter);
+    strings::emit_normalize_decimal_point(emitter);
     strings::emit_str_to_number(emitter);
     strings::emit_str_numeric_value(emitter);
     strings::emit_str_looks_like_int_for_coercion(emitter);
@@ -65,6 +73,9 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_strcopy(emitter);
     strings::emit_str_dup_owned(emitter);
     strings::emit_str_persist(emitter, features.mbstring || features.eval_bridge);
+    if features.sodium {
+        strings::emit_str_zero(emitter);
+    }
     strings::emit_str_inc_dec(emitter);
     strings::emit_mixed_inc_dec(emitter);
     strings::emit_strtolower(emitter, features.mbstring || features.eval_bridge);
@@ -73,12 +84,36 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_ltrim(emitter);
     strings::emit_rtrim(emitter);
     strings::emit_strpos(emitter);
+    strings::emit_strpbrk(emitter);
     strings::emit_strrpos(emitter);
+    strings::emit_strrchr_pos(emitter);
+    strings::emit_strspn(emitter);
+    strings::emit_unpack(emitter);
+    strings::emit_http_build_query(emitter);
+    strings::emit_get_html_translation_table(emitter);
+    strings::emit_strcoll(emitter);
+    strings::emit_escapeshell(emitter);
+    strings::emit_metaphone(emitter);
+    strings::emit_hebrev(emitter);
+    strings::emit_strtok(emitter);
+    strings::emit_similar_text(emitter);
+    strings::emit_version_compare(emitter);
+    strings::emit_htmlspecialchars_decode(emitter);
+    strings::emit_levenshtein(emitter);
+    strings::emit_soundex(emitter);
+    strings::emit_convert_uudecode(emitter);
+    strings::emit_convert_uuencode(emitter);
+    strings::emit_str_shuffle(emitter);
+    strings::emit_str_increment(emitter);
+    strings::emit_escape_decode(emitter);
+    strings::emit_utf8_latin1(emitter);
+    strings::emit_substr_compare(emitter);
     strings::emit_strstr_len(emitter);
     strings::emit_stripos(emitter);
     strings::emit_strripos(emitter);
     strings::emit_str_repeat(emitter);
     strings::emit_strrev(emitter);
+    strings::emit_str_rot13(emitter);
     strings::emit_grapheme_strrev(emitter);
     strings::emit_chr(emitter);
     strings::emit_strcmp(emitter);
@@ -103,6 +138,9 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_str_split(emitter);
     strings::emit_str_split_count(emitter);
     strings::emit_addslashes(emitter);
+    if features.addcslashes || features.descriptor_invoker || features.eval_bridge {
+        strings::emit_addcslashes(emitter);
+    }
     strings::emit_stripslashes(emitter);
     strings::emit_nl2br(emitter);
     strings::emit_chunk_split(emitter);
@@ -136,8 +174,13 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_sha1(emitter);
     strings::emit_crc32(emitter);
     strings::ctype::emit_ctype(emitter);
+    // Always present: native UTF-8 `mb_check_encoding()` calls use it without the bridge.
+    strings::emit_mb_strlen_utf8(emitter);
     if features.mbstring || features.eval_bridge {
         strings::emit_mbstring(emitter, features.eval_bridge, features.mbregex);
+    }
+    if features.mb_case {
+        strings::emit_mb_case_utf8(emitter);
     }
     strings::emit_iconv(emitter);
     strings::emit_hash(emitter);
@@ -176,6 +219,8 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     callables::emit_throw_unknown_named_parameter(emitter);
     callables::emit_throw_positional_after_named(emitter);
     callables::emit_closure_bind(emitter);
+    callables::emit_callable_closure_copy(emitter);
+    callables::emit_callable_closure_from_owned(emitter);
 
     // System runtime functions
     system::emit_build_argv(emitter);
@@ -191,10 +236,17 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_getenv(emitter);
     system::emit_getenv_all(emitter);
     system::emit_shell_exec(emitter, features.web);
+    system::emit_startup_locale(emitter);
     system::emit_date(emitter);
     system::emit_date_default_timezone(emitter);
     system::emit_checkdate(emitter);
     system::emit_getdate(emitter);
+    system::emit_last_error(emitter);
+    system::emit_ini_config(emitter);
+    system::emit_time_limit(emitter);
+    system::emit_assertions(emitter);
+    system::emit_shutdown_functions(emitter);
+    system::emit_tick_functions(emitter);
     system::emit_localtime(emitter);
     system::emit_hrtime(emitter);
     system::emit_mktime(emitter);
@@ -230,11 +282,13 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
         system::emit_preg_exec_wrapper(emitter);
         system::emit_preg_strip(emitter);
         system::emit_pcre_to_posix(emitter);
+        system::emit_preg_capture_mark(emitter);
         system::emit_preg_match(emitter);
         system::emit_preg_match_all(emitter);
         system::emit_preg_replace(emitter);
         system::emit_preg_replace_callback(emitter);
         system::emit_preg_split(emitter);
+        system::emit_preg_compiled(emitter);
     }
     system::emit_match_unhandled(emitter);
     system::emit_stack_limit_init(emitter);
@@ -247,7 +301,9 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_exception_matches(emitter);
     exceptions::emit_location(emitter);
     exceptions::emit_report_uncaught_exception(emitter);
-    exceptions::emit_throw_current(emitter);
+    exceptions::emit_memory_fatal_report(emitter);
+    exceptions::emit_fatal_route(emitter);
+    exceptions::emit_throw_current_for(emitter, features.web);
     exceptions::emit_rethrow_current(emitter);
     exceptions::emit_throwable_previous(emitter);
     exceptions::emit_throwable_initialize(emitter);

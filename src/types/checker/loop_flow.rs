@@ -92,6 +92,14 @@ impl Checker {
         self.loop_flow_frames.push(frame);
     }
 
+    /// Reports whether the code being checked sits inside a `switch` arm.
+    ///
+    /// Each arm restores the storage the earlier arms accumulated, so a layout change in two
+    /// arms would leave the local's storage boxed. Such a change keeps the current layout.
+    pub(super) fn inside_switch_arm(&self) -> bool {
+        self.loop_flow_frames.iter().any(|frame| !frame.is_loop)
+    }
+
     /// Replaces body back edges with the state after the update or trailing condition.
     pub(super) fn record_loop_tail_end(&mut self, env: &TypeEnv, reachable: bool) {
         let edge = reachable.then(|| self.snapshot_flow_exit(env));

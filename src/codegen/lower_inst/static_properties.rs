@@ -108,10 +108,11 @@ pub(super) fn lower_load_static_property_ref_cell(
     if slot.is_declared {
         emit_uninitialized_static_property_guard(ctx, &slot);
     }
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, result_reg, &slot.symbol);
+    abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &slot.symbol);
     store_if_result(ctx, inst)
 }
+
+
 
 /// Returns an eval dynamic static-property target when no AOT class owns the receiver.
 fn eval_dynamic_static_property_target(

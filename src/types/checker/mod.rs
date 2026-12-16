@@ -28,9 +28,11 @@ mod callables;
 pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
 mod driver;
+mod element_values;
+mod integer_locals;
+mod typed_scalar_locals;
 mod extern_decl;
 mod functions;
-pub(crate) use functions::validate_unresolved_call_argument_order;
 mod generic_bounds;
 mod generic_method;
 mod generic_new;
@@ -49,6 +51,7 @@ mod mixed_storage_scan;
 mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
+mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;
@@ -71,7 +74,7 @@ use crate::types::{
 };
 
 pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
-pub(crate) use loop_storage::loop_assigned_local_names;
+pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
 pub(crate) use schema::normalize_signature_default_receivers;
@@ -83,6 +86,19 @@ use schema::propagate_abstract_return_types;
 /// Checker carries program-wide type-checking state including function signatures,
 /// class/interface/enum definitions, variable environments, and warnings collected
 /// during type checking.
+/// Returns PHP 8.5's deprecation text for a global constant, when it is deprecated.
+///
+/// The synthetic Intl prelude declares these constants, so the message lives here rather than
+/// in the shared catalog (which only carries compiler-registered constants).
+pub(crate) fn deprecated_constant_message(name: &str) -> Option<&'static str> {
+    match name {
+        "U_MULTIPLE_DECIMAL_SEPERATORS" => Some(
+            "Constant U_MULTIPLE_DECIMAL_SEPERATORS is deprecated since 8.3, use U_MULTIPLE_DECIMAL_SEPARATORS instead",
+        ),
+        _ => None,
+    }
+}
+
 pub(crate) struct Checker {
     /// Target platform for codegen (affects ABI, sizes, and platform checks).
     /// Full compilation target. `platform` drives OS constants; `apple_variant`
@@ -136,6 +152,20 @@ pub(crate) struct Checker {
     /// Tracks callable signatures inferred for user-function callable parameters,
     /// keyed by (function_name, param_name).
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
+    /// Free-function names (PHP case-folded keys) spelled outside a direct call: string
+    /// literals, literal callable arguments and first-class callables. Such a function can be
+    /// invoked by a path the call-site scan does not see, so the callbacks it receives are
+    /// not exhaustively known (see `Checker::record_callable_param_sig`).
+    pub indirect_function_names: HashSet<String>,
+    /// Set when interpreted code (`eval`, a runtime `include`, Reflection) can call any
+    /// function with any callback.
+    pub callbacks_reach_from_unseen_code: bool,
+    /// Callable-parameter records seeded from a declared `callable(...)` contract rather than
+    /// from a call site; the first call site replaces them.
+    pub callable_param_declared_origin: HashSet<(String, String)>,
+    /// Counts the callable-parameter records written, so a binding step can tell whether
+    /// it recorded anything.
+    pub callable_param_record_events: u64,
     /// Function names written as string literals where a declared `callable` keeps the
     /// string. Runtime string dispatch must reach each of them, including builtins it would
     /// not resolve from an arbitrary runtime name.
@@ -148,6 +178,12 @@ pub(crate) struct Checker {
     /// any statement check, which keeps class/constant/default-value checking on PHP's coercive
     /// rules — the behaviour elephc had before the directive was honoured.
     pub strict_types: bool,
+    /// Whether a direct call on one known concrete class may keep an undefined method and
+    /// lower it to PHP's runtime `Error` instead of failing compilation.
+    ///
+    /// Union/interface dispatch stays strict: every member must provide the method for the
+    /// closed-world vtable to be sound.
+    pub allow_undefined_method_calls: bool,
     /// Whether the checker is validating arguments synthesized by an internal callback site.
     /// These expressions describe engine-provided values, not caller-owned lvalues, so they
     /// must not publish reference aliases or boxed write-back metadata.
@@ -263,6 +299,11 @@ pub(crate) struct Checker {
     /// Tracks capture payloads for closures assigned to variables, keyed by variable name.
     /// Each entry is (capture_name, capture_type, is_by_ref).
     pub callable_captures: HashMap<String, Vec<(String, PhpType, bool)>>,
+    /// Array types a closure's BODY widened on its `use (&$x)` captures, recorded by closure
+    /// inference and drained into the enclosing scope at the next statement. PHP aliases the
+    /// capture, so a body write is observable outside — including for an inline closure
+    /// argument, which no assignment exists to drain it from.
+    pub byref_capture_writeback: HashMap<String, PhpType>,
     /// Tracks callable-array targets assigned to variables, keyed by variable name.
     pub callable_array_targets: HashMap<String, CallableTarget>,
     /// Identifies the assignment that produced each callable-array target fact.
@@ -303,6 +344,9 @@ pub(crate) struct Checker {
     /// Abstract methods each trait-using class owes to its traits, by class name
     /// ([`schema::collect_trait_method_requirements`]).
     pub trait_method_requirements: HashMap<String, schema::TraitMethodRequirements>,
+    /// The first abstract trait binding failure of each class beside an abstract `as final`
+    /// import ([`crate::types::traits::final_abstract_import_overrides`]).
+    pub final_abstract_binding_failures: crate::types::traits::FinalAbstractBindingFailures,
     /// Own property order and trait-collision defaults of classes that use traits.
     pub trait_property_origins: schema::TraitPropertyOrigins,
     /// Name of the class currently being type-checked (used for `$this` resolution).
@@ -345,6 +389,10 @@ pub(crate) struct Checker {
     pub extern_globals: HashMap<String, PhpType>,
     /// Libraries required by `#[link]` attributes on extern blocks, in link order.
     pub required_libraries: Vec<String>,
+    /// Subset of `required_libraries` whose bridge runtime a call site may reach.
+    pub runtime_bridge_libraries: Vec<String>,
+    /// Libraries a builtin named as a callable value requires (see `CheckResult`).
+    pub callable_builtin_libraries: Vec<String>,
     /// Best-known top-level variable types visible to `global` statements in the
     /// current file scope.
     pub top_level_env: TypeEnv,
@@ -376,6 +424,36 @@ pub(crate) struct Checker {
     /// promoting to `AssocArray` like a statically-known string key would. Mirrors
     /// the lowering's `foreach_int_key_locals` lifetime (per function, not popped).
     pub foreach_key_locals: HashSet<String>,
+    /// Locals whose checked type is a proof of what their cell holds, with that type.
+    ///
+    /// An ordinary assigned local is not one: `$t = null; if ($c) { $t = "s"; }` reads `string`
+    /// afterwards while the cell can still hold the `null`. Two bindings are recorded here:
+    /// the key and by-value value variables of an array `foreach` being checked, which hold an
+    /// element of the source, and a local whose guard exits on every other path
+    /// (`if (!is_bool($v)) { throw … }`), whose runtime tag the guard tested. An entry ends at
+    /// the first store to the name, and a loop binding also at the end of its loop;
+    /// `element_values` reads it to decide whether a boxed read may be projected.
+    pub proven_local_views: HashMap<String, PhpType>,
+    /// Locals of the body being checked whose every store is integer arithmetic.
+    ///
+    /// Found by `integer_locals::find` when the body is entered. A read of one holds an `int`,
+    /// the float an overflowing add, subtract or multiply promoted it to, or `null` before its
+    /// first store, even where its checked type had to widen to `mixed`.
+    pub integer_valued_locals: HashSet<String>,
+    /// Locals of the body being checked declared with a type other than exactly `int`, found by
+    /// `integer_locals::converting_typed_locals` when the body is entered.
+    pub converting_typed_locals: HashSet<String>,
+    /// Names whose proof ended inside each conditional body being checked, innermost last.
+    ///
+    /// A body that may not run is a proof scope (`Checker::begin_proof_scope`): a proof it
+    /// adds must not reach its sibling bodies or the code after it, while a proof it ends is
+    /// gone for every enclosing scope as well.
+    pub proof_scope_invalidations: Vec<HashSet<String>>,
+    /// The proofs the body checked last held where it ended, `None` when it cannot fall through.
+    ///
+    /// The statement that owns the body takes it right after the check to join the bodies that
+    /// reach the code after it (`Checker::record_joined_body_proofs`).
+    pub body_exit_proofs: Option<HashMap<String, PhpType>>,
     /// The counter of the innermost `for` loop whose writes stay on packed storage, with the
     /// `local_conditional_depth` its body runs at.
     ///
@@ -483,6 +561,10 @@ pub(crate) struct Checker {
     /// temporary back into that narrow slot. Recorded while checking and applied to `classes`
     /// before lowering by `apply_reference_property_promotions`.
     pub reference_property_storage_widenings: HashSet<(String, String)>,
+    /// Static properties that already have a reference alias, keyed to the statement that
+    /// created it. A later target-direction `Class::$property =& $local` cannot detach that
+    /// alias, so it is refused; re-checking the same statement is allowed.
+    pub static_reference_sources: HashMap<String, Span>,
     /// Classes a two-argument `clone()` in this program can hand an override array to.
     ///
     /// Recorded by the `clone` builtin's check hook, and applied to `classes` after checking by
@@ -528,6 +610,9 @@ pub(crate) struct Checker {
     pub member_receiver_types: HashMap<(String, Span), Option<PhpType>>,
     /// Exact element proofs at declared-array appends; conflicting visits retain no proof.
     pub array_append_element_types: HashMap<(String, Span), Option<PhpType>>,
+    /// Scalar views of values written as container elements, agreed by every authoritative
+    /// visit to one scoped expression; see `element_values`.
+    pub element_value_views: crate::types::ElementValueViews,
     /// Integer reads agreed by every authoritative flow visit to one scoped local use.
     pub local_value_read_types: crate::types::LocalValueReadTypes,
     /// Named-function contexts and body scopes queried without their local branch guards.
@@ -565,6 +650,9 @@ pub(crate) struct Checker {
     /// already visits every expression with a typed environment, so no second AST walk is
     /// needed. See `crate::ir_lower::context::LoweringContext::boxed_incdec_storage_type`.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// Stores into declared scalar locals that bind like a parameter, keyed by local name and
+    /// value span (`CheckResult::typed_scalar_store_sites`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// Mirrors `CheckOptions::strict_locals` for the duration of the check. When set, the
     /// permissive local-retype path in `merge_local_assignment_type` and the branch-divergent
     /// `Mixed`-storage marking in `mixed_storage_scan::run_mixed_storage_scan` both step aside
@@ -604,6 +692,40 @@ pub(crate) struct Checker {
     pub narrowed_local_origins: HashMap<String, NarrowedLocalOrigin>,
     /// Monotonic binding revisions distinguish a fresh guard from an intervening store.
     pub next_guard_binding_revision: u64,
+    /// Locals of the current body that a `preg_match()` / `preg_match_all()` call wrote its
+    /// captures to, each with the statement block the call ran in
+    /// ([`Checker::current_statement_block`]). EIR lowering stores such an output in a typed array
+    /// slot, so the checker follows these names more closely than other array locals:
+    ///
+    /// - An `if` statement snapshots their type on entry and restores it before each sibling arm
+    ///   (`snapshot_conditional_flow_inputs`), like the boxed locals it already tracks. A rebind
+    ///   in one arm would otherwise widen the shared environment for the other arm too, where
+    ///   lowering still reads the capture array.
+    /// - The typed `array<array<string>>` capture used to be `array<mixed>`, which let code rebind
+    ///   the variable to another array or to one of its own rows (`$m = $m[0]`).
+    ///   `merge_local_assignment_type` retries a failed merge against that wider contract.
+    /// - A store that makes one of them `mixed` is recorded as a boxed store site
+    ///   ([`Checker::regex_output_rebind_sites`]).
+    ///
+    /// Reset per body, like every other fact about a frame's locals.
+    pub regex_output_locals: HashMap<String, u64>,
+    /// The statement list being checked: `0` for a body's own statements, and a fresh number for
+    /// every nested list (an `if` arm, a loop body, a `switch` case, a `try` block) each time it
+    /// is walked. Two STATEMENTS under the same number run one after the other with no branch
+    /// between them, which is what lets a statement-form rebind of a regex output keep a
+    /// concrete type. An expression does not have that property: a loop condition is inferred
+    /// under the number of the list the loop stands in, and may not run at all.
+    pub current_statement_block: u64,
+    /// The last number handed out for [`Checker::current_statement_block`].
+    pub statement_block_serial: u64,
+    /// The store sites this checker added to `mixed_storage_store_sites` for a regex output
+    /// that a store made `mixed`. Lowering boxes the value there, and the AST optimizer keeps
+    /// the code after the enclosing branch out of its arms
+    /// (`CheckResult::branch_boxed_store_sites`): the path that skips the store still holds the
+    /// capture array, which code checked against `mixed` cannot always be lowered for. Kept
+    /// apart from the pre-scan's entries so a later walk that decides the site again withdraws
+    /// exactly its own.
+    pub regex_output_rebind_sites: HashSet<(Span, String)>,
     /// Locals of the current body that a reference can reach: `=&` target or source,
     /// by-reference closure captures (`use (&$x)`), any plain variable passed to a
     /// by-reference parameter, and BOTH names a `foreach ($arr as &$v)` touches — the iterable
@@ -611,6 +733,12 @@ pub(crate) struct Checker {
     /// A reference can escape through a callee, so the alias is permanent for the rest of the
     /// body.
     pub ref_aliased_locals: HashSet<String>,
+    /// Locals bound by `$local =& $object->property`.
+    ///
+    /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
+    /// cell; the call boundary rewrites it to the property place and writes a boxed temporary
+    /// back through the property.
+    pub property_ref_aliased_locals: HashSet<String>,
     /// Reference-aliased locals whose alias did not arise solely from a registry builtin call.
     ///
     /// Registry builtins can mutate by-reference arguments but do not retain their cells. Direct
@@ -625,6 +753,12 @@ pub(crate) struct Checker {
     pub ref_assign_aliased_locals: HashSet<String>,
     /// Locals already captured by reference at this point in the current body.
     pub by_ref_captured_locals: HashSet<String>,
+    /// Locals a reference element of an array literal was taken from (`$bucket = [&$x]`,
+    /// `['k' => &$x]`, `[[&$x]]`). The element shares the local's cell and travels with the
+    /// array, so any code that receives the array can rebind the local. Consulted only by
+    /// [`Checker::local_binding_is_unaliased`]: the facts kept about a local across code that
+    /// may run user code need the local to be unreachable from that code.
+    pub reference_element_locals: HashSet<String>,
     /// Earlier by-reference captures whose native element layout a later push must preserve.
     pub array_push_capture_sites: HashMap<String, HashSet<Span>>,
     /// Current local bindings that alias a managed container entry whose physical cell payload
@@ -682,6 +816,11 @@ pub(crate) struct Checker {
     /// span -> the SET of local NAMES promoted to hash storage there. See
     /// `CheckResult::sparse_key_write_sites`.
     pub sparse_key_write_sites: HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls that promote their packed receiver to an int-keyed hash, as
+    /// call span -> the locals retyped there. See `CheckResult::array_layout_change_sites`.
+    pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// The current body's key-sort receivers whose alias set is known exactly.
+    pub key_sort_alias_sites: array_layout_changes::KeySortAliasSites,
     /// Typed scalar packed locals promoted to hash storage only at run time, and their whole-value
     /// reads typed `array<mixed>`. See `CheckResult::promotable_arrays`.
     pub promotable_arrays: crate::types::PromotableArrays,
@@ -738,9 +877,42 @@ pub(crate) struct Checker {
     /// yet") and therefore cannot answer this question: an `unset` above the body's only `eval`
     /// sees no barrier at all. Per-body, like every other field in [`SavedLocalBindingScope`].
     pub body_contains_eval: bool,
+    /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
+    ///
+    /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
+    /// is checked. Binding an entry by reference makes lowering box every value of a hash, while
+    /// the checked type keeps the source's value type, so a spread of such a hash keeps PHP's
+    /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
+    /// every other field in [`SavedLocalBindingScope`].
+    pub reference_entry_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
+    /// Whether the program can build objects of its own classes from data it does not write
+    /// itself (`unserialize()`, session decoding, `eval()`): see
+    /// `schema::property_default_selectors::program_can_hydrate_objects`. Every untyped instance
+    /// property of a user class then has a writer of unknown type, so its slot is `Mixed`, and
+    /// no later pass may narrow it again.
+    pub program_can_hydrate_objects: bool,
+    /// Whether the program names the runtime unserializer by any spelling (or injects the
+    /// session decoder), `eval()` excluded: the subset of `program_can_hydrate_objects` that
+    /// lowering and codegen use to keep every declared class and the SPL hooks. Evaluated code
+    /// has its own demand tracking.
+    pub program_names_unserialize: bool,
+    /// Untyped constructor-promoted properties (declaring class, name) that a `new` site has
+    /// already typed from its arguments or from a parameter default. A later site with another
+    /// type widens the slot to `Mixed` instead of overwriting it.
+    pub promoted_property_arg_seen: HashSet<(String, String)>,
+    /// Untyped properties (declaring class, name) some method assigns `null` to. A null-only
+    /// write leaves a `Void` slot unchanged, so a constructor argument typing the slot later
+    /// would otherwise rebind it to a type that cannot hold that write.
+    pub null_written_properties: HashSet<(String, String)>,
+    /// Literal `define("NAME", …)` names found while normalizing property defaults, including
+    /// calls inside functions the checker does not evaluate.
+    ///
+    /// A compiled `define()` writes native global storage, so EIR lowering must keep that lookup
+    /// for these names even when an unrelated `eval()` makes the program eval-aware.
+    pub native_defined_constants: HashSet<String>,
     /// Names of the CURRENT body's locals that the syntactic pre-scan marked as whole-frame boxed
     /// `Mixed` storage, because they are assigned incompatible types across a branch.
     ///
@@ -778,6 +950,17 @@ pub(crate) struct Checker {
     /// True only when every visit to an indexed-read span used native buffer storage.
     /// Intersecting observations also fails closed when included files share a span.
     pub buffer_read_observations: HashMap<Span, bool>,
+    /// Argument spans binding a `mixed`/union value to a declared scalar
+    /// parameter, and returned-expression spans reaching a declared `string`/`float`/`bool`
+    /// return, where EIR lowering emits the runtime `TypeError` check.
+    pub scalar_guard_arg_sites: HashSet<Span>,
+    /// The subset of `scalar_guard_arg_sites` recorded inside a function, method, closure or
+    /// class body: the only ones a callee exception summary can see (see
+    /// `driver::check_types_impl`).
+    pub summary_scalar_guard_arg_sites: HashSet<Span>,
+    /// Whether this pass opened a `try` region, the only place callee exception summaries
+    /// change the checker's flow (see `driver::check_types_impl`).
+    pub entered_exception_region: bool,
     /// The warnings that BELONG to a local-binding decision, keyed by that decision's
     /// `(span, local name)` instead of being pushed straight into `warnings`.
     ///
@@ -825,12 +1008,15 @@ pub(crate) struct SavedLocalBindingScope {
     binding_depth: HashMap<String, u32>,
     definitely_bound: HashSet<String>,
     narrowed_origins: HashMap<String, NarrowedLocalOrigin>,
+    regex_outputs: HashMap<String, u64>,
+    statement_block: u64,
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
+    reference_elements: HashSet<String>,
     array_push_capture_sites: HashMap<String, HashSet<Span>>,
     boxed_ref_aliased: HashSet<String>,
     boxed_ref_invalidations: Vec<HashSet<String>>,
@@ -842,6 +1028,7 @@ pub(crate) struct SavedLocalBindingScope {
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
+    reference_entry_locals: HashSet<String>,
     numeric_regions: HashMap<Span, HashSet<String>>,
     numeric_region_retypes: HashSet<(Span, String)>,
     numeric_region_dependents: HashMap<String, HashSet<String>>,
@@ -1045,6 +1232,8 @@ impl Checker {
             // checked inside that branch binds its own name in its own frame, so inheriting the
             // origin would measure the closure's store against a binding it does not own.
             narrowed_origins: std::mem::take(&mut self.narrowed_local_origins),
+            regex_outputs: std::mem::take(&mut self.regex_output_locals),
+            statement_block: std::mem::take(&mut self.current_statement_block),
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
@@ -1053,6 +1242,7 @@ impl Checker {
             ),
             ref_assign_aliased: std::mem::take(&mut self.ref_assign_aliased_locals),
             by_ref_captured: std::mem::take(&mut self.by_ref_captured_locals),
+            reference_elements: std::mem::take(&mut self.reference_element_locals),
             array_push_capture_sites: std::mem::take(&mut self.array_push_capture_sites),
             boxed_ref_aliased: std::mem::take(&mut self.boxed_ref_aliased_locals),
             boxed_ref_invalidations: std::mem::take(
@@ -1069,6 +1259,7 @@ impl Checker {
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
+            reference_entry_locals: std::mem::take(&mut self.reference_entry_locals),
             numeric_regions: std::mem::take(&mut self.numeric_region_sites),
             numeric_region_retypes: std::mem::take(&mut self.numeric_region_retypes),
             numeric_region_dependents: std::mem::take(&mut self.numeric_region_dependents),
@@ -1093,12 +1284,15 @@ impl Checker {
         self.local_binding_depth = saved.binding_depth;
         self.definitely_bound_locals = saved.definitely_bound;
         self.narrowed_local_origins = saved.narrowed_origins;
+        self.regex_output_locals = saved.regex_outputs;
+        self.current_statement_block = saved.statement_block;
         self.loop_flow_frames = saved.loop_flow_frames;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;
+        self.reference_element_locals = saved.reference_elements;
         self.array_push_capture_sites = saved.array_push_capture_sites;
         self.boxed_ref_aliased_locals = saved.boxed_ref_aliased;
         self.conditional_boxed_ref_invalidations = saved.boxed_ref_invalidations;
@@ -1110,6 +1304,7 @@ impl Checker {
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
+        self.reference_entry_locals = saved.reference_entry_locals;
         self.numeric_region_sites = saved.numeric_regions;
         self.numeric_region_retypes = saved.numeric_region_retypes;
         self.numeric_region_dependents = saved.numeric_region_dependents;
@@ -1209,8 +1404,10 @@ impl Checker {
     /// here on the environment entry is the region's own fact and an assignment measures itself
     /// against it in the ordinary way.
     ///
-    /// A no-op for a name no guard has narrowed, which is every name most of the time.
+    /// The store also ends any proof recorded for the name in `proven_local_views`. Otherwise
+    /// a no-op for a name no guard has narrowed, which is every name most of the time.
     pub(crate) fn record_store_over_flow_narrowing(&mut self, name: &str) {
+        self.end_local_proof(name);
         if let Some(entry) = self.narrowed_local_origins.get_mut(name) {
             self.next_guard_binding_revision += 1;
             entry.binding_revision = self.next_guard_binding_revision;
@@ -1258,6 +1455,7 @@ impl Checker {
         self.boxed_parameter_locals.remove(name);
         self.array_push_capture_sites.remove(name);
         self.by_ref_captured_locals.remove(name);
+        self.reference_element_locals.remove(name);
         self.invalidate_boxed_ref_alias_binding(name);
         self.closure_return_types.remove(name);
         self.callable_sigs.remove(name);
@@ -1267,6 +1465,7 @@ impl Checker {
         self.first_class_callable_targets.remove(name);
         self.reflection_class_targets.remove(name);
         self.foreach_key_locals.remove(name);
+        self.end_local_proof(name);
     }
 
     /// Ends a retained local read view before a store or rebinding chooses its new contract.
@@ -1335,6 +1534,21 @@ impl Checker {
     /// through while the other stops at is exactly how the checker and the pre-scan drift apart.
     pub(crate) fn record_reference_alias_root(&mut self, expr: &Expr) {
         self.record_reference_alias_root_with_origin(expr, true);
+    }
+
+    /// Records the local a reference element of an array literal is taken from.
+    ///
+    /// `place` is the operand of `&`. A place inside the local (`&$x[0]`) counts as well: a
+    /// write through the element can turn a null or scalar `$x` into an array. A property
+    /// place does not, because a write through `$x->p` cannot rebind `$x` itself.
+    pub(crate) fn record_reference_element_local(&mut self, place: &Expr) {
+        let mut current = place;
+        while let ExprKind::ArrayAccess { array: base, .. } | ExprKind::ErrorSuppress(base) = &current.kind {
+            current = base;
+        }
+        if let ExprKind::Variable(name) = &current.kind {
+            self.reference_element_locals.insert(name.clone());
+        }
     }
 
     /// Records a registry builtin's by-reference argument without treating it as an escaped cell.
@@ -1562,6 +1776,11 @@ pub(crate) struct FnDecl {
     /// Attribute groups attached to the original `function` declaration.
     /// Currently consulted only for `#[\Deprecated]` detection.
     pub attributes: Vec<crate::parser::ast::AttributeGroup>,
+    /// Whether this declaration came from compiler-injected `SourceMode::Internal` code.
+    ///
+    /// Such functions model PHP internals, so a matching `PreludeProvided` contract keeps the
+    /// internal maximum arity instead of PHP's user-function surplus-argument tolerance.
+    pub internal_prelude: bool,
 }
 
 /// Runs the type checker on `program` for the given `target` with default
@@ -1677,6 +1896,10 @@ fn check_types_on_compiler_stack(
         requested_method_instantiations: checker.requested_method_instantiations,
         generic_method_sites: checker.generic_method_sites,
         generic_new_sites: checker.generic_new_sites,
+        program_contains_eval: checker.program_contains_eval,
+        program_can_hydrate_objects: checker.program_can_hydrate_objects,
+        program_names_unserialize: checker.program_names_unserialize,
+        native_defined_constants: checker.native_defined_constants,
         global_env,
         functions: checker.functions,
         function_attribute_names,
@@ -1694,6 +1917,8 @@ fn check_types_on_compiler_stack(
         extern_classes: checker.extern_classes,
         extern_globals: checker.extern_globals,
         required_libraries: checker.required_libraries,
+        runtime_bridge_libraries: checker.runtime_bridge_libraries,
+        callable_builtin_libraries: checker.callable_builtin_libraries,
         warnings,
         throw_access_sites: checker.throw_access_sites,
         builtin_call_types: checker.builtin_call_types,
@@ -1702,18 +1927,24 @@ fn check_types_on_compiler_stack(
         array_push_property_plans: checker.array_push_property_plans,
         member_receiver_types: checker.member_receiver_types,
         array_append_element_types: checker.array_append_element_types,
+        element_value_views: checker.element_value_views,
         local_value_read_types: checker.local_value_read_types,
         boxed_reference_promotion_sites: checker.boxed_reference_promotion_sites,
         buffer_read_sites: checker.buffer_read_observations.into_iter()
             .filter_map(|(span, buffer)| buffer.then_some(span)).collect(),
+        scalar_guard_arg_sites: checker.scalar_guard_arg_sites,
+        branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
+            .map(|(span, _)| span).collect(),
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
+        typed_scalar_store_sites: checker.typed_scalar_store_sites,
         local_bind_kill_sites: checker.local_bind_kill_sites,
         local_ref_detach_sites: checker.local_ref_detach_sites,
         local_retype_sites: checker.local_retype_sites,
         mixed_storage_store_sites: checker.mixed_storage_store_sites,
         sparse_key_write_sites: checker.sparse_key_write_sites,
+        array_layout_change_sites: checker.array_layout_change_sites,
         promotable_arrays: checker.promotable_arrays,
     })
 }

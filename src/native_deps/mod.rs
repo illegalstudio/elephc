@@ -31,7 +31,7 @@ pub(crate) use util::atomic_write;
 
 use std::path::Path;
 
-pub use catalog::{packages, ArchiveFormat, PackageSpec, PackageVersion, SourceArchive};
+pub use catalog::{packages, version, ArchiveFormat, PackageSpec, PackageVersion, SourceArchive};
 pub use cli::{native_help, parse_native_args, NativeCommand, NativeOptions, NativeParseOutcome};
 pub use error::{NativeError, NativeErrorKind};
 pub use orchestration::NativeRunOutput;

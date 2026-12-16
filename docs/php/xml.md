@@ -26,12 +26,11 @@ SimpleXML uses the managed libxml2 package and is enabled automatically when
 one of these functions or classes is referenced. `--with-xml` also exposes it
 when XML source is only available to dynamic `eval()`.
 
-The committed PHP 8.5.8 `ext/simplexml/tests` corpus lives in
-`tests/php_src/simplexml/` and is replayed by
-`tests/codegen/simplexml_php_src.rs`. Each fixture is compiled as an ordinary
-Elephc program from inline Rust source; the test process never parses a
-`.phpt` file. Regenerate the cases with
-`python3 scripts/gen_php_src_simplexml_cases.py`, then run:
+The PHP 8.5.8 `ext/simplexml/tests` corpus is ported to inline Rust cases in
+`tests/codegen/simplexml_php_src_cases.rs`. Each fixture is compiled as an
+ordinary Elephc program from inline Rust source; the canonical cases live in
+that module and only the XML/DTD/entity assets remain under
+`tests/php_src/simplexml/`. Run:
 
 ```bash
 ELEPHC_TEST_REQUIRE_XML_NATIVE=1 cargo test --test codegen_tests_ext php_src_simplexml
@@ -130,7 +129,7 @@ After that, an ordinary compile is enough — using any function or class of the
 surface links the bridge and, with it, the managed package:
 
 ```bash
-elephc feed.php
+elephc build feed.php
 ```
 
 Use `--with-xml` when the surface is only reached at runtime, for example
@@ -139,7 +138,7 @@ and force-injects the `XMLParser`, `XMLWriter`, `SimpleXMLElement`, and `SimpleX
 sees no xml usage:
 
 ```bash
-elephc --with-xml feed.php
+elephc build --with-xml feed.php
 ```
 
 Either way the project must declare `libxml2`: a compile that plans the bridge
@@ -401,8 +400,7 @@ leaked block and byte totals), not guarantees.
 - `XMLWriter::openUri()` reports failures through the stream layer's own
   warning rather than PHP's `Unable to resolve file path` text, and supports
   plain paths plus `php://output`, `php://stdout` and `php://stderr` — not
-  `file://` URIs or `php://memory`. `XMLWriter::toStream()` does not detect a
-  closed resource.
+  `file://` URIs or `php://memory`.
 - The `xml_set_object()` swap error names a bound method as the caller spelled
   it; PHP prints the method's declared spelling. `xml_parser_free()` called from
   inside a handler returns `false` like PHP but without PHP's warning.
@@ -461,7 +459,7 @@ Classes: `SimpleXMLElement`, `SimpleXMLIterator`.
 | [`xml_get_current_line_number()`](./builtins/xml/xml_get_current_line_number.md) | `(mixed $parser): int` | `int` | ✓ | ✓ |
 | [`xml_get_error_code()`](./builtins/xml/xml_get_error_code.md) | `(mixed $parser): int` | `int` | ✓ | ✓ |
 | [`xml_parse()`](./builtins/xml/xml_parse.md) | `(mixed $parser, string $data, bool $is_final = false): int` | `int` | ✓ | ✓ |
-| [`xml_parse_into_struct()`](./builtins/xml/xml_parse_into_struct.md) | `(mixed $parser, string $data, mixed $values, mixed $index = null): int` | `int` | ✓ | ✓ |
+| [`xml_parse_into_struct()`](./builtins/xml/xml_parse_into_struct.md) | `(mixed $parser, string $data, mixed &$values, mixed &$index = null): int` | `int` | ✓ | ✓ |
 | [`xml_parser_create()`](./builtins/xml/xml_parser_create.md) | `(?string $encoding = null): mixed` | `mixed` | ✓ | ✓ |
 | [`xml_parser_create_ns()`](./builtins/xml/xml_parser_create_ns.md) | `(?string $encoding = null, string $separator = ':'): mixed` | `mixed` | ✓ | ✓ |
 | [`xml_parser_free()`](./builtins/xml/xml_parser_free.md) | `(mixed $parser): bool` | `bool` | ✓ | ✓ |

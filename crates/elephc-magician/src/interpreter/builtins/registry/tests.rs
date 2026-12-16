@@ -40,3 +40,17 @@ fn regex_builtins_follow_provider_availability() {
         assert!(builtin_is_available(spec, false, false, true), "{name}");
     }
 }
+
+/// Overloaded PostgreSQL calls distinguish an omitted argument from an explicit null.
+#[test]
+fn pgsql_host_registry_preserves_unknown_defaults() {
+    let query = eval_raw_declared_builtin_spec("pg_query_params").unwrap();
+    assert_eq!(query.required_param_count(), 2);
+    assert_eq!(query.default_param_count(), 1);
+    assert_eq!(query.default_value(2), Some(EvalBuiltinDefaultValue::Unknown));
+    let select = eval_raw_declared_builtin_spec("pg_select").unwrap();
+    assert_eq!(select.default_value(2), Some(EvalBuiltinDefaultValue::EmptyArray));
+    assert_eq!(select.default_value(3), Some(EvalBuiltinDefaultValue::Int(512)));
+    let close = eval_raw_declared_builtin_spec("pg_close").unwrap();
+    assert_eq!(close.default_value(0), Some(EvalBuiltinDefaultValue::Null));
+}

@@ -6,8 +6,10 @@
 //!
 //! Key details:
 //! - Offline mode never invokes the downloader and all bytes are size/SHA verified before publication.
-//! - Online requests retry bounded transient transport, throttling, and server failures.
-//! - Exhausted GitHub gateway failures can use the same pinned asset through the anonymous API.
+//! - Online requests retry bounded transient transport, throttling, server failures, and HTTP 618.
+//! - Connect timeouts and connection resets are retried, then a catalogued same-checksum mirror may be used.
+//! - Exhausted GitHub gateway or HTTP 618 failures can use the same pinned asset through the anonymous API.
+//! - A checksum or size mismatch, or a reset while reading the body, retries the download before publication.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -185,8 +187,18 @@ mod tests {
         assert!(retryable_download_error(&UreqError::StatusCode(429)));
         assert!(retryable_download_error(&UreqError::StatusCode(500)));
         assert!(retryable_download_error(&UreqError::StatusCode(504)));
+        assert!(retryable_download_error(&UreqError::StatusCode(618)));
+        assert!(retryable_download_error(&UreqError::Timeout(ureq::Timeout::Connect)));
+        assert!(retryable_download_error(&UreqError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer",
+        ))));
+        assert!(retryable_download_error(&UreqError::ConnectionFailed));
+        assert!(!retryable_download_error(&UreqError::StatusCode(302)));
         assert!(!retryable_download_error(&UreqError::StatusCode(400)));
         assert!(!retryable_download_error(&UreqError::StatusCode(404)));
+        assert!(!retryable_download_error(&UreqError::StatusCode(600)));
+        assert!(!retryable_download_error(&UreqError::StatusCode(617)));
     }
 
     /// In-memory fake downloader that records whether network transport was requested.
@@ -247,7 +259,7 @@ mod tests {
     fn offline_never_invokes_downloader() {
         let bytes = b"fixture";
         let digest = format!("{:x}", Sha256::digest(bytes));
-        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024 };
+        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024, mirrors: &[] };
         let path = cache_file();
         let downloader = FakeDownloader { bytes, calls: Cell::new(0) };
         assert!(ensure_source(&path, &source, true, &downloader).is_err());
@@ -264,7 +276,7 @@ mod tests {
     fn online_repairs_corrupt_cached_source() {
         let bytes = b"fixture";
         let digest = format!("{:x}", Sha256::digest(bytes));
-        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024 };
+        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024, mirrors: &[] };
         let path = cache_file();
         fs::write(&path, b"corrupt").unwrap();
         let downloader = FakeDownloader { bytes, calls: Cell::new(0) };
@@ -279,7 +291,7 @@ mod tests {
     fn fallback_success_removes_download_temporary() {
         let bytes = b"fixture";
         let digest = format!("{:x}", Sha256::digest(bytes));
-        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024 };
+        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024, mirrors: &[] };
         let directory = unique_sibling(
             &std::env::temp_dir().join("elephc-source-race"),
             "test",
@@ -346,7 +358,7 @@ mod tests {
     fn download_failure_skips_publish_and_removes_temporary() {
         let bytes = b"fixture";
         let digest = format!("{:x}", Sha256::digest(bytes));
-        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024 };
+        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024, mirrors: &[] };
         let directory = unique_sibling(
             &std::env::temp_dir().join("elephc-source-download-failure"),
             "test",
@@ -393,7 +405,7 @@ mod tests {
     fn online_repairs_broken_symlink_cached_source() {
         let bytes = b"fixture";
         let digest = format!("{:x}", Sha256::digest(bytes));
-        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024 };
+        let source = SourceArchive { https_url: "https://example.invalid/source", sha256: Box::leak(digest.into_boxed_str()), exact_size: bytes.len() as u64, body_limit: 1024, mirrors: &[] };
         let path = cache_file();
         std::os::unix::fs::symlink(path.with_extension("missing"), &path).unwrap();
         assert!(!path.exists());

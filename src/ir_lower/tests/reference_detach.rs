@@ -31,7 +31,7 @@ unset($text, $saved);
         let module = super::lower_source_at_for_target(
             source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
         );
-        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         let (slot, owner) = main.instructions.iter().find_map(|inst| match inst.immediate {
             Some(Immediate::LocalSlotPair { first, second })
                 if inst.op == Op::PromoteLocalRefCell
@@ -72,7 +72,7 @@ unset($text, $old, $fresh);
         let module = super::lower_source_at_for_target(
             source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
         );
-        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         let pairs: Vec<_> = main.instructions.iter().filter_map(|inst| match inst.immediate {
             Some(Immediate::LocalSlotPair { first, second })
                 if inst.op == Op::PromoteLocalRefCell

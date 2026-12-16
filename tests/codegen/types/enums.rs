@@ -360,11 +360,11 @@ interface I { public function f(int $x): int; }
 enum E implements I { case A; public function f(int $x = 10): int { return $x; } }
 enum F implements I { case A; public function f(int $x): int { return $x; } }
 function invoke(I $value): int { return $value->f(); }
-function unpack(I $value): int { return $value->f(...[]); }
+function spread(I $value): int { return $value->f(...[]); }
 echo 'E', invoke(E::A), '|';
 try { echo invoke(F::A); } catch (ArgumentCountError $error) { echo $error->getMessage(); }
-echo '|E', unpack(E::A), '|';
-try { echo unpack(F::A); } catch (ArgumentCountError $error) { echo $error->getMessage(); }
+echo '|E', spread(E::A), '|';
+try { echo spread(F::A); } catch (ArgumentCountError $error) { echo $error->getMessage(); }
 echo '|', F::A->f(8);
 "#);
     assert_eq!(out, "E10|Too few arguments to function F::f(), 0 passed and exactly 1 expected|E10|Too few arguments to function F::f(), 0 passed and exactly 1 expected|8");
@@ -1335,7 +1335,8 @@ fn test_enum_from_string_failure_throws_value_error() {
 
 /// Compiles and runs the checked-in `examples/enums/main.php` fixture and asserts stdout includes
 /// user-declared enum output, the `->name`/`->value` case introspection loop, the builtin
-/// `SortDirection` helper result, and the enum-case property defaults.
+/// `SortDirection` helper result, the enum-case property defaults, and backed case values written
+/// as constant expressions (a global constant concatenation and class-constant arithmetic).
 ///
 /// The last row is the #566 section: a declared property, a promoted one and a static one all
 /// defaulted to an enum case, plus `=== Level::Low` on the declared one. The identity check is
@@ -1347,7 +1348,7 @@ fn test_example_enums_compiles_and_runs() {
     assert_eq!(
         out,
         "1\n2\n3\nRed=1 Green=2 Blue=3 \nDefault=default Match=match MATCH=upper-match \nDESC\n\
-         Low High High same"
+         Low High High same\n/api/orders NotFound"
     );
 }
 

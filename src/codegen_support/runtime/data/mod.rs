@@ -31,12 +31,17 @@ pub(crate) use user::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;
 pub(crate) const HEAP_FATAL_PREFIX: &str = "Fatal error: Allowed memory size of ";
 /// Separates the limit from the requested allocation size.
 pub(crate) const HEAP_FATAL_MIDDLE: &str = " bytes exhausted (tried to allocate ";
-/// Closes the diagnostic. elephc does not track a source line at allocation time; the `%s`/`%d`
-/// wildcards in php-src's EXPECTF accept this stable location spelling.
+/// Closes the byte count of the full report (`__rt_memory_fatal_report`); the location follows.
+pub(crate) const HEAP_FATAL_CLOSE: &str = " bytes)";
+/// Closes the MINIMAL diagnostic written to stderr when the full report cannot run (the
+/// allocator was re-entered while reporting): no location is known there.
 pub(crate) const HEAP_FATAL_SUFFIX: &str = " bytes) in Unknown on line 0\n";
 
 /// Optional native stream closer installed only by an application worker after its startup reset.
 pub(crate) const WEB_STREAM_CLOSE_SLOT: &str = "_web_application_stream_close";
+/// `elephc_proc_release`'s address, published by every `proc_open()` resource boxing so the
+/// shared runtime's kind-11 destructor can reap a dropped process without naming the bridge.
+pub(crate) const PROC_RELEASE_SLOT: &str = "_elephc_proc_release_fn";
 /// Program-specific close body shared with explicit fclose lowering.
 pub(crate) const WEB_STREAM_CLOSE_ENTRY: &str = "__rt_web_application_close_stream";
 
@@ -130,6 +135,12 @@ pub(crate) const STACK_OVERFLOW_MSG: &str =
 /// per-call-site context inside `__rt_array_new`, so it reports the shared cause.
 pub(crate) const ARRAY_ALLOC_SIZE_MSG: &str =
     "Fatal error: requested array size exceeds the maximum allowed array size\n";
+/// Catchable Error message when `==` or `===` nests deeper than the native stack allows.
+pub(crate) const COMPARE_STACK_ERROR_MSG: &str =
+    "Maximum call stack size reached during comparison";
+/// Catchable Error message when `==` re-enters an object it is already comparing.
+pub(crate) const COMPARE_CYCLE_ERROR_MSG: &str =
+    "Nesting level too deep - recursive dependency?";
 /// Catchable Error message when PHP_INT_MAX is already occupied during array append.
 pub(crate) const HASH_APPEND_ERROR_MSG: &str =
     "Cannot add element to the array as the next element is already occupied";
@@ -195,7 +206,7 @@ pub(crate) const UNSER_OPTIONS_TYPE_PREFIX: &str =
 /// and the call-site line.
 pub(crate) const UNSER_ERROR_PREFIX: &str = "Warning: unserialize(): Error at offset ";
 pub(crate) const UNSER_ERROR_OF: &str = " of ";
-pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes in ";
+pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes";
 pub(crate) const UNSER_ERROR_ON_LINE: &str = " on line ";
 pub(crate) const UNSER_ERROR_NEWLINE: &str = "\n";
 
@@ -261,6 +272,10 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "DirectoryIterator",
     "Fiber",
     "FilesystemIterator",
+    "FFI",
+    "FFI\\CData",
+    "FFI\\CType",
+    "FTP\\Connection",
     "GdImage",
     "finfo",
     "Generator",
@@ -300,6 +315,38 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "tidy",
     "tidyNode",
     "XMLParser",
+];
+/// The `ext/intl` classes PHP refuses to serialize or unserialize (all flagged
+/// `ZEND_ACC_NOT_SERIALIZABLE`; measured on PHP 8.5 by unserializing every class of the
+/// extension), spelled as PHP declares them.
+///
+/// They are not in [`NOT_SERIALIZABLE_BUILTIN_CLASSES`] because the builtin class catalogue does
+/// not list the injected Intl classes, and that list is asserted to be catalogued. They follow the
+/// same rules: refused only when elephc declares the class (`ClassInfo::is_internal`) or when no
+/// class answers to the wire name, and every subclass is listed too. Each of them wraps a native
+/// ICU handle held in a process-global bridge registry, so hydrating one from a payload would
+/// bind an object to somebody else's formatter. `Normalizer`, `Locale`, `IntlChar` and
+/// `IntlException` hold no handle and stay serializable, like PHP. A test in `src/intl/mod.rs`
+/// pins that every synthetic Intl class owning a handle is listed here.
+pub(crate) const NOT_SERIALIZABLE_INTL_CLASSES: &[&str] = &[
+    "Collator",
+    "IntlBreakIterator",
+    "IntlCalendar",
+    "IntlCodePointBreakIterator",
+    "IntlDateFormatter",
+    "IntlDatePatternGenerator",
+    "IntlGregorianCalendar",
+    "IntlIterator",
+    "IntlListFormatter",
+    "IntlPartsIterator",
+    "IntlRuleBasedBreakIterator",
+    "IntlTimeZone",
+    "MessageFormatter",
+    "NumberFormatter",
+    "ResourceBundle",
+    "Spoofchecker",
+    "Transliterator",
+    "UConverter",
 ];
 /// Prefix for PHP's catchable Error when a name and its positional alias both arrive.
 ///
@@ -362,6 +409,15 @@ pub(crate) const SPRINTF_ARGCOUNT_MSG: &str =
 /// `snprintf` (that would expose `%n` and friends), so it reports PHP's `ValueError` instead.
 pub(crate) const SPRINTF_UNKNOWN_SPEC_MSG: &str =
     "Fatal error: Uncaught ValueError: Unknown format specifier\n";
+/// Notice emitted before retrying tempnam in the system temporary directory.
+pub(crate) const TEMPNAM_FALLBACK_NOTICE: &str =
+    "Notice: tempnam(): file created in the system's temporary directory\n";
+/// ValueError message for an embedded null byte in tempnam's directory.
+pub(crate) const TEMPNAM_DIRECTORY_ERROR: &str =
+    "tempnam(): Argument #1 ($directory) must not contain any null bytes";
+/// ValueError message for an embedded null byte in tempnam's prefix.
+pub(crate) const TEMPNAM_PREFIX_ERROR: &str =
+    "tempnam(): Argument #2 ($prefix) must not contain any null bytes";
 /// Catchable `\ValueError` message when `iconv_strpos()` receives an out-of-range offset.
 pub(crate) const ICONV_STRPOS_OFFSET_MSG: &str =
     "iconv_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)";

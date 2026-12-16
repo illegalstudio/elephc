@@ -28,12 +28,37 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
                 span: crate::span::Span::dummy(),
             };
             let effects = crate::builtins::semantics::resolve_builtin_effects(def, &input);
-            if let Some((callback_index, intrinsic_effects)) = builtin_callback_effects(def) {
-                let callback_effect = args
-                    .get(callback_index)
-                    .map(expr_call_effect)
-                    .unwrap_or_else(conservative_call_effect);
-                return Effect::from_eir(intrinsic_effects).combine(callback_effect);
+            if let Some((callback_indices, intrinsic_effects)) = builtin_callback_effects(def) {
+                // A set operation with a value and a key comparator runs both.
+                let callback_effect = callback_indices
+                    .into_iter()
+                    .map(|callback_index| {
+                        args.get(callback_index)
+                            .map(|callback| {
+                                // The builtin binds each runtime value through the callable
+                                // invoker's scalar checks, exactly as a call through a
+                                // callable value does.
+                                expr_call_effect(callback)
+                                    .combine(super::callable_value_binding_effect(callback, args))
+                            })
+                            .unwrap_or_else(conservative_call_effect)
+                    })
+                    .fold(Effect::PURE, |effect, callback| effect.combine(callback));
+                let mut intrinsic = Effect::from_eir(intrinsic_effects);
+                // `array_map()` throws only when a source array arrives boxed (`mixed`/union)
+                // and the lowering's array guard rejects it. Literal sources cannot reach that
+                // arm, so keep the throw bit only when a source is not statically an array.
+                if def.name.eq_ignore_ascii_case("array_map")
+                    && args.get(1).is_some_and(|arg| {
+                        matches!(arg.kind, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))
+                    })
+                    && args.iter().skip(2).all(|arg| {
+                        matches!(arg.kind, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))
+                    })
+                {
+                    intrinsic = intrinsic.without_may_throw();
+                }
+                return intrinsic.combine(callback_effect);
             }
             Effect::from_eir(effects)
         } else {
@@ -49,19 +74,42 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
     }
 }
 
-/// Returns the callback operand and callback-free intrinsic effects for a typed runtime builtin.
+/// Returns whether binding a builtin's runtime values to the callback's parameters can throw.
+///
+/// The builtin passes container elements whose types are only known at run time, so a declared
+/// non-nullable `int`/`float`/`string`/`bool` parameter can reject one with `TypeError` even
+/// when the callback body is pure. Only a closure literal's parameters are visible here; a
+/// builtin's first-class callable is never checked, and any other callback (a user function's
+/// first-class callable, an alias) is assumed to declare one.
+pub(super) fn callback_binding_may_throw(callback: &Expr) -> bool {
+    let params = match &callback.kind {
+        ExprKind::Closure { params, .. } => params,
+        // A builtin bound as a callback keeps its own argument rules: the runtime check only
+        // covers user callables (a user function cannot reuse a builtin's name).
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
+            return crate::builtins::registry::lookup(name.as_str()).is_none();
+        }
+        _ => return true,
+    };
+    params.iter().any(|(_, hint, default, by_ref)| {
+        !*by_ref
+            && matches!(hint, Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool))
+            && !matches!(default, Some(Expr { kind: ExprKind::Null, .. }))
+    })
+}
+
+/// Returns the callback operands and callback-free intrinsic effects for a typed runtime builtin.
 fn builtin_callback_effects(
     def: &crate::builtins::registry::BuiltinDef,
-) -> Option<(usize, crate::ir::Effects)> {
+) -> Option<(Vec<usize>, crate::ir::Effects)> {
     let crate::builtins::semantics::BuiltinLowering::Runtime(
         crate::ir::RuntimeCallTarget::Function(target),
     ) = def.spec.semantics.lowering
     else {
         return None;
     };
-    target
-        .string_callback_operand_index()
-        .map(|index| (index, target.intrinsic_effects()))
+    let indices: Vec<usize> = target.string_callback_operand_indices().collect();
+    (!indices.is_empty()).then(|| (indices, target.intrinsic_effects()))
 }
 
 /// Returns the full conservative barrier used for an unresolved callable target.
@@ -384,6 +432,7 @@ fn resolve_property_receiver(object: &Expr) -> Option<InstanceEffectReceiver> {
                     class_name: name.as_str().to_string(),
                     exact: true,
                 }),
+                crate::parser::ast::StaticReceiver::Dynamic(_) => None,
             }
         }
         _ => None,
@@ -512,6 +561,7 @@ fn resolve_instance_receiver(
                     class_name: name.as_str().to_string(),
                     exact: true,
                 }),
+                crate::parser::ast::StaticReceiver::Dynamic(_) => None,
             }
         }
         _ => None,
@@ -688,5 +738,6 @@ pub(super) fn resolve_static_receiver_class(receiver: &crate::parser::ast::Stati
                 .and_then(|context| context.parent_name.clone())
         }),
         crate::parser::ast::StaticReceiver::Static => None,
+        crate::parser::ast::StaticReceiver::Dynamic(_) => None,
     }
 }

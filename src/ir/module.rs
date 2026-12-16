@@ -112,6 +112,13 @@ pub struct Module {
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
     /// Canonical PHP source paths compiled into this binary, in include order.
     pub included_files: Vec<String>,
+    /// Literal `$GLOBALS['name']` keys written anywhere in the program AST.
+    ///
+    /// Every function's read path consults this program-wide set, because PHP's global symbol
+    /// table is shared across scopes even when the writer sits in a sibling function. The write
+    /// paths still use it only to recognize names that have program storage; reads never add
+    /// to it, so a missing key keeps PHP's undefined-variable warning.
+    pub program_global_write_names: HashSet<String>,
     /// `--probe` build key, embedded as `_elephc_probe_key` so the probe endpoint
     /// can prove the binary's identity through the HMAC handshake. `None` unless
     /// `--probe` is set.
@@ -119,6 +126,10 @@ pub struct Module {
     /// `--apm-collector host:port`: where a `--with-apm` build sends its
     /// transaction counters, embedded for `elephc_probe_apm_init`.
     pub apm_collector: Option<String>,
+    /// What the probe reads at start, one item per line: the `[apm] include` / `exclude`
+    /// patterns of the project's `elephc.toml` (`+pattern`, `-pattern`) and the build's
+    /// identity (`@<unix seconds> <label>`). `None` when the probe is not linked.
+    pub apm_rules: Option<String>,
     pub functions: Vec<Function>,
     pub class_methods: Vec<Function>,
     pub closures: Vec<Function>,
@@ -178,6 +189,11 @@ pub struct Module {
     pub web: bool,
     /// The web entry bootstraps a retained application after fork rather than per request.
     pub web_application: bool,
+    /// The checker's fact that the program can build objects of its own classes from data it
+    /// does not write itself (`unserialize()` by any spelling, the session decoder, PDO and
+    /// mysqli object fetches; `eval()` is tracked by the eval-demand analysis instead); see
+    /// `Module::can_hydrate_objects`.
+    pub checker_hydrates_objects: bool,
     /// Generated `clone()` property-override applicators, sorted by class id then scope id.
     pub clone_override_applicators: Vec<CloneOverrideApplicator>,
 }
@@ -223,8 +239,10 @@ impl Module {
             source_paths: HashMap::new(),
             mbstring_startup: None,
             included_files: Vec::new(),
+            program_global_write_names: HashSet::new(),
             probe_key: None,
             apm_collector: None,
+            apm_rules: None,
             functions: Vec::new(),
             class_methods: Vec::new(),
             closures: Vec::new(),
@@ -268,6 +286,7 @@ impl Module {
             required_runtime_features: RuntimeFeatures::none(),
             web: false,
             web_application: false,
+            checker_hydrates_objects: false,
             clone_override_applicators: Vec::new(),
         }
     }
@@ -324,6 +343,34 @@ impl Module {
             .chain(self.callback_wrappers.iter())
             .chain(self.extern_callback_trampolines.iter())
             .chain(self.runtime_callable_invokers.iter())
+    }
+
+    /// Returns whether the program can build objects of its own classes from a payload, so every
+    /// declared class must stay represented in the runtime class tables.
+    ///
+    /// This is the one fact behind both the checker's typing of untyped properties as `mixed`
+    /// and the lowering/codegen decisions that keep classes and SPL hooks for runtime-named
+    /// hydration: the checker's AST walk (every spelling of `unserialize`, including a string
+    /// literal or first-class callable handed to `array_map` or `call_user_func`, the session
+    /// decoder, PDO and mysqli object fetches; not `eval()`) or a lowered direct call of the runtime
+    /// unserializer.
+    pub(crate) fn can_hydrate_objects(&self) -> bool {
+        self.checker_hydrates_objects
+            || self
+                .function_bodies()
+                .flat_map(|function| function.instructions.iter())
+                .any(|inst| {
+                    matches!(
+                        inst.immediate,
+                        Some(crate::ir::Immediate::RuntimeCall(
+                            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Unserialize)
+                                | crate::ir::RuntimeCallTarget::ProfiledFunction {
+                                    target: crate::ir::RuntimeFnId::Unserialize,
+                                    ..
+                                }
+                        ))
+                    )
+                })
     }
 
     /// Returns whether any emitted EIR body can request a PHP Core backtrace.

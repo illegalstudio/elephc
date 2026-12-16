@@ -24,6 +24,11 @@
 
 set -euo pipefail
 
+# The proxy-CA fixtures set CURLOPT_PROXY to a loopback HTTPS server. An inherited
+# NO_PROXY would make libcurl bypass it and fail with CURLE_COULDNT_CONNECT, so keep
+# the shard's network environment deterministic.
+unset NO_PROXY no_proxy
+
 export RUST_MIN_STACK=${RUST_MIN_STACK:-33554432}
 
 if [[ $# -ne 3 ]]; then

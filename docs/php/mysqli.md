@@ -599,7 +599,7 @@ Generated from the shared symbol catalog by `scripts/docs/gen_module_sections.py
 | [`mysqli_num_rows()`](./builtins/database/mysqli_num_rows.md) | `(mixed $result): mixed` | `mixed` | ✓ | - |
 | [`mysqli_options()`](./builtins/database/mysqli_options.md) | `(mixed $mysql, int $option, mixed $value): bool` | `bool` | ✓ | - |
 | [`mysqli_ping()`](./builtins/database/mysqli_ping.md) | `(mixed $mysql): bool` | `bool` | ✓ | - |
-| [`mysqli_poll()`](./builtins/database/mysqli_poll.md) | `(?array $read, ?array $error, array $reject, int $seconds, int $microseconds = 0): mixed` | `mixed` | ✓ | - |
+| [`mysqli_poll()`](./builtins/database/mysqli_poll.md) | `(?array &$read, ?array &$error, array &$reject, int $seconds, int $microseconds = 0): mixed` | `mixed` | ✓ | - |
 | [`mysqli_prepare()`](./builtins/database/mysqli_prepare.md) | `(mixed $mysql, string $query): mixed` | `mixed` | ✓ | - |
 | [`mysqli_query()`](./builtins/database/mysqli_query.md) | `(mixed $mysql, string $query, int $result_mode = 0): mixed` | `mixed` | ✓ | - |
 | [`mysqli_quote_string()`](./builtins/database/mysqli_quote_string.md) | `(mixed $mysql, string $string): string` | `string` | ✓ | - |

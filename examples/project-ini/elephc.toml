@@ -4,3 +4,5 @@
 "mbstring.language" = "Japanese"
 opcache.enable_cli = true
 opcache.memory_consumption = 64
+include_path = ".:/usr/share/php"
+max_execution_time = 30

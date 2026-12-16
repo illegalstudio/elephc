@@ -2,7 +2,7 @@
 //! Replays PHP's HTTP query decoding, conversion, registration, and parser diagnostics.
 //!
 //! Called from:
-//! - `cargo test -p elephc-mbstring --test parse_str`.
+//! - `cargo test -p elephc-mbstring --test engine parse_str::`.
 //!
 //! Key details:
 //! - Independent PHP workers supply startup-only parser limits and display-error settings.
@@ -95,6 +95,54 @@ fn query_nesting_overflow_removes_previous_root() {
     assert_eq!(array(&output.snapshot(), 0), json!({"array": [[string(b"b"), string(b"kept")]]}));
     assert!(output.register(b"a[]", b"new".to_vec(), 2));
     assert_eq!(array(&output.into_graph(), 0), json!({"array": [[string(b"b"), string(b"kept")], [string(b"a"), {"array": [[0, string(b"new")]]}]]}));
+}
+
+/// The scan stops after `max_input_vars + 1` fields, so a query of millions of fields costs as
+/// much as the limit; the kept prefix and the reported excess are unchanged.
+#[test]
+fn query_scan_stops_at_the_limit() {
+    let query: Vec<u8> = (0..3_000_000).flat_map(|i| format!("k{i}=1&").into_bytes()).collect();
+    let (decoded, limit) = Query::decode_partial(&query, b"&", 1000);
+    let pairs = decoded.into_pairs().collect::<Vec<_>>();
+    assert_eq!(pairs.len(), 1000);
+    assert_eq!(pairs[999].name, b"k999");
+    assert_eq!(limit.expect("excess reported").maximum, 1000);
+    assert!(Query::decode(&query, b"&", 1000).is_err());
+}
+
+/// Thousands of keys landing in one array, and one array nested per key, stay linear: the
+/// table finds a key by hash, not by scanning its siblings. Quadratic scans would need minutes.
+#[test]
+fn query_registration_is_linear() {
+    let mut output = Variables::default();
+    for i in 0..200_000 {
+        assert!(output.register(format!("a[k{i}]").as_bytes(), b"v".to_vec(), 64));
+    }
+    for _ in 0..100_000 {
+        assert!(output.register(b"b[]", b"v".to_vec(), 64));
+    }
+    let graph = output.into_graph();
+    assert_eq!(graph.arrays()[0].len(), 2);
+}
+
+/// `parse_str()` keeps the allowed prefix under `max_input_vars`, while `mb_parse_str()`
+/// rejects the whole query; a negative limit is unlimited for both.
+#[test]
+fn query_limit_paths_match_php() {
+    let (query, limit) = Query::decode_partial(b"a=1&b=2&c=3", b"&", 2);
+    assert_eq!(query.into_pairs().count(), 2);
+    assert_eq!(limit.expect("truncated query limit").maximum, 2);
+    assert!(Query::decode(b"a=1&b=2&c=3", b"&", 2).is_err());
+
+    let (query, limit) = Query::decode_partial(b"a=1&b=2&c=3", b"&", -1);
+    assert_eq!(query.into_pairs().count(), 3);
+    assert!(limit.is_none());
+    assert_eq!(Query::decode(b"a=1&b=2&c=3", b"&", -1).expect("negative limit is unlimited")
+        .into_pairs().count(), 3);
+
+    let (query, limit) = Query::decode_partial(b"a=1", b"&", 0);
+    assert_eq!(query.into_pairs().count(), 0);
+    assert_eq!(limit.expect("zero limit truncates").maximum, 0);
 }
 
 /// Handles host-provided empty candidates and separators without conflating an empty raw query.

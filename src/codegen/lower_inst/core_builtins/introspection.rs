@@ -21,15 +21,31 @@ use crate::types::PhpType;
 use super::super::super::context::FunctionContext;
 use crate::codegen::{CodegenIrError, Result};
 
+/// Returns whether the sodium prelude's hidden helpers are present in this module.
+fn sodium_surface_is_linked(ctx: &FunctionContext<'_>) -> bool {
+    ctx.module
+        .functions
+        .iter()
+        .any(|function| function.name.starts_with("__elephc_sodium_"))
+}
+
 /// Returns the canonical functions exposed by the Core extension or PHP false.
 pub(super) fn lower_get_extension_funcs(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     let extension = super::expect_operand(inst, 0)?;
+    let pgsql = crate::codegen::linked_extensions().iter().any(|name| name == "pgsql").then(|| {
+        let profile = crate::codegen::compile_php_version();
+        elephc_builtin_contract::pgsql_functions().iter().filter(|c| c.since.is_none_or(|min| min <= profile)).map(|c| c.name).collect::<Vec<_>>()
+    });
     if let Some(name) = crate::codegen::lower_inst::builtins::maybe_const_string_operand(ctx, extension)? {
         if name.eq_ignore_ascii_case("core") {
             emit_boxed_static_string_array(ctx, elephc_builtin_contract::CORE_FUNCTION_NAMES)?;
+        } else if name.eq_ignore_ascii_case("sodium") && sodium_surface_is_linked(ctx) {
+            emit_boxed_static_string_array(ctx, elephc_builtin_contract::SODIUM_FUNCTIONS)?;
+        } else if let Some(names) = pgsql.as_ref().filter(|_| name.eq_ignore_ascii_case("pgsql")) {
+            emit_boxed_static_string_array(ctx, names)?;
         } else {
             emit_boxed_false(ctx);
         }
@@ -44,17 +60,39 @@ pub(super) fn lower_get_extension_funcs(
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(extension, ptr_reg, len_reg)?;
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
-    let matched = ctx.next_label("get_extension_funcs_core");
+    let core_matched = ctx.next_label("get_extension_funcs_core");
+    let sodium_matched = ctx.next_label("get_extension_funcs_sodium");
     let done = ctx.next_label("get_extension_funcs_done");
     crate::codegen::lower_inst::builtins::emit_branch_if_saved_string_matches_ci(
         ctx,
         b"Core",
-        &matched,
+        &core_matched,
     );
+    if sodium_surface_is_linked(ctx) {
+        crate::codegen::lower_inst::builtins::emit_branch_if_saved_string_matches_ci(
+            ctx,
+            b"sodium",
+            &sodium_matched,
+        );
+    }
+    let pgsql_label = ctx.next_label("get_extension_funcs_pgsql");
+    if pgsql.is_some() {
+        crate::codegen::lower_inst::builtins::emit_branch_if_saved_string_matches_ci(ctx, b"pgsql", &pgsql_label);
+    }
     emit_boxed_false(ctx);
     abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&matched);
+    ctx.emitter.label(&core_matched);
     emit_boxed_static_string_array(ctx, elephc_builtin_contract::CORE_FUNCTION_NAMES)?;
+    abi::emit_jump(ctx.emitter, &done);
+    if sodium_surface_is_linked(ctx) {
+        ctx.emitter.label(&sodium_matched);
+        emit_boxed_static_string_array(ctx, elephc_builtin_contract::SODIUM_FUNCTIONS)?;
+    }
+    if let Some(names) = pgsql {
+        abi::emit_jump(ctx.emitter, &done);
+        ctx.emitter.label(&pgsql_label);
+        emit_boxed_static_string_array(ctx, &names)?;
+    }
     ctx.emitter.label(&done);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     Ok(())
@@ -92,7 +130,7 @@ pub(super) fn lower_get_defined_functions(
         .module
         .functions
         .iter()
-        .filter(|function| !function.flags.is_synthetic)
+        .filter(|function| !function.flags.is_synthetic && !function.flags.is_main)
         .filter(|function| {
             let key = php_symbol_key(function.name.trim_start_matches('\\'));
             !internal_keys.contains(&key)

@@ -149,7 +149,10 @@ pub fn lower_core_builtin(
         CoreBuiltinOp::SetErrorHandler => lower_handler_operands(ctx, call, true)?,
         CoreBuiltinOp::SetExceptionHandler => lower_handler_operands(ctx, call, false)?,
         CoreBuiltinOp::TriggerError => lower_trigger_operands(ctx, call, 1_024)?,
+        CoreBuiltinOp::BuiltinNotice => lower_trigger_operands(ctx, call, 8)?,
         CoreBuiltinOp::BuiltinWarning => lower_trigger_operands(ctx, call, 2)?,
+        CoreBuiltinOp::BuiltinWarningAt => lower_trigger_operands_at_line(ctx, call, 2)?,
+        CoreBuiltinOp::BuiltinDeprecatedAt => lower_trigger_operands_at_line(ctx, call, 8_192)?,
         CoreBuiltinOp::BuiltinDeprecated => lower_trigger_operands(ctx, call, 8_192)?,
         CoreBuiltinOp::GetDefinedConstants => {
             vec![operand_or_const_bool(ctx, call, 0, false)]
@@ -164,6 +167,24 @@ pub fn lower_core_builtin(
             ));
         }
         CoreBuiltinOp::GetIncludedFiles => Vec::new(),
+        // Direct calls are intercepted before builtin lowering (`ir_lower::expr::
+        // shutdown_functions`), which builds the argument container like `call_user_func()`.
+        // Only a callback taken from a spread reaches this point, for the tick functions too.
+        CoreBuiltinOp::RegisterShutdownFunction => {
+            return Err(BuiltinLoweringError::new(
+                "register_shutdown_function() needs its callback as a positional or named argument, not from an unpacked array",
+            ));
+        }
+        CoreBuiltinOp::RegisterTickFunction => {
+            return Err(BuiltinLoweringError::new(
+                "register_tick_function() needs its callback as a positional or named argument, not from an unpacked array",
+            ));
+        }
+        CoreBuiltinOp::UnregisterTickFunction => {
+            return Err(BuiltinLoweringError::new(
+                "unregister_tick_function() needs its callback as a positional or named argument, not from an unpacked array",
+            ));
+        }
         _ => call.operands.to_vec(),
     };
     let handler_temporaries = if matches!(
@@ -303,12 +324,65 @@ fn lower_handler_operands(
     Ok(operands)
 }
 
-/// Appends the source file and line supplied to a PHP user error callback.
+/// Builds the operands of a warning reported at the caller-supplied source line.
+///
+/// Used by the tokenizer prelude, whose diagnostics name the line inside the scanned source
+/// rather than the line of the `token_get_all()` call.
+fn lower_trigger_operands_at_line(
+    ctx: &mut dyn BuiltinLoweringContext,
+    call: &NormalizedBuiltinCall<'_>,
+    level: i64,
+) -> Result<Vec<crate::ir::ValueId>, BuiltinLoweringError> {
+    // Zend reports token_get_all() diagnostics through php_error_docref(NULL, ...), which
+    // leaves the file field empty even when the tokenized source comes from a real file.
+    let file_data = ctx.intern_string("");
+    let file = ctx.emit_value(
+        Op::ConstStr,
+        Vec::new(),
+        Some(Immediate::Data(file_data)),
+        PhpType::Str,
+        Op::ConstStr.default_effects(),
+        Some(call.span),
+    );
+    let level = ctx.emit_value(
+        Op::ConstI64,
+        Vec::new(),
+        Some(Immediate::I64(level)),
+        PhpType::Int,
+        Op::ConstI64.default_effects(),
+        Some(call.span),
+    );
+    Ok(vec![call.operand(0)?, level.value, file.value, call.operand(1)?])
+}
+
+/// Builds the `[message, level, file, line]` operands of one engine diagnostic.
+///
+/// `default_level` fills in the level when the call omits it, and a prelude call reports at the
+/// caller frame's published line instead of the synthetic prelude span.
 fn lower_trigger_operands(
     ctx: &mut dyn BuiltinLoweringContext,
     call: &NormalizedBuiltinCall<'_>,
     default_level: i64,
 ) -> Result<Vec<crate::ir::ValueId>, BuiltinLoweringError> {
+    // `__elephc_builtin_deprecated(message, file, line)` can pin a diagnostic to an engine
+    // location such as INI startup's `Unknown on line 0`. Other user-error calls keep the
+    // source/caller location computed below.
+    if call.operands.len() >= 3 {
+        let level = ctx.emit_value(
+            Op::ConstI64,
+            Vec::new(),
+            Some(Immediate::I64(default_level)),
+            PhpType::Int,
+            Op::ConstI64.default_effects(),
+            Some(call.span),
+        );
+        return Ok(vec![
+            call.operand(0)?,
+            level.value,
+            call.operand(1)?,
+            call.operand(2)?,
+        ]);
+    }
     // A source-written call carries its own file, which may be an included file. An injected
     // prelude call has a synthetic span, so it reads the file the entering call site published
     // instead of baking the module's entry path.

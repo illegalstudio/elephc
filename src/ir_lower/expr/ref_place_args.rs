@@ -41,6 +41,9 @@ use crate::types::{FunctionSig, PhpType};
 
 mod key_sort;
 mod array_push;
+mod live_property;
+
+pub(super) use live_property::lower_unshift_property_reference;
 
 use super::{
     call_signature, is_spread_arg, lower_expr, lower_function_call,
@@ -152,6 +155,11 @@ fn rewrite_property_ref_args(
             } else {
                 continue;
             };
+        // `$alias =& $object->property` makes the local share the property's reference cell.
+        // Rewriting the alias as the property place keeps that cell (and the typed write-back)
+        // instead of detaching the value into a plain local.
+        let mapped_place = alias_property_place(ctx, place_arg);
+        let place_arg = mapped_place.as_ref().unwrap_or(place_arg);
         if super::call_arg_coercion::is_native_selection_reference_argument(ctx, place_arg) {
             continue;
         }
@@ -379,6 +387,18 @@ fn element_layout_needs_refusal(element: &PhpType) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Maps a local that aliases `$object->property` to the property place for a call boundary.
+fn alias_property_place(ctx: &LoweringContext<'_, '_>, place: &Expr) -> Option<Expr> {
+    let ExprKind::Variable(name) = &place.kind else { return None; };
+    // A compiler-generated alias already IS the property's live reference cell. Mapping it
+    // back to the property would rewrite the same receiver a second time, and the inner
+    // scoped aliasing path retires its receiver snapshot before that outer write-back runs.
+    if crate::names::is_generated_local_name(name) {
+        return None;
+    }
+    ctx.property_ref_alias_sources.get(name).cloned()
 }
 
 /// Formats the `Class::$property` label php-src uses in typed-reference diagnostics.
@@ -801,6 +821,9 @@ pub(super) fn lower_builtin_ref_place_call(
     if let Some(result) = array_push::lower_live_array_push_place(ctx, name, &sig, args, expr) {
         return Some(result);
     }
+    if let Some(result) = live_property::lower_unshift_property_reference(ctx, name, &sig, args, expr) {
+        return Some(result);
+    }
     if args.iter().any(is_spread_arg) {
         // A spread cannot be split into per-parameter places here; PHP also rejects spreading
         // into a by-reference parameter, and the checker already reports that.
@@ -1091,8 +1114,9 @@ fn is_array_place(ctx: &LoweringContext<'_, '_>, arg: &Expr, param_type: &PhpTyp
 /// array receiver as faithfully as a builtin that re-types a scalar argument — which is why the
 /// param-type filter here only has to exclude parameters the temporary cannot carry. The
 /// builtin's own by-reference contract performs the runtime value check. Restricting the
-/// fallback to a local or `$this` receiver avoids evaluating an effectful receiver twice for
-/// the read and the write-back.
+/// fallback to a local, `$this`, or an unclassifiable call-result receiver keeps the receiver
+/// from being evaluated twice: a call result is lowered once into a hidden local by
+/// `stabilize_place`, and the read and the write-back both address that local.
 fn stable_untyped_receiver_property(
     ctx: &LoweringContext<'_, '_>,
     arg: &Expr,
@@ -1109,6 +1133,17 @@ fn stable_untyped_receiver_property(
     let ExprKind::PropertyAccess { object, .. } = &arg.kind else {
         return false;
     };
+    // A call result whose class the checker cannot name is retained once by `stabilize_place`
+    // before the read, so its side effects run a single time and the write-back targets that
+    // same object.
+    if matches!(
+        object.kind,
+        ExprKind::FunctionCall { .. } | ExprKind::MethodCall { .. }
+            | ExprKind::StaticMethodCall { .. } | ExprKind::ExprCall { .. }
+            | ExprKind::ClosureCall { .. }
+    ) {
+        return place_object_class_name(ctx, object).is_none();
+    }
     if !matches!(object.kind, ExprKind::Variable(_) | ExprKind::This) {
         return false;
     }
@@ -1152,8 +1187,15 @@ pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> O
         ExprKind::PropertyAccess { object, property } => {
             let class_name = place_object_class_name(ctx, object)?;
             let class_info = ctx.classes.get(class_name.as_str())?;
-            let (_, (_, property_ty)) = class_info.visible_property(property)?;
-            Some(normalize_value_php_type(property_ty.clone()))
+            if let Some((_, (_, property_ty))) = class_info.visible_property(property) {
+                return Some(normalize_value_php_type(property_ty.clone()));
+            }
+            // An undeclared property on a class that permits dynamic properties has no
+            // static layout. Its live Mixed cell can still be read, mutated through a
+            // hidden reference temporary, and assigned back.
+            (class_info.has_property_hash_storage()
+                || class_name.eq_ignore_ascii_case("stdClass"))
+            .then_some(PhpType::Mixed)
         }
         ExprKind::StaticPropertyAccess { receiver, property } => {
             // Class metadata retains the declared PHP array shape; the ordinary

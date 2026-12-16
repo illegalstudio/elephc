@@ -145,7 +145,9 @@ use injection::*;
 #[allow(unused_imports)]
 use manifest_bake::*;
 
-pub use injection::inject_if_used;
+pub use injection::{inject_if_used, inject_ini_wrappers};
+pub(crate) use injection::PROBED_FUNCTIONS;
+pub use crate::autoload::prelude_probe::AutoloadedFunctions;
 pub use manifest::{collect_manifest, ScriptEntry};
 pub use manifest_bake::{bake_manifest, ManifestBakeSites};
 #[allow(unused_imports)]

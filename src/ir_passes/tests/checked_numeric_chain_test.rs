@@ -7,6 +7,7 @@
 //! Key details:
 //! - Hand-built EIR pins operation order, ownership cleanup removal, idempotence, and
 //!   conservative rejection when any boxed intermediate has another observable use.
+//! - A typed `int` local's strict narrowing is a sink too; its chain keeps the TypeError.
 
 use crate::ir::{
     validate_function, Builder, CheckedNumericChainImmediate, DataPool, Function, Immediate,
@@ -188,6 +189,53 @@ fn fuses_multiply_add_chain_at_integer_cast() {
     assert_eq!(function.instructions[7].op, Op::Nop);
     assert!(validate_function(&function).is_ok());
     assert!(!fuse(&mut function), "fusion must be idempotent");
+}
+
+/// A typed local's narrowing is a chain sink whose fused chain keeps its boundary.
+#[test]
+fn fuses_typed_local_narrowing_into_a_bound_chain() {
+    let mut data = DataPool::default();
+    let message = data.intern_string("Typed local $value expects int");
+    let boundary = crate::ir::IntBoundary { message, strict: true };
+    let mut function = Function::new("typed_local_chain".to_string(), IrType::I64, PhpType::Int);
+    {
+        let mut builder = Builder::new(&mut function);
+        let entry = builder.create_named_block("entry", vec![]);
+        builder.set_entry(entry);
+        builder.position_at_end(entry);
+        let accumulator = builder.emit_const_i64(7);
+        let multiplier = builder.emit_const_i64(31);
+        let increment = builder.emit_const_i64(3);
+        let product = emit_checked(&mut builder, Op::ICheckedMul, accumulator, multiplier);
+        let sum = emit_mixed(&mut builder, MixedNumericOp::Add, product, increment);
+        let narrowed = builder
+            .emit(
+                Op::TypedLocalCheckedToInt, vec![sum], Some(Immediate::IntBoundary(boundary)),
+                IrType::I64, PhpType::Int, Ownership::NonHeap,
+            )
+            .expect("typed local narrowing");
+        emit_release(&mut builder, product);
+        emit_release(&mut builder, sum);
+        builder.terminate(Terminator::Return { value: Some(narrowed) });
+    }
+
+    assert!(validate_function(&function).is_ok());
+    assert!(CheckedNumericChain.is_applicable(&function));
+    assert!(CheckedNumericChain.run(&mut function, &mut data));
+    let fused = &function.instructions[5];
+    assert_eq!(fused.op, Op::ICheckedNumericChainToInt);
+    assert_eq!(
+        fused.immediate,
+        Some(Immediate::CheckedNumericChain(Box::new(CheckedNumericChainImmediate::bound(
+            vec![MixedNumericOp::Mul, MixedNumericOp::Add],
+            boundary,
+        ))))
+    );
+    assert!(fused.effects.intersects(crate::ir::Effects::MAY_THROW));
+    assert_eq!(function.instructions[3].op, Op::Nop);
+    assert_eq!(function.instructions[4].op, Op::Nop);
+    assert!(validate_function(&function).is_ok(), "{:?}", validate_function(&function));
+    assert!(!CheckedNumericChain.run(&mut function, &mut data), "fusion must be idempotent");
 }
 
 /// Commutative scalar parents fuse around a right-hand chain without commuting subtraction.

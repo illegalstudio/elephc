@@ -14,7 +14,7 @@
 //!   transferred into the TypeError previous slot so destruction releases it exactly once.
 
 use crate::codegen_support::sentinels::{
-    emit_throwable_creation_line_unknown, x86_64_heap_kind_word,
+    emit_throwable_creation_line_from_call_site, x86_64_heap_kind_word,
 };
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -81,7 +81,7 @@ fn emit_error_aarch64(emitter: &mut Emitter, class_id: &str, message: &str, leng
     abi::emit_load_int_immediate(emitter, "x9", length as i64);                // load the message byte length
     emitter.instruction("str x9, [x0, #16]");                                   // store the message length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
-    emit_throwable_creation_line_unknown(emitter, "x0");                       // no user `new` location for this internal throwable
+    emit_throwable_creation_line_from_call_site(emitter, "x0");                       // no user `new` location for this internal throwable
     emitter.instruction("str xzr, [x0, #40]");                                  // previous defaults to null
 }
 
@@ -130,6 +130,6 @@ fn emit_error_x86_64(emitter: &mut Emitter, class_id: &str, message: &str, lengt
     abi::emit_load_int_immediate(emitter, "r10", length as i64);               // load the message byte length
     emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // store the message length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
-    emit_throwable_creation_line_unknown(emitter, "rax");                      // no user `new` location for this internal throwable
+    emit_throwable_creation_line_from_call_site(emitter, "rax");                      // no user `new` location for this internal throwable
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous defaults to null
 }

@@ -40,7 +40,12 @@ pub(super) fn walk_param<P: Pass>(
         let ty = pass.transform_param_type(&name, ty, default.as_ref(), by_ref, exported, span);
         pass.transform_value_type(ty, span)
     });
-    let default = default.map(|default| exprs::walk_expr(default, pass));
+    let default = default.map(|default| {
+        pass.enter_param_default(ty.as_ref());
+        let walked = exprs::walk_expr(default, pass);
+        pass.leave_param_default();
+        walked
+    });
     (name, ty, default, by_ref)
 }
 
@@ -171,11 +176,13 @@ pub(super) fn walk_trait_uses<P: Pass>(
                         method,
                         alias,
                         visibility,
+                        is_final,
                     } => TraitAdaptation::Alias {
                         trait_name: trait_name.map(&renamed),
                         method,
                         alias,
                         visibility,
+                        is_final,
                     },
                     TraitAdaptation::InsteadOf {
                         trait_name,
@@ -223,6 +230,12 @@ pub(crate) trait Pass {
     /// copies a body under a new source identity retags every expression here.
     fn transform_expr_span(&self, span: Span) -> Span {
         span
+    }
+
+    /// Transforms a rebuilt expression after its children have been visited. Default returns
+    /// it unchanged; `crate::assertions` replaces `assert()` calls here.
+    fn transform_expr(&self, expr: crate::parser::ast::Expr) -> crate::parser::ast::Expr {
+        expr
     }
 
     /// Transforms a magic constant node (e.g., `__FILE__`, `__LINE__`) into its
@@ -285,6 +298,28 @@ pub(crate) trait Pass {
     fn transform_class_reference(&self, class_name: Name, _span: Span) -> Name {
         class_name
     }
+
+    /// Transforms the class a `new` expression constructs.
+    ///
+    /// Delegates to [`Pass::transform_class_reference`] by default. `generics::classes`
+    /// overrides it because a construction inside a parameter default can be resolved where a
+    /// static receiver must not be: `Box::class` there still names the written class.
+    fn transform_constructed_class(&self, class_name: Name, span: Span) -> Name {
+        self.transform_class_reference(class_name, span)
+    }
+
+    /// Called before walking a parameter default, with the parameter's declared type as already
+    /// transformed by [`Pass::transform_value_type`] (`None` for an untyped parameter).
+    fn enter_param_default(&mut self, _declared: Option<&TypeExpr>) {}
+
+    /// Called after walking a parameter default.
+    fn leave_param_default(&mut self) {}
+
+    /// Rebinds a function referenced by a direct call or a first-class callable.
+    fn transform_function_reference(&self, name: Name) -> Name { name }
+
+    /// Rebinds a named instanceof target independently of generic instantiation.
+    fn transform_instanceof_reference(&self, name: Name) -> Name { name }
 
     /// Transforms the NAME of an instance method call.
     ///

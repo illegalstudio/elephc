@@ -4,8 +4,9 @@
 //! package that holds every archive a fixture needs to link.
 //!
 //! Called from:
-//! - `crate::support::curl_native` (curl and its four dependencies) and
-//!   `crate::support::xml_native` (libxml2 + the Elephc shim).
+//! - `crate::support::curl_native` (curl and its four dependencies),
+//!   `crate::support::xml_native` (libxml2 + the Elephc shim), and
+//!   `crate::support::zip_native` (libzip + bzip2/xz/zlib/openssl).
 //!
 //! Key details:
 //! - Deliberately NOT the production resolver: the harness has no project manifest, so it
@@ -101,6 +102,42 @@ pub(crate) fn find_package_library_dir(
             .all(|archive| lib.join(archive).is_file())
             .then_some(lib)
     })
+}
+
+/// Finds the `lib/` directory of one exact locked package version and recipe revision.
+///
+/// Fileinfo fixtures pin `libmagic` and `pcre2` through `examples/fileinfo/elephc.lock`;
+/// taking the newest cached artifact there would silently link an unrelated newer version
+/// (for example a locally built 5.48 against the pinned 5.46 corpus).
+pub(crate) fn find_locked_package_library_dir(
+    artifacts: &Path,
+    package: &str,
+    version: &str,
+    revision: u32,
+    archives: &[&str],
+) -> Option<PathBuf> {
+    let base = artifacts
+        .join(package)
+        .join(version)
+        .join(format!("r{revision}"));
+    let target_name = target().as_str();
+    for source in std::fs::read_dir(&base).ok()?.flatten() {
+        if !source.file_type().ok()?.is_dir() {
+            continue;
+        }
+        for abi in std::fs::read_dir(source.path().join(target_name)).ok()?.flatten() {
+            if !abi.file_type().ok()?.is_dir() {
+                continue;
+            }
+            for toolchain in std::fs::read_dir(abi.path()).ok()?.flatten() {
+                let lib = toolchain.path().join("lib");
+                if archives.iter().all(|archive| lib.join(archive).is_file()) {
+                    return Some(lib);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Reads the `<version>` and `r<N>` recipe-revision components out of one enumerated

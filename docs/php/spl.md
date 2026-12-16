@@ -60,6 +60,26 @@ matching follows PHP's normal class hierarchy rules.
 
 ## Container Classes
 
+### Unserializing containers
+
+`unserialize()` rebuilds the SPL containers from PHP's wire shapes and validates them like
+PHP, so no payload can leave an object whose storage was never initialized:
+
+| Class | Wire shape | Refused with |
+|---|---|---|
+| `ArrayObject`, `ArrayIterator` | `[int flags, array\|object storage, array members, ?string iteratorClass]` | `UnexpectedValueException("Incomplete or ill-typed serialization data")`; `InvalidArgumentException("Passed variable is not an array or object")` for a scalar storage member |
+| `SplDoublyLinkedList`, `SplQueue`, `SplStack` | `[int flags, array elements, array members]` | `UnexpectedValueException("Incomplete or ill-typed serialization data")` |
+| `SplObjectStorage` | `[[object, info, object, info, ...], array members]` | `UnexpectedValueException`: `"Incomplete or ill-typed serialization data"`, `"Odd number of elements"`, `"Non-object key"` |
+| `SplMinHeap`, `SplMaxHeap`, `SplHeap` subclasses | `[array members, ['flags' => int, 'heap_elements' => array]]` | `Exception("Invalid serialization data for <Class> object")` |
+| `SplPriorityQueue` | the same, with `['data' => ..., 'priority' => ...]` elements | `Exception("Invalid serialization data for <Class> object")` |
+| `SplFixedArray` | a list of values (an empty payload is a valid empty array) | — |
+
+`serialize()` writes the same shapes, so a round trip works. Subclass members (the third
+`ArrayObject` member, user properties) are not restored, and a heap's `heap_elements` are
+re-inserted, so their order in a forged payload does not matter. A doubly linked list is rebuilt
+with `push()`, so its elements may be scalars, arrays or objects, as in PHP. A program that calls
+`unserialize()` keeps these classes' dispatch methods, because the class name lives in the data.
+
 The Phase 4 SPL containers and Phase 5 storage/decorator iterators are built-in classes.
 `SplDoublyLinkedList`, `SplStack`, `SplQueue`, and `SplFixedArray` use dedicated
 runtime storage; `ArrayIterator` and `ArrayObject` use compiler-managed
@@ -618,7 +638,11 @@ echo iterator_apply(new Range(), "tick", ["!"]);
 ```
 
 AOT constraints: `iterator_to_array()` accepts literal or dynamic scalar
-`preserve_keys` values and applies PHP truthiness at runtime. `iterator_apply()`
+`preserve_keys` values and applies PHP truthiness at runtime. The source of
+`iterator_to_array()`, `iterator_count()` and `iterator_apply()` may be a
+union-typed variable that a guard narrowed to `iterable` or to a `Traversable`
+object, such as a `string|iterable $files` inside
+`if ($files instanceof Traversable)`. `iterator_apply()`
 accepts statically known Traversable objects and runtime-dispatched
 `Traversable` or `iterable` values; if an `iterable` value is an array at
 runtime, the program aborts because PHP's `iterator_apply()` signature requires

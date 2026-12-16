@@ -117,11 +117,12 @@ pub(super) fn compute_program_callable_effects(
                             let mut instance_method_updates = Vec::new();
 
                             for (name, function) in &function_bodies {
+                                let body_effect = with_reference_parameter_scope(false, function.reference_parameters.clone(), ||
+                                    with_return_boundary_facts(Some(&function.return_boundary), || block_effect(function.body)));
+                                let body_effect = implicit_return_effect(function.implicit_return_may_throw, body_effect);
                                 let effect = never_declared_effect(
                                     function.declared_never,
-                                    parameter_guard_effect(function.parameter_guard_may_throw,
-                                        with_reference_parameter_scope(false, function.reference_parameters.clone(), ||
-                                            with_return_boundary_facts(Some(&function.return_boundary), || block_effect(function.body)))),
+                                    parameter_guard_effect(function.parameter_guard_may_throw, body_effect),
                                 );
                                 if function_effects.get(name).copied() != Some(effect) {
                                     function_updates.push((name.clone(), effect));
@@ -134,6 +135,7 @@ pub(super) fn compute_program_callable_effects(
                                     || with_reference_parameter_scope(false, method.reference_parameters.clone(), ||
                                         with_return_boundary_facts(Some(&method.return_boundary), || block_effect(method.body))),
                                 );
+                                let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
                                 let effect = never_declared_effect(method.declared_never,
                                     parameter_guard_effect(method.parameter_guard_may_throw, effect));
                                 if static_method_effects.get(name).copied() != Some(effect) {
@@ -147,6 +149,7 @@ pub(super) fn compute_program_callable_effects(
                                     || with_reference_parameter_scope(false, method.reference_parameters.clone(), ||
                                         with_return_boundary_facts(Some(&method.return_boundary), || block_effect(method.body))),
                                 );
+                                let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
                                 let effect = never_declared_effect(method.declared_never,
                                     parameter_guard_effect(method.parameter_guard_may_throw, effect));
                                 if instance_method_effects.get(name).copied() != Some(effect) {
@@ -217,6 +220,7 @@ fn collect_program_function_bodies<'a>(
                     FunctionEffectBody {
                         body,
                         declared_never: is_never_return_type(return_type),
+                        implicit_return_may_throw: implicit_return_may_throw(return_type.as_ref(), body),
                         parameter_guard_may_throw: params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
                         reference_parameters: reference_parameter_names(params, variadic.as_deref(), *variadic_by_ref),
                         return_boundary: ReturnBoundaryFacts::new(return_type.as_ref(),
@@ -255,6 +259,7 @@ fn collect_program_static_method_bodies<'a>(
                                 context: context.clone(),
                                 body: &method.body,
                                 declared_never: is_never_return_type(&method.return_type),
+                                implicit_return_may_throw: implicit_return_may_throw(method.return_type.as_ref(), &method.body),
                                 parameter_guard_may_throw: method.params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
                                 reference_parameters: reference_parameter_names(&method.params,
                                     method.variadic.as_deref(), method.variadic_by_ref),
@@ -296,6 +301,7 @@ fn collect_program_instance_method_bodies<'a>(
                                 context: context.clone(),
                                 body: &method.body,
                                 declared_never: is_never_return_type(&method.return_type),
+                                implicit_return_may_throw: implicit_return_may_throw(method.return_type.as_ref(), &method.body),
                                 parameter_guard_may_throw: method.params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
                                 reference_parameters: reference_parameter_names(&method.params,
                                     method.variadic.as_deref(), method.variadic_by_ref),
@@ -420,7 +426,25 @@ fn is_never_return_type(return_type: &Option<TypeExpr>) -> bool {
 /// infinite loop) and the PHP-visible control flow never continues past it.
 fn never_declared_effect(declared_never: bool, effect: Effect) -> Effect {
     if declared_never {
-        effect.with_side_effects()
+        effect.with_side_effects().with_may_throw()
+    } else {
+        effect
+    }
+}
+
+/// Returns whether a declared non-void body can reach its implicit end.
+///
+/// Lowering turns that path into a runtime `TypeError`, so every call must stay observable even
+/// when its result is discarded and the body itself is pure.
+fn implicit_return_may_throw(return_type: Option<&TypeExpr>, body: &[Stmt]) -> bool {
+    return_type.is_some_and(|ty| !matches!(ty, TypeExpr::Void | TypeExpr::Never))
+        && !crate::termination::block_guarantees_function_exit_with_divergence(body, &|_| false)
+}
+
+/// Adds the implicit-return `TypeError` to a body effect.
+fn implicit_return_effect(may_throw: bool, effect: Effect) -> Effect {
+    if may_throw {
+        effect.with_may_throw()
     } else {
         effect
     }
@@ -430,12 +454,24 @@ fn never_declared_effect(declared_never: bool, effect: Effect) -> Effect {
 ///
 /// A literal `false` type and a class type both run a call-boundary guard: `false` checks the
 /// literal, and a class checks that a `Class|false` / `Class|null` union argument carries the
-/// object alternative. Keep the call observable even when the body itself is pure.
+/// object alternative, and any class-like type (`object`, `self`, `static` and nullable or
+/// union forms) checks a `mixed` argument at run time. Keep the call observable even when the
+/// body itself is pure.
 fn type_guard_may_throw(ty: Option<&TypeExpr>) -> bool {
     let Some(ty) = ty else { return false };
     match ty {
         TypeExpr::False | TypeExpr::Named(_) if !type_expr_is_builtin(ty) => true,
+        // `object` and the class-relative names check a `mixed` argument at run time.
+        TypeExpr::Named(name) if matches!(
+            name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str(),
+            "object" | "self" | "static" | "parent"
+        ) => true,
         TypeExpr::GenericClass { .. } | TypeExpr::Intersection(_) => true,
+        // A declared scalar parameter can reject a union-valued argument at the CALL
+        // boundary under `strict_types`; coercive mode resolves scalar arguments at the
+        // call site, so the callee body remains the conservative source there.
+        TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool | TypeExpr::False
+            if crate::source::current_strict_types() => true,
         TypeExpr::Nullable(inner) => type_guard_may_throw(Some(inner)),
         TypeExpr::Union(members) => members.iter().any(|member| type_guard_may_throw(Some(member))),
         _ => false,

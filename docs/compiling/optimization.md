@@ -68,14 +68,14 @@ default**.
 
 ```bash
 # Default: EIR optimization passes enabled
-elephc hot.php
+elephc build hot.php
 
 # Disable them (for A/B comparison or diagnostics)
-elephc --no-ir-opt hot.php
-elephc --ir-opt=off hot.php
+elephc build --no-ir-opt hot.php
+elephc build --ir-opt=off hot.php
 
 # Explicit enable
-elephc --ir-opt=on hot.php
+elephc build --ir-opt=on hot.php
 ```
 
 The environment variable `ELEPHC_IR_OPT=off` disables the passes for a whole run
@@ -107,8 +107,8 @@ You can see the effect directly with [`--emit-ir`](output-and-diagnostics.md#--e
 
 ```bash
 # With passes on, `$argc * 1` folds away; with --no-ir-opt it stays an `imul`.
-elephc --emit-ir app.php
-elephc --emit-ir --no-ir-opt app.php
+elephc build --emit-ir app.php
+elephc build --emit-ir --no-ir-opt app.php
 ```
 
 This is a peephole-level optimization. It speeds up code that contains redundant
@@ -164,7 +164,14 @@ dominates every load. The pass changes only effect metadata, never values.
 This pass specializes a boxed checked-arithmetic operation
 (`ICheckedAdd`/`ICheckedSub`/`ICheckedMul`) to its `IChecked*ToInt` form when
 every use of its result observes only the integer payload, removing the
-transient boxed `Mixed` allocation without changing overflow semantics.
+transient boxed `Mixed` allocation without changing overflow semantics. A
+declared `int` return and a declared `int` local or `array<int>` element are such
+observers too, and the specialized operation keeps their overflow rule. A declared
+`int` return binds a promoted float inside `[-2^63, 2^63)` as an `int` and throws its
+`TypeError` for any other, under `declare(strict_types=1)` too (PHP refuses every float
+there; the unoptimized return boundary has the same gap). A declared `int` local does
+the same in coercive mode and throws for every promoted float under
+`declare(strict_types=1)`. An `array<int>` element throws for every promoted float.
 The same proof removes numeric local-slot retirement immediately before an
 overwrite, or at the end of a binding when no later access to the slot is
 reachable (a counter whose name a later straight-line assignment re-binds).
@@ -268,6 +275,10 @@ release bookkeeping. The replacement `ICheckedNumericChainToInt` instruction
 keeps in-range values in scalar registers. At the first overflow it promotes
 the exact accumulator and operand to PHP float semantics, evaluates the
 remaining suffix in order, and applies the normal float-to-int conversion once.
+A chain stored into a declared `int` local binds its result like an `int`
+parameter instead: the float result is stored when it fits the int range and
+throws that local's `TypeError` otherwise, and under `declare(strict_types=1)`
+the first overflow throws, since a promoted float could never satisfy it.
 
 Chain fusion can also cross private local storage, including the data local in
 a versioned integer loop. It follows each writer to every read before overwrite,
@@ -398,8 +409,8 @@ ownership cleanup.
 You can compare the shape directly:
 
 ```bash
-elephc --emit-ir app.php
-elephc --emit-ir --no-ir-opt app.php
+elephc build --emit-ir app.php
+elephc build --emit-ir --no-ir-opt app.php
 ```
 
 ### Dead store elimination
@@ -780,10 +791,10 @@ a diagnostic baseline. See
 
 ```bash
 # Default: linear-scan registers
-elephc hot.php
+elephc build hot.php
 
 # Fall back to stack-only placement (spill everything)
-elephc --regalloc=stack hot.php
+elephc build --regalloc=stack hot.php
 ```
 
 `ELEPHC_REGALLOC=stack` applies the fallback to a whole run. The stack fallback
@@ -804,7 +815,7 @@ not model implicit exception edges or values preserved across generator suspensi
 | `sentinel` | In-band `PHP_INT_MAX - 1` sentinel in one-word slots (compatibility opt-out). |
 
 ```bash
-elephc --null-repr=sentinel sentinel.php
+elephc build --null-repr=sentinel sentinel.php
 ```
 
 `ELEPHC_NULL_REPR` overrides the default for a whole run. Most programs should

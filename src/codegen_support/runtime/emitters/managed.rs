@@ -50,6 +50,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_array_set_mixed(emitter);
     arrays::emit_array_set_mixed_key(emitter);
     arrays::emit_array_get_mixed_key(emitter);
+    arrays::emit_array_set_callable(emitter);
     arrays::emit_array_set_refcounted(emitter);
     arrays::emit_array_set_str(emitter);
     arrays::emit_array_union(emitter);
@@ -59,6 +60,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_random_uniform(emitter);
     arrays::emit_random_u64(emitter);
     arrays::emit_random_uniform64(emitter);
+    arrays::emit_merge_sort(emitter);
     arrays::emit_sort_int(emitter, false);
     arrays::emit_sort_int(emitter, true);
     arrays::emit_sort_str(emitter, false);
@@ -114,6 +116,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_hash_chunk(emitter);
     arrays::emit_range(emitter);
     arrays::emit_shuffle(emitter);
+arrays::emit_hash_shuffle_links(emitter);
     arrays::emit_mt_uniform(emitter);
     arrays::emit_array_fill(emitter);
     arrays::emit_array_fill_assoc(emitter);
@@ -131,6 +134,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_array_ptr_key(emitter);
     arrays::emit_array_ptr_value(emitter);
     arrays::emit_array_intersect(emitter);
+    arrays::emit_array_intersect_hash(emitter);
     arrays::emit_array_intersect_refcounted(emitter);
     arrays::emit_array_flip(emitter);
     arrays::emit_array_flip_boxed(emitter);
@@ -172,10 +176,12 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_array_multisort(emitter);
     arrays::emit_asort(emitter);
     arrays::emit_hash_sort(emitter);
+arrays::emit_hash_reindex_dense(emitter);
     arrays::emit_natsort(emitter);
     arrays::emit_array_map(emitter);
     arrays::emit_array_map_boxed(emitter);
     arrays::emit_in_array_boxed(emitter);
+    arrays::emit_array_search_boxed(emitter);
     arrays::emit_array_map_mixed(emitter);
     arrays::emit_array_map_str(emitter);
     arrays::emit_array_map_str_owned(emitter);
@@ -189,7 +195,9 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_array_walk_boxed(emitter);
     arrays::emit_array_walk_recursive(emitter);
     arrays::emit_array_udiff_uintersect(emitter);
+    arrays::emit_array_change_key_case(emitter);
     arrays::emit_php_compare_slots(emitter);
+arrays::emit_hash_sort_require_scalars(emitter);
     arrays::emit_float_compare_slots(emitter);
     arrays::emit_float_sort(emitter);
     arrays::emit_usort(emitter);
@@ -200,6 +208,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_array_merge_into_refcounted(emitter);
     arrays::emit_decref_any(emitter);
     arrays::emit_decref_mixed(emitter);
+    arrays::emit_deferred_free(emitter);
     arrays::emit_gc_note_child_ref(emitter);
     arrays::emit_gc_eval_object_children(emitter);
     arrays::emit_gc_callable_children(emitter);
@@ -207,8 +216,10 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_gc_frame_children(emitter);
     arrays::emit_gc_frame_slots(emitter);
     arrays::emit_gc_mark_reachable(emitter);
+    arrays::emit_gc_mark_stack(emitter);
     arrays::emit_gc_control(emitter);
     arrays::emit_memory(emitter);
+    arrays::emit_bridge_memory(emitter);
     arrays::emit_gc_destructors(emitter);
     arrays::gc_candidates::emit(emitter);
     arrays::emit_gc_collect_cycles(emitter);
@@ -293,6 +304,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     // PHP `==` walkers: one boxed-Mixed dispatcher plus the array and object
     // recursion it delegates to. Emitted after the object property accessors it calls.
     compare::emit_mixed_loose_eq(emitter);
+    compare::emit_compare_stack_error(emitter);
     compare::emit_mixed_array_loose_eq(emitter);
     compare::emit_obj_loose_eq(emitter);
     compare::emit_php_compare(emitter);

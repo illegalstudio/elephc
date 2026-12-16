@@ -6,13 +6,16 @@ description: "Opens an incremental hashing context, returning a HashContext obje
 ## hash_init()
 
 ```php
-function hash_init(string $algo): HashContext
+function hash_init(string $algo, int $flags = 0, string $key = '', array $options = []): HashContext
 ```
 
 Opens an incremental hashing context, returning a HashContext object. Provided by the compiler-injected hash prelude in compiled code; the eval interpreter still returns a resource.
 
 **Parameters**:
 - `$algo` (`string`)
+- `$flags` (`int`), default `0`, optional
+- `$key` (`string`), default `''`, optional
+- `$options` (`array`), default `[]`, optional
 
 **Returns**: `HashContext`
 
@@ -21,8 +24,6 @@ Opens an incremental hashing context, returning a HashContext object. Provided b
 | Compiled (AOT) | Magician (eval) |
 |---|---|
 | Available | Available |
-
-- Compiled code accepts the signature shown above; eval() accepts the broader `hash_init(string $algo, int $flags = 0, string $key = "")`.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

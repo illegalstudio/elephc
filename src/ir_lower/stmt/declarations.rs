@@ -127,10 +127,17 @@ pub(super) fn normalize_array_write_element_type(item_type: PhpType) -> PhpType 
 }
 
 /// Declares global aliases in the local slot table.
-pub(super) fn lower_global(ctx: &mut LoweringContext<'_, '_>, vars: &[String]) {
+pub(super) fn lower_global(
+    ctx: &mut LoweringContext<'_, '_>,
+    vars: &[String],
+    span: crate::span::Span,
+) {
     for var in vars {
         let php_type = ctx.global_alias_type(var);
         ctx.declare_local_with_kind(var, php_type, LocalKind::GlobalAlias);
+        // `global $x` creates the symbol-table entry (with a null payload) even when no
+        // assignment follows, so `$GLOBALS` lists it and a direct read does not warn.
+        ctx.mark_global_written(var, Some(span));
     }
 }
 

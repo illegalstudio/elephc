@@ -345,6 +345,19 @@ pub(super) fn lower_instance_runtime_intrinsic(
     let mut ref_params = Vec::with_capacity(callee_ref_params.len() + 1);
     ref_params.push(false);
     ref_params.extend(callee_ref_params.iter().copied());
+    // The runtime helper stores or frees the boxed arguments it consumes, while the caller keeps
+    // releasing its own owner of an already-boxed operand after the call. Hand the helper an
+    // owner of its own; a scalar operand is boxed fresh during materialization and needs none.
+    for &index in intrinsic.consumed_mixed_parameters() {
+        let operand = expect_operand(inst, index + 1)?;
+        let source_ty = ctx.raw_value_php_type(operand)?;
+        if param_types[index + 1].codegen_repr() == PhpType::Mixed
+            && matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        {
+            ctx.load_value_to_result(operand)?;
+            abi::emit_call_label(ctx.emitter, "__rt_incref");
+        }
+    }
     let call_args =
         materialize_direct_call_args_with_refs(ctx, &inst.operands, &param_types, &ref_params)?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);

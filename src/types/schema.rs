@@ -19,6 +19,7 @@ use crate::span::Span;
 use super::{ExternAbiType, FunctionSig, PhpType, ScalarWidth};
 
 mod abstract_setters;
+mod narrowed_slots;
 
 /// Compile-time attribute argument value. Captures the subset of PHP
 /// attribute argument expressions that reflection helpers can materialize:
@@ -247,6 +248,7 @@ fn scoped_receiver_type_name(receiver: &StaticReceiver) -> Option<String> {
         ),
         StaticReceiver::Named(name) => Some(name.as_str().to_string()),
         StaticReceiver::Self_ | StaticReceiver::Static | StaticReceiver::Parent => None,
+        StaticReceiver::Dynamic(_) => None,
     }
 }
 
@@ -323,6 +325,15 @@ pub struct InterfaceInfo {
     pub reflection_hidden: bool,
 }
 
+/// One retired, narrower instance-vtable slot left behind by a widening override.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NarrowedVtableSlot {
+    /// PHP's case-insensitive key of the method the slot dispatches.
+    pub method: String,
+    /// The signature callers of the slot's owning ancestor compile against.
+    pub signature: FunctionSig,
+}
+
 /// Class metadata for resolved declarations. Tracks inheritance, properties,
 /// methods, constants, attributes, and vtable layout after name resolution and inheritance flattening.
 #[derive(Debug, Clone, PartialEq)]
@@ -337,6 +348,17 @@ pub struct ClassInfo {
     /// the name alone: a program that does not pull in a prelude may declare its own class with
     /// that prelude's class name.
     pub is_internal: bool,
+    /// The class name PHP code observes, when it differs from the compiled name.
+    ///
+    /// Set by `crate::generics::php_names` for an instantiation of a PHPDoc class template:
+    /// php-src ignores doc comments and declares one class `Box`, so `Box<int>` and `Box<mixed>`
+    /// both report `Box` through `get_class()`, `::class`, dumps and runtime messages, while
+    /// storage and dispatch stay per instantiation. `None` keeps the compiled name.
+    pub php_name: Option<String>,
+    /// Whether a runtime lookup of `php_name` (`new $name()`, `unserialize()`,
+    /// `class_exists()`) resolves to this class. At most one instantiation per PHP name owns it:
+    /// the one a bare mention of the template reads as, or else the only instantiation.
+    pub owns_php_name: bool,
     pub parent: Option<String>,
     pub is_abstract: bool,
     pub is_final: bool,
@@ -493,6 +515,13 @@ pub struct ClassInfo {
     pub abstract_methods: HashSet<String>,
     pub vtable_methods: Vec<String>,
     pub vtable_slots: HashMap<String, usize>,
+    /// Inherited instance-vtable slots an override retired by adding trailing optional
+    /// parameters, keyed by the slot's generated key in `vtable_methods`.
+    ///
+    /// A call through the ancestor that owns such a slot passes the ancestor's argument count,
+    /// so the slot holds an EIR adapter that supplies the override's defaults, while the method
+    /// key itself names the new, wider slot (see `docs/internals/the-type-checker.md`).
+    pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>,
     pub static_method_visibilities: HashMap<String, Visibility>,
     pub final_static_methods: HashSet<String>,
     pub static_method_declaring_classes: HashMap<String, String>,
@@ -509,6 +538,23 @@ pub struct ClassInfo {
     pub interfaces: Vec<String>,
     /// Maps constructor param index -> property name (for type propagation from new ClassName(args))
     pub constructor_param_to_prop: Vec<Option<String>>,
+}
+
+impl ClassInfo {
+    /// Returns the name PHP code observes for this class, compiled as `compiled_name`.
+    pub fn visible_name<'a>(&'a self, compiled_name: &'a str) -> &'a str {
+        self.php_name.as_deref().unwrap_or(compiled_name)
+    }
+}
+
+/// Returns the name PHP code observes for the class compiled as `class_name`: its
+/// `ClassInfo::php_name` when it has one, otherwise the name itself (including names that do not
+/// denote a class).
+pub fn visible_class_name<'a>(classes: &'a HashMap<String, ClassInfo>, class_name: &'a str) -> &'a str {
+    classes
+        .get(class_name)
+        .and_then(|info| info.php_name.as_deref())
+        .unwrap_or(class_name)
 }
 
 /// Returns the class whose `__construct` PHP runs when `class_name` is instantiated.
@@ -600,6 +646,14 @@ pub fn resolve_property_name(
     property: &str,
     scope: Option<&str>,
 ) -> PropertyNameResolution {
+    let scope = if crate::strict_php::is_internal_source()
+        && crate::ftp_prelude::owns_private_members(class_name)
+        && classes.get(class_name).is_some_and(|class| class.is_internal)
+    {
+        Some(class_name)
+    } else {
+        scope
+    };
     if let Some(resolution) =
         resolve_scope_private_property_name(classes, class_name, property, scope)
     {
@@ -802,6 +856,12 @@ impl ClassInfo {
     pub fn dynamic_property_creation_is_deprecated(&self) -> bool {
         (self.clone_override_property_storage || self.scope_dynamic_property_storage)
             && !self.allow_dynamic_properties
+    }
+
+    /// Only host row hydration reserves addressable hash storage on readonly classes.
+    /// Existing keys are writable, while ordinary PHP code cannot create new keys.
+    pub fn readonly_hydration_storage(&self) -> bool {
+        self.is_readonly_class && self.scope_dynamic_property_storage
     }
 
     /// Returns whether an UNDECLARED property name addresses this class's hash directly.

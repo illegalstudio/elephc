@@ -330,12 +330,100 @@ fn test_error_union_typed_local_rejects_invalid_initializer() {
     expect_error("<?php int|string $value = 1.5;", "cannot initialize $value");
 }
 
+/// A declared scalar local binds its initializer like a parameter: a fractional float literal
+/// is refused for `int`, as PHP deprecates the lossy conversion.
+#[test]
+fn test_error_typed_int_local_refuses_a_fractional_float_literal() {
+    expect_error(
+        "<?php int $t = 1.5;",
+        "cannot initialize $t as int with float; a typed local binds like a parameter: PHP emits `Deprecated:",
+    );
+}
+
+/// A reassignment binds like the declaration: a non-numeric string is refused for `int`
+/// instead of turning the local into a string.
+#[test]
+fn test_error_typed_int_local_refuses_a_non_numeric_string_reassignment() {
+    expect_error(
+        "<?php int $t = 1; $t = \"abc\"; echo $t;",
+        "cannot reassign $t from int to string; a typed local binds like a parameter",
+    );
+}
+
+/// A string variable may not be numeric, so an `int` local needs the cast a parameter needs.
+#[test]
+fn test_error_typed_int_local_asks_for_a_cast_of_a_string_value() {
+    expect_error(
+        "<?php function f(string $s): int { int $t = $s; return $t; }",
+        "add an explicit `(int)` cast",
+    );
+}
+
+/// `null` is refused by a non-nullable scalar local, as by a non-nullable parameter.
+#[test]
+fn test_error_typed_float_local_refuses_null() {
+    expect_error("<?php float $f = null;", "cannot initialize $f as float with null");
+}
+
+/// Under `declare(strict_types=1)` a declared `int` takes no numeric string.
+#[test]
+fn test_error_typed_int_local_refuses_a_numeric_string_under_strict_types() {
+    expect_error(
+        "<?php declare(strict_types=1); int $t = \"42\";",
+        "`declare(strict_types=1)` is active in this file",
+    );
+}
+
+/// The total conversions and decidable literals a parameter takes compile for a local too.
+#[test]
+fn test_typed_scalar_locals_accept_parameter_conversions() {
+    expect_no_error(
+        "<?php float $f = 7; string $s = 5; bool $b = 1; int $n = \"42\"; int $k = 2.0; \
+         int $t = true; $f = $n; $s = 1.5; $b = \"0\"; echo $f, $s, $b, $n, $k, $t;",
+    );
+}
+
 /// Verifies a boxed `mixed` value cannot leave a function through an array return boundary.
 #[test]
 fn test_error_mixed_rejected_at_array_return_boundary() {
     expect_error(
         "<?php function relay(mixed $value): array { return $value; }",
         "Function 'relay' return type expects array, got mixed",
+    );
+}
+
+/// Verifies a `mixed` argument is still refused at the `array` parameter of a method PHP
+/// selects at run time when a subclass overrides it: the caller-side check would read the
+/// static signature, while the override may accept the value.
+#[test]
+fn test_error_mixed_rejected_at_array_param_of_overridden_method() {
+    expect_error(
+        "<?php class A { public function f(array $a): void {} } \
+         class B extends A { public function f(mixed $a): void {} } \
+         function run(A $a, mixed $v): void { $a->f($v); }",
+        "Method A::f parameter $a expects array, got mixed",
+    );
+    expect_error(
+        "<?php class A { public static function f(array $a): void {} \
+         public static function go(mixed $v): void { static::f($v); } } \
+         class B extends A { public static function f(mixed $a): void {} }",
+        "Static method A::f parameter $a expects array, got mixed",
+    );
+}
+
+/// Verifies a `mixed` argument is refused at the parameters of an interface method, whose
+/// call names no single implementation the caller could check the value against.
+#[test]
+fn test_error_mixed_rejected_at_interface_method_params() {
+    expect_error(
+        "<?php interface I { public function f(array $a): void; } \
+         function run(I $i, mixed $v): void { $i->f($v); }",
+        "Method I::f parameter $a expects array, got mixed",
+    );
+    expect_error(
+        "<?php class X {} interface I { public function f(?X $a): void; } \
+         function run(I $i, mixed $v): void { $i->f($v); }",
+        "Method I::f parameter $a expects X|null, got mixed",
     );
 }
 
@@ -1031,6 +1119,102 @@ class C {
     public function m(int $x = (W::A ? W::A : W::Missing)->value): int { return $x; }
 }
 "#,
+    );
+}
+
+/// A backed-case value must still be a constant expression of the backing type: a string
+/// constant cannot back an int enum, and a function call is rejected as PHP does.
+#[test]
+fn test_error_enum_case_value_must_fold_to_the_backing_type() {
+    expect_error(
+        r#"<?php
+final class Codes { public const NAME = 'n'; }
+enum Level: int { case Low = Codes::NAME; }
+"#,
+        "Enum case type string does not match enum backing type int",
+    );
+    expect_error(
+        r#"<?php
+enum Level: string { case Low = PHP_EOL . strtoupper('x'); }
+"#,
+        "Constant expression contains invalid operations",
+    );
+}
+
+/// A literal array decides a condition only when building it is clean: an array key is PHP's
+/// fatal "Illegal offset type", a fractional float or `null` key raises a deprecation and a float
+/// outside the `i64` range a warning, so such an array is not dropped as a known-true condition
+/// and the case value does not fold.
+#[test]
+fn test_error_enum_case_value_keeps_arrays_with_invalid_keys_undecided() {
+    for key in [
+        "[]", "[1]", "1.5", "null", "9223372036854775808.0", "-9223372036854777856.0", "1e300",
+        "INF",
+    ] {
+        expect_error(
+            &format!("<?php\nenum E: int {{ case A = [{key} => 1] ? 7 : 8; }}\n"),
+            "Enum case value E::A cannot be evaluated at compile time",
+        );
+    }
+    expect_error(
+        "<?php\nenum E: int { case A = ['k' => [[] => 1]] ? 7 : 8; }\n",
+        "Enum case value E::A cannot be evaluated at compile time",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = [1, 'a' => 2, 1.5 => 3] ? 7 : 8; }\n",
+        "Enum case value E::A cannot be evaluated at compile time",
+    );
+}
+
+/// After an int key of `PHP_INT_MAX` PHP has no next key, so an append throws "Cannot add
+/// element to the array as the next element is already occupied": such an array is not a
+/// known-true condition and the case value does not fold.
+#[test]
+fn test_error_enum_case_value_keeps_arrays_overflowing_the_next_key_undecided() {
+    for array in [
+        "[PHP_INT_MAX => 1, 2]",
+        "[9223372036854775807 => 1, 2]",
+        "['9223372036854775807' => 1, 2]",
+        "[9223372036854775806 => 1, 2, 3]",
+        "[9223372036854775807 => 1, 1 => 'k', 2]",
+    ] {
+        expect_error(
+            &format!("<?php\nenum E: int {{ case A = {array} ? 7 : 8; }}\n"),
+            "Enum case value E::A cannot be evaluated at compile time",
+        );
+    }
+}
+
+/// A backed-case value is checked for PHP's forbidden constant-expression forms before folding
+/// prunes a branch: a class or user constant does not decide a branch at compile time, so a
+/// variable or call in the branch it skips is still rejected, with PHP's messages.
+#[test]
+fn test_error_enum_case_value_rejects_forbidden_constant_expression_forms() {
+    let invalid = "Constant expression contains invalid operations";
+    for source in [
+        "<?php\nclass C { const YES = true; }\nenum E: int { case A = C::YES ? 1 : $x; }\n",
+        "<?php\nconst Z = true;\nenum E: int { case A = Z ? 1 : strlen('a'); }\n",
+        "<?php\nenum E: string { case A = 'a' . $x; }\n",
+        "<?php\nenum E: int { case A = [1, 2][$i]; }\n",
+        "<?php\nenum E: int { case A = (1 ? 1 : 2) + $x; }\n",
+    ] {
+        expect_error(source, invalid);
+    }
+    expect_error(
+        "<?php\nenum E: int { case A = PHP_INT_SIZE ? new stdClass : 1; }\n",
+        "New expressions are not supported in this context",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = static::X; }\n",
+        "\"static::\" is not allowed in compile-time constants",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = (object) []; }\n",
+        "Object casts are not supported in this context",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = function () { return 1; }; }\n",
+        "Closures in constant expressions must be static",
     );
 }
 
@@ -3780,7 +3964,6 @@ fn test_error_strict_types_later_zero_does_not_disable_one() {
 #[test]
 fn test_standalone_null_return_requirements() {
     for source in [
-        "<?php function invalid(): null {}",
         "<?php function invalid(): null { return; }",
         "<?php function invalid(): null { return 1; }",
         "<?php function invalid(): void { return null; }",
@@ -3810,4 +3993,116 @@ class FollowupBadStrictCounter implements FollowupStrictCounter {
     #[\ReturnTypeWillChange] public function count(): string { return "5"; }
 }
 "#, "incompatible return type string (interface returns int)");
+}
+
+/// A backed case whose value folds to a literal of another type reports php 8.5's type mismatch
+/// message, naming the value's type and the backing type (#2525).
+#[test]
+fn test_error_enum_case_type_mismatch_uses_php_message() {
+    for (backing, value, actual) in [
+        ("int", "'x'", "string"),
+        ("int", "'1'", "string"),
+        ("int", "1.5", "float"),
+        ("int", "true", "bool"),
+        ("int", "null", "null"),
+        ("int", "[1]", "array"),
+        ("int", "[]", "array"),
+        ("int", "['a' => 1]", "array"),
+        ("int", "[[1]]", "array"),
+        ("int", "[1 => 2, 3]", "array"),
+        ("int", "[1 => 2, 3 + 4]", "array"),
+        ("int", "[1 + 1 => 2, 3]", "array"),
+        ("string", "1", "int"),
+        ("string", "1.5", "float"),
+    ] {
+        expect_error(
+            &format!("<?php\nenum E: {backing} {{ case A = {value}; }}\n"),
+            &format!("Enum case type {actual} does not match enum backing type {backing}"),
+        );
+    }
+}
+
+/// Two cases with one backing value report php 8.5's message naming the first case that holds
+/// it and the repeating case, for int and string enums and for folded values (#2525).
+#[test]
+fn test_error_enum_duplicate_value_names_both_cases() {
+    expect_error(
+        "<?php\nenum F: string { case A = 'a'; case B = 'a'; }\n",
+        "Duplicate value in enum F for cases A and B",
+    );
+    expect_error(
+        "<?php\nenum F: int { case A = 1; case B = 2; case C = 1; }\n",
+        "Duplicate value in enum F for cases A and C",
+    );
+    expect_error(
+        "<?php\nenum F: int { case A = 1; case B = 0 + 1; }\n",
+        "Duplicate value in enum F for cases A and B",
+    );
+}
+
+/// A source interface redeclaration keeps a strict return contract despite ReturnTypeWillChange.
+#[test]
+fn test_iterator_return_type_will_change_keeps_source_contract_strict() {
+    expect_error(r#"<?php
+interface StrictLegacyIterator extends Iterator { public function current(): string; }
+class InvalidLegacyIterator implements StrictLegacyIterator {
+    #[\ReturnTypeWillChange] public function current(): int { return 1; }
+    public function next(): void {}
+    public function key(): mixed { return 0; }
+    public function valid(): bool { return false; }
+    public function rewind(): void {}
+}
+"#, "incompatible return type int (interface returns string)");
+}
+
+/// Strict files compare a definite scalar against union members by identity, without the
+/// weak-mode coercion that would turn `true` into `1` or `"1"`.
+#[test]
+fn test_error_strict_types_rejects_union_scalar_binding() {
+    expect_error(
+        "<?php declare(strict_types=1); function want(int|string $value): void {} want(true);",
+        "`declare(strict_types=1)` is active in this file",
+    );
+}
+
+/// A local initialized to `null` that a branch may assign keeps the fall-through in the join:
+/// `if ($flag) { $c = new Conn(); }` leaves `$c` `Conn|null`, so returning an int from `$c->n`
+/// is refused instead of reaching the EIR backend with a `Void` receiver (#2696). The same
+/// holds when the branch guard is a boolean chain.
+#[test]
+fn test_error_null_local_assigned_in_branch_joins_fall_through() {
+    for condition in ["$flag", "$c === null && $flag"] {
+        expect_error(
+            &format!(
+                "<?php
+class Conn {{ public int $n = 0; }}
+function f(bool $flag): int {{
+    $c = null;
+    if ({condition}) {{ $c = new Conn(); }}
+    return $c->n;
+}}
+echo f(false);
+"
+            ),
+            "Function 'f' return type expects int, got int|null",
+        );
+    }
+}
+
+/// A branch that returns leaves no fall-through to join: the other path still sees `$c` null,
+/// so the property read stays refused (#2696).
+#[test]
+fn test_error_null_local_assigned_in_returning_branch_keeps_refusal() {
+    expect_error(
+        "<?php
+class Conn { public int $n = 0; }
+function f(bool $flag): int {
+    $c = null;
+    if ($flag) { $c = new Conn(); return 1; }
+    return $c->n;
+}
+echo f(false);
+",
+        "Property access requires an object or typed pointer",
+    );
 }

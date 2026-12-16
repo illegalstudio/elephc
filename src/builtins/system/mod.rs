@@ -26,8 +26,14 @@
 //! - Add `pub mod <name>;` here for every new system builtin home.
 
 pub mod __elephc_builtin_deprecated;
+pub mod __elephc_set_display_errors;
+pub mod __elephc_builtin_deprecated_at;
+pub mod __elephc_builtin_notice;
 pub mod __elephc_builtin_warning;
 pub mod __elephc_call_strict_types;
+pub mod __elephc_str_zero;
+pub mod __elephc_tick;
+pub mod __elephc_builtin_warning_at;
 pub mod __elephc_class_has_constructor;
 pub mod __elephc_class_is_abstract;
 pub mod __elephc_eval_reflection_class_build;
@@ -51,12 +57,23 @@ pub mod __elephc_reflection_class_build;
 pub mod __elephc_nl_langinfo;
 pub mod __elephc_setlocale_query;
 pub mod __elephc_setlocale_set;
+pub mod __elephc_ini_set_include_path;
+pub mod __elephc_assertions_enabled;
+pub mod __elephc_ini_assert_get;
+pub mod __elephc_ini_assert_set;
+pub mod __elephc_ini_time_limit_get;
+pub mod __elephc_ini_time_limit_set;
 pub mod __elephc_set_memory_limit;
 pub mod __elephc_pdo_called_class_status;
 pub mod __elephc_pdo_statement_class_status;
+pub mod __elephc_preg_compile;
+pub mod __elephc_preg_free;
+pub mod __elephc_preg_match_compiled;
 pub mod __elephc_simplexml_warning;
 pub mod __elephc_strtotime_raw;
 pub mod __elephc_tokenizer_error_location;
+pub mod assert;
+pub mod assert_options;
 pub mod attr_support;
 pub mod checkdate;
 pub mod class_attribute_args;
@@ -71,7 +88,12 @@ pub mod debug_backtrace;
 pub mod debug_print_backtrace;
 pub mod define;
 pub mod defined;
+pub mod dl;
+pub mod error_clear_last;
+pub mod error_get_last;
 pub mod error_reporting;
+pub mod escapeshellarg;
+pub mod escapeshellcmd;
 pub mod exec;
 pub mod extension_loaded;
 pub mod gc_collect_cycles;
@@ -80,12 +102,14 @@ pub mod gc_enable;
 pub mod gc_enabled;
 pub mod gc_mem_caches;
 pub mod gc_status;
+pub mod get_cfg_var;
 pub mod get_defined_constants;
 pub mod get_defined_functions;
 pub mod get_defined_vars;
 pub mod get_error_handler;
 pub mod get_exception_handler;
 pub mod get_extension_funcs;
+pub mod get_include_path;
 pub mod get_included_files;
 pub mod get_loaded_extensions;
 pub mod get_mangled_object_vars;
@@ -99,6 +123,7 @@ pub mod gmmktime;
 pub mod header;
 pub mod hrtime;
 pub mod http_response_code;
+pub mod ini_parse_quantity;
 pub mod json_decode;
 pub mod json_encode;
 pub mod json_last_error;
@@ -151,10 +176,33 @@ pub mod pcntl_wifsignaled;
 pub mod pcntl_wifstopped;
 pub mod pcntl_wstopsig;
 pub mod pcntl_wtermsig;
+pub mod php_ini_loaded_file;
+pub mod php_ini_scanned_files;
 pub mod php_uname;
+pub mod phpinfo;
+
+/// The prelude helpers a compiled builtin's EIR lowering calls directly.
+///
+/// `phpinfo()`'s curl section reaches the curl prelude, and `constant()`'s runtime-name
+/// path calls the version prelude's dynamic lookup. Neither helper has an AST reference,
+/// so the reachability scan must root them from the builtin that owns the edge.
+pub(crate) fn prelude_helpers_for(builtin: &str) -> &'static [&'static str] {
+    match builtin {
+        "phpinfo" => &["__elephc_curl_phpinfo_section"],
+        "constant" => &["__elephc_dynamic_constant"],
+        _ => &[],
+    }
+}
 pub mod phpversion;
+pub mod posix_errno;
+pub mod posix_get_last_error;
+pub mod posix_geteuid;
+pub mod posix_getpgrp;
+pub mod posix_isatty;
+pub mod posix_kill;
 pub mod posix_setpgid;
 pub mod posix_setsid;
+pub mod posix_strerror;
 pub mod preg_last_error;
 pub mod preg_last_error_msg;
 pub mod preg_match;
@@ -162,17 +210,22 @@ pub mod preg_match_all;
 pub mod preg_replace;
 pub mod preg_split;
 pub mod putenv;
+pub mod register_shutdown_function;
+pub mod register_tick_function;
 pub mod restore_error_handler;
 pub mod restore_exception_handler;
 pub mod serialize;
 pub mod set_error_handler;
 pub mod set_exception_handler;
+pub mod set_include_path;
+pub mod set_time_limit;
 pub mod shell_exec;
 pub mod sleep;
 pub mod strtotime;
 pub mod system;
 pub mod time;
 pub mod trigger_error;
+pub mod unregister_tick_function;
 pub mod unserialize;
 pub mod user_error;
 pub mod usleep;

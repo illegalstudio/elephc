@@ -100,6 +100,19 @@ pub(super) fn emit_reflection_owner_metadata(
         matches!(class_name, "ReflectionClass" | "ReflectionObject" | "ReflectionEnum");
     if let Some(reflected_name) = metadata.reflected_name.as_deref() {
         emit_reflection_owner_string_property_by_name(ctx, class_name, "__name", reflected_name)?;
+        let module = if is_reflection_class_owner {
+            elephc_builtin_contract::lookup_class(reflected_name).map(|contract| contract.module)
+        } else if class_name == "ReflectionFunction" && reflection_function_or_method_is_internal(ctx, class_name, metadata) {
+            elephc_builtin_contract::lookup(reflected_name).map(|contract| contract.module)
+        } else if class_name == "ReflectionMethod" {
+            metadata.parent_class_name.as_deref().and_then(elephc_builtin_contract::lookup_class)
+                .map(|contract| contract.module)
+        } else {
+            None
+        };
+        if let Some(module) = module.filter(|module| module.is_php()) {
+            emit_reflection_owner_string_property_by_name(ctx, class_name, "__extension_name", module.registered_name())?;
+        }
         let public_name_offset = ctx
             .module
             .class_infos
@@ -316,6 +329,14 @@ pub(super) fn emit_reflection_owner_metadata(
         let is_internal =
             reflection_function_or_method_is_internal(ctx, &owner_class_name, metadata);
         let reflected_name = metadata.reflected_name.as_deref().unwrap_or("");
+        let tentative_return = owner_class_name == "ReflectionMethod"
+            && is_internal
+            && metadata.parent_class_name.as_deref().is_some_and(|class| {
+                elephc_builtin_contract::reflection_methods::has_tentative_return(
+                    class,
+                    reflected_name,
+                )
+            });
         let rendered = if let Some(rendered) = metadata.rendered_to_string.clone() {
             rendered
         } else if owner_class_name == "ReflectionMethod" {
@@ -369,7 +390,13 @@ pub(super) fn emit_reflection_owner_metadata(
             ctx,
             class_name,
             "__has_return_type",
-            metadata.type_metadata.is_some(),
+            metadata.type_metadata.is_some() && !tentative_return,
+        )?;
+        emit_reflection_owner_bool_property(
+            ctx,
+            class_name,
+            "__has_tentative_return_type",
+            tentative_return,
         )?;
         emit_reflection_owner_type_property(ctx, class_name, metadata.type_metadata.as_ref())?;
         emit_reflection_owner_bool_property(

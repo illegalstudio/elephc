@@ -110,7 +110,7 @@ echo ptr_is_null($bodies[0]->pos), ptr_is_null(first(buffer_new<Vec2>(1)));
     let main = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("main function");
     let nested_address = main
         .instructions

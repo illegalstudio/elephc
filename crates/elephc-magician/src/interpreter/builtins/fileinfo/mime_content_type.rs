@@ -7,4 +7,4 @@
 //! Key details:
 //! - Execution forwards to the host's compiled fileinfo prelude.
 
-eval_builtin! { contract: "mime_content_type", area: Filesystem, direct: Fileinfo, values: Fileinfo }
+eval_builtin! { contract: "mime_content_type", area: Filesystem, direct: HostPrelude, values: HostPrelude }

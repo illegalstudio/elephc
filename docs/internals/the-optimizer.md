@@ -25,7 +25,7 @@ Today the AST optimizer is split into six passes:
 2. `propagate_constants(program, mixed_storage_locals, buffer_read_sites)` runs after successful type checking
 3. `prune_constant_control_flow(program, binding_decision_spans)` runs after propagation and warning collection
 4. `normalize_control_flow(program, binding_decision_spans)` runs after pruning and rewrites structurally equivalent control-flow shells into simpler AST shapes
-5. `eliminate_dead_code(program, binding_decision_spans)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
+5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
 6. `prune_unreachable_declarations(program, check_result, options)` runs after DCE and removes unreachable functions, classes, and methods while reconciling checker metadata
 
 The extra arguments from the third pass on are the checker's local-binding decisions
@@ -34,7 +34,12 @@ node keeps the original's span, so **no pass may duplicate a node carrying one**
 single checker decision to two syntactic sites. Two passes clone today, and both consult the set and
 veto themselves — DCE's tail-sinking, and the single-case `switch` rewrite reached from the prune and
 normalize phases (which otherwise materializes a `switch` default body into both branches of a
-synthesized `if`). `propagate_constants` takes the mixed-storage local NAMES for a related reason:
+synthesized `if`). Tail-sinking has one more veto, on the branch statement instead of the tail:
+a branch that contains a store from `CheckResult::branch_boxed_store_sites` (the third argument
+of `eliminate_dead_code`) receives no tail. Such a store boxes a local on its
+own path only, the tail was checked against the joined `mixed` type, and a copy sunk into the path
+that skips the store would be lowered against the concrete value that path still holds.
+`propagate_constants` takes the mixed-storage local NAMES for a related reason:
 it must not substitute a literal for a read of a local the checker boxed as `mixed`.
 It also consumes `CheckResult::buffer_read_sites`: indexed reads proven to use
 native buffer storage at every checker observation of that source span. Those
@@ -43,6 +48,15 @@ global facts across them. Bounds failures remain observable, and evaluating the
 receiver or index can still invalidate facts. Ambiguous spans retain no proof.
 
 That split matters. Some rewrites are always safe on syntax alone, while others should only happen after diagnostics have already seen the checked program.
+
+The pre-check fold also unrolls a literal `foreach` whose body is a simple,
+control-transfer-free sequence that constructs a Reflection object from the loop
+variable, and propagates a literal array local across unrelated setup statements
+until a statement can actually write it. Each unrolled iteration receives a
+distinct source column so the checker's span-keyed binding decisions stay unique.
+`get_extension_funcs("intl")` and a two-literal `range()` fold to literal arrays so
+those loops become unrollable; `C::$property = &$local` is parsed into the
+equivalent value store plus local reference binding.
 
 The pre-check target fold resolves `function_exists()` guards using known string
 assignments, constants, and concatenations. Its narrow string-fact environment
@@ -357,7 +371,7 @@ if (true) {
 
 After pruning and normalization, the dead branch disappears entirely. The final dead-code pass then has less structural noise to inspect, and codegen never emits the `pow` path.
 
-`examples/exception-routing/` shows the exception-aware side on a whole program: an order pipeline with a ten-class exception hierarchy writes ten `catch` clauses, and four of them can never run (a handler disjoint from everything the `try` can throw, a handler that cannot match a narrowed `throw $e`, a parent clause after handlers for all of its thrown children, and a child clause shadowed by its parent). `elephc --emit-ir examples/exception-routing/main.php` keeps six handlers, and the two classes and two functions that only the dead clauses referenced never reach EIR, because declaration reachability (Pass 6) runs after this pass.
+`examples/exception-routing/` shows the exception-aware side on a whole program: an order pipeline with a ten-class exception hierarchy writes ten `catch` clauses, and four of them can never run (a handler disjoint from everything the `try` can throw, a handler that cannot match a narrowed `throw $e`, a parent clause after handlers for all of its thrown children, and a child clause shadowed by its parent). `elephc build --emit-ir examples/exception-routing/main.php` keeps six handlers, and the two classes and two functions that only the dead clauses referenced never reach EIR, because declaration reachability (Pass 6) runs after this pass.
 
 AST-only optimizer entry points seed the standard SPL exception parent tree from the same table as the checker. This lets an `Exception` handler shadow a later `RuntimeException` handler even without checker metadata, while explicit source or checker hierarchy facts remain authoritative.
 
@@ -401,8 +415,8 @@ classes, opaque writes forget the affected receiver, and interprocedural
 wildcard method edges. A literal `$GLOBALS['name']` access applies that rule to
 the matching top-level variable; a computed `$GLOBALS[$key]` makes every tracked
 receiver name opaque. This models PHP's aliasing conservatively for declaration
-retention, but does not implement the still-unsupported `$GLOBALS` runtime alias
-storage itself. Likewise, an expression call such as `($value)()` intentionally
+retention; lowering then rejects a computed key because program globals are
+selected by compile-time name. Likewise, an expression call such as `($value)()` intentionally
 sets both the dynamic-function and dynamic-method hazards because the value may
 be a function, closure, or callable array. Keeping every method of every live
 class in that case is a documented precision cost, not a correctness defect.
@@ -1495,6 +1509,11 @@ operation, the final integer cast, and removable `Release` instructions into
 `ICheckedNumericChainToInt`; its in-range path stays in i64 registers, while the
 first signed overflow promotes the exact accumulator and operand, finishes the
 remaining suffix in double, and then uses the existing PHP float-to-int conversion.
+The narrowing of a declared `int` local (`TypedLocalCheckedToInt`) is a sink as well;
+its fused chain carries the narrowing's `IntBoundary`. A strict one (`strict_types`, or an
+`array<int>` element) throws at the first overflow, because add, subtract and multiply keep
+a promoted float a float; a coercive one finishes the suffix in double and binds the result
+like an `int` parameter, storing it when it fits the int range and throwing otherwise.
 
 Before that range proof, `RawPromotableLoop` copies a straight-line loop whose
 accumulators and counters are still mixed only because add, subtract, or multiply may

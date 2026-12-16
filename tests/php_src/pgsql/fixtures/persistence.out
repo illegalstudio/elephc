@@ -1,0 +1,17 @@
+allow_persistent 4 1
+max_links 4 -1
+max_persistent 4 -1
+auto_reset_persistent 4 0
+ignore_notice 7 0
+log_notice 7 0
+bool(false)
+bool(true)
+bool(true)
+int(1)
+int(0)
+int(1)
+int(1)
+int(1)
+string(1) "0"
+string(1) "0"
+bool(true)

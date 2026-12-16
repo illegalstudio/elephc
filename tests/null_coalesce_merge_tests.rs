@@ -41,6 +41,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
@@ -72,6 +75,7 @@ fn compile_raw(dir: &Path, source: &str, stem: &str) -> std::process::Output {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
@@ -176,7 +180,7 @@ fn assert_program_output_with_warnings(prefix: &str, source: &str, expected: &st
         .expect("failed to run compiled binary");
     let combined = format!(
         "{}{}",
-        String::from_utf8_lossy(&output.stdout),
+        display_diagnostics::normalize_stdout(String::from_utf8_lossy(&output.stdout).into_owned()),
         normalize_runtime_stderr(&String::from_utf8_lossy(&output.stderr))
     );
     assert_eq!(combined, expected);
@@ -335,7 +339,7 @@ fn warned_float_miss_keeps_its_zero_value_shape() {
 function raw(string $k) { $m = ["a" => 1.5]; return $m[$k]; }
 var_dump(raw("zz"));
 "#,
-        "float(0)\nWarning: Undefined array key \"zz\"\n",
+        "\nWarning: Undefined array key \"zz\"\nfloat(0)\n",
     );
 }
 

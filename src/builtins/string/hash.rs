@@ -5,7 +5,11 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - Arity (2–3 args) is validated by the registry's `check_arity` before the hook fires.
+//! - The contract declares PHP's four parameters and caps `max_args` at 3: this native
+//!   routine takes `$algo`, `$data` and `$binary`. A direct call that passes `$options` never
+//!   reaches it (the name resolver sends it to the hash prelude's `__elephc_hash_opts`), and
+//!   the cap keeps a callable wrapper (`hash(...)`, `"hash"`) at the three operands the
+//!   backend lowers, so `$options` through a callable is an arity error at compile time.
 
 
 builtin! {

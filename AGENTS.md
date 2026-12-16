@@ -21,7 +21,7 @@ When examples or internals docs use ARM64 snippets for readability, treat them a
 ```bash
 cargo build              # dev build
 cargo build --release    # optimized build
-cargo run -- file.php    # compile a PHP file
+cargo run -- build file.php    # compile a PHP file
 ```
 
 The compiler outputs a native binary next to the source file (e.g., `file.php` → `file`).
@@ -98,6 +98,7 @@ For docs-only, workflow-only, or configuration-only changes, replace Rust test r
 - **New operator**: needs a Pratt parser binding power test verifying precedence relative to adjacent operators
 - **New statement type**: needs at least one codegen test showing correct output, one test for edge cases (empty body, nested), and one error test for malformed syntax
 - **New built-in function**: needs codegen tests for normal use and error test for wrong argument count/types
+- **CLI change** (command, flag, help text, exit status, or stdout/stderr routing): needs a parser unit test for every new or changed value and an entry in `tests/cli_tests.rs` for end-to-end behavior. A flag is not complete until it appears in the scoped help, the CLI contract suite, and the authoritative `docs/compiling/cli-reference.md`.
 - **Bug fix**: must include a regression test that would have caught the bug
 - **Every feature also needs an example** in `examples/`. If an existing example can showcase the new feature naturally, update it. Otherwise, create a new `examples/<name>/main.php` with its own `.gitignore` (containing `*.s`, `*.o`, `main`). Examples should be small, readable programs that demonstrate real use cases — not just test cases.
 
@@ -142,8 +143,8 @@ by EIR lowering and `src/codegen/`.
 | Module | Entry point | Responsibility |
 |---|---|---|
 | `src/pipeline.rs` | `compile()` | Orchestrates frontend passes, type checking, optimization, runtime cache, codegen, and linking |
-| `src/lexer/` | `tokenize()` | Source → `Vec<(Token, Span)>` |
-| `src/parser/` | `parse()` | Tokens → `Program` (Vec of Stmt). Pratt parser for expressions |
+| `crates/elephc-chopper/src/syntax/lexer/` | `tokenize()` | Source → `Vec<(Token, Span)>` |
+| `crates/elephc-chopper/src/syntax/parser/` | `parse()` | Tokens → `Program` (Vec of Stmt). Pratt parser for expressions |
 | `src/magic_constants/`, `src/magic_constants.rs` | `substitute_file_and_scope_constants()` | Lowers PHP magic constants before resolver/name-resolver/optimizer passes |
 | `src/conditional.rs` | `apply()` | Applies compiler `ifdef` conditional branches |
 | `src/goto_lowering.rs`, `src/goto_lowering/` | `lower_program()` | Validates each file's `goto` jumps and rewrites them into dispatch loops (`while` + `continue N`) before any pass that reads control flow; no `StmtKind::Goto` survives it |
@@ -160,7 +161,7 @@ by EIR lowering and `src/codegen/`.
 | `src/codegen/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
 | `src/runtime_cache.rs` | `prepare_runtime_object()` | Builds/reuses the target runtime object before final linking |
 | `src/errors/` | `report()` | Error formatting with line:col |
-| `src/span.rs` | `Span` | Source position (line, col) attached to all AST nodes |
+| `crates/elephc-chopper/src/syntax/span.rs` | `Span` | Source position (line, col) attached to all AST nodes |
 
 ### Bridge crates and `--with-<crate>` flags
 
@@ -254,7 +255,7 @@ those packages, so a new pairing needs no edit in `scripts/verify-release-artifa
 
 Key invariants:
 
-- A new operator touches the whole pipeline: token (`src/lexer/`), Pratt binding power (`infix_bp()` in `src/parser/expr/pratt.rs`), `BinOp` variant (`src/parser/ast.rs`), type inference (`src/types/checker/`, usually `inference/ops.rs`), optimizer folding/effects (`src/optimize/`), and EIR lowering (`src/ir_lower/expr/` + `src/codegen/lower_inst/`).
+- A new operator touches the whole pipeline: token (`crates/elephc-chopper/src/syntax/lexer/`), Pratt binding power (`infix_bp()` in `crates/elephc-chopper/src/syntax/parser/expr/pratt.rs`), `BinOp` variant (`crates/elephc-chopper/src/syntax/parser/ast/`), type inference (`src/types/checker/`, usually `inference/ops.rs`), optimizer folding/effects (`src/optimize/`), and EIR lowering (`src/ir_lower/expr/` + `src/codegen/lower_inst/`).
 - Precedence and associativity must match PHP; keep folds PHP-equivalent and cross-check edge cases with `php -r`.
 - Needs a Pratt binding-power test asserting precedence relative to adjacent operators, plus tests in all 4 test files (lexer, parser, codegen, error).
 
@@ -262,7 +263,7 @@ Key invariants:
 
 Key invariants:
 
-- A new statement touches parser (`StmtKind` in `src/parser/ast.rs` + `src/parser/stmt.rs`), resolver/name-resolver (if it holds names, declarations, includes, function variants, or expressions), type checker (`src/types/checker/`), optimizer/effects/warnings (`src/optimize/`), and EIR lowering (`src/ir_lower/stmt/` + `src/codegen/`).
+- A new statement touches parser (`StmtKind` in `crates/elephc-chopper/src/syntax/parser/ast/` + `crates/elephc-chopper/src/syntax/parser/stmt/mod.rs`), resolver/name-resolver (if it holds names, declarations, includes, function variants, or expressions), type checker (`src/types/checker/`), optimizer/effects/warnings (`src/optimize/`), and EIR lowering (`src/ir_lower/stmt/` + `src/codegen/`).
 - If it introduces variables or hidden temporaries, update EIR local/temp declaration in `src/ir_lower/context.rs` and frame-layout allocation before frame sizing.
 - Also audit every AST-walking pass (see "Adding or changing an AST node") — a missed pass usually causes silent miscompilation rather than a compile error.
 
@@ -272,7 +273,7 @@ When adding a new `ExprKind` or `StmtKind`, check every AST-walking pass. The co
 
 Common places to audit:
 
-- Parser construction and lowering in `src/parser/`
+- Parser construction and lowering in `crates/elephc-chopper/src/syntax/parser/`
 - Resolver/include discovery and function-variant handling in `src/resolver/`
 - Namespace/use/FQN rewriting in `src/name_resolver/`
 - Type checking, inference, return analysis, warnings, and type compatibility in `src/types/`
@@ -334,15 +335,26 @@ Key invariants:
   `RuntimeBuiltinId` plus the versioned boxed-cell C ABI when runtime helper semantics
   agree, remove superseded hooks, and retain documented adapters only for by-ref/lvalue,
   callable, reflection, resource, eval-declaration, or strict signature-subset behavior.
-- Before opening a PR that adds, removes, or changes PHP-visible builtins, run the
-  `update-builtin-docs` skill or the equivalent CI sequence:
+- **Never commit generated documentation in a Pull Request.** The builtin reference
+  pages, `docs/php/compatibility.*`, the two JSON registries under `scripts/docs/`, and
+  the `elephc:generated:symbols` block of each module page are regenerated on `main` by
+  the nightly `Repository Stats` workflow; CI's `Generated docs untouched` job rejects a
+  PR that changes them (CONTRIBUTING.md § "Generated documentation"). Undo an accidental
+  regeneration with
+  `python3 scripts/docs/generated_docs.py restore --base origin/main --merge-base`.
+- CI still runs the generators on the PR. To reproduce that locally before opening a PR
+  that adds, removes, or changes PHP-visible builtins, run the `update-builtin-docs`
+  skill or the equivalent sequence:
   `cargo build --example gen_builtins --features curl`,
   `python3 scripts/docs/extract_builtins.py --render --force`,
   `python3 scripts/docs/audit_builtins.py`, and
   `python3 scripts/docs/elephc_builtins/validate_site_compat.py`, plus
   `python3 scripts/audit_builtin_eir_boundary.py --enforce-target-architecture`.
-  Commit the
-  generated docs and registry.
+  Then restore the generated files instead of committing them.
+- The contract crate's tests gate structure, floors and one debt ceiling, not exact
+  totals: adding a builtin edits no count. A contract belongs in the
+  `crates/elephc-builtin-contract/src/catalog_data/` file of its `PhpModule` (`standard`
+  and `elephc` are split by `Area`).
 
 ### Adding a new EIR optimization pass
 
@@ -500,7 +512,7 @@ column 81, with `// -- description --` block comments before related groups.
 Each example lives in `examples/<name>/main.php` with its own `.gitignore`. To run:
 
 ```bash
-cargo run -- examples/fizzbuzz/main.php
+cargo run -- build examples/fizzbuzz/main.php
 ./examples/fizzbuzz/main
 ```
 
@@ -591,7 +603,7 @@ sidebar:
 
 **Documentation must be kept up to date.** When adding a new feature:
 
-1. **PHP syntax feature** (operator, built-in, statement, etc.) → update the relevant page in `docs/php/`. Add the function signature, parameters, return type, and a short example. For builtins, prefer the generated-docs path: run the `update-builtin-docs` skill before opening a PR, or run the manual builtins docs sequence above. Commit updates under `docs/php/builtins*`, `docs/internals/builtins/`, and `scripts/docs/builtin_registry.json`.
+1. **PHP syntax feature** (operator, built-in, statement, etc.) → update the relevant page in `docs/php/`. Add the function signature, parameters, return type, and a short example. For builtins, the per-function reference under `docs/php/builtins*`, `docs/internals/builtins/`, and `scripts/docs/builtin_registry.json` is generated from the contract and published on `main` by the nightly `Repository Stats` workflow: run the `update-builtin-docs` skill to check that it generates, but do not commit its output (CONTRIBUTING.md § "Generated documentation").
 2. **Compiler extension** (pointer, buffer, extern, ifdef) → update the relevant page in `docs/beyond-php/`.
 3. **Compiler internals change** (pipeline, type checker, optimizer, codegen, runtime, ABI, memory model) → update the relevant page in `docs/internals/`.
 4. **Compilation flow or CLI change** (new/changed flag, env var, pipeline phase, target, output mode) → update the relevant page in `docs/compiling/`, keeping `docs/compiling/cli-reference.md` authoritative and in sync with `src/cli.rs`. Mirror user-facing flag examples in `README.md`.
@@ -671,5 +683,5 @@ compiled programs. Standard build/test/run commands are documented above and in
   `scripts/test-linux-x86_64.sh` / `-arm64.sh` require Docker, which is not set
   up here. Rely on host `cargo test`/`cargo nextest` (this VM is `linux-x86_64`)
   and CI for the full target matrix.
-- **Quick end-to-end sanity check:** `cargo run -- examples/fizzbuzz/main.php`
+- **Quick end-to-end sanity check:** `cargo run -- build examples/fizzbuzz/main.php`
   then `./examples/fizzbuzz/main`.

@@ -13,7 +13,7 @@ use super::*;
 /// method bodies (e.g. the eval Reflection surface) legitimately call runtime
 /// string helpers and would trip needle-based assertions about user code.
 fn main_function_asm(user_asm: &str) -> &str {
-    let Some(start) = user_asm.find("@fn name=main ") else {
+    let Some(start) = user_asm.find("@fn name={main} ") else {
         return user_asm;
     };
     let rest = &user_asm[start..];

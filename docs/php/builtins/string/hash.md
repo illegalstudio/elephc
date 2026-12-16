@@ -6,7 +6,7 @@ description: "Generates a hash value using the given algorithm."
 ## hash()
 
 ```php
-function hash(string $algo, string $data, bool $binary = false): string
+function hash(string $algo, string $data, bool $binary = false, array $options = []): string
 ```
 
 Generates a hash value using the given algorithm.
@@ -15,6 +15,7 @@ Generates a hash value using the given algorithm.
 - `$algo` (`string`)
 - `$data` (`string`)
 - `$binary` (`bool`), default `false`, optional
+- `$options` (`array`), default `[]`, optional
 
 **Returns**: `string`
 
@@ -23,6 +24,8 @@ Generates a hash value using the given algorithm.
 | Compiled (AOT) | Magician (eval) |
 |---|---|
 | Available | Available |
+
+- A compiled call that passes `$options` is served by an injected elephc-PHP helper instead of the native runtime routine. A callable string (`$f = "hash"; $f(...)`) reaches the native routine, which does not take `$options`.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

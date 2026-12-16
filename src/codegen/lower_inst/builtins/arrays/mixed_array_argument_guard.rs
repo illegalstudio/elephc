@@ -1,10 +1,11 @@
 //! Purpose:
-//! Emits PHP's `<function>(): Argument #1 ($array) must be of type array, <type> given` TypeError
+//! Emits PHP's `<function>(): Argument #N ($array) must be of type array, <type> given` TypeError
 //! for a boxed `mixed` argument that holds no array, before an array builtin reads it.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::builtins::arrays::misc_dispatch` (`array_first`, `array_last`,
-//!   `array_key_first`, `array_key_last`).
+//!   `array_key_first`, `array_key_last`, argument #1).
+//! - `crate::codegen::lower_inst::builtins::arrays::map_dispatch` (`array_map` argument #2).
 //!
 //! Key details:
 //! - The checker admits a `mixed` argument to an `array` parameter, so the check is PHP's
@@ -36,9 +37,13 @@ const NON_ARRAY_TAG_TYPE_NAMES: [(u64, &str); 6] = [
 /// Checks the boxed `mixed` value in `holder` and raises PHP's TypeError when it holds no array.
 /// On the array path `holder` then holds the unboxed container (borrowed from the box); every
 /// other caller-saved register may have been clobbered by the unbox call.
+///
+/// `argument` is the php-src parameter label, e.g. `#1 ($array)` or `#2 ($array)`, because the
+/// same runtime check serves `array_map()`'s second parameter and the edge helpers' first.
 pub(super) fn emit_mixed_array_argument_guard(
     ctx: &mut FunctionContext<'_>,
     function: &str,
+    argument: &str,
     holder: &str,
 ) -> Result<()> {
     let ok_label = ctx.next_label("mixed_array_arg_ok");
@@ -99,7 +104,7 @@ pub(super) fn emit_mixed_array_argument_guard(
     }
     ctx.emitter.instruction(&format!("{jmp} {true_label}"));                    // every other bool payload is php-src's true
     let message = |type_name: &str| {
-        format!("{function}(): Argument #1 ($array) must be of type array, {type_name} given")
+        format!("{function}(): Argument {argument} must be of type array, {type_name} given")
     };
     ctx.emitter.label(&false_label);
     emit_type_error(ctx, &message("false"));
@@ -114,7 +119,7 @@ pub(super) fn emit_mixed_array_argument_guard(
     runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result, "object");
     runtime_class_messages::emit_concat_static_prefix(
         ctx,
-        &format!("{function}(): Argument #1 ($array) must be of type array, "),
+        &format!("{function}(): Argument {argument} must be of type array, "),
     );
     runtime_class_messages::emit_concat_static_suffix(ctx, " given");
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");

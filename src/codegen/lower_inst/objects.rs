@@ -163,6 +163,20 @@ struct ConstructorCallTarget {
     padding_thunk: Option<String>,
 }
 
+impl ConstructorCallTarget {
+    /// Returns the site arguments this constructor's frame actually receives.
+    ///
+    /// A non-variadic constructor called through `new $class(...)` with MORE arguments than it
+    /// declares takes only the declared prefix, as in PHP: the surplus operands were already
+    /// evaluated in source order and the IR releases them after the dynamic `new`. Every other
+    /// shape materializes exactly one operand per parameter type, so the slice is unchanged.
+    fn declared_args<'a>(&self, constructor_args: &'a [ValueId]) -> &'a [ValueId] {
+        constructor_args
+            .get(..self.param_types.len())
+            .unwrap_or(constructor_args)
+    }
+}
+
 
 mod fixed_new;
 mod clone_and_spl;
@@ -201,6 +215,7 @@ mod property_hook_writes;
 mod property_store_values;
 mod typed_property_guards;
 mod instanceof_helpers;
+pub(in crate::codegen::lower_inst) use instanceof_helpers::{classify_named_target, emit_match_call};
 mod mixed_property_type_guard;
 pub(super) use mixed_property_type_guard::lower_reference_property_coercion;
 mod extern_fields;
@@ -239,6 +254,7 @@ use dynamic_property_read_resolution::*;
 use runtime_property_writes::*;
 #[allow(unused_imports)]
 use named_property_writes::*;
+pub(super) use named_property_writes::materialize_dynamic_property_mixed_value;
 #[allow(unused_imports)]
 use instanceof_entry::*;
 #[allow(unused_imports)]
@@ -273,15 +289,20 @@ pub(super) use fiber_dynamic_entry::{
 };
 pub(super) use fixed_new::lower_object_new;
 pub(in crate::codegen) use reflection::emit_pending_reflection_class_builders;
-pub(super) use instanceof_entry::{lower_instanceof, lower_instanceof_dynamic, lower_mixed_is_a_literal_target};
+pub(in crate::codegen) use reflection::reflection_declared_method_name;
+pub(super) use instanceof_entry::{
+    is_closure_class_name, lower_closure_class_check, lower_instanceof, lower_instanceof_dynamic,
+    lower_mixed_is_a_literal_target,
+};
 pub(super) use known_property_reads::{
-    lower_load_prop_ref_cell, lower_load_prop_ref_cell_checked, lower_prop_get,
-    lower_prop_initialized,
+    lower_bind_property_ref_cell, lower_load_prop_ref_cell, lower_load_prop_ref_cell_checked,
+    lower_prop_get, lower_prop_initialized,
 };
 pub(super) use property_fetch_for_write::lower_prop_get_for_write;
 pub(super) use property_element_writes::{in_place_property_container, InPlacePropertyContainer};
 pub(super) use property_hash_fetch_for_write::{lower_property_hash_contains, lower_property_hash_fetch_for_write, lower_property_hash_read};
-pub(super) use mixed_property_type_guard::{BOOL_TAG, OBJECT_TAG, RUNTIME_TAGS};
+pub(super) use mixed_property_type_guard::{BOOL_TAG, OBJECT_TAG};
+pub(in crate::codegen) use mixed_property_type_guard::RUNTIME_TAGS;
 pub(super) use property_store_values::{
     emit_mixed_iterable_for_property_store, lower_packed_field_mixed_to_int,
     release_adopted_mixed_source,
@@ -291,7 +312,7 @@ pub(super) use property_resolution::{
     raw_value_php_type,
 };
 pub(super) use runtime_property_writes::{
-    lower_dynamic_prop_set, lower_dynamic_prop_unset_runtime, lower_prop_set, lower_prop_unset,
+    emit_pgsql_scoped_property_store, lower_dynamic_prop_set, lower_dynamic_prop_unset_runtime, lower_prop_set, lower_prop_unset,
     lower_reference_argument_type_error,
 };
 pub(super) use clone_and_spl::lower_object_clone_shallow;
@@ -396,10 +417,12 @@ fn unset_unsupported_slot_reason(ctx: &FunctionContext<'_>, slot: &PropertySlot)
     if slot.is_packed {
         return Some("packed class field");
     }
-    let owned_reference = slot.is_declared && ctx.module.class_infos.get(&slot.class_name)
+    let owned_reference = ctx.module.class_infos.get(&slot.class_name)
         .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
-    if slot.is_reference && !owned_reference {
-        return Some("by-reference property");
+    if slot.is_reference {
+        // An owned reference slot detaches through the reference-cell runtime even when the
+        // declaration is untyped; the untyped-slot marker check below does not apply to it.
+        return (!owned_reference).then_some("by-reference property");
     }
     if !slot.is_declared && !slot_supports_untyped_unset_marker(slot) {
         return Some("untyped property slot");

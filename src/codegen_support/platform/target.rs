@@ -593,6 +593,15 @@ impl Platform {
             Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
         }
     }
+
+    /// Returns the value of `_SC_ARG_MAX` for `sysconf()`.
+    pub fn sc_arg_max(&self) -> u32 {
+        match self {
+            Platform::MacOS => 1,
+            Platform::Linux => 0,
+            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
+        }
+    }
 }
 
 impl Arch {

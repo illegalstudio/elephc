@@ -21,10 +21,6 @@ fn test_error_first_class_builtin_non_literal_arguments() {
         "array_reverse() preserve_keys argument must be a literal bool in AOT mode",
     );
     expect_error(
-        "<?php $n = $argc > 5 ? 'A' : 'B'; $f = constant(...); $f($n);",
-        "constant() first argument must be a string literal in AOT mode",
-    );
-    expect_error(
         "<?php $m = $argc > 5 ? 1 : 0; $f = str_word_count(...); $f('a b', $m);",
         "str_word_count() format argument must be an integer literal in AOT mode",
     );
@@ -540,15 +536,6 @@ fn test_error_call_user_func_ref_param_requires_variable() {
     );
 }
 
-/// A descriptor call cannot preserve an array element's writable reference identity yet.
-#[test]
-fn test_error_call_user_func_ref_param_rejects_array_element() {
-    expect_error(
-        "<?php function bump(mixed &$value): void {} $a = [\"k\" => 1]; call_user_func(bump(...), $a[\"k\"]);",
-        "cannot bind an array element by reference through callable descriptor dispatch",
-    );
-}
-
 /// An instance-method first-class callable uses descriptor dispatch and applies the same guard.
 #[test]
 fn test_error_instance_method_fcc_ref_param_rejects_array_element() {
@@ -585,31 +572,6 @@ fn test_error_call_user_func_array_ref_param_rejects_array_element_value() {
     );
 }
 
-/// Verifies that error call user func string literal ref param requires variable.
-#[test]
-fn test_error_call_user_func_string_literal_ref_param_requires_variable() {
-    // Verifies `call_user_func()` with a named function string and a by-reference
-    // parameter passed a non-variable argument produces a diagnostic requiring
-    // a variable to be passed.
-    expect_error(
-        "<?php function bump(&$n) { $n = $n + 1; } call_user_func(\"bump\", 1);",
-        "parameter $n must be passed a variable",
-    );
-}
-
-/// Verifies that error case insensitive function string introspection keeps callback checks.
-#[test]
-fn test_error_case_insensitive_function_string_introspection_keeps_callback_checks() {
-    // Verifies that case-insensitive function string introspection via
-    // `function_exists("BUMP")` and `is_callable("BUMP")` still enforces
-    // by-reference parameter semantics when `call_user_func("BUMP", ...)` is
-    // subsequently invoked.
-    expect_error(
-        "<?php function Bump(&$n) { $n = $n + 1; } if (function_exists(\"BUMP\") && is_callable(\"BUMP\")) { call_user_func(\"BUMP\", 1); }",
-        "parameter $n must be passed a variable",
-    );
-}
-
 /// Verifies that error closure return type rejects mismatch.
 #[test]
 fn test_error_closure_return_type_rejects_mismatch() {
@@ -629,29 +591,6 @@ fn test_error_arrow_return_type_rejects_mismatch() {
     expect_error(
         "<?php $f = fn(): int => \"nope\";",
         "Closure return type expects int, got string",
-    );
-}
-
-/// Verifies that error closure return type requires return value.
-#[test]
-fn test_error_closure_return_type_requires_return_value() {
-    // Verifies a closure with an explicit return type and an empty body (no return)
-    // produces a diagnostic about every path needing to return a value.
-    expect_error(
-        "<?php $f = function(): int { };",
-        "Closure must return a value on every path",
-    );
-}
-
-/// Verifies that error closure return type rejects partial fallthrough.
-#[test]
-fn test_error_closure_return_type_rejects_partial_fallthrough() {
-    // Verifies a closure with an explicit return type where only some branches
-    // return a value (missing return in else branch) produces a diagnostic
-    // about every path needing to return a value.
-    expect_error(
-        "<?php $f = function(bool $ok): int { if ($ok) { return 1; } };",
-        "Closure must return a value on every path",
     );
 }
 
@@ -1084,10 +1023,6 @@ fn test_error_by_ref_variadic_arguments_require_supported_lvalues() {
     expect_error(
         "<?php function gather(&...$values): void { func_num_args(); } gather(1);",
         "variadic parameter $values must be passed a variable",
-    );
-    expect_error(
-        "<?php function gather(&...$values): void {} $callback = gather(...); $value = 1; call_user_func_array($callback, ['named' => $value]);",
-        "does not support associative argument literals for callbacks with by-reference parameters",
     );
 }
 

@@ -37,7 +37,7 @@ echo $callback(5);
         let local = closure.locals.iter().find(|local| local.name.as_deref() == Some("callback"))
             .unwrap_or_else(|| panic!("{target}: missing logical capture local"));
         assert_eq!(local.php_type.codegen_repr(), crate::types::PhpType::Callable, "{target}: body view");
-        let main = module.functions.iter().find(|function| function.name == "main")
+        let main = module.functions.iter().find(|function| function.flags.is_main)
             .unwrap_or_else(|| panic!("{target}: missing main function"));
         let callback = main.locals.iter().find(|local| local.name.as_deref() == Some("callback"))
             .unwrap_or_else(|| panic!("{target}: missing callback local"));
@@ -196,7 +196,7 @@ echo $host->value;
         let main = module
             .functions
             .iter()
-            .find(|function| function.name == "main")
+            .find(|function| function.flags.is_main)
             .unwrap_or_else(|| panic!("{target}: missing main function"));
         let reference = main
             .locals

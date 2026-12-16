@@ -313,6 +313,8 @@ fn is_empty_indexed_array_literal(expr: &Expr) -> bool {
 /// and `new` expressions. Returns a conservative type for unrecognized constructs.
 pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
     match &expr.kind {
+        // A reference element carries the storage type of the place it aliases.
+        ExprKind::Reference(inner) => infer_expr_type_syntactic(inner),
         ExprKind::StringLiteral(_) => PhpType::Str,
         ExprKind::IntLiteral(_) => PhpType::Int,
         ExprKind::FloatLiteral(_) => PhpType::Float,
@@ -377,9 +379,10 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
             // Listed explicitly rather than left to the `_ => PhpType::Int` fallback, so a
             // future change to that fallback cannot silently retype them.
             | "substr_count" | "strncmp" | "strncasecmp" => PhpType::Int,
-            "floatval" | "floor" | "ceil" | "round" | "sqrt" | "pow" | "fmod" | "sin" | "cos"
+            "floatval" | "doubleval" | "floor" | "ceil" | "round" | "sqrt" | "pow" | "fmod" | "sin" | "cos"
             | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "log"
-            | "log2" | "log10" | "exp" | "hypot" | "pi" | "deg2rad" | "rad2deg" => PhpType::Float,
+            | "log2" | "log10" | "exp" | "hypot" | "pi" | "deg2rad" | "rad2deg" | "acosh"
+            | "asinh" | "atanh" | "expm1" | "log1p" | "fpow" => PhpType::Float,
             "ptr" | "ptr_null" | "buffer_ptr" => PhpType::Pointer(None),
             "ptr_offset" => {
                 if let Some(first_arg) = args.first() {
@@ -483,7 +486,8 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
                         };
                         assoc_spread_entry_types_syntactic(inner).1
                     }
-                    ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value) => {
+                    ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value)
+                    | ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) => {
                         infer_expr_type_syntactic(value)
                     }
                 };

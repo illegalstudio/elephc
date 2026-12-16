@@ -39,6 +39,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The exact stderr text elephc emits for one NAN-to-bool coercion.
@@ -108,6 +111,7 @@ fn compile(dir: &Path, source: &str, stem: &str, php_version: Option<&str>) -> P
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
@@ -159,13 +163,13 @@ fn assert_run_for_version(
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        expected_stdout,
-        "program stdout diverged"
+    let (stdout, stderr) = display_diagnostics::split_message(
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
     );
+    assert_eq!(stdout, expected_stdout, "program stdout diverged");
     assert_eq!(
-        normalize_runtime_stderr(&String::from_utf8_lossy(&output.stderr)),
+        normalize_runtime_stderr(&stderr),
         expected_stderr,
         "program stderr diverged"
     );

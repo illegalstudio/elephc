@@ -215,6 +215,12 @@ pub trait RuntimeValueOps {
         self.warning(message)
     }
 
+    /// Records a diagnostic that reached PHP's default error path for `error_get_last()`.
+    /// Implementations without a native runtime keep no such record.
+    fn record_last_error(&mut self, _level: i64, _message: &str, _file: &str, _line: i64) -> Result<(), EvalStatus> {
+        Ok(())
+    }
+
     /// Materializes one suspended native PHP frame, or returns None at the end of the stack.
     fn runtime_backtrace_entry(&mut self, _index: usize, _options: i64) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
         Ok(None)
@@ -999,6 +1005,14 @@ pub trait RuntimeValueOps {
 
     /// Emits or suppresses one PHP runtime warning through the target runtime.
     fn warning(&mut self, message: &str) -> Result<(), EvalStatus>;
+
+    /// Emits one PHP warning reported at an explicit source line.
+    ///
+    /// Adapters that cannot carry a line fall back to the interpreter's current line.
+    fn warning_at(&mut self, message: &str, line: usize) -> Result<(), EvalStatus> {
+        let _ = line;
+        self.warning(message)
+    }
 
     /// Emits one unsuppressible PHP fatal diagnostic and stops eval execution.
     fn fatal(&mut self, message: &str) -> Result<(), EvalStatus> {

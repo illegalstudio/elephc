@@ -103,7 +103,7 @@ fn test_fresh_mixed_transfer_all_target_eir() {
             .arg(&php_path).output().expect("emit target EIR");
         assert!(result.status.success(), "{target}: {}", String::from_utf8_lossy(&result.stderr));
         let ir = String::from_utf8(result.stdout).expect("UTF-8 EIR");
-        let main = ir.split("function main(").nth(1).expect("main EIR")
+        let main = ir.split("function {main}(").nth(1).expect("main EIR")
             .split("\n  function ").next().unwrap();
         let numeric_add = main.contains(" = ichecked_add ") || main.lines().any(|line| {
             line.contains(" = mixed_numeric_binop ") && line.contains(" add ")

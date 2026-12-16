@@ -229,7 +229,7 @@ pub(in crate::interpreter) fn eval_predefined_constant_value(
     let constant = elephc_builtin_contract::lookup_constant(name)?;
     if !matches!(
         elephc_builtin_contract::eval_constant_support(constant),
-        elephc_builtin_contract::BackendSupport::Implemented(_)
+        elephc_builtin_contract::BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Interpreter)
     ) {
         return None;
     }
@@ -286,6 +286,9 @@ fn eval_target_dependent_constant(name: &str) -> Option<EvalPredefinedConstant> 
         "E_ALL" => EvalPredefinedConstant::Int(crate::eval_php_profile::eval_all_error_mask()),
         "DIRECTORY_SEPARATOR" => EvalPredefinedConstant::String("/"),
         // Platform `fnmatch(3)` flag values; the fnmatch/glob builtins interpret the same bits.
+        "CHAR_MAX" => EvalPredefinedConstant::Int(i64::from(libc::c_char::MAX)),
+        "MSG_EAGAIN" => EvalPredefinedConstant::Int(i64::from(libc::EAGAIN)),
+        "MSG_ENOMSG" => EvalPredefinedConstant::Int(i64::from(libc::ENOMSG)),
         "FNM_NOESCAPE" => EvalPredefinedConstant::Int(EVAL_FNM_NOESCAPE),
         "FNM_PATHNAME" => EvalPredefinedConstant::Int(EVAL_FNM_PATHNAME),
         "CODESET" => EvalPredefinedConstant::Int(if is_macos { 0 } else { 14 }),
@@ -387,6 +390,9 @@ mod curl_constant_fallback_tests {
         for constant in constants() {
             let resolved = eval_predefined_constant_value(constant.name).is_some();
             match eval_constant_support(constant) {
+                BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Prelude) => {
+                    assert!(!resolved, "{} requires registration by the host", constant.name);
+                }
                 BackendSupport::Implemented(_) => assert!(
                     resolved,
                     "{} is eval-supported per the catalog but does not resolve",

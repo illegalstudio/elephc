@@ -91,14 +91,19 @@ pub(crate) fn elephc_cli_bin() -> String {
     })
 }
 
-// Constructs a `Command` preconfigured to run the `elephc` CLI in a given directory.
-// Sets `XDG_CACHE_HOME` to an isolated cache subdirectory and sets the working directory.
-// Used by CLI tests that invoke `elephc` as a subprocess.
-/// Provides the Elephc cli command helper used by the projects module.
-pub(crate) fn elephc_cli_command(dir: &Path) -> Command {
+/// Provides an `elephc` command for top-level dispatch tests, with an isolated
+/// `XDG_CACHE_HOME` and `dir` as working directory; callers pass the command word.
+pub(crate) fn elephc_root_command(dir: &Path) -> Command {
     let mut cmd = Command::new(elephc_cli_bin());
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(dir);
+    cmd
+}
+
+/// Provides a command for compiling a source with the explicit `build` selector.
+pub(crate) fn elephc_cli_command(dir: &Path) -> Command {
+    let mut cmd = elephc_root_command(dir);
+    cmd.arg("build");
     cmd
 }
 
@@ -198,6 +203,36 @@ pub(crate) fn compile_cli_file_with_flags_expect_failure(source: &str, flags: &[
     String::from_utf8(compile_out.stderr).unwrap()
 }
 
+/// Compiles a CLI fixture, asserts the program fails at runtime, and returns both output streams.
+///
+/// Unlike the library-level failure helpers, this runs the real `elephc` binary through the
+/// prelude-injection pipeline, so a fixture may depend on Core INI or another prelude function.
+pub(crate) fn compile_cli_file_expect_runtime_failure(source: &str) -> String {
+    let dir = make_cli_test_dir("elephc_cli_test_runtime_fail");
+    let php_path = dir.join("main.php");
+    fs::write(&php_path, source).unwrap();
+
+    let compile_out = elephc_cli_command(&dir)
+        .arg(&php_path)
+        .output()
+        .expect("failed to run elephc CLI");
+    assert!(
+        compile_out.status.success(),
+        "elephc CLI failed: {}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let output = run_binary(&dir.join("main"), &dir);
+    assert!(!output.status.success(), "CLI-compiled binary unexpectedly succeeded");
+    let (mut combined, diagnostics) = split_display_diagnostics(
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    );
+    combined.push_str(&diagnostics);
+    let _ = fs::remove_dir_all(&dir);
+    combined
+}
+
 /// Compiles a CLI fixture with flags, asserts it SUCCEEDS, and returns the compiler's stderr.
 ///
 /// `--report-generics` and `--timings` write to stderr on a successful compile, which
@@ -286,7 +321,11 @@ fn compile_cli_file_and_run_with_native_and_flags_per_argv(
             "CLI-compiled binary exited with error for {args:?}: {}",
             String::from_utf8_lossy(&output.stderr),
         );
-        String::from_utf8(output.stdout).unwrap()
+        split_display_diagnostics(
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+        .0
     }).collect();
 
     let _ = fs::remove_dir_all(&dir);
@@ -365,8 +404,15 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
         false,
         &mut prelude_inventory,
     );
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::tokenizer_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
+    let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
+    let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
+    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
+    let resolved = elephc::tokenizer_prelude::inject_if_used_with_web(resolved, false, 8_388_608, false, &mut prelude_inventory);
     let resolved = elephc::pcre_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::testing_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::tidy_prelude::inject_if_used(
@@ -391,6 +437,8 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let error = match elephc::types::check_with_target(&resolved, target()) {
         Ok(_) => panic!("source unexpectedly passed type checking"),
@@ -462,14 +510,26 @@ pub(crate) fn compile_and_run_files_expect_failure(
     // resolution and before name resolution, so a multi-file fixture can construct
     // `Random\Engine\*` exactly like a normally compiled program.
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
+    let resolved = elephc::filter_prelude::inject_if_used_with_ini_for_sapi(
+        resolved,
+        &[],
+        false,
+        &mut prelude_inventory,
+    );
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
+    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
+    // every post-typecheck phase.
+    let scalar_guard_sites =
+        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
     let optimized =
         elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
     let optimized = elephc::optimize::prune_constant_control_flow(
@@ -483,7 +543,9 @@ pub(crate) fn compile_and_run_files_expect_failure(
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
+    drop(scalar_guard_sites);
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -571,6 +633,12 @@ fn compile_and_run_files_with_defines_per_argv(
     // resolution and before name resolution, so a multi-file fixture can construct
     // `Random\Engine\*` exactly like a normally compiled program.
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
+    let resolved = elephc::filter_prelude::inject_if_used_with_ini_for_sapi(
+        resolved,
+        &[],
+        false,
+        &mut prelude_inventory,
+    );
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     let resolved =
@@ -586,9 +654,15 @@ fn compile_and_run_files_with_defines_per_argv(
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
+    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
+    // every post-typecheck phase.
+    let scalar_guard_sites =
+        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
     let optimized =
         elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
     let optimized = elephc::optimize::prune_constant_control_flow(
@@ -602,7 +676,9 @@ fn compile_and_run_files_with_defines_per_argv(
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
+    drop(scalar_guard_sites);
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -706,6 +782,8 @@ pub(crate) fn compile_files_error_message(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved).map_err(|e| e.message.clone())?;
         let resolved = elephc::func_args::desugar(resolved).map_err(|e| e.message.clone())?;
+        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         elephc::types::check_with_target(&resolved, target()).map_err(|e| e.message.clone())?;
         Ok(())
@@ -752,6 +830,8 @@ pub(crate) fn check_files_diagnostics(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved).map_err(|e| e.message.clone())?;
         let resolved = elephc::func_args::desugar(resolved).map_err(|e| e.message.clone())?;
+        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         // No generic instantiation runs on this path, so the checker has nothing to answer and
         // no templates to infer from: the fixture compiles the program as written.
@@ -814,6 +894,8 @@ pub(crate) fn compile_files_fails_with_defines(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved)?;
         let resolved = elephc::func_args::desugar(resolved)?;
+        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         elephc::types::check_with_target(&resolved, target())?;
         Ok(())
@@ -854,15 +936,28 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
         false,
         &mut prelude_inventory,
     );
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
+    let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
+    let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
+    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
     let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
+    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
+    // every post-typecheck phase.
+    let scalar_guard_sites =
+        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
     let optimized =
         elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
     let optimized = elephc::optimize::prune_constant_control_flow(
@@ -876,7 +971,9 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
+    drop(scalar_guard_sites);
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()

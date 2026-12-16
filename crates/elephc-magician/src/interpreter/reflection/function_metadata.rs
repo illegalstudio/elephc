@@ -54,9 +54,7 @@ pub(super) fn eval_reflection_function_method_target(
                 is_static: closure.is_static(),
                 is_closure: true,
                 is_deprecated,
-                // Eval's grammar has no `function &()`, so an eval closure never returns by
-                // reference.
-                returns_reference: false,
+                returns_reference: function.returns_by_ref(),
                 return_type_metadata,
             }));
         }
@@ -96,8 +94,7 @@ pub(super) fn eval_reflection_function_method_target(
                 is_static: eval_reflection_closure_target_is_static(closure_target.as_ref()),
                 is_closure: closure_target.is_some(),
                 is_deprecated,
-                // Eval's grammar has no `function &name()` either.
-                returns_reference: false,
+                returns_reference: function.returns_by_ref(),
                 return_type_metadata,
             }));
         }
@@ -105,9 +102,14 @@ pub(super) fn eval_reflection_function_method_target(
             let parameters = eval_reflection_native_function_parameters(name, &function);
             let is_variadic =
                 (0..function.param_count()).any(|index| function.param_variadic(index));
-            let return_type_metadata = function
-                .return_type()
-                .and_then(eval_reflection_parameter_type_metadata);
+            let pgsql = elephc_builtin_contract::pgsql_function(name).filter(|_| function.is_internal())
+                .map(|contract| elephc_builtin_contract::pgsql_signature(contract, crate::eval_php_profile::eval_php_version_id()));
+            let is_deprecated = pgsql.as_ref().map_or_else(
+                || eval_reflection_attributes_include_deprecated(function.attributes()), |contract| contract.is_deprecated);
+            let return_type_metadata = match pgsql {
+                Some(contract) => pgsql::pgsql_type(contract.returns),
+                None => function.return_type().and_then(eval_reflection_parameter_type_metadata),
+            };
             return Ok(Some(EvalReflectionFunctionMethodTarget::Function {
                 name: name.to_string(),
                 static_key: None,
@@ -119,7 +121,7 @@ pub(super) fn eval_reflection_function_method_target(
                 is_variadic,
                 is_static: eval_reflection_closure_target_is_static(closure_target.as_ref()),
                 is_closure: closure_target.is_some(),
-                is_deprecated: eval_reflection_attributes_include_deprecated(function.attributes()),
+                is_deprecated,
                 returns_reference: function.returns_reference(),
                 return_type_metadata,
             }));

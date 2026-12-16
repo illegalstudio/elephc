@@ -104,10 +104,17 @@ impl Checker {
                     }
                     Ok(result)
                 },
-                Some(PhpType::Int) => Ok(if self.has_fixed_tagged_reference_storage(name, env) {
+                // A declared `int` local refuses an overflowed step, so it reads back an `int`.
+                Some(PhpType::Int) => Ok(if self.has_fixed_tagged_reference_storage(name, env)
+                    || self.declared_scalar_binding(name, env) == Some(PhpType::Int)
+                {
                     PhpType::Int
                 } else { PhpType::Mixed }),
                 Some(PhpType::Mixed) => Ok(PhpType::Mixed),
+                // A declared `string` local binds the step's result back to `string`.
+                Some(PhpType::Str) if self.declared_scalar_binding(name, env) == Some(PhpType::Str) => {
+                    Ok(PhpType::Str)
+                }
                 // PHP's string increment can change the value's type (`"9"++` is
                 // `int(10)`), so the pre-form's value is dynamically tagged. EIR lowering
                 // gives the local boxed Mixed frame storage for the same reason.
@@ -118,9 +125,9 @@ impl Checker {
                 }
                 // PHP's `++`/`--` on a float adds or subtracts 1.0 and keeps the float.
                 Some(PhpType::Float) => Ok(PhpType::Float),
-                Some(PhpType::Bool) | Some(PhpType::False) | Some(PhpType::Void) => {
-                    Ok(PhpType::Int)
-                }
+                // PHP 8 leaves a bool unchanged (with a warning).
+                Some(ty @ (PhpType::Bool | PhpType::False)) => Ok(ty.clone()),
+                Some(PhpType::Void) => Ok(PhpType::Int),
                 // What a PREVIOUS `++` left behind: an int that may have promoted at the
                 // overflow boundary. Incrementing it again stays `int|float`, and refusing it
                 // would make the second `$i++` in a row a compile error.
@@ -147,14 +154,16 @@ impl Checker {
                     }
                     Ok(ty.clone())
                 },
-                Some(PhpType::Int)
-                | Some(PhpType::Bool)
-                | Some(PhpType::False)
-                | Some(PhpType::Void) => Ok(PhpType::Int),
+                Some(ty @ (PhpType::Bool | PhpType::False)) => Ok(ty.clone()),
+                Some(PhpType::Int) | Some(PhpType::Void) => Ok(PhpType::Int),
                 Some(PhpType::Mixed) => Ok(PhpType::Mixed),
                 // The post-forms yield the value the local held BEFORE the update, so a
                 // string local still answers `string` even though the update itself can
-                // retype the local (see the pre-form arm).
+                // retype the local (see the pre-form arm). A declared `string` local keeps its
+                // string storage: the step binds back to `string`.
+                Some(PhpType::Str) if self.declared_scalar_binding(name, env) == Some(PhpType::Str) => {
+                    Ok(PhpType::Str)
+                }
                 Some(PhpType::Str) => {
                     self.reject_unboxable_string_incdec(name, expr.span)?;
                     self.record_string_incdec_local(name);
@@ -186,6 +195,8 @@ impl Checker {
                 for (k, v) in pairs {
                     let kt = normalized_array_key_type(k, self.infer_type(k, env)?);
                     let vt = self.infer_type(v, env)?;
+                    self.record_element_value_view(v, &vt, env);
+                    let vt = self.element_storage_type(v, vt);
                     key_ty = Some(match key_ty {
                         Some(current) if current == kt => current,
                         Some(current) => merge_array_key_types(current, kt),
@@ -199,6 +210,11 @@ impl Checker {
                             .unwrap_or(PhpType::Mixed),
                         None => vt,
                     });
+                }
+                // A reference value is stored as a managed cell, so the hash's value layout is
+                // boxed `mixed` even when every alias currently holds the same scalar type.
+                if pairs.iter().any(|(_, value)| literal_value_is_reference(value)) {
+                    val_ty = Some(PhpType::Mixed);
                 }
                 Ok(PhpType::AssocArray {
                     key: Box::new(key_ty.unwrap_or(PhpType::Mixed)),
@@ -224,6 +240,10 @@ impl Checker {
                             self.infer_type(value, env)?
                         }
                         ArrayEntry::Value(value) => self.infer_type(value, env)?,
+                        ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) => {
+                            self.record_reference_element_local(value);
+                            self.infer_type(value, env)?
+                        }
                     };
                     val_ty = Some(match val_ty {
                         Some(acc) if acc == next => acc,
@@ -232,6 +252,16 @@ impl Checker {
                             .unwrap_or(PhpType::Mixed),
                         None => next,
                     });
+                }
+                // Explicit reference entries force boxed cell storage for the whole hash.
+                if entries.iter().any(|entry| match entry {
+                    ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value) => {
+                        literal_value_is_reference(value)
+                    }
+                    ArrayEntry::Reference(_) | ArrayEntry::KeyReference(_, _) => true,
+                    ArrayEntry::Spread(_) => false,
+                }) {
+                    val_ty = Some(PhpType::Mixed);
                 }
                 Ok(PhpType::AssocArray {
                     key: Box::new(PhpType::Mixed),
@@ -316,7 +346,11 @@ impl Checker {
                                 .unwrap_or_else(|| self.infer_type(inner, env))?;
                             self.spread_source_element_type(source_ty, elem.span, false)?
                         }
-                        _ => self.infer_type(elem, env)?,
+                        _ => {
+                            let ty = self.infer_type(elem, env)?;
+                            self.record_element_value_view(elem, &ty, env);
+                            self.element_storage_type(elem, ty)
+                        }
                     };
                     elem_ty = Some(match elem_ty {
                         None => ty,
@@ -324,6 +358,15 @@ impl Checker {
                         Some(current) => self
                             .merge_array_element_type(&current, &ty)
                             .unwrap_or(PhpType::Mixed),
+                    });
+                }
+                // A reference element is stored as a managed cell in hash-of-Mixed storage,
+                // not as the scalar its alias currently holds, so the literal's own type must
+                // describe that layout for every downstream builtin.
+                if elems.iter().any(literal_value_is_reference) {
+                    return Ok(PhpType::AssocArray {
+                        key: Box::new(PhpType::Int),
+                        value: Box::new(PhpType::Mixed),
                     });
                 }
                 Ok(PhpType::Array(Box::new(elem_ty.unwrap_or(PhpType::Never))))
@@ -411,6 +454,14 @@ impl Checker {
             _ => unreachable!("non-basic expression routed to basic inference"),
         }
     }
+}
+
+/// Returns whether an array-literal value is a direct `&$value` reference element.
+///
+/// The expression alone infers as the aliased scalar type, but the literal stores a managed
+/// reference cell, so callers widen the container to hash-of-`mixed` storage when this is true.
+fn literal_value_is_reference(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Reference(_))
 }
 
 /// Formats the diagnostic for `++`/`--` applied to a local elephc cannot update in place.

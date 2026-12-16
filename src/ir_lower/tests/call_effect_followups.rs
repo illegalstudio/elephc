@@ -72,7 +72,7 @@ echo Child::relayPure(), Child::relayNoise();
             .contains(Effects::OUTPUT), "{target}");
         assert!(call(&module, "EffectsBatch\\Child::relayThrow", "self::fail").effects
             .contains(Effects::MAY_THROW), "{target}");
-        assert!(call(&module, "main", "EffectsBatch\\Child::relayNoise").effects
+        assert!(call(&module, "{main}", "EffectsBatch\\Child::relayNoise").effects
             .contains(Effects::OUTPUT), "{target}");
     }
 }
@@ -102,7 +102,7 @@ echo Child::relay();
             .contains(Effects::OUTPUT | Effects::MAY_THROW), "{target}");
         assert_eq!(call(&module, "Base::relayPure", "static::pure").effects,
             Effects::PURE, "{target}");
-        assert!(call(&module, "main", "Child::relay").effects
+        assert!(call(&module, "{main}", "Child::relay").effects
             .contains(Effects::OUTPUT | Effects::MAY_THROW), "{target}");
     }
 }
@@ -128,7 +128,7 @@ echo Child::value();
         ("Child::relayParent", "parent::value")]
     {
         assert_eq!(call(&module, caller, callee).effects,
-            call(&module, "main", "Child::value").effects);
+            call(&module, "{main}", "Child::value").effects);
     }
 }
 
@@ -186,7 +186,7 @@ echo Middle::relay();
         let module = lower_for(source, target);
         assert!(call(&module, "Root::relay", "static::value").effects
             .contains(Effects::OUTPUT), "{target}");
-        assert!(call(&module, "main", "Middle::relay").effects
+        assert!(call(&module, "{main}", "Middle::relay").effects
             .contains(Effects::OUTPUT), "{target}");
     }
 }
@@ -208,9 +208,9 @@ echo wrap("abc"), update("def");
         assert!(!instructions.is_empty(), "missing {}", op.name());
         assert!(instructions.iter().all(|instruction| instruction.effects == op.default_effects()));
     }
-    assert!(!call(&module, "main", "wrap").effects
+    assert!(!call(&module, "{main}", "wrap").effects
         .intersects(Effects::READS_GLOBAL | Effects::WRITES_GLOBAL));
-    assert!(call(&module, "main", "update").effects.contains(Effects::WRITES_GLOBAL));
+    assert!(call(&module, "{main}", "update").effects.contains(Effects::WRITES_GLOBAL));
 }
 
 /// Implicit receivers do not consume the first user argument's bool-coercion effects.
@@ -278,7 +278,7 @@ Root::relay();
         let module = lower_for(source, target);
         assert!(call(&module, "Root::relay", "static::value").effects
             .contains(Effects::READS_HEAP | Effects::MAY_FATAL), "{target}");
-        assert!(call(&module, "main", "Root::relay").effects
+        assert!(call(&module, "{main}", "Root::relay").effects
             .contains(Effects::MAY_FATAL), "{target}");
     }
 }
@@ -306,7 +306,7 @@ echo Root::relay($argc);
             let module = lower_for(&source, target);
             assert!(call(&module, "Root::relay", "static::accept").effects
                 .contains(required | Effects::MAY_FATAL), "{target}: {literal}");
-            assert!(call(&module, "main", "Root::relay").effects.contains(required),
+            assert!(call(&module, "{main}", "Root::relay").effects.contains(required),
                 "{target}: {literal} caller summary");
         }
     }

@@ -7,6 +7,7 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::try_handlers::{
     TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
@@ -213,7 +214,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("add rdi, QWORD PTR [rbp - 16]");                       // pointer to the type byte
     emitter.instruction("add rdi, 2");                                          // strtod source = first byte after "d:"
     emitter.instruction("lea rsi, [rbp - 72]");                                 // strtod endptr = &scratch
-    emitter.instruction("call strtod");                                         // parse the float (stops at ';') -> xmm0, scratch=endptr
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // bounded conversion end pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // source base
     emitter.instruction("add r11, QWORD PTR [rbp - 16]");                       // pointer to the type byte

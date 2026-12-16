@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-**Source:** `src/parser/` — `expr/`, `stmt/`, `control.rs`, `attributes.rs`, `keyword_name.rs`, `ast/`, `mod.rs`
+**Source:** `crates/elephc-chopper/src/syntax/parser/` — `expr/`, `stmt/`, `control.rs`, `attributes.rs`, `keyword_name.rs`, `ast/`, `mod.rs`
 
 The parser takes the token stream from the [lexer](the-lexer.md) and builds an **Abstract Syntax Tree** (AST) — a tree structure that represents the program's meaning, not just its text.
 
@@ -32,7 +32,7 @@ The tree encodes that `2 * 3` happens before `+ 1` — **operator precedence** i
 
 ## The AST types
 
-**File:** `src/parser/ast/`
+**File:** `crates/elephc-chopper/src/syntax/parser/ast/`
 
 The AST has two main node types:
 
@@ -173,7 +173,7 @@ Each `Stmt` also carries a source `span` and an `attributes` list. The list is p
 
 Constructor property promotion is normalized during class-body parsing. A parameter such as `public int $id` in `__construct` becomes a `ClassProperty` plus a synthetic leading `PropertyAssign` statement equivalent to `$this->id = $id;`. Parameter defaults stay on the constructor signature rather than `ClassProperty.default`, matching PHP's distinction between promoted parameter defaults and property defaults. By-reference promoted parameters preserve a `by_ref` flag on the generated property so codegen can bind the property slot to the referenced argument or to a heap reference cell when a default value is used. Later passes otherwise see ordinary properties and ordinary constructor assignments.
 
-There is no `Declare` statement kind. `declare(directive=literal, ...)` is parsed by `src/parser/stmt/declare.rs` and lowered directly to `Synthetic`: the statement form `declare(strict_types=1);` becomes an empty `Synthetic(vec![])`, while the block form `declare(ticks=1) { ... }` (single statement, braced block, or alternative `: ... enddeclare;` syntax) becomes a `Synthetic` wrapping the body statements so they execute in the enclosing scope. Directive values must be literals; the parser enforces PHP's rules that `strict_types` takes only `0` or `1`, must be the very first statement in the script, and cannot use block mode. `ticks` and `encoding` are compile-time syntax only, but `strict_types` is applied: once the directive passes those checks, the parser records it on its per-file source profile (`crate::source::declare_strict_types`), which stamps `Stmt::strict_types` on every statement parsed afterwards. Because PHP requires the directive to be the file's first statement, "afterwards" is exactly "the rest of this file", and the flag survives include/autoload merging so the type checker can pick strict or coercive parameter binding per call site (`src/types/param_binding.rs`).
+There is no `Declare` statement kind. `declare(directive=literal, ...)` is parsed by `crates/elephc-chopper/src/syntax/parser/stmt/declare.rs` and lowered directly to `Synthetic`: the statement form `declare(strict_types=1);` becomes an empty `Synthetic(vec![])`, while the block form `declare(ticks=1) { ... }` (single statement, braced block, or alternative `: ... enddeclare;` syntax) becomes a `Synthetic` wrapping the body statements so they execute in the enclosing scope. Directive values must be literals; the parser enforces PHP's rules that `strict_types` takes only `0` or `1`, must be the very first statement in the script, and cannot use block mode. `encoding` is compile-time syntax only. `ticks` sets the value `crates/elephc-chopper/src/syntax/parser/ticks.rs` tracks for the file: after each statement, `parse_stmt` asks that module to wrap the statement as `Synthetic([stmt, \__elephc_tick(N);])` when php-src would emit a `TICKS` opcode after it (per item for `echo`/`global`/`static`/`unset` lists), and the internal `__elephc_tick` builtin lowers to a Core operation that counts statements and runs the tick functions. `strict_types` is applied: once the directive passes those checks, the parser records it on its per-file source profile (`crate::source::declare_strict_types`), which stamps `Stmt::strict_types` on every statement parsed afterwards. Because PHP requires the directive to be the file's first statement, "afterwards" is exactly "the rest of this file", and the flag survives include/autoload merging so the type checker can pick strict or coercive parameter binding per call site (`src/types/param_binding.rs`).
 
 ### Statement dispatch
 
@@ -285,7 +285,7 @@ references by specialization before EIR lowering. See
 | `ClassProperty` | `name`, `visibility`, `set_visibility`, `type_expr`, `hooks`, `readonly`, `is_final`, `is_static`, `is_abstract`, `by_ref`, `is_promoted`, `default`, `span`, `attributes` | A property declaration inside a class, trait, or interface, optionally carrying separate setter visibility, a parsed property type declaration, hook contract, static-property marker, by-reference promotion marker, or declaration-level attributes. A declarator list (`public int $a = 1, $b;`) yields one entry per name, and a class-body entry's `span` covers its own declarator (`$a = 1`) |
 | `ClassMethod` | `name`, `type_params`, `visibility`, `is_static`, `is_abstract`, `is_final`, `has_body`, `params`, `param_attributes`, `variadic`, `return_type`, `body`, `span`, `attributes` | A method declaration inside a class, trait, or interface, including source-order parameter attribute groups |
 | `CatchClause` | `exception_types`, `variable`, `body` | A catch arm. `exception_types` supports both single-type and PHP-style multi-catch (`TypeA | TypeB`), and `variable` is optional for PHP 8-style `catch (Exception)` |
-| `StaticReceiver` | `Named(Name)`, `Self_`, `Static`, `Parent` | Left-hand side of `ClassName::method()`, `self::method()`, `static::method()`, and `parent::method()` |
+| `StaticReceiver` | `Named(Name)`, `Generic(TypeExpr)`, `Self_`, `Static`, `Parent`, `Dynamic(Box<Expr>)` | Left-hand side of `ClassName::method()`, `self::method()`, `static::method()`, and `parent::method()`. `Generic` holds a generic class named with type arguments (`Box<int>::of(1)`) until monomorphization collapses it to `Named`. `Dynamic` is the runtime class-name expression of `$class::$property` and `$class::CONST` (a `$class::method()` call and `new $class()` are parsed into other nodes); constant folding rewrites a string-literal static-property receiver (`"Foo"::$p`) to `Named`, the type checker rejects every other dynamic receiver in compiled code, and `eval()` runs the PHP form through Magician's own parser |
 | `TraitUse` | `trait_names`, `type_args`, `adaptations`, `span` | A `use TraitA, TraitB { ... }` clause inside a class or trait body; `type_args` holds the type arguments of `use Holder<int>`, aligned with `trait_names` |
 | `TraitAdaptation` | `Alias { trait_name: Option<Name>, method, alias: Option<String>, visibility: Option<Visibility> }`, `InsteadOf { trait_name: Option<Name>, method, instead_of: Vec<Name> }` | PHP-style trait conflict resolution and aliasing |
 | `UseItem` / `UseKind` | `kind`, `name`, `alias` | Namespace import entries for `use`, `use function`, `use const`, and group-use declarations |
@@ -303,7 +303,7 @@ Every AST node carries a `Span` from the source, so error messages in later phas
 
 ## The Pratt parser
 
-**File:** `src/parser/expr/`
+**File:** `crates/elephc-chopper/src/syntax/parser/expr/`
 
 Parsing expressions with operators is the hardest part. Consider:
 
@@ -332,7 +332,9 @@ assignment          7          6         RIGHT (lvalue targets)
 ^  (bitwise XOR)   17         18         left
 &  (bitwise AND)   19         20         left
 == != <> === !==   21         22         left
-< > <= >= <=>      23         24         left
+<=>                21         22         left (compiled source)
+< > <= >=          23         24         left
+<=>                23         24         left (runtime eval fragments)
 |>                 24         25         left (dedicated Pipe node)
 << >>              25         26         left
 .  (concat)        27         28         left
@@ -346,6 +348,10 @@ unary (- ! ~ @ clone)  35                prefix
 **Left-associative** operators have `right_bp > left_bp`. This means `1 + 2 + 3` parses as `(1 + 2) + 3`.
 
 **Right-associative** operators have `right_bp < left_bp`. This means `2 ** 3 ** 4` parses as `2 ** (3 ** 4)`.
+
+In compiled source, `<=>` groups with equality, so `1 <=> 2 < 3` parses as
+`1 <=> (2 < 3)`. Runtime eval fragments retain the interpreter's ordering
+precedence for `<=>`.
 
 For `??`, the Pratt table still uses `BinOp::NullCoalesce` to assign binding power, but the parser builds a dedicated `ExprKind::NullCoalesce { value, default }` node rather than a generic `BinaryOp`.
 
@@ -470,7 +476,7 @@ After parsing a prefix, the parser checks for postfix operators:
 - `::` on a dynamic (non-name) receiver: `$obj::class` / `expr::class` builds `ObjectClassName`, and `$cls::method(args)` / `$cls::$method(args)` desugar to `call_user_func([$cls, $method], ...args)`; any other dynamic `$class::X` access is rejected
 - `++` / `--` in expression position on a property, static property, or array element: the postfix form desugars through `desugar_lvalue_incdec()` to an `ExprKind::Assignment` whose prelude captures the old value into a hidden `__elephc_incdec_*` temporary, so `$k = $this->i++;` reads the pre-increment value
 
-Member names after `->` / `?->` may be a plain identifier, a variable (`->$name`), a brace-enclosed expression (`->{$expr}`), or — per PHP 8's semi-reserved rule — any keyword (`->class`, `->print`, `->static`, ...), whose exact source spelling is preserved via the lexer's `TokenMetadata` and the shared bareword mapper in `src/parser/keyword_name.rs`. The same mapper serves named-argument labels, `::` scoped access, and method/constant declaration names.
+Member names after `->` / `?->` may be a plain identifier, a variable (`->$name`), a brace-enclosed expression (`->{$expr}`), or — per PHP 8's semi-reserved rule — any keyword (`->class`, `->print`, `->static`, ...), whose exact source spelling is preserved via the lexer's `TokenMetadata` and the shared bareword mapper in `crates/elephc-chopper/src/syntax/parser/keyword_name.rs`. The same mapper serves named-argument labels, `::` scoped access, and method/constant declaration names.
 
 At statement level, `stmt.rs` also parses `trait` declarations and class/trait-body `use` clauses. That `use` handling is intentionally context-sensitive so it does not interfere with closure capture lists like `function () use ($x) { ... }`.
 
@@ -488,7 +494,7 @@ parent::boot()   →  StaticMethodCall { receiver: Parent, method: "boot", args:
 
 ## Statement parsing
 
-**Files:** `src/parser/stmt/`, `src/parser/control.rs`
+**Files:** `crates/elephc-chopper/src/syntax/parser/stmt/`, `crates/elephc-chopper/src/syntax/parser/control.rs`
 
 Statement parsing is simpler — after `parse()` has peeled off top-level `extern` blocks, `stmt.rs` looks at the current token to decide what kind of statement to parse:
 

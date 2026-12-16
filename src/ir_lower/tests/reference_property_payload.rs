@@ -295,7 +295,7 @@ fn assert_bound_descriptor_shape(module: &crate::ir::Module, target: &str, bind_
     let main = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("the top-level body is lowered");
     assert!(
         !main.instructions.iter().any(|inst| inst.op == Op::ClosureBind),

@@ -124,6 +124,17 @@ fn collect_mode(
                 ),
             ));
         }
+        // phpext names its thunks itself (`elephc_php_invoke_N`); only user-chosen C names are checked.
+        let reserved = (!php).then(|| reserved_c_prefix(&c_name)).flatten();
+        if let Some(prefix) = reserved {
+            return Err(CompileError::new(
+                stmt.span,
+                &format!(
+                    "exported function '{}' maps to C symbol '{}', but the '{}' prefix is reserved for elephc's own runtime and bridge symbols; rename the export",
+                    name, c_name, prefix
+                ),
+            ));
+        }
         exports.insert(
             name.clone(),
             ExportedFunction {
@@ -137,6 +148,21 @@ fn collect_mode(
         );
     }
     Ok(exports)
+}
+
+/// C-symbol prefixes of elephc's own runtime and bridge entries.
+///
+/// An export there could collide with a runtime symbol (`__rt_*`), a Rust-called bridge entry
+/// (`__elephc_eval_*`, which the x86_64 emitter shims itself) or a host-facing helper
+/// (`elephc_php_*`, `elephc_mbstring_*`, `elephc_probe_*`), and the assembler or linker would
+/// report it only as "already defined". The fixed lifecycle names are checked first, so
+/// `elephc_init` and friends keep their own diagnostic.
+const RESERVED_C_PREFIXES: [&str; 5] =
+    ["__elephc_", "__rt_", "elephc_php_", "elephc_mbstring_", "elephc_probe_"];
+
+/// Returns the reserved runtime or bridge prefix a user export's C name starts with, if any.
+fn reserved_c_prefix(c_name: &str) -> Option<&'static str> {
+    RESERVED_C_PREFIXES.into_iter().find(|prefix| c_name.starts_with(prefix))
 }
 
 /// Returns the fixed lifecycle symbols reserved by every generated cdylib.
@@ -383,6 +409,23 @@ mod tests {
         ] {
             assert!(validate_signature("owned_string", &sig, Span::dummy()).is_ok());
             assert!(is_string_return_signature(&sig));
+        }
+    }
+
+    /// Reserves the runtime and bridge namespaces, but not names that merely contain them.
+    #[test]
+    fn reserves_the_runtime_and_bridge_c_prefixes() {
+        for (name, prefix) in [
+            ("__elephc_eval_x", "__elephc_"),
+            ("__rt_concat", "__rt_"),
+            ("elephc_php_native_object_retain", "elephc_php_"),
+            ("elephc_mbstring_variable_box_v1", "elephc_mbstring_"),
+            ("elephc_probe_init", "elephc_probe_"),
+        ] {
+            assert_eq!(reserved_c_prefix(name), Some(prefix), "{name}");
+        }
+        for name in ["elephc", "my__rt_helper", "elephc_phpinfo", "_rt_x", "foo_sysv_body"] {
+            assert_eq!(reserved_c_prefix(name), None, "{name}");
         }
     }
 

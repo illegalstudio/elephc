@@ -215,18 +215,93 @@ rmdir("gw");
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Verifies compiled PHP output for tempnam.
+/// Verifies canonical paths, fallback notices, and rejection of truncated C paths.
 #[test]
-fn test_tempnam() {
+fn test_tempnam_resolves_directory() {
     let (out, dir) = compile_and_run_in_dir(
-        r#"<?php
-$tmp = tempnam(".", "test");
-if (file_exists($tmp)) { echo "ok"; }
-unlink($tmp);
-"#,
+        r##"<?php
+function check_tempnam(string $directory, string $expected, string $prefix = "test"): void {
+    $path = tempnam($directory, $prefix);
+    echo dirname($path) === $expected
+        && realpath($path) === $path
+        && str_starts_with(basename($path), "test")
+        && file_exists($path) ? "ok\n" : "bad\n";
+    if ($path !== false) {
+        unlink($path);
+    }
+}
+
+function tempnam_notice(int $level, string $message): bool {
+    echo $level === E_NOTICE
+        && str_contains($message, "file created in the system") ? "notice\n" : "bad notice\n";
+    return true;
+}
+
+mkdir("target");
+mkdir("nested");
+mkdir("nested/inner");
+symlink("target", "alias");
+$cwd = getcwd();
+$target = (string) realpath("target");
+check_tempnam($cwd . "/target", $target);
+check_tempnam($cwd . "/nested/inner/../../target", $target);
+check_tempnam($cwd . "/./target", $target);
+check_tempnam("target", $target);
+check_tempnam("alias", $target);
+check_tempnam("target", $target, "nested/test");
+
+file_put_contents("regular-file", "x");
+set_error_handler("tempnam_notice");
+$system = (string) realpath(sys_get_temp_dir());
+check_tempnam("missing", $system);
+check_tempnam("regular-file", $system);
+check_tempnam("", $system);
+restore_error_handler();
+
+foreach (["target\0ignored", "target"] as $directory) {
+    $prefix = $directory === "target" ? "test\0ignored" : "test";
+    $argument = $directory === "target" ? "#2" : "#1";
+    try {
+        tempnam($directory, $prefix);
+        echo "accepted null byte\n";
+    } catch (ValueError $error) {
+        echo str_contains($error->getMessage(), $argument) ? "invalid\n" : "wrong argument\n";
+    }
+}
+echo count(glob("target/*")) === 0 ? "empty\n" : "file leaked\n";
+"##,
     );
-    assert_eq!(out, "ok");
     let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out, "ok\nok\nok\nok\nok\nok\nnotice\nok\nnotice\nok\nok\ninvalid\ninvalid\nempty\n");
+}
+
+/// Assembles the Mach-O cdylib runtime to catch invalid GOT fixups for tempnam data.
+#[test]
+fn test_tempnam_assembles_in_macho_cdylib_mode() {
+    use elephc::codegen::{generate_runtime_with_features_mode, RuntimeFeatures};
+    use elephc::codegen_support::platform::{Arch, Platform, Target};
+    use std::io::{ErrorKind, Write};
+    use std::process::{Command, Stdio};
+
+    let assembler = Command::new("clang")
+        .args(["-target", "arm64-apple-macos11", "-c", "-x", "assembler"])
+        .args(["-", "-o", "/dev/null"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut assembler = match assembler {
+        Ok(assembler) => assembler,
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(error) => panic!("could not start Clang: {error}"),
+    };
+    let target = Target::new(Platform::MacOS, Arch::AArch64);
+    let assembly = generate_runtime_with_features_mode(
+        8_388_608, target, RuntimeFeatures::all(), true, true,
+    );
+    let written = assembler.stdin.take().unwrap().write_all(assembly.as_bytes());
+    let output = assembler.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    written.unwrap();
 }
 
 /// Verifies compiled PHP output for disk space positive and ordered.

@@ -15,7 +15,7 @@ pub(in crate::codegen) fn runtime_user_function_sigs(module: &Module) -> HashMap
     let mut functions = module
         .functions
         .iter()
-        .filter(|function| !is_property_init_thunk_function(function))
+        .filter(|function| !function.flags.is_main && !is_property_init_thunk_function(function))
         .map(|function| (function.name.clone(), ir_function_sig(function)))
         .collect::<HashMap<_, _>>();
     for group in function_variants::collect_dispatch_groups(module) {

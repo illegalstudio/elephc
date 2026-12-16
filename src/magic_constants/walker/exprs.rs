@@ -24,6 +24,8 @@ use super::{walk_static_receiver, Pass};
 pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
     let span = expr.span;
     let kind = match expr.kind {
+        kind @ ExprKind::Runtime(_) => kind,
+        ExprKind::Reference(inner) => ExprKind::Reference(Box::new(walk_expr(*inner, pass))),
         ExprKind::MagicConstant(mc) => pass.transform_magic(span, mc),
 
         ExprKind::StringLiteral(value) => pass.transform_string(value),
@@ -143,6 +145,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
         },
         ExprKind::Closure {
             params,
+            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -168,6 +171,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             pass.leave_closure();
             ExprKind::Closure {
                 params: new_params,
+                param_attributes,
                 variadic,
                 variadic_by_ref,
                 variadic_type: new_variadic_type,
@@ -203,7 +207,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
-            class_name: pass.transform_class_reference(class_name, span),
+            class_name: pass.transform_constructed_class(class_name, span),
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::NewGeneric { class_type, args } => {
@@ -330,7 +334,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(walk_expr(*inner, pass))),
     };
-    Expr { kind, span: pass.transform_expr_span(span) }
+    pass.transform_expr(Expr { kind, span: pass.transform_expr_span(span) })
 }
 
 /// Transforms a `CallableTarget` by recursively walking any boxed expression inside it.
@@ -366,7 +370,7 @@ fn walk_instanceof_target<P: Pass>(
     span: Span,
 ) -> InstanceOfTarget {
     match target {
-        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(name),
+        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(pass.transform_instanceof_reference(name)),
         // A target that is no longer generic is an ordinary named target, and collapsing it
         // here keeps `InstanceOfTarget::Generic` out of every pass after instantiation.
         InstanceOfTarget::Generic(class_type) => {

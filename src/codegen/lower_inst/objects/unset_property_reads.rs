@@ -113,7 +113,7 @@ fn read_dynamic(
     } else {
         let hash = hash.expect("dynamic storage checked above");
         emit_dynamic_property_creation_deprecation(
-            ctx, class, hash, 16, 0, inst.span.map_or(0, |span| span.line),
+            ctx, None, class, hash, 16, 0, inst.span.map_or(0, |span| span.line),
         )?;
         create_null(ctx, hash);
     }

@@ -1,0 +1,2 @@
+# The runner verifies these upstream fixture bytes against the tagged php-src Git blobs.
+upstream/** -text -whitespace

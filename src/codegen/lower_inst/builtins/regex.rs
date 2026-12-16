@@ -9,6 +9,8 @@
 //! - `preg_match()` and `preg_match_all()` captures support raw locals and local
 //!   reference cells. `preg_match_all()` also accepts `PREG_PATTERN_ORDER`,
 //!   `PREG_SET_ORDER`, `PREG_OFFSET_CAPTURE`, and `PREG_UNMATCHED_AS_NULL`.
+//! - `preg_match()` with `$flags` / `$offset`, and `preg_match_all()` with `$offset`,
+//!   lower through `regex_match_window`.
 //! - `preg_match()` returns PHP `int|false`. The runtime uses `-1` for an invalid
 //!   pattern or the removed `/e` modifier; that path leaves `$matches` untouched.
 //! - Every `preg_replace_callback()` callback uses the descriptor ABI adapter, including
@@ -29,10 +31,13 @@ use super::super::callables;
 const PREG_SPLIT_FORCE_MIXED_RESULT: i64 = 1 << 30;
 const PREG_MATCH_ALL_SUPPORTED_FLAGS: i64 = 1 | 2 | 256 | 512;
 
-/// Lowers `preg_match(pattern, subject)` through the shared regex runtime helper.
+/// Lowers `preg_match(pattern, subject, &$matches?, flags?, offset?)` through the regex helpers.
 pub(crate) fn lower_preg_match(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::ensure_arg_count_between(inst, "preg_match", 2, 3)?;
+    super::ensure_arg_count_between(inst, "preg_match", 2, 5)?;
     super::regex_errors::emit_clear_error(ctx);
+    if inst.operands.len() > 3 {
+        return super::regex_match_window::lower_preg_match_extended(ctx, inst);
+    }
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
     let matches_slot = inst
@@ -56,12 +61,12 @@ pub(crate) fn lower_preg_match(ctx: &mut FunctionContext<'_>, inst: &Instruction
     super::store_if_result(ctx, inst)
 }
 
-/// Lowers `preg_match_all(pattern, subject, &$matches?, flags?)` through the regex helpers.
+/// Lowers `preg_match_all(pattern, subject, &$matches?, flags?, offset?)` through the regex helpers.
 pub(crate) fn lower_preg_match_all(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    super::ensure_arg_count_between(inst, "preg_match_all", 2, 4)?;
+    super::ensure_arg_count_between(inst, "preg_match_all", 2, 5)?;
     super::regex_errors::emit_clear_error(ctx);
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
@@ -73,18 +78,33 @@ pub(crate) fn lower_preg_match_all(
         .transpose()?
         .flatten();
     let flags = inst.operands.get(3).copied();
+    let offset = inst.operands.get(4).copied();
+    let casts = super::regex_match_window::precast_int_args(ctx, flags, offset)?;
     load_pattern_and_subject(ctx, pattern, subject)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => load_flags_arg(ctx, flags, "x5")?,
-        Arch::X86_64 => load_flags_arg(ctx, flags, "r8")?,
-    }
+    super::regex_match_window::load_flags(ctx, flags, &casts)?;
     emit_preg_match_all_flag_guard(ctx);
     if let Some(slot) = matches_slot {
+        super::regex_match_window::load_offset_arg(ctx, offset, &casts)?;
         abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
         super::regex_errors::emit_fold_exec_error_into_count(ctx);
         super::regex_errors::emit_push_last_error(ctx);
-        store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(PhpType::Mixed)))?;
+        let boxed = PhpType::Array(Box::new(PhpType::Mixed));
+        if flags.is_none() && offset.is_none() && !destination_holds_boxed_cells(ctx, slot, &boxed)? {
+            // The three-operand form is `crate::builtins::preg_capture_output_type()`'s typed
+            // PATTERN_ORDER matrix: every row is a list of strings.
+            let rows = PhpType::Array(Box::new(PhpType::Str));
+            emit_unbox_capture_matrix(ctx, &rows);
+            store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(rows)))?;
+        } else {
+            store_matches_array_on_success(ctx, slot, &boxed)?;
+        }
         super::regex_errors::emit_pop_last_error(ctx);
+    } else if offset.is_some() {
+        // The count-only helper has no start offset: count through the capture helper.
+        super::regex_match_window::load_offset_arg(ctx, offset, &casts)?;
+        abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
+        super::regex_errors::emit_fold_exec_error_into_count(ctx);
+        super::regex_match_window::discard_matches_array(ctx);
     } else {
         lower_preg_match_all_count(ctx);
         super::regex_errors::emit_fold_exec_error_into_count(ctx);
@@ -231,16 +251,18 @@ pub(crate) fn lower_preg_replace_callback(
     };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            // Materialize a boxed/union subject first: scalar coercion uses scratch
+            // registers that would otherwise clobber the already-loaded pattern.
+            load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
             load_string_arg(ctx, pattern, "x1", "x2", "preg_replace_callback pattern")?;
             abi::emit_symbol_address(ctx.emitter, "x3", &callback_target.entry_label);
             load_static_callback_env_arg(ctx, "x4", env_bytes, env_offset);
-            load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
         }
         Arch::X86_64 => {
+            load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
             load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace_callback pattern")?;
             abi::emit_symbol_address(ctx.emitter, "rdx", &callback_target.entry_label);
             load_static_callback_env_arg(ctx, "rcx", env_bytes, env_offset);
-            load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_replace_callback");
@@ -387,7 +409,7 @@ fn emit_descriptor_callback_wrapper(ctx: &mut FunctionContext<'_>) -> String {
         capture_types: Vec::new(),
         descriptor_prefix_types: Vec::new(),
         descriptor_return_type: Some(PhpType::Str),
-        invocation_scope_class_id: ctx.lexical_class_id(),
+        invocation_scope_class_id: ctx.callable_callback_scope(),
     };
     // Out of line: spliced here, the wrapper's `label_global` opened its own ELF section in the
     // middle of the caller, and `--debug-info` then failed to assemble any function using
@@ -531,8 +553,10 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
     let flags = inst.operands.get(3).copied();
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
+            // Materialize a boxed/union subject first: scalar coercion uses scratch
+            // registers that would otherwise clobber the already-loaded pattern.
             load_string_arg(ctx, subject, "x3", "x4", "preg_split subject")?;
+            load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
             load_limit_arg(ctx, limit, "x5")?;
             load_flags_arg(ctx, flags, "x6")?;
             ctx.emitter
@@ -540,8 +564,8 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
             // force boxed-Mixed split slots for EIR result layout
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
             load_string_arg(ctx, subject, "rdx", "rcx", "preg_split subject")?;
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
             load_limit_arg(ctx, limit, "r8")?;
             load_flags_arg(ctx, flags, "r9")?;
             ctx.emitter
@@ -555,19 +579,21 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
 }
 
 /// Loads pattern and subject string operands into the regex runtime ABI registers.
-fn load_pattern_and_subject(
+pub(super) fn load_pattern_and_subject(
     ctx: &mut FunctionContext<'_>,
     pattern: ValueId,
     subject: ValueId,
 ) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")?;
-            load_string_arg(ctx, subject, "x3", "x4", "preg subject")
+            // Materialize a boxed/union subject first: scalar coercion uses scratch
+            // registers that would otherwise clobber the already-loaded pattern.
+            load_string_arg(ctx, subject, "x3", "x4", "preg subject")?;
+            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")?;
-            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")
+            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")?;
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")
         }
     }
 }
@@ -577,7 +603,7 @@ fn load_pattern_and_subject(
 /// Named-argument lowering may materialize the default empty array when `$matches`
 /// was omitted. Only that empty allocation is count-only; unsupported global,
 /// static or other non-local storage must never silently discard capture output.
-fn optional_matches_local_slot(
+pub(super) fn optional_matches_local_slot(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<Option<LocalSlotId>> {
@@ -645,10 +671,12 @@ fn matches_local_slot(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Local
 /// The runtime returns `-1` when compilation or flag validation fails, and when
 /// `preg_match()` sees the removed `/e` modifier; that records `PREG_INTERNAL_ERROR`.
 /// The call's own match error (backtrack limit, malformed UTF-8), folded into the count as
-/// `MATCH_ERROR_COUNT` before `$matches` was written, also yields `false`.
+/// `MATCH_ERROR_COUNT` before `$matches` was written, also yields `false`; so does the
+/// capture helper's out-of-range `$offset`, which returns that same `-2` after recording
+/// `PREG_INTERNAL_ERROR` itself.
 /// The EIR result is a union, so its representation is a Mixed cell and the raw
 /// count must be boxed before storage.
-fn box_count_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
+pub(super) fn box_count_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let invalid_label = ctx.next_label("preg_count_invalid");
     let false_label = ctx.next_label("preg_count_false");
     let done_label = ctx.next_label("preg_count_done");
@@ -733,12 +761,72 @@ fn box_split_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether the capture destination is native `array<mixed>` storage, which must keep
+/// the runtime's boxed matrix.
+///
+/// A reference cell shared with an `array<mixed>` alias, and the raw side of a slot that only
+/// becomes such a cell on some paths, hold boxed cells for every other reader of that storage.
+/// The boxed matrix is a valid `array<mixed>`; typed rows written there would be read as boxes.
+/// Every other destination is either typed like the capture or boxed as a whole `Mixed` value.
+fn destination_holds_boxed_cells(
+    ctx: &FunctionContext<'_>, slot: LocalSlotId, boxed: &PhpType,
+) -> Result<bool> {
+    if ctx.local_stores_ref_cell_pointer(slot)
+        && ctx.ref_cell_payload_type(slot)?.codegen_repr() == *boxed
+    {
+        return Ok(true);
+    }
+    Ok(!ctx.local_ref_cell_representation_is_definite(slot)
+        && ctx.local_php_type(slot)?.codegen_repr() == *boxed)
+}
+
+/// Replaces the boxed capture matrix in the array result register with an owned `array<rows>`.
+///
+/// `__rt_preg_match_all_capture` boxes every row and every cell as Mixed, because its flags
+/// choose the shape at run time. A call that passes no flags can only return PATTERN_ORDER
+/// rows of strings, so the layout the checker types is rebuilt from the boxed matrix with the
+/// by-reference writeback conversion, and the boxed matrix is released. The failure array of
+/// an invalid pattern is empty and converts to an empty typed array. The count in the integer
+/// result register is preserved.
+fn emit_unbox_capture_matrix(ctx: &mut FunctionContext<'_>, rows: &PhpType) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let array = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdx",
+    };
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_push_reg(ctx.emitter, array);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, x1");                              // pass the boxed capture matrix to the conversion
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rdx");                            // pass the boxed capture matrix to the conversion
+        }
+    }
+    super::super::reference_arguments::emit_owned_typed_array_from_borrowed(ctx, rows);
+    // -- swap the typed matrix with the boxed one, which the helper no longer needs --
+    abi::emit_pop_reg(ctx.emitter, array);
+    abi::emit_push_reg(ctx.emitter, result);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, x1");                              // pass the boxed capture matrix to the release helper
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rdx");                            // pass the boxed capture matrix to the release helper
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
+    abi::emit_pop_reg(ctx.emitter, array);
+    abi::emit_pop_reg(ctx.emitter, result);
+}
+
 /// Stores the capture array only when the regex call succeeded, releasing the failure array otherwise.
 ///
 /// PHP leaves a caller-supplied `$matches` variable untouched when pattern compilation fails
 /// or `preg_match()` sees the removed `/e` modifier. The runtime reports that path with a `-1`
 /// count and a fresh empty array, so the lowering drops the array instead of writing it.
-fn store_matches_array_on_success(
+pub(super) fn store_matches_array_on_success(
     ctx: &mut FunctionContext<'_>,
     slot: LocalSlotId,
     raw_capture_type: &PhpType,
@@ -862,8 +950,7 @@ fn load_string_arg(
     len_reg: &str,
     context: &str,
 ) -> Result<()> {
-    require_string(ctx.value_php_type(value)?, context)?;
-    ctx.load_string_value_to_regs(value, ptr_reg, len_reg)
+    super::strings::load_value_as_string_to_regs(ctx, value, context, ptr_reg, len_reg)
 }
 
 /// Loads the optional `preg_split()` limit, using PHP's default `-1`.
@@ -876,7 +963,7 @@ fn load_limit_arg(ctx: &mut FunctionContext<'_>, limit: Option<ValueId>, reg: &s
 }
 
 /// Loads an optional preg flags integer, using PHP's default `0`.
-fn load_flags_arg(ctx: &mut FunctionContext<'_>, flags: Option<ValueId>, reg: &str) -> Result<()> {
+pub(super) fn load_flags_arg(ctx: &mut FunctionContext<'_>, flags: Option<ValueId>, reg: &str) -> Result<()> {
     let Some(flags) = flags else {
         abi::emit_load_int_immediate(ctx.emitter, reg, 0);
         return Ok(());
@@ -884,19 +971,8 @@ fn load_flags_arg(ctx: &mut FunctionContext<'_>, flags: Option<ValueId>, reg: &s
     require_integer_like(ctx.load_value_to_reg(flags, reg)?, "preg flags")
 }
 
-/// Verifies that a regex string operand is statically string-shaped.
-fn require_string(ty: PhpType, context: &str) -> Result<()> {
-    if ty == PhpType::Str {
-        return Ok(());
-    }
-    Err(CodegenIrError::unsupported(format!(
-        "{} for PHP type {:?}",
-        context, ty
-    )))
-}
-
 /// Verifies that a regex integer option is statically integer-like.
-fn require_integer_like(ty: PhpType, context: &str) -> Result<()> {
+pub(super) fn require_integer_like(ty: PhpType, context: &str) -> Result<()> {
     if matches!(ty, PhpType::Int | PhpType::Bool) {
         return Ok(());
     }

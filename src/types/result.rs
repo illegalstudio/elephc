@@ -50,6 +50,17 @@ pub(crate) type LoopStorageTypes = HashMap<(String, Span), TypeEnv>;
 /// Value reads keyed by body scope, source span and local name; visits join conservatively.
 pub(crate) type LocalValueReadTypes = HashMap<(String, Span, String), PhpType>;
 
+/// The types the checker proved for values that become container elements.
+///
+/// EIR keeps a hash `foreach` binding, a guard-narrowed `mixed` local and a branch merge as
+/// boxed cells, so the operand's storage alone cannot tell lowering which payload the
+/// checker's container type promises. The key is the body scope, the span of the value and
+/// the local the value reads directly, `None` for a branch merge. The local is part of the
+/// key because a synthesized node can share its span with its first operand. The value is
+/// `int`, `float`, `bool`, `string` or a loop binding's concrete array or hash; conflicting
+/// visits hold `None`.
+pub(crate) type ElementValueViews = HashMap<(String, Span, Option<String>), Option<PhpType>>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// Describes a statically-known access violation that PHP raises as a catchable
 /// exception at runtime instead of a compile-time rejection.
@@ -170,6 +181,25 @@ pub struct CheckResult {
     /// (enclosing body scope, `new` site) -> the instantiated class it resolved to, consumed by
     /// `generics::classes` as an AST rewrite. See `Checker::generic_new_sites` for the key.
     pub generic_new_sites: HashMap<(String, Span), std::collections::BTreeSet<String>>,
+    /// Whether the checked source can call `eval()` anywhere, including code the optimizer may
+    /// later remove. EIR lowering keeps an unresolved declared-initializer constant on the
+    /// eval-aware runtime lookup instead of reading native global storage when this is set.
+    pub program_contains_eval: bool,
+    /// Whether the program can build objects of its own classes from data it does not write
+    /// itself (`unserialize()` by any spelling, session decoding, PDO or mysqli object fetches,
+    /// `eval()`). The checker typed every untyped instance property `Mixed` for it, and lowering
+    /// and codegen keep every declared class and the SPL hooks for runtime-named hydration on
+    /// the same fact (`Module::can_hydrate_objects`).
+    pub program_can_hydrate_objects: bool,
+    /// The part of `program_can_hydrate_objects` that does not come from `eval()`: the program
+    /// names `unserialize` by some spelling or injects the session decoder. Lowering and codegen
+    /// keep every declared class and the SPL hooks on this fact (`Module::can_hydrate_objects`);
+    /// a literal `eval()` is tracked by the eval-demand analysis instead.
+    pub program_names_unserialize: bool,
+    /// Literal names a compiled `define()` declares anywhere in the checked source, including
+    /// calls inside functions. These names keep the native global lookup even in an eval-aware
+    /// program, because the compiled call writes native storage rather than an eval context.
+    pub native_defined_constants: HashSet<String>,
     pub global_env: TypeEnv,
     pub functions: HashMap<String, FunctionSig>,
     pub function_attribute_names: HashMap<String, Vec<String>>,
@@ -193,6 +223,18 @@ pub struct CheckResult {
     pub extern_classes: HashMap<String, ExternClassInfo>,
     pub extern_globals: HashMap<String, PhpType>,
     pub required_libraries: Vec<String>,
+    /// Subset of `required_libraries` whose bridge runtime some call site may reach.
+    ///
+    /// A library missing here was required only for extension identity by calls that
+    /// lower natively; EIR feature discovery remains authoritative for surviving calls.
+    pub runtime_bridge_libraries: Vec<String>,
+    /// Libraries required by builtins named as callable values (`name(...)`, a string
+    /// callback, or a literal kept by a declared `callable`).
+    ///
+    /// The reachability usage scan sees only direct calls, so it cannot prove that a callable
+    /// reference died with a pruned declaration; reconciliation keeps these libraries, and
+    /// their bridge runtimes, linked.
+    pub callable_builtin_libraries: Vec<String>,
     pub warnings: Vec<CompileWarning>,
     /// Statically-decided access violations lowered to runtime exception throws,
     /// keyed by the owning body scope and the source span of the offending
@@ -214,6 +256,8 @@ pub struct CheckResult {
     pub member_receiver_types: HashMap<(String, Span), Option<PhpType>>,
     /// Source-point element proofs for declared-array appends; conflicts disable projection.
     pub array_append_element_types: HashMap<(String, Span), Option<PhpType>>,
+    /// Checked scalar views of element-forming values; conflicting visits disable projection.
+    pub element_value_views: ElementValueViews,
     /// Source-point value read contracts; these never change a local's reference storage.
     pub local_value_read_types: LocalValueReadTypes,
     /// Checker-authorized call-argument sites that may widen one local to a boxed Mixed cell.
@@ -221,6 +265,16 @@ pub struct CheckResult {
     /// Reads proven to use native buffers on every checker visit to the source span.
     /// Buffer bounds checks cannot invoke PHP warning handlers.
     pub buffer_read_sites: HashSet<Span>,
+    /// See `Checker::scalar_guard_arg_sites`: arguments whose parameter binding, and returned
+    /// expressions whose declared scalar return, can throw `TypeError` at run time, kept
+    /// observable by the post-typecheck optimizer.
+    pub scalar_guard_arg_sites: HashSet<Span>,
+    /// Store sites that box a local on ONE path of a branch while the path that skips the store
+    /// keeps a concrete value (`Checker::regex_output_rebind_sites`). A subset of the
+    /// `mixed_storage_store_sites` keys. The post-typecheck optimizer keeps the code after such
+    /// a branch out of its arms: it was checked against `mixed`, which the skipping path does
+    /// not hold.
+    pub branch_boxed_store_sites: HashSet<Span>,
     /// See `Checker::first_class_builtin_call_types`.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
     /// Fixed-point array-local storage contracts keyed by function-like scope and loop span.
@@ -228,6 +282,11 @@ pub struct CheckResult {
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`
     /// target, so EIR lowering can give them boxed `Mixed` storage from their first store.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// `(local name, value span)` of each store into a declared `int`, `float`, `string` or
+    /// `bool` local that binds like a parameter of that type, with the declared type; a `++`/`--`
+    /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks
+    /// exactly these stores (`Checker::record_declared_scalar_store`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// The `unset()` arguments whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed at that position, so EIR lowering abandons the old frame slot (after releasing
     /// its value) instead of null-storing into it.
@@ -287,6 +346,10 @@ pub struct CheckResult {
     /// a non-empty packed array, as span -> the SET of local NAMES written there. Keyed like
     /// `local_bind_kill_sites`; the decision is idempotent, so post-typecheck clones need no veto.
     pub sparse_key_write_sites: HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls (`asort`, `ksort` with a string flag, ...) whose packed receiver
+    /// the checker retyped as an int-keyed hash, as call span -> the locals sharing that cell.
+    /// Lowering promotes the list to a hash at exactly these calls and nowhere else.
+    pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
     /// Typed scalar packed locals that may be promoted to a hash at run time; see
     /// [`PromotableArrays`].
     pub promotable_arrays: PromotableArrays,

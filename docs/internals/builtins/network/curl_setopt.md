@@ -27,7 +27,7 @@ _Implemented by an injected elephc-PHP prelude._
 ## Signature summary
 
 ```php
-function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool
+function curl_setopt(CurlHandle $handle, mixed $option, mixed $value): bool
 ```
 
 ## What the type checker enforces

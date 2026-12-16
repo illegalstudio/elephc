@@ -38,7 +38,7 @@ echo count($indexed), count($hashed), count($dynamic);
         let store = function.instructions.iter().find(|inst| matches!(inst.op, Op::ArraySet | Op::HashSet)).unwrap();
         assert!(store.effects.contains(storage_effects), "{name}: preserve actual container ownership effects");
         assert!(!store.effects.intersects(callback_effects), "{name}: {:?}", store.effects);
-        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         let call = main.instructions.iter().find(|inst| inst.op == Op::Call && match inst.immediate {
             Some(Immediate::Data(id)) => module.data.function_names.get(id.as_raw() as usize)
                 .is_some_and(|candidate| candidate == name),
@@ -46,7 +46,7 @@ echo count($indexed), count($hashed), count($dynamic);
         }).unwrap();
         assert!(!call.effects.intersects(callback_effects), "{name}: {:?}", call.effects);
     }
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     let call = main.instructions.iter().find(|inst| inst.op == Op::Call && match inst.immediate {
         Some(Immediate::Data(id)) => module.data.function_names.get(id.as_raw() as usize)
             .is_some_and(|candidate| candidate == "callbackCapableWriter"),

@@ -317,6 +317,13 @@ pub(crate) fn test_pcre2_header_path(target: Target, name: &str) -> PathBuf {
     test_pcre2_provider(target).include_dir.join(name)
 }
 
+/// Returns whether the aligned host PCRE2 provider declares the 10.43
+/// `PCRE2_EXTRA_CASELESS_RESTRICT` extra option used by PHP's `/r` modifier.
+pub(crate) fn pcre2_supports_caseless_restrict(target: Target) -> bool {
+    fs::read_to_string(test_pcre2_header_path(target, "pcre2.h"))
+        .is_ok_and(|header| header.contains("PCRE2_EXTRA_CASELESS_RESTRICT"))
+}
+
 /// Returns the library directory from the target-aligned PCRE2 test provider.
 pub(crate) fn test_pcre2_library_dir(target: Target) -> PathBuf {
     test_pcre2_provider(target).library_dir.clone()
@@ -596,10 +603,12 @@ fn normalized_output(output: Output) -> String {
         .join(" ")
 }
 
-/// Encodes the inherited allowlisted environment portion of the native fingerprint.
+/// Encodes PATH and SYSTEMROOT, matching `toolchain::fingerprinted_environment`.
+///
+/// Temporary directories are forwarded to recipe builds and are not hashed.
 fn fingerprinted_test_environment() -> String {
     let mut output = String::new();
-    for name in ["PATH", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT"] {
+    for name in ["PATH", "SYSTEMROOT"] {
         let value = std::env::var_os(name)
             .unwrap_or_else(OsString::new)
             .to_string_lossy()

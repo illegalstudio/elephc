@@ -565,7 +565,14 @@ pub(super) fn assignment_result_expr<'e>(
 /// codegen representation (`TaggedScalar`) would hide the int behind the nullable carrier.
 fn null_coalesce_value_type_for_merge(ctx: &LoweringContext<'_, '_>, value: &Expr) -> PhpType {
     match &value.kind {
-        ExprKind::Variable(name) => normalize_value_php_type(ctx.local_type(name)),
+        // A boxed local read as a container element produces its checked scalar (see
+        // `local_values::lower_local_value`), so the merge is planned from that scalar too.
+        ExprKind::Variable(name) => ctx
+            .local_load_php_type(name)
+            .and_then(|physical| {
+                element_values::projected_local_element_type(ctx, name, value.span, &physical)
+            })
+            .unwrap_or_else(|| normalize_value_php_type(ctx.local_type(name))),
         _ => null_only_call_merge_type(ctx, value)
             .unwrap_or_else(|| materialized_expr_type_for_merge(ctx, value)),
     }
@@ -782,6 +789,34 @@ pub(in crate::ir_lower) fn coerce_container_to_mixed_payload(
         {
             Op::HashToMixed
         }
+        (
+            PhpType::Mixed | PhpType::Union(_),
+            PhpType::AssocArray { value: target_value, .. },
+        ) if value.ir_type == IrType::Heap(IrHeapKind::Mixed) => {
+            // A boxed PHP array can contain either indexed-array or hash storage. Request
+            // superglobals have a fixed hash ABI, so unbox through a layout-neutral indexed
+            // view and let ArrayToHash inspect the runtime heap kind before the store. Calling
+            // the hash unbox helper directly would interpret an empty indexed array as a hash.
+            let list_view_ty = PhpType::Array(Box::new(target_value.codegen_repr()));
+            let effects = Op::mixed_unbox_effects(&list_view_ty);
+            let list_view = ctx.emit_owned_value(
+                Op::MixedUnbox,
+                vec![value.value],
+                None,
+                list_view_ty,
+                effects,
+                Some(span),
+            );
+            release_coerced_source_if_owned(ctx, value, Some(span));
+            return ctx.emit_value(
+                Op::ArrayToHash,
+                vec![list_view.value],
+                None,
+                target_ty.clone(),
+                Op::ArrayToHash.default_effects(),
+                Some(span),
+            );
+        }
         (PhpType::Mixed | PhpType::Union(_), _)
             if value.ir_type == IrType::Heap(IrHeapKind::Mixed) =>
         {
@@ -925,6 +960,7 @@ pub(super) fn receiver_name(receiver: &StaticReceiver) -> String {
         StaticReceiver::Self_ => "self".to_string(),
         StaticReceiver::Static => "static".to_string(),
         StaticReceiver::Parent => "parent".to_string(),
+        StaticReceiver::Dynamic(_) => "dynamic".to_string(),
     }
 }
 
@@ -940,7 +976,7 @@ pub(super) fn callable_target_name(target: &CallableTarget) -> String {
 }
 
 /// Returns a syntactic fallback PHP type for an expression.
-pub(super) fn fallback_expr_type(expr: &Expr) -> PhpType {
+pub(crate) fn fallback_expr_type(expr: &Expr) -> PhpType {
     normalize_value_php_type(infer_expr_type_syntactic(expr))
 }
 

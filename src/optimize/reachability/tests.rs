@@ -1250,6 +1250,66 @@ fn prune_recomputes_builtin_required_libraries() {
     );
 }
 
+/// Verifies a pruned call that needed the mbstring runtime stops enabling it while a live
+/// native UTF-8 check keeps the library linked for extension identity.
+#[test]
+fn prune_drops_runtime_bridge_owned_only_by_dead_calls() {
+    let (_, check) = prune(
+        "<?php function unused(string $text): void { echo mb_convert_encoding($text, 'UTF-8', 'SJIS'); } function valid(string $text): bool { return mb_check_encoding($text, 'UTF-8'); } var_dump(valid('Caffe'));",
+    );
+    assert!(
+        check.required_libraries.iter().any(|library| library == "elephc_mbstring"),
+        "the live native check keeps mbstring linked for extension identity"
+    );
+    assert!(
+        check.runtime_bridge_libraries.iter().all(|library| library != "elephc_mbstring"),
+        "only the pruned conversion reached the mbstring runtime"
+    );
+}
+
+/// Verifies a live call that needs the mbstring runtime keeps it after dead-call pruning.
+#[test]
+fn prune_keeps_runtime_bridge_of_live_calls() {
+    let (_, check) = prune(
+        "<?php function unused(string $text): bool { return mb_check_encoding($text, 'UTF-8'); } echo mb_convert_encoding('Caffe', 'UTF-8', 'SJIS');",
+    );
+    assert!(
+        check.runtime_bridge_libraries.iter().any(|library| library == "elephc_mbstring"),
+        "the live conversion still reaches the mbstring runtime"
+    );
+}
+
+/// Verifies a builtin returned as a declared `callable` literal keeps its bridge runtime next
+/// to a dead direct call; invoking it through a variable is a dynamic call, which keeps every
+/// function and so the direct call too.
+#[test]
+fn prune_keeps_runtime_bridge_of_returned_builtin_callable() {
+    let (_, check) = prune(
+        "<?php function unused(string $text): void { echo mb_convert_encoding($text, 'UTF-8', 'SJIS'); } function valid(string $text): bool { return mb_check_encoding($text, 'UTF-8'); } function pick(): callable { return 'mb_strlen'; } $f = pick(); var_dump(valid('Caffe'), $f('abc'));",
+    );
+    assert!(
+        check.runtime_bridge_libraries.iter().any(|library| library == "elephc_mbstring"),
+        "the live callable wrapper still reaches the mbstring runtime"
+    );
+}
+
+/// Verifies a builtin string callback keeps its bridge linked when the only direct call that
+/// required the same library is pruned.
+#[test]
+fn prune_keeps_library_of_builtin_string_callback() {
+    let (_, check) = prune(
+        "<?php function unused(string $text): int { return mb_strlen($text); } print_r(array_map('mb_strtoupper', ['a', 'b']));",
+    );
+    assert!(
+        check.required_libraries.iter().any(|library| library == "elephc_mbstring"),
+        "the live string callback still links mbstring"
+    );
+    assert!(
+        check.runtime_bridge_libraries.iter().any(|library| library == "elephc_mbstring"),
+        "the live string callback still reaches the mbstring runtime"
+    );
+}
+
 /// Verifies named builtin arguments preserve a live conditional bridge after dead-call pruning.
 #[test]
 fn prune_normalizes_builtin_arguments_before_recomputing_libraries() {
@@ -1487,6 +1547,14 @@ fn curl_prelude_dispatches_only_user_callables() {
     let program = crate::autoload::collect_aliases(program).expect("alias collection failed");
     let mut inventory = PreludeInventory::new();
     let program = crate::curl_prelude::inject_if_used(program, true, &mut inventory);
+    // The curl prelude's OpenBaseDir guard reads ini_get; the ini surface ships with the
+    // injection the production pipeline adds for a program that references it.
+    let program = crate::opcache_prelude::inject_ini_wrappers(
+        program,
+        crate::php_version::PhpVersion::default(),
+        &[],
+        &mut inventory,
+    );
     let program = crate::name_resolver::resolve(program).expect("fixture must resolve");
     let program = crate::func_args::desugar(program).expect("fixture must desugar");
     let program = crate::optimize::fold_constants(program);
@@ -1517,8 +1585,17 @@ fn curl_prelude_dispatches_only_user_callables() {
     hazardous_functions.sort_unstable();
     assert_eq!(
         hazardous_functions,
-        ["__elephc_curl_sync_read_slot", "curl_setopt"],
-        "the curl prelude's dynamic-dispatch sites changed"
+        [
+            "__elephc_curl_push_invoke",
+            "__elephc_curl_sync_read_slot",
+            "curl_multi_setopt",
+            "curl_setopt",
+        ],
+        "the curl prelude's dynamic-dispatch sites changed. `__elephc_curl_push_invoke` \
+         dispatches the CURLMOPT_PUSHFUNCTION callable through `call_user_func()`, exactly \
+         like the read dispatcher; `curl_multi_setopt` is listed because its \
+         CURLMOPT_PUSHFUNCTION validation calls `is_callable()`, which the scanner treats \
+         conservatively as a dynamic-function hazard."
     );
     assert!(
         hazardous_methods.is_empty(),

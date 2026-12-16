@@ -21,7 +21,9 @@ sidebar:
 | [`ctype_space()`](./type/ctype_space.md) | `(mixed $text): bool` | `bool` | ✓ | ✓ |
 | [`ctype_upper()`](./type/ctype_upper.md) | `(mixed $text): bool` | `bool` | ✓ | ✓ |
 | [`ctype_xdigit()`](./type/ctype_xdigit.md) | `(mixed $text): bool` | `bool` | ✓ | ✓ |
+| [`doubleval()`](./type/doubleval.md) | `(mixed $value): float` | `float` | ✓ | ✓ |
 | [`floatval()`](./type/floatval.md) | `(mixed $value): float` | `float` | ✓ | ✓ |
+| [`get_debug_type()`](./type/get_debug_type.md) | `(mixed $value): string` | `string` | ✓ | - |
 | [`get_resource_id()`](./type/get_resource_id.md) | `(resource $resource): int` | `int` | ✓ | ✓ |
 | [`get_resource_type()`](./type/get_resource_type.md) | `(resource $resource): string` | `string` | ✓ | ✓ |
 | [`gettype()`](./type/gettype.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
@@ -43,6 +45,6 @@ sidebar:
 | [`is_resource()`](./type/is_resource.md) | `(mixed $value): bool` | `bool` | ✓ | ✓ |
 | [`is_scalar()`](./type/is_scalar.md) | `(mixed $value): bool` | `bool` | ✓ | ✓ |
 | [`is_string()`](./type/is_string.md) | `(mixed $value): bool` | `bool` | ✓ | ✓ |
-| [`settype()`](./type/settype.md) | `(mixed $var, string $type): bool` | `bool` | ✓ | ✓ |
+| [`settype()`](./type/settype.md) | `(mixed &$var, string $type): bool` | `bool` | ✓ | ✓ |
 | [`strval()`](./type/strval.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
 | [`var_export()`](./type/var_export.md) | `(mixed $value, bool $return = false): mixed` | `mixed` | ✓ | - |

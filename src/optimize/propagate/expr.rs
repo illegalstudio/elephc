@@ -76,6 +76,10 @@ pub(crate) fn propagate_expr(expr: Expr, env: &ConstantEnv) -> Expr {
     };
     let span = expr.span;
     let kind = match expr.kind {
+        kind @ ExprKind::Runtime(_) => kind,
+        // A reference element names the STORAGE it aliases; substituting the variable's
+        // current constant would turn `[&$value]` into `[&1]` and break the alias.
+        ExprKind::Reference(inner) => ExprKind::Reference(inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -157,7 +161,19 @@ pub(crate) fn propagate_expr(expr: Expr, env: &ConstantEnv) -> Expr {
         ),
         ExprKind::ArrayLiteralMixed(entries) => ExprKind::ArrayLiteralMixed(
             entries.into_iter()
-                .map(|entry| entry.map_exprs(|expr| propagate_expr(expr, env)))
+                .map(|entry| match entry {
+                    // A reference entry names the variable whose storage the array aliases.
+                    // Propagating a constant into it would turn `[&$x]` into `[42]` and lose the
+                    // binding the lowering needs.
+                    crate::parser::ast::ArrayEntry::Reference(value) =>
+                        crate::parser::ast::ArrayEntry::Reference(value),
+                    crate::parser::ast::ArrayEntry::KeyReference(key, value) =>
+                        crate::parser::ast::ArrayEntry::KeyReference(
+                            propagate_expr(key, env),
+                            value,
+                        ),
+                    other => other.map_exprs(|expr| propagate_expr(expr, env)),
+                })
                 .collect(),
         ),
         ExprKind::Match {
@@ -219,6 +235,7 @@ pub(crate) fn propagate_expr(expr: Expr, env: &ConstantEnv) -> Expr {
         },
         ExprKind::Closure {
             params,
+            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -241,6 +258,7 @@ pub(crate) fn propagate_expr(expr: Expr, env: &ConstantEnv) -> Expr {
                 variadic.as_deref(), variadic_by_ref);
             ExprKind::Closure {
                 params: propagate_params(params),
+                param_attributes,
                 variadic,
                 variadic_by_ref,
                 variadic_type,

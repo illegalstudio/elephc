@@ -6,7 +6,7 @@ The process suites use one runner and the same versioned JSON format:
 | Suite | Workload | Variants |
 |---|---|---|
 | `native` | Integer sum, array reads, string concatenation | elephc, PHP, equivalent C (`-O2`) |
-| `magician` | Literal/dynamic eval, arithmetic, arrays, builtins, callables, includes | elephc native/eval, PHP native/eval |
+| [`magician`](../docs/internals/eval-runtime.md) | Compile-time and runtime `eval()` paths for arithmetic, arrays, builtins, callables, and includes | elephc native/eval, PHP native/eval |
 | `hot-path` | Equivalent position updates through different storage | elephc buffer, indexed array, associative array |
 
 ## Running
@@ -149,8 +149,10 @@ These small data files are Git history, not Actions artifacts or releases.
 The existing nightly `Repository Stats` workflow reads those durable records and
 any still-available benchmark artifacts, merges them into
 `data/{native,magician,hot-path}.json`, regenerates
-`assets/*.svg`, and publishes them together with repository statistics. It uses
-the existing Illegal Bot installation identity for a `[skip ci]` commit. Artifact
+`assets/*.svg`, and publishes them together with repository statistics. The same
+run regenerates the builtin documentation and pushes it as a second commit in the
+same push (CONTRIBUTING.md, "Generated documentation"). It uses
+the existing Illegal Bot installation identity for `[skip ci]` commits. Artifact
 reads use an Actions-read workflow token. Publication uses an isolated checkout
 of current `main`; concurrent updates trigger another merge and normal push,
 without changing the source checkout or force-pushing.

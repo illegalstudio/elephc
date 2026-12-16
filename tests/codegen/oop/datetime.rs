@@ -3177,374 +3177,49 @@ echo ($a <=> $b);
     assert_eq!(out, "101-1");
 }
 
-/// The `SUNFUNCS_RET_*` constants are deprecated since PHP 8.4, each read raising php-src's
-/// message at its line, interleaved with `echo`'s left-to-right output.
+/// Regression: a fixed-offset `DateTimeZone` keeps the offset spelling as its name and reports a
+/// positive east-of-UTC offset instead of falling back to the process default zone.
 #[test]
-fn test_sunfuncs_constants_read_deprecations() {
+fn test_datetime_zone_fixed_offset_name_and_get_offset() {
     let out = compile_and_run(
         r#"<?php
-set_error_handler(function (int $level, string $message, string $file, int $line): bool {
-    echo "[", $level, "] ", $message, " @", $line, "\n";
-    return true;
-});
-echo SUNFUNCS_RET_TIMESTAMP, SUNFUNCS_RET_STRING, SUNFUNCS_RET_DOUBLE, "\n";
+$east = new DateTimeZone("+04:05");
+echo $east->getName(), "|", $east->getOffset(new DateTime("2012-01-01 00:00:00"));
+echo "|";
+$west = new DateTimeZone("GMT-03:30");
+echo $west->getName(), "|", $west->getOffset(new DateTime("2012-01-01 00:00:00"));
 "#,
     );
-    let reason = "is deprecated since 8.4, as date_sunrise() and date_sunset() were deprecated in 8.1 @6";
+    assert_eq!(out, "+04:05|14700|-03:30|-12600");
+}
+
+/// Verifies `DateTimeZone` rejects unknown identifiers and `UTC±offset` spellings while still
+/// accepting tzdb backward links, abbreviations, and fixed-offset names.
+#[test]
+fn test_datetime_zone_constructor_validates_identifiers() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["Mars/Phobos", "UTC+3", "UTC+03:00", ""] as $name) {
+    try {
+        new DateTimeZone($name);
+        echo "accepted:";
+    } catch (DateInvalidTimeZoneException $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+foreach (["Etc/GMT+1", "EST5EDT", "GMT+3", "+03:00", "Europe/Paris", "Z"] as $name) {
+    $zone = new DateTimeZone($name);
+    echo $zone->getName(), "|";
+}
+echo "\n";
+"#,
+    );
     assert_eq!(
         out,
-        format!(
-            "[8192] Constant SUNFUNCS_RET_TIMESTAMP {reason}\n0[8192] Constant SUNFUNCS_RET_STRING {reason}\n1[8192] Constant SUNFUNCS_RET_DOUBLE {reason}\n2\n"
-        )
+        "DateTimeZone::__construct(): Unknown or bad timezone (Mars/Phobos)\n\
+DateTimeZone::__construct(): Unknown or bad timezone (UTC+3)\n\
+DateTimeZone::__construct(): Unknown or bad timezone (UTC+03:00)\n\
+DateTimeZone::__construct(): Unknown or bad timezone ()\n\
+Etc/GMT+1|EST5EDT|+03:00|+03:00|Europe/Paris|Z|\n"
     );
-}
-
-/// A builtin whose omitted argument defaults to a deprecated constant (`date_sunrise()`'s
-/// `$returnFormat = SUNFUNCS_RET_STRING`) does not report that constant: php-src's internal
-/// function never fetches it.
-#[test]
-fn test_builtin_default_deprecated_constant_stays_silent() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $level, string $message): bool {
-    echo $message, "\n";
-    return true;
-});
-$sunrise = date_sunrise(0);
-echo is_string($sunrise) ? "string" : "other", "\n";
-"#,
-    );
-    assert!(!out.contains("Constant SUNFUNCS_RET_STRING"), "{out}");
-    assert!(out.ends_with("string\n"), "{out}");
-}
-
-/// Class initialization keeps php-src's slot order (a non-private redeclaration evaluates in
-/// its parent's slot, before the parent's later properties), `getDefaultProperties()` replays
-/// only the static defaults visible on the reflected class (not a redeclared one, not an
-/// ancestor's private one), and `getStaticPropertyValue()` / `setStaticPropertyValue()`
-/// initialize the reflected class after their arguments, whether the property exists or not.
-#[test]
-fn test_date_rfc7231_slot_order_and_reflected_static_values() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $level, string $message): bool {
-    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
-    return true;
-});
-class P { public $a = DATE_RFC7231; public $b = MT_RAND_PHP; public $c = SUNFUNCS_RET_STRING; }
-class C extends P { public $b = E_STRICT; public $d = SUNFUNCS_RET_DOUBLE; }
-echo "new C\n";
-new C;
-class PS { public static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
-class CS extends PS { public static $s = DATE_ATOM; }
-$r = new ReflectionClass(CS::class);
-echo "gdp CS 1\n";
-$r->getDefaultProperties();
-echo "gdp CS 2\n";
-$r->getDefaultProperties();
-class P2 { private static $only = DateTime::RFC7231; }
-class C2 extends P2 { public static $other = MT_RAND_PHP; }
-echo "new C2\n";
-new C2;
-echo "gdp C2\n";
-(new ReflectionClass(C2::class))->getDefaultProperties();
-class A { public static $s = DateTime::RFC7231; public $i = MT_RAND_PHP; }
-echo "get A\n";
-(new ReflectionClass(A::class))->getStaticPropertyValue("s", DATE_RFC7231);
-echo "new A\n";
-new A;
-class P3 { public $i = DateTime::RFC7231; public static $s = "ok"; }
-class C3 extends P3 {}
-echo "set C3\n";
-(new ReflectionClass(C3::class))->setStaticPropertyValue("s", "x");
-echo "new C3\n";
-new C3;
-class P4 { public $i = DateTime::RFC7231; }
-class C4 extends P4 {}
-echo "missing C4\n";
-echo (new ReflectionClass(C4::class))->getStaticPropertyValue("missing", 1), "\n";
-echo "new C4\n";
-new C4;
-echo "end\n";
-"#,
-    );
-    assert_eq!(out, "new C\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant E_STRICT\nConstant SUNFUNCS_RET_STRING\nConstant SUNFUNCS_RET_DOUBLE\ngdp CS 1\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant MT_RAND_PHP\ngdp CS 2\nConstant MT_RAND_PHP\nnew C2\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\ngdp C2\nConstant MT_RAND_PHP\nget A\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nnew A\nset C3\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nnew C3\nmissing C4\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\n1\nnew C4\nend\n");
-}
-
-/// `eval()` matches the same slot order, visible-static replay, and static-property-value
-/// initialization as compiled code.
-#[test]
-fn test_date_rfc7231_eval_slot_order_and_reflected_static_values() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $level, string $message): bool {
-    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
-    return true;
-});
-eval('
-class P { public $a = DATE_RFC7231; public $b = MT_RAND_PHP; public $c = SUNFUNCS_RET_STRING; }
-class C extends P { public $b = E_STRICT; public $d = SUNFUNCS_RET_DOUBLE; }
-echo "new C\n";
-new C;
-class PS { public static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
-class CS extends PS { public static $s = DATE_ATOM; }
-$r = new ReflectionClass(CS::class);
-echo "gdp CS 1\n";
-$r->getDefaultProperties();
-echo "gdp CS 2\n";
-$r->getDefaultProperties();
-class P2 { private static $only = DateTime::RFC7231; }
-class C2 extends P2 { public static $other = MT_RAND_PHP; }
-echo "new C2\n";
-new C2;
-echo "gdp C2\n";
-(new ReflectionClass(C2::class))->getDefaultProperties();
-class A { public static $s = DateTime::RFC7231; public $i = MT_RAND_PHP; }
-echo "get A\n";
-(new ReflectionClass(A::class))->getStaticPropertyValue("s", DATE_RFC7231);
-echo "new A\n";
-new A;
-class P3 { public $i = DateTime::RFC7231; public static $s = "ok"; }
-class C3 extends P3 {}
-echo "set C3\n";
-(new ReflectionClass(C3::class))->setStaticPropertyValue("s", "x");
-echo "new C3\n";
-new C3;
-class P4 { public $i = DateTime::RFC7231; }
-class C4 extends P4 {}
-echo "missing C4\n";
-echo (new ReflectionClass(C4::class))->getStaticPropertyValue("missing", 1), "\n";
-echo "new C4\n";
-new C4;
-echo "end\n";
-');
-"#,
-    );
-    assert_eq!(out, "new C\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant E_STRICT\nConstant SUNFUNCS_RET_STRING\nConstant SUNFUNCS_RET_DOUBLE\ngdp CS 1\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant MT_RAND_PHP\ngdp CS 2\nConstant MT_RAND_PHP\nnew C2\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\ngdp C2\nConstant MT_RAND_PHP\nget A\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nnew A\nset C3\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nnew C3\nmissing C4\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\n1\nnew C4\nend\n");
-}
-
-/// Untyped property defaults typed by a predefined constant keep that constant's type: a
-/// `DATE_*` string alone or inside an array, and a float constant, are stored and read back.
-#[test]
-fn test_date_format_constants_as_untyped_property_defaults() {
-    let out = compile_and_run(
-        r#"<?php
-class F {
-    public $atom = DATE_ATOM;
-    public $list = [DATE_RSS, DATE_W3C];
-    public $pi = M_PI;
-    public $static = DATE_COOKIE;
-}
-$f = new F;
-echo $f->atom, "|", implode(",", $f->list), "|", round($f->pi, 2), "|", $f->static, "\n";
-"#,
-    );
-    assert_eq!(out, "Y-m-d\\TH:i:sP|D, d M Y H:i:s O,Y-m-d\\TH:i:sP|3.14|l, d-M-Y H:i:s T\n");
-}
-
-/// `getDefaultProperties()` re-evaluates the visible static defaults walking from the
-/// reflected class toward the root, each class's own statics in declaration order; a class
-/// initializes its own declarations before its trait imports; a property default that reads a
-/// user class constant reports that constant's deprecated read once, when php-src first
-/// evaluates the constant; and a shadowed private parent slot keeps its own declarer for
-/// `self::` (its value and its notice).
-#[test]
-fn test_date_rfc7231_reflection_traits_and_class_constant_defaults() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $level, string $message): bool {
-    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
-    return true;
-});
-class PS { protected static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
-class CS extends PS { public static $u = SUNFUNCS_RET_DOUBLE; }
-$r = new ReflectionClass(CS::class);
-$r->getDefaultProperties();
-echo "2nd CS\n";
-$r->getDefaultProperties();
-class G { public static $g = DateTime::RFC7231; public static $g2 = SUNFUNCS_RET_STRING; }
-class M extends G { public static $m = MT_RAND_PHP; public static $g2 = SUNFUNCS_RET_TIMESTAMP; }
-$r = new ReflectionClass(M::class);
-$r->getDefaultProperties();
-echo "2nd M\n";
-$r->getDefaultProperties();
-trait T { public $t = DATE_RFC7231; public static $ts = MT_RAND_PHP; }
-class U { public $a = SUNFUNCS_RET_STRING; use T; public $b = E_STRICT; public static $us = SUNFUNCS_RET_DOUBLE; }
-echo "new U\n";
-new U;
-$r = new ReflectionClass(U::class);
-$r->getDefaultProperties();
-echo "2nd U\n";
-$r->getDefaultProperties();
-class NC { public const C = DateTime::RFC7231; public $a = self::C; }
-echo "new NC\n";
-new NC;
-echo "new NC2\n";
-new NC;
-echo "read\n";
-echo strlen(NC::C), "\n";
-class ND extends NC { public $b = MT_RAND_PHP; }
-echo "new ND\n";
-new ND;
-class SP extends DateTime { private $a = self::RFC7231; public function pa() { return $this->a; } }
-class SC extends SP { public const string RFC7231 = "Y-m-d"; public $a = MT_RAND_PHP; }
-echo "new SC\n";
-$o = new SC;
-echo $o->pa(), "|", $o->a, "\n";
-echo "end\n";
-"#,
-    );
-    assert_eq!(out, "Constant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\n2nd CS\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nConstant SUNFUNCS_RET_STRING\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\n2nd M\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\nnew U\nConstant SUNFUNCS_RET_STRING\nConstant E_STRICT\nConstant DATE_RFC7231\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\n2nd U\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nnew NC\nConstant DateTimeInterface::RFC7231\nnew NC2\nread\n21\nnew ND\nConstant MT_RAND_PHP\nnew SC\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nD, d M Y H:i:s \\G\\M\\T|1\nend\n");
-}
-
-/// `eval()` matches the same replay order, trait order, class-constant caching, and shadowed
-/// private slot as compiled code. (Eval does not parse typed class constants yet, so its `SC`
-/// keeps no redeclaration, and an eval class extending `DateTime` cannot access a shadowed
-/// private property yet, so `SP` reads `DateTime::RFC7231` directly; its private slot is still
-/// evaluated once per initialized class.)
-#[test]
-fn test_date_rfc7231_eval_reflection_traits_and_class_constant_defaults() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $level, string $message): bool {
-    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
-    return true;
-});
-eval('
-class PS { protected static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
-class CS extends PS { public static $u = SUNFUNCS_RET_DOUBLE; }
-$r = new ReflectionClass(CS::class);
-$r->getDefaultProperties();
-echo "2nd CS\\n";
-$r->getDefaultProperties();
-class G { public static $g = DateTime::RFC7231; public static $g2 = SUNFUNCS_RET_STRING; }
-class M extends G { public static $m = MT_RAND_PHP; public static $g2 = SUNFUNCS_RET_TIMESTAMP; }
-$r = new ReflectionClass(M::class);
-$r->getDefaultProperties();
-echo "2nd M\\n";
-$r->getDefaultProperties();
-trait T { public $t = DATE_RFC7231; public static $ts = MT_RAND_PHP; }
-class U { public $a = SUNFUNCS_RET_STRING; use T; public $b = E_STRICT; public static $us = SUNFUNCS_RET_DOUBLE; }
-echo "new U\\n";
-new U;
-$r = new ReflectionClass(U::class);
-$r->getDefaultProperties();
-echo "2nd U\\n";
-$r->getDefaultProperties();
-class NC { public const C = DateTime::RFC7231; public $a = self::C; }
-echo "new NC\\n";
-new NC;
-echo "new NC2\\n";
-new NC;
-echo "read\\n";
-echo strlen(NC::C), "\\n";
-class ND extends NC { public $b = MT_RAND_PHP; }
-echo "new ND\\n";
-new ND;
-class SP { private $a = DateTime::RFC7231; }
-class SC extends SP { public $a = MT_RAND_PHP; }
-echo "new SC\\n";
-$o = new SC;
-echo $o->a, "\\n";
-echo "end\\n";
-');
-"#,
-    );
-    assert_eq!(out, "Constant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\n2nd CS\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nConstant SUNFUNCS_RET_STRING\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\n2nd M\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\nnew U\nConstant SUNFUNCS_RET_STRING\nConstant E_STRICT\nConstant DATE_RFC7231\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\n2nd U\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nnew NC\nConstant DateTimeInterface::RFC7231\nnew NC2\nread\n21\nnew ND\nConstant MT_RAND_PHP\nnew SC\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\n1\nend\n");
-}
-
-/// php-src evaluates the defaults of a class property that compatibly redeclares a trait
-/// property when execution reaches the class statement (the class's, then the trait's), and the
-/// winning default again when the class initializes, in the class's source order. A class
-/// constant read while another class member is declared is not evaluated until its first
-/// read. A dynamic call's default that reaches a deprecated read through an interface
-/// constant reports it once, at the calling line.
-#[test]
-fn test_date_rfc7231_trait_collisions_declaration_reads_and_interface_defaults() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $level, string $message, string $file, int $line): bool {
-    echo substr($message, 0, strpos($message, " is deprecated")), " @", $line, "\n";
-    return true;
-});
-echo "first\n";
-trait T { public $a = DATE_RFC7231; }
-class U { public $b = SUNFUNCS_RET_STRING; public $a = DATE_RFC7231; use T; }
-echo "second\n";
-new U;
-echo "third\n";
-new U;
-trait TS { public static $s = DATE_RFC7231; }
-class US { public static $b = SUNFUNCS_RET_STRING; public static $s = DATE_RFC7231; use TS; }
-echo "fourth\n";
-$r = new ReflectionClass(US::class);
-$r->getDefaultProperties();
-echo "again\n";
-$r->getDefaultProperties();
-class NC { public const C = DateTime::RFC7231; public static $a = self::C; }
-echo strlen(NC::C), "\n";
-echo "new NC\n";
-new NC;
-class NA { public const B = DATE_RFC7231; public const A = self::B; }
-echo strlen(NA::B), "\n";
-echo strlen(NA::A), "\n";
-interface I { public const C = DATE_RFC7231; }
-function f($a = I::C) { return strlen($a); }
-echo ("f")(), "\n";
-echo ("f")(), "\n";
-interface I2 { public const C = MT_RAND_PHP; }
-class K implements I2 {}
-function g($a = K::C) { return $a; }
-echo ("g")(), "\n";
-echo "end\n";
-"#,
-    );
-    assert_eq!(out, "first\nConstant DATE_RFC7231 @8\nConstant DATE_RFC7231 @8\nsecond\nConstant SUNFUNCS_RET_STRING @10\nConstant DATE_RFC7231 @10\nthird\nConstant DATE_RFC7231 @14\nConstant DATE_RFC7231 @14\nfourth\nConstant SUNFUNCS_RET_STRING @17\nConstant DATE_RFC7231 @17\nConstant SUNFUNCS_RET_STRING @17\nConstant DATE_RFC7231 @17\nagain\nConstant SUNFUNCS_RET_STRING @19\nConstant DATE_RFC7231 @19\nConstant DateTimeInterface::RFC7231 @20\n21\nnew NC\nConstant DATE_RFC7231 @25\n21\n21\nConstant DATE_RFC7231 @28\n21\n21\nConstant MT_RAND_PHP @33\n1\nend\n");
-}
-
-/// `eval()` matches the same trait-collision, class-constant, and interface-default notices as
-/// compiled code.
-#[test]
-fn test_date_rfc7231_eval_trait_collisions_declaration_reads_and_interface_defaults() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $level, string $message): bool {
-    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
-    return true;
-});
-eval('
-echo "first\\n";
-trait T { public $a = DATE_RFC7231; }
-class U { public $b = SUNFUNCS_RET_STRING; public $a = DATE_RFC7231; use T; }
-echo "second\\n";
-new U;
-echo "third\\n";
-new U;
-trait TS { public static $s = DATE_RFC7231; }
-class US { public static $b = SUNFUNCS_RET_STRING; public static $s = DATE_RFC7231; use TS; }
-echo "fourth\\n";
-$r = new ReflectionClass(US::class);
-$r->getDefaultProperties();
-echo "again\\n";
-$r->getDefaultProperties();
-class NC { public const C = DateTime::RFC7231; public static $a = self::C; }
-echo strlen(NC::C), "\\n";
-echo "new NC\\n";
-new NC;
-class NA { public const B = DATE_RFC7231; public const A = self::B; }
-echo strlen(NA::B), "\\n";
-echo strlen(NA::A), "\\n";
-interface I { public const C = DATE_RFC7231; }
-function f($a = I::C) { return strlen($a); }
-echo ("f")(), "\\n";
-echo ("f")(), "\\n";
-interface I2 { public const C = MT_RAND_PHP; }
-class K implements I2 {}
-function g($a = K::C) { return $a; }
-echo ("g")(), "\\n";
-echo "end\\n";
-');
-"#,
-    );
-    assert_eq!(out, "first\nConstant DATE_RFC7231\nConstant DATE_RFC7231\nsecond\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nthird\nConstant DATE_RFC7231\nConstant DATE_RFC7231\nfourth\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nagain\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant DateTimeInterface::RFC7231\n21\nnew NC\nConstant DATE_RFC7231\n21\n21\nConstant DATE_RFC7231\n21\n21\nConstant MT_RAND_PHP\n1\nend\n");
 }

@@ -575,3 +575,37 @@ unsafe fn eval_sprintf_numeric_warning_inner(
         Err(status) => status.code(),
     }
 }
+
+/// Fetches a PostgreSQL row for a runtime-declared class, returning -1 on a missing declaration.
+///
+/// # Safety
+/// The caller supplies four borrowed boxed argument cells and an output slot for the
+/// owned result or Throwable. The cells must remain live until the call returns.
+#[cfg(not(test))]
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_pgsql_runtime_fetch_v1(
+    args: *const *mut RuntimeCell, out: *mut ElephcEvalResult,
+) -> i32 {
+    std::panic::catch_unwind(|| unsafe {
+        if args.is_null() || out.is_null() { return EvalStatus::RuntimeFatal.code() }
+        clear_result(out);
+        let pointers = slice::from_raw_parts(args, 4);
+        if pointers.iter().any(|p| p.is_null()) { return EvalStatus::RuntimeFatal.code() }
+        let arguments: Vec<_> = pointers.iter()
+            .map(|&p| RuntimeCellHandle::from_raw(p).borrowed()).collect();
+        let Ok(bytes) = ElephcRuntimeOps::new().string_bytes(arguments[2]) else {
+            return EvalStatus::RuntimeFatal.code();
+        };
+        let Ok(name) = std::str::from_utf8(&bytes) else { return -1 };
+        let Some(ctx) = live_native_context_for_class(name).or_else(native_frame_active_eval_context) else { return -1 };
+        let Some(context) = ctx.as_mut() else { return -1 };
+        if context.abi_version() != ABI_VERSION { return EvalStatus::AbiMismatch.code() }
+        context.sync_global_eval_classes();
+        let mut values = ElephcRuntimeOps::with_context(ctx);
+        match interpreter::execute_context_pgsql_fetch(context, &arguments, &mut values) {
+            Ok(Some(outcome)) => write_outcome(outcome, out).code(),
+            Ok(None) => -1,
+            Err(status) => status.code(),
+        }
+    }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
+}

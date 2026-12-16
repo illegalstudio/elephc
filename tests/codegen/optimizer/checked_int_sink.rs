@@ -17,7 +17,7 @@ fn emit_main_ir(source: &str, extra_args: &[&str]) -> String {
     fs::write(&php_path, source).expect("write issue-623 EIR fixture");
     let mut command = elephc_cli_command(&dir);
     command.arg("--emit-ir").args(extra_args).arg(&php_path);
-    let output = command.output().expect("run elephc --emit-ir");
+    let output = command.output().expect("run elephc build --emit-ir");
     assert!(
         output.status.success(),
         "emit-ir failed: {}",
@@ -25,7 +25,7 @@ fn emit_main_ir(source: &str, extra_args: &[&str]) -> String {
     );
     let text = String::from_utf8(output.stdout).expect("EIR is UTF-8");
     let main = text
-        .split("function main(")
+        .split("function {main}(")
         .nth(1)
         .expect("EIR contains main")
         .split("\n  function ")

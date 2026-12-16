@@ -5,7 +5,7 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
-//! - Submodules group focused fixtures for aggregates, array search, merge, and union builtins, array slicing, stack, and range builtins, array set-operation builtins, array shape-transform builtins, and related suites.
+//! - Submodules group focused fixtures for aggregates, array search, merge, and union builtins, array slicing, stack, and range builtins, array set-operation builtins, array shape-transform builtins, sorted lists that became int-keyed hashes, and related suites.
 
 use crate::support::*;
 
@@ -35,5 +35,7 @@ mod set_ops;
 mod shape_transforms;
 #[path = "indexed/sorting.rs"]
 mod sorting;
+#[path = "indexed/sorted_list_layout.rs"]
+mod sorted_list_layout;
 #[path = "indexed/oob_reads.rs"]
 mod oob_reads;

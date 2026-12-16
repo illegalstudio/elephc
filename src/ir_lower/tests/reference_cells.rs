@@ -45,7 +45,7 @@ echo $items["key"];
             .split_once("main:\n")
             .expect("main assembly")
             .1
-            .split_once("@endfn name=main")
+            .split_once("@endfn name={main}")
             .expect("main end marker")
             .0;
         let (construction, arguments) = main.split_once("op=load_array_elem_ref_cell")
@@ -93,7 +93,7 @@ write_ref($outer[0]["k"]);
         let main = module
             .functions
             .iter()
-            .find(|function| function.name == "main")
+            .find(|function| function.flags.is_main)
             .expect("main function");
         let references = main
             .instructions

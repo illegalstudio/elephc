@@ -35,23 +35,45 @@ pub fn contracts() -> &'static [BuiltinContract] {
             #[cfg(not(feature = "curl"))]
             let curl_capacity = 0;
             let mut contracts = Vec::with_capacity(
-                crate::catalog_data::CONTRACTS.len()
+                crate::catalog_data::contract_count()
+                    + crate::catalog_filter::CONTRACTS.len()
+                    + crate::catalog_ftp::CONTRACTS.len()
                     + crate::catalog_gmp::CONTRACTS.len()
+                    + crate::catalog_intl::CONTRACTS.len()
                     + crate::catalog_locale::CONTRACTS.len()
+                    + crate::catalog_sodium::CONTRACTS.len()
+                    + crate::catalog_password::CONTRACTS.len()
                     + crate::catalog_mbstring::CONTRACTS.len()
                     + crate::catalog_pcntl::CONTRACTS.len()
+                    + crate::catalog_proc::CONTRACTS.len()
+                    + crate::catalog_readline::CONTRACTS.len()
                     + crate::catalog_tidy::CONTRACTS.len()
                     + crate::catalog_xml::CONTRACTS.len()
+                    + crate::catalog_pgsql::CONTRACTS.len()
+                    + crate::catalog_sysv::CONTRACTS.len()
+                    + crate::catalog_zip::CONTRACTS.len()
                     + crate::catalog_surfaces::SURFACE_CONTRACTS.len()
                     + curl_capacity,
             );
-            contracts.extend_from_slice(crate::catalog_data::CONTRACTS);
+            for group in crate::catalog_data::GROUPS {
+                contracts.extend_from_slice(group);
+            }
+            contracts.extend_from_slice(crate::catalog_filter::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_ftp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_gmp::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_intl::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_locale::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_sodium::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_password::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_mbstring::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_pcntl::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_proc::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_readline::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_tidy::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_xml::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_pgsql::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_sysv::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_zip::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_surfaces::SURFACE_CONTRACTS);
             #[cfg(feature = "curl")]
             contracts.extend_from_slice(crate::catalog_curl::CURL_CONTRACTS);
@@ -156,36 +178,26 @@ fn build_registry() -> Registry {
 mod tests {
     use super::*;
 
-    /// Verifies the shared catalog validates and exposes every compiler/eval surface.
+    /// Smallest catalog the registry may expose (the `curl` feature only adds to it). A
+    /// change that adds contracts never touches this floor, so two such changes cannot
+    /// collide on it; lower it only in the change that deliberately removes contracts.
+    const CONTRACT_FLOOR: usize = 1960;
+
+    /// Verifies the catalog has not shrunk and that every contract resolves by name and ID.
+    /// Per-contract validity (canonical names, stable IDs, strict order, which also rules
+    /// out duplicates) is asserted by `build_registry` on first lookup; a catalog module the
+    /// registry forgets to concatenate is an unused static, which the no-warnings gate rejects.
     #[test]
     fn catalog_is_valid_and_complete_for_all_contract_surfaces() {
-        // The PHP-visible `curl_*` surface is published only with the `curl`
-        // feature; see `crate::catalog_curl`'s module doc.
-        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
-        // +11 over main: the `__elephc_opcache_rt_*` runtime script-cache helpers this
-        // branch adds (see `support.rs` for the roll-call).
-        // +4: the `ptr_read_f32`/`ptr_write_f32`/`ptr_read_f64`/`ptr_write_f64` pointer builtins.
-        // +1: `buffer_ptr`, the payload address of a buffer.
-        // +5: SimpleXML loaders/import plus internal allocation and diagnostic helpers.
-        // +5: native heap usage, peak reset, and allocation/free counters.
-        // +8: FileInfo procedures and shared warning/deprecation helpers.
-        // +4: internal pointer/zval aliases used by extension hosting.
-        // +2: PHP 8.5 array value-edge functions.
-        // +23: the rest of the mysqli procedural surface (bind_result/fetch, async poll,
-        // statistics, warnings, change_user, ssl_set, statement attributes, and so on).
-        // +1: `__elephc_reflection_class_build`, the internal call that runs a compiled
-        // per-class `ReflectionClass` builder for `getDeclaringClass()`.
-        // +1: `__elephc_eval_reflection_class_build`, its eval twin for the class names
-        // eval-built member reflectors store.
-        // +24: the `tidy_*` procedures of the tidy prelude.
-        // +1: `__elephc_call_strict_types`, the internal strictness reader the random
-        // prelude's injected constructor calls.
-        // +7: the complete `ctype_*` surface (cntrl/graph/lower/print/punct/upper/xdigit).
-        // +2: the PHP-visible setlocale/nl_langinfo contracts declared by the locale prelude.
-        // +3: the internal libc setlocale and nl_langinfo helpers it calls.
-        // +3: `preg_grep`, `preg_last_error`, and `preg_last_error_msg`.
-        // +1: the internal `__elephc_set_memory_limit` runtime setter.
-        assert_eq!(contracts().len(), 1319 + curl_surface);
+        assert!(
+            contracts().len() >= CONTRACT_FLOOR,
+            "the shared catalog shrank to {} contracts (floor {CONTRACT_FLOOR})",
+            contracts().len()
+        );
+        for contract in contracts() {
+            assert_eq!(lookup(contract.name).map(|found| found.id), Some(contract.id));
+            assert_eq!(lookup_id(contract.id).map(|found| found.name), Some(contract.name));
+        }
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

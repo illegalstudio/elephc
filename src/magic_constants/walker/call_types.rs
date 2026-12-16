@@ -15,6 +15,7 @@ use super::Pass;
 
 /// Transforms a function reference's written type arguments without losing PHP fallback metadata.
 pub(super) fn walk_function_name<P: Pass>(name: Name, pass: &P, span: Span) -> Name {
+    let name = pass.transform_function_reference(name);
     let Some((base, arguments)) = crate::generics::split_written_instantiation(name.as_str()) else {
         return name;
     };

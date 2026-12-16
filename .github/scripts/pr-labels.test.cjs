@@ -43,6 +43,10 @@ test('unified benchmark paths retain tooling and Magician classification', () =>
   assert.ok(result.labels.includes('area:tooling-ci'));
 });
 
+test('standalone tools are classified as tooling', () => {
+  assert.deepEqual(selectAreas(['tools/difffuzz/src/main.rs']).labels, ['area:tooling-ci']);
+});
+
 test('distinctive domains are retained while areas are capped', () => {
   const result = classifyPullRequest({
     title: 'feat(eval): add dynamic execution',

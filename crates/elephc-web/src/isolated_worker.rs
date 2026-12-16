@@ -1,3 +1,4 @@
+//! Purpose:
 //! Isolated per-worker HTTP serving: prestart a threadless handler broker,
 //! register a TCP or inherited Unix listener, and stream isolated PHP responses
 //! through Tokio.

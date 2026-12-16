@@ -21,7 +21,8 @@
 //!   parameter boundary.
 
 use crate::errors::CompileError;
-use crate::parser::ast::Expr;
+use crate::names::Name;
+use crate::parser::ast::{CallableTarget, Expr, ExprKind, TypeExpr};
 use crate::span::Span;
 use crate::types::param_binding::{
     classify_param_binding, strict_param_binding_rejection, ParamBinding,
@@ -66,7 +67,6 @@ impl Checker {
         if !by_ref && *expected == PhpType::Void && actual.codegen_repr() == PhpType::Mixed {
             return Ok(());
         }
-
         if !by_ref && *expected == PhpType::DeclaredCallable {
             return self.require_declared_callable_arg(expected, actual, arg, env, context, owner);
         }
@@ -152,8 +152,75 @@ impl Checker {
             return Ok(());
         }
 
-        if Self::types_compatible(expected, actual) || self.type_accepts(expected, actual) {
+        // Exact scalar-to-scalar matches are the overwhelming common case and need none of
+        // the union/callable/numeric probes. Keep the classification for the shapes that
+        // can bind through a rewrite or a run-time guard.
+        let needs_classification = self.strict_types
+            || matches!(expected, PhpType::Union(_) | PhpType::Callable)
+            || matches!(
+                actual,
+                PhpType::Union(_) | PhpType::Callable | PhpType::Mixed | PhpType::TaggedScalar
+            );
+        if !needs_classification
+            && (Self::types_compatible(expected, actual) || self.type_accepts(expected, actual))
+        {
             return Ok(());
+        }
+        // A union can accept the value at runtime only through the rewrite below; an
+        // early `type_accepts` return would leave the raw scalar in `Mixed` storage.
+        let classified = classify_param_binding(expected, actual, arg);
+        let requires_binding = matches!(
+            classified,
+            ParamBinding::Cast(_)
+                | ParamBinding::Const(_)
+                | ParamBinding::Callable(_)
+                | ParamBinding::Deprecated(_)
+                | ParamBinding::TypeError(_)
+                | ParamBinding::NeedsRuntimeCheck(_)
+        );
+        if !requires_binding
+            && (Self::types_compatible(expected, actual) || self.type_accepts(expected, actual))
+        {
+            return Ok(());
+        }
+        // The compound-guard classifier reports `NeedsRuntimeCheck` for a union that still
+        // satisfies the declared type (`int|float` into `int`). The checker accepts that
+        // binding, and the ABI materializes the integer payload; only a union the checker does
+        // NOT already accept needs the explicit-cast diagnostic.
+        if matches!(&classified, ParamBinding::NeedsRuntimeCheck(_))
+            && (Self::types_compatible(expected, actual) || self.type_accepts(expected, actual))
+        {
+            return Ok(());
+        }
+        // PHP checks an object parameter at run time. A variable holding a union that names
+        // the declared class (plus scalar/array alternatives) is accepted here; EIR lowering
+        // emits the instance guard and extracts the payload on the accepted branch. Only
+        // re-runnable argument shapes are relaxed because that guard re-reads the variable.
+        if let PhpType::Object(class_name) = expected {
+            if let PhpType::Union(members) = actual {
+                let expected_object = PhpType::Object(class_name.clone());
+                let mentions_class = members
+                    .iter()
+                    .any(|member| Self::types_compatible(&expected_object, member));
+                let single_object = members
+                    .iter()
+                    .filter(|member| matches!(member, PhpType::Object(_)))
+                    .count()
+                    <= 1;
+                let rerunnable = matches!(
+                    arg.kind,
+                    crate::parser::ast::ExprKind::Variable(_)
+                        | crate::parser::ast::ExprKind::This
+                        | crate::parser::ast::ExprKind::BoolLiteral(_)
+                        | crate::parser::ast::ExprKind::Null
+                        | crate::parser::ast::ExprKind::IntLiteral(_)
+                        | crate::parser::ast::ExprKind::FloatLiteral(_)
+                        | crate::parser::ast::ExprKind::StringLiteral(_)
+                );
+                if mentions_class && single_object && rerunnable {
+                    return Ok(());
+                }
+            }
         }
         if by_ref && matches!(expected, PhpType::Object(_))
             && actual.codegen_repr() == PhpType::Mixed
@@ -176,9 +243,34 @@ impl Checker {
             {
                 return Ok(());
             }
+            // PHP's internal `parse_str()` has an untyped by-reference result:
+            // `zend_try_array_init()` replaces whatever the caller held (array, scalar,
+            // object, null, or an unset variable) with the parsed array. The prelude's
+            // documented `array` hint must not reject those call shapes; lowering seeds the
+            // slot with the empty array the parser creates and boxes it for the call.
+            //
+            // A reference-bound cell shared with a closure keeps the capture's static read
+            // type, so only an array cell (no storage change) or a Mixed cell (dynamic read)
+            // can receive the parsed array; a captured scalar keeps the diagnostic instead
+            // of misreading the replacement.
+            if context.eq_ignore_ascii_case("Function 'parse_str' parameter $result") {
+                if let crate::parser::ast::ExprKind::Variable(name) = &arg.kind {
+                    // Only a cell shared with a closure capture or a `=&` alias keeps
+                    // another static read type; an ordinary by-reference call promotion
+                    // does not.
+                    let shared_cell = self.by_ref_captured_locals.contains(name)
+                        || self.ref_assign_aliased_locals.contains(name);
+                    if !shared_cell
+                        || actual.is_php_array()
+                        || actual.codegen_repr() == PhpType::Mixed
+                    {
+                        return Ok(());
+                    }
+                }
+            }
             return self.require_compatible_arg_type(expected, actual, arg.span, context);
         }
-        match classify_param_binding(expected, actual, arg) {
+        match classified {
             ParamBinding::Identity | ParamBinding::Cast(_) | ParamBinding::Const(_) => Ok(()),
             ParamBinding::Callable(target) => {
                 let sig = self
@@ -192,7 +284,7 @@ impl Checker {
                             err.message.as_str(),
                         )
                     })?;
-                self.register_bound_callable_param_sig(owner, sig);
+                self.register_bound_callable_param_sig(owner, sig)?;
                 Ok(())
             }
             ParamBinding::ObjectGuard => Ok(()),
@@ -223,7 +315,7 @@ impl Checker {
                                 err.message.as_str(),
                             )
                         })?;
-                    self.register_bound_callable_param_sig(owner, sig);
+                    self.register_bound_callable_param_sig(owner, sig)?;
                     return Ok(());
                 }
                 self.require_compatible_arg_type(expected, actual, arg.span, context)
@@ -256,6 +348,49 @@ impl Checker {
                 .is_some_and(|info| !info.visible_property_is_declared(property)))
     }
 
+    /// Records an argument whose binding EIR lowering checks at run time, and whether a callee
+    /// exception summary can contain it (it sits in a function, method, closure or class body).
+    pub(crate) fn record_scalar_guard_arg_site(&mut self, span: Span) {
+        self.scalar_guard_arg_sites.insert(span);
+        if self.current_function.is_some()
+            || self.current_method.is_some()
+            || self.current_class.is_some()
+            || self.closure_depth > 0
+        {
+            self.summary_scalar_guard_arg_sites.insert(span);
+        }
+    }
+
+    /// Returns whether by-value parameter `index` declares PHP's `array` contract, alone or
+    /// in a union with classes and `null`: an unpacked element bound to it is checked at run
+    /// time from its value.
+    pub(crate) fn by_value_array_boundary_param(sig: &crate::types::FunctionSig, index: usize) -> bool {
+        sig.declared_params.get(index).copied().unwrap_or(false)
+            && !sig.ref_params.get(index).copied().unwrap_or(false)
+            && sig.params.get(index).is_some_and(|(_, ty)| {
+                crate::types::object_boundary::declared_param_boundary(ty)
+                    .is_some_and(|boundary| boundary.array)
+            })
+    }
+
+    /// Records a spread whose elements bind to a declared scalar parameter at or after
+    /// `param_idx`, or to an `array` contract there: they are checked at run time from their
+    /// values, so the call stays observable.
+    pub(crate) fn record_spread_scalar_guard_arg_site(
+        &mut self,
+        sig: &crate::types::FunctionSig,
+        param_idx: usize,
+        regular_param_count: usize,
+        span: Span,
+    ) {
+        if (param_idx..regular_param_count).any(|index| {
+            crate::types::param_binding::runtime_scalar_guard_param(sig, index).is_some()
+                || Self::by_value_array_boundary_param(sig, index)
+        }) {
+            self.record_scalar_guard_arg_site(span);
+        }
+    }
+
     /// Rejects a declared-parameter argument that `declare(strict_types=1)` forbids at this
     /// call site.
     ///
@@ -270,12 +405,49 @@ impl Checker {
     /// Returns the standard `<context> expects <expected>, got <actual>` mismatch extended with
     /// the `TypeError` PHP would throw at run time.
     pub(crate) fn require_strict_types_param_binding(
-        &self,
+        &mut self,
         expected: &PhpType,
         actual: &PhpType,
         span: Span,
         context: &str,
     ) -> Result<(), CompileError> {
+        // Every declared parameter binding passes through here, in both modes. EIR lowering
+        // checks a `mixed`/union argument bound to a declared scalar at run time; record the
+        // argument so the AST optimizer neither drops the call as pure nor prunes a
+        // `catch (TypeError)` around it. Nullable and by-reference parameters are filtered
+        // by lowering; recording them too only keeps a call observable.
+        let scalar_guard_declaration = matches!(
+            expected,
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool
+        ) || matches!(expected, PhpType::Union(members)
+            if !members.is_empty()
+                && members.iter().all(|member| matches!(
+                    member,
+                    PhpType::Int
+                        | PhpType::Float
+                        | PhpType::Str
+                        | PhpType::Bool
+                        | PhpType::False
+                        | PhpType::Void
+                )));
+        if scalar_guard_declaration
+            && crate::types::param_binding::runtime_scalar_guard_needed(
+                expected,
+                actual,
+                self.strict_types,
+            )
+        {
+            self.record_scalar_guard_arg_site(span);
+        }
+        // A `mixed` argument bound to PHP's `array` contract is checked at run time as well
+        // (`ParamBinding::ObjectGuard`). The optimizer has no entry check for an `array`
+        // parameter, which a statically typed array always satisfies, so the argument is
+        // recorded like a guarded scalar.
+        if crate::types::object_boundary::runtime_param_boundary(expected, actual)
+            .is_some_and(|boundary| boundary.array)
+        {
+            self.record_scalar_guard_arg_site(span);
+        }
         if !self.strict_types {
             return Ok(());
         }
@@ -287,14 +459,87 @@ impl Checker {
         }
     }
 
-    /// Returns the strict-call validation signature for Tidy's deliberately widened adapters.
+    /// Applies `declare(strict_types=1)` to the elements of fully static positional unpacks.
     ///
-    /// The injected prelude declares `$config` and `$encoding` as `mixed` so its runtime
-    /// adapters can reproduce internal Tidy's weak scalar coercion and TypeError ordering.
-    /// Under `declare(strict_types=1)` PHP's internal parameter parser still rejects scalars
-    /// against `array|string|null` and `?string`; restore those contract types for the
+    /// The planned-argument loops keep `...[0]` as one spread node and skip it, so without this
+    /// pass a literal unpack bypassed the strict check that the same value passed directly gets.
+    /// Only literal indexed arrays are flattened (`expand_planned_positional_spreads`); dynamic
+    /// unpacks keep their runtime binding. Each element is checked against the parameter it
+    /// binds, or against the declared variadic element type past the regular parameters.
+    ///
+    /// # Errors
+    /// Returns the strict binding mismatch for the first rejected element.
+    pub(crate) fn require_strict_types_static_spread_bindings(
+        &mut self,
+        sig: &FunctionSig,
+        args: &[Expr],
+        span: Span,
+        caller_env: &TypeEnv,
+        callee_desc: &str,
+    ) -> Result<(), CompileError> {
+        if !self.strict_types || !args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+            return Ok(());
+        }
+        let Some(expanded) = crate::types::call_args::expand_planned_positional_spreads(args) else {
+            return Ok(());
+        };
+        let regular_param_count = crate::types::call_args::regular_param_count(sig);
+        let variadic_index = crate::types::signatures::variadic_param_index(sig);
+        let variadic_elem_ty = self.variadic_argument_element_type(sig, span, callee_desc)?;
+        for (position, arg) in expanded.iter().enumerate() {
+            let (index, expected, context) = if position < regular_param_count {
+                let (name, ty) = &sig.params[position];
+                (position, ty.clone(), format!("{} parameter ${}", callee_desc, name))
+            } else if let (Some(index), Some(elem_ty)) = (variadic_index, variadic_elem_ty.as_ref()) {
+                let name = &sig.params[index].0;
+                (index, elem_ty.clone(), format!("{} variadic parameter ${}", callee_desc, name))
+            } else {
+                break;
+            };
+            if !sig.declared_params.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let actual = self.infer_type(arg, caller_env)?;
+            self.require_strict_types_param_binding(&expected, &actual, arg.span, &context)?;
+            // The scalar rule above only judges scalar-to-scalar pairs. A scalar, `false` or
+            // `null` element unpacked into a declared type with no compatible member (`int` or
+            // `false` into `array|string|null`, `null` into `string`) is a TypeError too.
+            // Callable slots keep their own string binding rules and are left to the planned
+            // binding.
+            let scalar_actual = matches!(
+                actual,
+                PhpType::Int
+                    | PhpType::Float
+                    | PhpType::Bool
+                    | PhpType::False
+                    | PhpType::Str
+                    | PhpType::Void
+            );
+            if scalar_actual && !Self::type_has_callable_member(&expected) {
+                self.require_compatible_arg_type(&expected, &actual, arg.span, &context)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns whether `ty` is `callable` or a union with a `callable` member.
+    fn type_has_callable_member(ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Union(members) => members.iter().any(Self::type_has_callable_member),
+            other => other.codegen_repr() == PhpType::Callable,
+        }
+    }
+
+    /// Returns the strict-call validation signature for prelude functions whose PHP-visible
+    /// parameters are deliberately widened to `mixed`.
+    ///
+    /// The injected Tidy prelude declares `$config` and `$encoding` as `mixed`, and the locale
+    /// prelude declares `setlocale()`'s `$locales` and `...$rest` as `mixed`, so their runtime
+    /// adapters can reproduce the internal functions' weak scalar coercion and TypeError
+    /// ordering. Under `declare(strict_types=1)` PHP's internal parameter parser still rejects
+    /// scalars against `array|string|null` and `?string`; restore those contract types for the
     /// checker's strict validation only, leaving weak-mode runtime behavior untouched.
-    pub(crate) fn tidy_strict_adapter_signature(
+    pub(crate) fn prelude_strict_adapter_signature(
         &self,
         function: Option<&str>,
         owner: Option<&str>,
@@ -304,16 +549,22 @@ impl Checker {
         if !self.strict_types {
             return None;
         }
-        let tidy_function = function.is_some_and(|name| {
+        let function_key = function.map(|name| name.trim_start_matches('\\').to_ascii_lowercase());
+        let tidy_function = function_key.as_deref().is_some_and(|name| {
             matches!(
-                name.trim_start_matches('\\').to_ascii_lowercase().as_str(),
+                name,
                 "tidy_parse_string" | "tidy_parse_file" | "tidy_repair_string" | "tidy_repair_file"
             )
         });
+        // A program's own global `setlocale()` replaces the prelude and keeps its declared types.
+        let setlocale_function = function_key.as_deref() == Some("setlocale")
+            && function
+                .and_then(|name| self.fn_decls.get(name))
+                .is_some_and(|decl| decl.internal_prelude);
         let tidy_method = owner
             .zip(callee_desc)
             .is_some_and(|(owner, callee_desc)| self.tidy_prelude_declares_method(owner, callee_desc));
-        if !tidy_function && !tidy_method {
+        if !tidy_function && !tidy_method && !setlocale_function {
             return None;
         }
         let mut adjusted = sig.clone();
@@ -322,19 +573,60 @@ impl Checker {
             if *ty != PhpType::Mixed {
                 continue;
             }
-            if name.eq_ignore_ascii_case("config") {
+            let array_string_or_null = if setlocale_function {
+                name.eq_ignore_ascii_case("locales")
+            } else {
+                name.eq_ignore_ascii_case("config")
+            };
+            if array_string_or_null {
                 *ty = self.normalize_union_type(vec![
                     PhpType::php_array(),
                     PhpType::Str,
                     PhpType::Void,
                 ]);
                 changed = true;
-            } else if name.eq_ignore_ascii_case("encoding") {
+            } else if !setlocale_function && name.eq_ignore_ascii_case("encoding") {
                 *ty = self.normalize_union_type(vec![PhpType::Str, PhpType::Void]);
                 changed = true;
             }
         }
+        // Call validation reads a declared variadic's element type from its source type
+        // expression, so `...$rest` is narrowed there rather than in its collector storage type.
+        if setlocale_function {
+            if let Some(slot) = crate::types::signatures::variadic_param_index(&adjusted)
+                .and_then(|index| adjusted.param_type_exprs.get_mut(index))
+                .filter(|slot| slot.as_ref().is_some_and(Self::is_mixed_type_expr))
+            {
+                *slot = Some(TypeExpr::Union(vec![
+                    TypeExpr::Named(Name::unqualified("array")),
+                    TypeExpr::Str,
+                    TypeExpr::Named(Name::unqualified("null")),
+                ]));
+                changed = true;
+            }
+        }
         changed.then_some(adjusted)
+    }
+
+    /// Returns the strict-call validation signature for a first-class callable whose target
+    /// is a prelude function with widened `mixed` parameters, or `None` for any other target.
+    pub(crate) fn first_class_prelude_strict_adapter_signature(
+        &self,
+        target: &CallableTarget,
+        sig: &FunctionSig,
+    ) -> Option<FunctionSig> {
+        let CallableTarget::Function(name) = target else {
+            return None;
+        };
+        let function = self
+            .canonical_function_name_folded(name.as_str())
+            .unwrap_or_else(|| name.as_str().to_string());
+        self.prelude_strict_adapter_signature(Some(&function), None, None, sig)
+    }
+
+    /// Returns whether `type_expr` is the bare `mixed` a prelude adapter declares.
+    fn is_mixed_type_expr(type_expr: &TypeExpr) -> bool {
+        matches!(type_expr, TypeExpr::Named(name) if name.as_str().eq_ignore_ascii_case("mixed"))
     }
 
     /// Returns whether `callee_desc` names a method declared by the injected `tidy` class.
@@ -434,6 +726,35 @@ impl Checker {
         context: &str,
         owner: Option<(&str, &str)>,
     ) -> Result<(), CompileError> {
+        let events_before = self.callable_param_record_events;
+        self.bind_declared_callable_arg(expected, actual, arg, env, context, owner)?;
+        // A closure or callable array was recorded (or poisoned) by the call walk before it got
+        // here. Any other value (a runtime string, an object, a boxed value, a ternary of
+        // names) reached the parameter without a signature, so the record must stop
+        // describing the other callers' callbacks as if they were the only ones.
+        if let Some((owner_name, param_name)) = owner {
+            if self.callable_param_record_events == events_before
+                && actual.codegen_repr() != PhpType::Callable
+            {
+                if self.poison_callable_param_sig((owner_name.to_string(), param_name.to_string())) {
+                    self.reresolve_after_callable_record_change(owner_name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Binds one argument to a declared `callable` parameter (see
+    /// [`Self::require_declared_callable_arg`], which adds the record of an unresolved one).
+    fn bind_declared_callable_arg(
+        &mut self,
+        expected: &PhpType,
+        actual: &PhpType,
+        arg: &Expr,
+        env: &TypeEnv,
+        context: &str,
+        owner: Option<(&str, &str)>,
+    ) -> Result<(), CompileError> {
         // A spread element bound through a projection (`["ucfirst", ...][0]`) is not a bare
         // literal; record what it may carry, since the projected type can be `mixed`.
         self.record_static_callable_literals(arg);
@@ -482,7 +803,7 @@ impl Checker {
                 .map_err(|err| {
                     Self::param_binding_error(expected, actual, arg, context, err.message.as_str())
                 })?;
-            self.register_bound_callable_param_sig(owner, sig);
+            self.register_bound_callable_param_sig(owner, sig)?;
             if let crate::parser::ast::CallableTarget::Function(name) = &target {
                 self.declared_callable_names.insert(name.as_str().to_string());
             }
@@ -631,7 +952,9 @@ impl Checker {
                     match entry {
                         ArrayEntry::Spread(value)
                         | ArrayEntry::Keyed(_, value)
-                        | ArrayEntry::Value(value) => {
+                        | ArrayEntry::Value(value)
+                        | ArrayEntry::Reference(value)
+                        | ArrayEntry::KeyReference(_, value) => {
                             self.record_static_callable_literal_element(value);
                         }
                     }
@@ -682,18 +1005,88 @@ impl Checker {
         self.declared_callable_names.insert(function.as_str().to_string());
     }
 
+    /// Records the signature a bound callable gives the owner's parameter and, when that
+    /// changes the merged record of a function already resolved, walks the callee again: its
+    /// body and return type were inferred from the previous record (`return $f($s)` typed by
+    /// the first caller's callback).
     fn register_bound_callable_param_sig(
         &mut self,
         owner: Option<(&str, &str)>,
         sig: FunctionSig,
-    ) {
+    ) -> Result<(), CompileError> {
         let Some((owner_name, param_name)) = owner else {
-            return;
+            return Ok(());
         };
         let key = (owner_name.to_string(), param_name.to_string());
-        if self.callable_param_sigs.get(&key) != Some(&sig) {
-            self.callable_param_sigs.insert(key, sig);
+        if self.record_callable_param_sig(key, sig) {
+            self.reresolve_after_callable_record_change(owner_name)?;
         }
+        Ok(())
+    }
+
+    /// Returns whether callbacks can reach function `owner` from a call the checker does not
+    /// see, so one visible call site proves nothing about what its callable parameters hold.
+    ///
+    /// That is the case for a function named outside a direct call (string literal, literal
+    /// callable argument, first-class callable: `call_user_func('f', $cb)`, `f(...)`), for an
+    /// `#[Export]`ed function (a library caller supplies the callback), for a function a
+    /// literal `eval` fragment calls, and for every function when an `eval` of a runtime
+    /// string is present or Reflection that can invoke a function is (see
+    /// `callbacks_reach_from_unseen_code`). A callee
+    /// reached through a callable whose NAME is only computed at run time is not detectable
+    /// here.
+    fn callable_param_has_unseen_callers(&self, owner: &str) -> bool {
+        if self.callbacks_reach_from_unseen_code {
+            return true;
+        }
+        let key = crate::names::php_symbol_key(owner.trim_start_matches('\\'));
+        if self.indirect_function_names.contains(&key) {
+            return true;
+        }
+        self.fn_decls
+            .get(owner)
+            .is_some_and(|decl| crate::exports::attributes_mark_export(&decl.attributes))
+    }
+
+    /// Records the signature of one callback bound to a callable parameter, merged with what
+    /// every other caller bound before.
+    ///
+    /// A fact recorded here must hold for EVERY callback that can reach the parameter: two
+    /// callbacks that disagree on any part of their contract (parameter list, by-reference
+    /// flags, defaults, variadics, result type) degrade the record to the opaque placeholder,
+    /// which readers treat as "no signature" (boxed `mixed` result, untyped arguments), and so
+    /// does a parameter whose function has callers the checker cannot see. Returns whether the
+    /// record changed, so a respecialization loop converges: opaque is absorbing.
+    pub(crate) fn record_callable_param_sig(
+        &mut self,
+        key: (String, String),
+        sig: FunctionSig,
+    ) -> bool {
+        self.callable_param_record_events += 1;
+        let incoming = if self.callable_param_has_unseen_callers(&key.0) {
+            FunctionSig::opaque_callable()
+        } else {
+            sig
+        };
+        let merged = match self.callable_param_sigs.get(&key) {
+            None => incoming,
+            Some(_) if self.callable_param_declared_origin.remove(&key) => incoming,
+            Some(existing) if existing.is_opaque_callable() => return false,
+            Some(_) if incoming.is_opaque_callable() => incoming,
+            Some(existing) if existing.same_callback_contract(&incoming) => return false,
+            Some(_) => FunctionSig::opaque_callable(),
+        };
+        if self.callable_param_sigs.get(&key) == Some(&merged) {
+            return false;
+        }
+        self.callable_param_sigs.insert(key, merged);
+        true
+    }
+
+    /// Degrades a callable parameter's record because a callback bound to it has no
+    /// statically known signature. Returns whether the record changed.
+    pub(crate) fn poison_callable_param_sig(&mut self, key: (String, String)) -> bool {
+        self.record_callable_param_sig(key, FunctionSig::opaque_callable())
     }
 }
 

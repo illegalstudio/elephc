@@ -1173,9 +1173,9 @@ fn curl_copy_handle_preserves_stdout_mode_over_a_rooted_write_callback() {
     assert_eq!(out, "hello-curl|TRUE|SILENT");
 }
 
-/// The callback options this build does NOT implement stay honestly rejected:
-/// `curl_setopt()` answers `false` and emits PHP's unsupported-option warning rather than
-/// an inert `true`.
+/// `CURLOPT_FNMATCH_FUNCTION` stays honestly rejected because this build cannot invoke it;
+/// `CURLOPT_PREREQFUNCTION` and `CURLOPT_SSH_HOSTKEYFUNCTION` are accepted and validated
+/// like php-src does, even though only the prereq callback has a transfer path here.
 #[test]
 fn curl_remaining_callback_options_stay_rejected() {
     if skip_without_curl_native("curl_remaining_callback_options_stay_rejected") {
@@ -1190,5 +1190,65 @@ fn curl_remaining_callback_options_stay_rejected() {
         echo curl_setopt($ch, CURLOPT_SSH_HOSTKEYFUNCTION, $cb) ? "T" : "F";
         "#,
     );
-    assert_eq!(out, "FFF");
+    assert_eq!(out, "FTT");
+}
+
+/// php-src raises `ValueError` when a read callback returns an integer other than 0,
+/// `CURL_READFUNC_PAUSE`, or `CURL_READFUNC_ABORT`; the transfer aborts instead of
+/// silently claiming zero bytes.
+#[test]
+fn curl_readfunction_invalid_integer_return_throws_value_error() {
+    if skip_without_curl_native("curl_readfunction_invalid_integer_return_throws_value_error") {
+        return;
+    }
+    let server = LocalHttpServer::spawn_hello();
+    let url = server.url("/echo");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_UPLOAD, true);
+        curl_setopt($ch, CURLOPT_INFILESIZE, 4);
+        curl_setopt($ch, CURLOPT_READFUNCTION, function (CurlHandle $ch, $fd, int $length): int {{
+            return 42;
+        }});
+        try {{
+            curl_exec($ch);
+            echo "no-throw\n";
+        }} catch (ValueError $e) {{
+            echo $e->getMessage(), "\n";
+        }}
+        "#
+    ));
+    assert_eq!(
+        out,
+        "The CURLOPT_READFUNCTION callback must return a string or CURL_READFUNC_ABORT or CURL_READFUNC_PAUSE\n"
+    );
+}
+
+/// `CURLOPT_PREREQFUNCTION` runs after the connection is established and before the
+/// request is sent; returning `CURL_PREREQFUNC_OK` lets the transfer proceed.
+#[test]
+fn curl_prereqfunction_fires_before_the_transfer() {
+    if skip_without_curl_native("curl_prereqfunction_fires_before_the_transfer") {
+        return;
+    }
+    let server = LocalHttpServer::spawn_hello();
+    let url = server.url("/echo");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $fired = false;
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_PREREQFUNCTION, function (
+            CurlHandle $ch, string $primary_ip, string $local_ip, int $primary_port, int $local_port
+        ) use (&$fired): int {{
+            $fired = $primary_ip !== "" && $local_ip !== "" && $primary_port > 0 && $local_port > 0;
+            return CURL_PREREQFUNC_OK;
+        }});
+        $body = curl_exec($ch);
+        echo $fired && str_contains($body, "method=GET") ? "fired" : "bad";
+        "#,
+    ));
+    assert_eq!(out, "fired");
 }

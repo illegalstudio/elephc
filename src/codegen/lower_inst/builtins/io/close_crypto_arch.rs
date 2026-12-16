@@ -8,14 +8,15 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Tears down the TLS session attached to the current fd result, if one exists.
 pub(super) fn emit_tls_session_teardown_for_current_fd(ctx: &mut FunctionContext<'_>) {
     let skip = ctx.next_label("tls_teardown_skip");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_tls_sessions");
-            ctx.emitter.instruction("ldr x10, [x9, x0, lsl #3]");               // load the TLS session handle for this descriptor
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::TlsSessions, "x0", "x9", "x10");
+            ctx.emitter.instruction("ldr x10, [x9]");                           // load the TLS session handle for this descriptor
             ctx.emitter.instruction(&format!("cbz x10, {}", skip));             // skip close_notify when no TLS session is attached
             abi::emit_push_reg(ctx.emitter, "x0");
             ctx.emitter.instruction("mov x0, x10");                             // pass the TLS handle to the close helper
@@ -23,13 +24,13 @@ pub(super) fn emit_tls_session_teardown_for_current_fd(ctx: &mut FunctionContext
             ctx.emitter.instruction("ldr x9, [x9]");                            // load the published TLS close function pointer
             ctx.emitter.instruction("blr x9");                                  // close the TLS session and send close_notify
             abi::emit_pop_reg(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_tls_sessions");
-            ctx.emitter.instruction("str xzr, [x9, x0, lsl #3]");               // clear the per-fd TLS session slot
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::TlsSessions, "x0", "x9", "x10");
+            ctx.emitter.instruction("str xzr, [x9]");                           // clear the per-fd TLS session slot
             ctx.emitter.label(&skip);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_tls_sessions");       // TLS session table base
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9 + rax*8]");         // load the TLS session handle for this descriptor
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::TlsSessions, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load the TLS session handle for this descriptor
             ctx.emitter.instruction("test r10, r10");                           // test whether a TLS session is attached
             ctx.emitter.instruction(&format!("je {}", skip));                   // skip close_notify when no TLS session is attached
             abi::emit_push_reg(ctx.emitter, "rax");
@@ -37,8 +38,8 @@ pub(super) fn emit_tls_session_teardown_for_current_fd(ctx: &mut FunctionContext
             abi::emit_load_symbol_to_reg(ctx.emitter, "r9", "_elephc_tls_close_fn", 0); // load the published TLS close function pointer
             ctx.emitter.instruction("call r9");                                 // close the TLS session and send close_notify
             abi::emit_pop_reg(ctx.emitter, "rax");
-            abi::emit_symbol_address(ctx.emitter, "r9", "_tls_sessions");       // TLS session table base
-            ctx.emitter.instruction("mov QWORD PTR [r9 + rax*8], 0");           // clear the per-fd TLS session slot
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::TlsSessions, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // clear the per-fd TLS session slot
             ctx.emitter.label(&skip);
         }
     }
@@ -49,8 +50,8 @@ pub(super) fn emit_zlib_flush_on_close_for_current_fd(ctx: &mut FunctionContext<
     let skip = ctx.next_label("fclose_zlib_skip");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_zstream_handles");
-            ctx.emitter.instruction("ldr x10, [x9, x0, lsl #3]");               // load this descriptor's zlib stream handle
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ZstreamHandles, "x0", "x9", "x10");
+            ctx.emitter.instruction("ldr x10, [x9]");                           // load this descriptor's zlib stream handle
             ctx.emitter.instruction(&format!("cbz x10, {}", skip));             // skip flush when no zlib filter is attached
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x9", "_zlib_close_fn");
@@ -60,8 +61,8 @@ pub(super) fn emit_zlib_flush_on_close_for_current_fd(ctx: &mut FunctionContext<
             ctx.emitter.label(&skip);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_zstream_handles");    // zlib stream handle table base
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9 + rax*8]");         // load this descriptor's zlib stream handle
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ZstreamHandles, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load this descriptor's zlib stream handle
             ctx.emitter.instruction("test r10, r10");                           // test whether a zlib filter is attached
             ctx.emitter.instruction(&format!("je {}", skip));                   // skip flush when no zlib filter is attached
             abi::emit_push_reg(ctx.emitter, "rax");
@@ -79,8 +80,8 @@ pub(super) fn emit_bz2_flush_on_close_for_current_fd(ctx: &mut FunctionContext<'
     let skip = ctx.next_label("fclose_bz2_skip");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_bzstream_handles");
-            ctx.emitter.instruction("ldr x10, [x9, x0, lsl #3]");               // load this descriptor's bzip2 stream handle
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::BzstreamHandles, "x0", "x9", "x10");
+            ctx.emitter.instruction("ldr x10, [x9]");                           // load this descriptor's bzip2 stream handle
             ctx.emitter.instruction(&format!("cbz x10, {}", skip));             // skip flush when no bzip2 filter is attached
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x9", "_bz2_close_fn");
@@ -90,8 +91,8 @@ pub(super) fn emit_bz2_flush_on_close_for_current_fd(ctx: &mut FunctionContext<'
             ctx.emitter.label(&skip);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_bzstream_handles");   // bzip2 stream handle table base
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9 + rax*8]");         // load this descriptor's bzip2 stream handle
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::BzstreamHandles, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load this descriptor's bzip2 stream handle
             ctx.emitter.instruction("test r10, r10");                           // test whether a bzip2 filter is attached
             ctx.emitter.instruction(&format!("je {}", skip));                   // skip flush when no bzip2 filter is attached
             abi::emit_push_reg(ctx.emitter, "rax");
@@ -109,8 +110,8 @@ pub(super) fn emit_iconv_flush_on_close_for_current_fd(ctx: &mut FunctionContext
     let skip = ctx.next_label("fclose_iconv_skip");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_iconv_handles");
-            ctx.emitter.instruction("ldr x10, [x9, x0, lsl #3]");               // load this descriptor's iconv transcoder handle
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::IconvHandles, "x0", "x9", "x10");
+            ctx.emitter.instruction("ldr x10, [x9]");                           // load this descriptor's iconv transcoder handle
             ctx.emitter.instruction(&format!("cbz x10, {}", skip));             // skip close when no iconv write filter is attached
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x9", "_iconv_close_fn");
@@ -120,8 +121,8 @@ pub(super) fn emit_iconv_flush_on_close_for_current_fd(ctx: &mut FunctionContext
             ctx.emitter.label(&skip);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_iconv_handles");      // iconv transcoder handle table base
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9 + rax*8]");         // load this descriptor's iconv transcoder handle
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::IconvHandles, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load this descriptor's iconv transcoder handle
             ctx.emitter.instruction("test r10, r10");                           // test whether an iconv write filter is attached
             ctx.emitter.instruction(&format!("je {}", skip));                   // skip close when no iconv write filter is attached
             abi::emit_push_reg(ctx.emitter, "rax");
@@ -151,8 +152,7 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_aarch64(
     abi::emit_call_label(ctx.emitter, "__rt_get_ssl_peer_name");
     ctx.emitter.instruction(&format!("cbnz x0, {}", peer_ok));                  // use ssl.peer_name when the context provides it
     ctx.emitter.instruction("ldr x10, [sp, #64]");                              // reload fd for the connect-host table lookup
-    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_connect_host");
-    ctx.emitter.instruction("add x9, x9, x10, lsl #4");                         // address this fd's saved host pointer/length pair
+    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ConnectHost, "x10", "x9", "x11");
     ctx.emitter.instruction("ldr x11, [x9, #8]");                               // load the saved connection-host byte length
     ctx.emitter.instruction(&format!("cbz x11, {}", host_default));             // fall back to localhost when no connection host is known
     ctx.emitter.instruction("ldr x12, [x9, #0]");                               // load the saved connection-host pointer
@@ -207,12 +207,13 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_aarch64(
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     ctx.emitter.instruction("cmp x0, #0");                                      // negative handles indicate TLS attach failure
     ctx.emitter.instruction(&format!("b.lt {}", fail_label));                   // return false when attach failed
-    abi::emit_symbol_address(ctx.emitter, "x11", "_tls_sessions");
-    ctx.emitter.instruction("str x0, [x11, x10, lsl #3]");                      // store the TLS session handle for this fd
+    fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::TlsSessions, "x10", "x11");
+    ctx.emitter.instruction("str x0, [x11]");                                   // store the TLS session handle for this fd
     ctx.emitter.instruction("mov x0, #1");                                      // return true after successful TLS attach
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the failure result
     ctx.emitter.label(&fail_label);
     ctx.emitter.instruction("mov x0, #0");                                      // return false after TLS attach failure
+    ctx.emitter.instruction(&format!("b {done_label}"));                        // return the false result
 }
 
 /// Emits the x86_64 TLS attach path for `stream_socket_enable_crypto(true)`.
@@ -233,9 +234,7 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_x86_64(
     ctx.emitter.instruction("test rax, rax");                                   // did the context provide ssl.peer_name?
     ctx.emitter.instruction(&format!("jnz {}", peer_ok));                       // use ssl.peer_name when present
     ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 64]");                   // reload fd for the connect-host table lookup
-    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_connect_host");
-    ctx.emitter.instruction("shl r10, 4");                                      // fd * 16, the host table stride
-    ctx.emitter.instruction("add r9, r10");                                     // address this fd's saved host pointer/length pair
+    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ConnectHost, "r10", "r9", "r11");
     ctx.emitter.instruction("mov r11, QWORD PTR [r9 + 8]");                     // load the saved connection-host byte length
     ctx.emitter.instruction("test r11, r11");                                   // is a connection host known for this fd?
     ctx.emitter.instruction(&format!("jz {}", host_default));                   // fall back to localhost when no host is known
@@ -298,11 +297,12 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_x86_64(
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     ctx.emitter.instruction("cmp rax, 0");                                      // negative handles indicate TLS attach failure
     ctx.emitter.instruction(&format!("jl {}", fail_label));                     // return false when attach failed
-    abi::emit_symbol_address(ctx.emitter, "r11", "_tls_sessions");
-    ctx.emitter.instruction("mov QWORD PTR [r11 + r10 * 8], rax");              // store the TLS session handle for this fd
+    fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::TlsSessions, "r10", "r11");
+    ctx.emitter.instruction("mov QWORD PTR [r11], rax");                        // store the TLS session handle for this fd
     ctx.emitter.instruction("mov eax, 1");                                      // return true after successful TLS attach
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the failure result
     ctx.emitter.label(&fail_label);
     ctx.emitter.instruction("xor eax, eax");                                    // return false after TLS attach failure
+    ctx.emitter.instruction(&format!("jmp {done_label}"));                      // return the false result
 }
 

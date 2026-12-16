@@ -6,14 +6,14 @@ description: "Runs the sub-connections of the current cURL handle."
 ## curl_multi_exec()
 
 ```php
-function curl_multi_exec(CurlMultiHandle $multi_handle, int $still_running): int
+function curl_multi_exec(CurlMultiHandle $multi_handle, mixed &$still_running): int
 ```
 
 Runs the sub-connections of the current cURL handle.
 
 **Parameters**:
 - `$multi_handle` (`CurlMultiHandle`)
-- `$still_running` (`int`), passed by reference
+- `$still_running` (`mixed`), passed by reference
 
 **Returns**: `int`
 

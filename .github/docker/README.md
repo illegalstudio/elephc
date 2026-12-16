@@ -10,7 +10,7 @@ macOS jobs retain the native Apple toolchain and their existing PHP setup.
 | `smoke` | Managed native-package smoke and development packaging | amd64, arm64 |
 | `smoke22` | Release and nightly probes retaining the Ubuntu 22.04 glibc baseline | amd64, arm64 |
 | `php-nts`, `php-ts` | PHP 8.5 release SDK and debug embed SDK, including Valgrind | amd64, arm64 |
-| `reference84`, `reference85` | PHPUnit differential tests and tokenizer reference tests | amd64 |
+| `reference84`, `reference85` | PHPUnit differential tests, tokenizer reference tests and the difffuzz fuzzer job | amd64 |
 | `pdo` | Optional-driver tests with preinstalled Oracle and Microsoft clients | amd64 |
 | `kdc` | The PostgreSQL GSSAPI Kerberos fixture | amd64 |
 

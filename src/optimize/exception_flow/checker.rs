@@ -166,4 +166,50 @@ impl CheckerThrownTypes {
 
     /// Identifies operations with no exception edge.
     pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    /// Adds what a call's runtime scalar-parameter binding can throw (its `TypeError`, or any
+    /// exception from an error handler or `__toString()`) when one of its arguments is among
+    /// `sites`, the guarded arguments the checker has recorded so far.
+    ///
+    /// `operation_throws` consults the optimizer's installed set, which the pipeline only
+    /// installs after type checking, so the checker has to add its own decisions here.
+    pub(crate) fn with_scalar_guard_sites(
+        self,
+        expr: &Expr,
+        sites: &std::collections::HashSet<crate::span::Span>,
+    ) -> Self {
+        if crate::optimize::binding_decisions::call_args_hit_scalar_guard_sites(
+            super::call_args(expr), sites,
+        ) {
+            Self(self.0.combined(ThrownTypes::unknown()))
+        } else if matches!(&expr.kind, ExprKind::Assignment { value, .. } if sites.contains(&value.span))
+            || matches!(&expr.kind, ExprKind::PreIncrement(_) | ExprKind::PostIncrement(_)
+                | ExprKind::PreDecrement(_) | ExprKind::PostDecrement(_))
+                && sites.contains(&expr.span)
+        {
+            // An assignment expression whose value a declared scalar local checks, or an `int`
+            // local's overflowing step (`Checker::bind_declared_scalar_local`).
+            Self(self.0.combined(ThrownTypes::exact("TypeError")))
+        } else { self }
+    }
+
+    /// Adds the `TypeError` a declared scalar local raises when `stmt` stores a value it checks
+    /// and the checker has recorded that value among `sites` (`Checker::bind_declared_scalar_local`).
+    ///
+    /// Like `with_scalar_guard_sites`, this reads the checker's own decisions: the optimizer's
+    /// installed set only exists after type checking.
+    pub(crate) fn with_typed_local_store_site(
+        self,
+        stmt: &Stmt,
+        sites: &std::collections::HashSet<crate::span::Span>,
+    ) -> Self {
+        match &stmt.kind {
+            StmtKind::Assign { value, .. } | StmtKind::TypedAssign { value, .. }
+                if sites.contains(&value.span) =>
+            {
+                Self(self.0.combined(ThrownTypes::exact("TypeError")))
+            }
+            _ => self,
+        }
+    }
 }

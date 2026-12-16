@@ -10,6 +10,8 @@
 
 /// Type checking module.
 pub mod checker;
+/// The shared syntactic test for a spelling of the `unserialize` builtin.
+pub(crate) mod hydration;
 /// Trait flattening and resolution.
 pub mod traits;
 /// Array key type inference, normalization, and PHP integer/string coercion rules.
@@ -33,6 +35,8 @@ pub(crate) mod fibers;
 mod ffi;
 /// PHP parameter-binding rules: coercive scalar binding and callable-name strings.
 pub(crate) mod param_binding;
+/// Runtime instance checks admitted at class-like boundaries for `mixed` sources.
+pub(crate) mod object_boundary;
 /// PHP type spelling shared by parameter and property diagnostics.
 pub(crate) mod diagnostic_names;
 /// Target-aware `ext/pcntl` integer constants shared by checker and codegen.
@@ -100,14 +104,16 @@ pub(crate) use return_alias::{
     collect_return_alias_summaries, summarize_callable_return_alias, ReturnAliasSummaries,
     ReturnArgAlias,
 };
-pub(crate) use result::{LocalValueReadTypes, LoopStorageTypes, PromotableArrays};
+pub(crate) use result::{
+    ElementValueViews, LocalValueReadTypes, LoopStorageTypes, PromotableArrays,
+};
 pub use checker::CheckOptions;
 // `check_with_target` is superseded by `check_with_target_and_options` on the
 // production compile path; it stays public for tests that don't need `CheckOptions`.
 #[allow(unused_imports)]
 pub use result::{check_with_options_and_bounds, check_with_target, check_with_target_and_bounds};
 pub use result::{check_with_target_and_options, ArrayPushPropertyPlan, CheckResult, ThrowAccessInfo, ThrowAccessKind};
-pub use schema::constructor_owner;
+pub use schema::{constructor_owner, visible_class_name};
 pub use schema::{
     class_declares_private_property, class_inherits_from,
     property_name_shadows_ancestor_private_slot, resolve_property_name,
@@ -115,8 +121,8 @@ pub use schema::{
 };
 pub use schema::{
     AttrArgEntry, AttrArgValue, AttrKey, ClassInfo, EnumCaseInfo, EnumCaseValue, EnumInfo,
-    ExternClassInfo, ExternFieldInfo, ExternFunctionSig, InterfaceInfo, PackedClassInfo,
-    PackedFieldInfo, PropertyHookContract,
+    ExternClassInfo, ExternFieldInfo, ExternFunctionSig, InterfaceInfo, NarrowedVtableSlot,
+    PackedClassInfo, PackedFieldInfo, PropertyHookContract,
 };
 pub use schema::{ClassBindingFacts, TraitCollisionDefault};
 pub(crate) use schema::{collect_attribute_args, collect_attribute_names};

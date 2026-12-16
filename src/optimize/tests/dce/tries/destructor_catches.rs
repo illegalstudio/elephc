@@ -194,7 +194,7 @@ echo run();"
         has_catch(&program),
         "normalization hoisted a throwing rebind out of its try: {program:?}",
     );
-    let program = optimizer.eliminate_dead_code(program, HashSet::new());
+    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
     assert!(
         has_catch(&program),
         "DCE pruned the same-frame destructor catch: {program:?}",
@@ -221,7 +221,7 @@ echo run();
     let optimizer = PostTypecheckOptimizer::new(&program);
     let program = optimizer.prune(program, HashSet::new());
     let program = optimizer.normalize(program, HashSet::new());
-    let program = optimizer.eliminate_dead_code(program, HashSet::new());
+    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
 
     assert!(
         !has_catch(&program),
@@ -577,6 +577,28 @@ echo run();"
     );
 }
 
+/// Verifies a refused declared `int` return keeps the catch its `??` operand's destructor reaches.
+///
+/// `$value ?? new Detonator()` yields the new object when `$value` is null. The `int` boundary
+/// refuses it, releases it while the `TypeError` unwinds, and its `__destruct` throws into the
+/// same frame's `catch`, so the int refusal summary must keep `??` on the temporary summary.
+#[test]
+fn test_refused_int_return_of_a_null_coalesce_keeps_the_destructor_catch() {
+    let program = dce_source(&format!(
+        "<?php{THROWING_DESTRUCTOR_DECLARATIONS}
+function pick(mixed $value): int {{
+    try {{ return $value ?? new Detonator(); }}
+    catch (CleanupFailure $error) {{ return 0; }}
+}}
+echo pick(null);"
+    ));
+
+    assert!(
+        has_catch(&program),
+        "a `??` operand released by a refused int return must keep its destructor catch: {program:?}"
+    );
+}
+
 /// Verifies an UNTYPED parameter still imports the conservative scope-cleanup summary.
 ///
 /// The companion control to the fixture above, and the reason it is untyped rather than
@@ -794,7 +816,7 @@ class RefValidationWriters {
         program = match phase {
             "prune" => optimizer.prune(program, HashSet::new()),
             "normalize" => optimizer.normalize(program, HashSet::new()),
-            _ => optimizer.eliminate_dead_code(program, HashSet::new()),
+            _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new()),
         };
         for stmt in &program {
             match &stmt.kind {

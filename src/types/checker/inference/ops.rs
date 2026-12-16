@@ -184,6 +184,11 @@ impl Checker {
             }
             BinOp::Concat => Ok(PhpType::Str),
             BinOp::And | BinOp::Or | BinOp::Xor => Ok(PhpType::Bool),
+            // PHP applies `&`, `|` and `^` to two strings byte by byte; the lowering calls a
+            // synthetic helper for them (`crate::ir_lower::string_bitwise`).
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if lt == PhpType::Str && rt == PhpType::Str => {
+                Ok(PhpType::Str)
+            }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
                 let lt_ok = is_integer_operand_type(self, &lt);
                 let rt_ok = is_integer_operand_type(self, &rt);
@@ -619,6 +624,31 @@ impl Checker {
         self.current_return_declares_callable = prev_return_declares_callable;
         self.closure_depth -= 1;
         body_result?;
+        // A `use (&$cap)` capture is aliased, so a body write is observable outside. Record
+        // every capture whose type the body widened so the enclosing scope can adopt it —
+        // including for an INLINE closure argument (passed straight to a call, never bound
+        // to a local, so there is no assignment to drain it from). Only a widening is
+        // recorded: an outer `Array(Never)` (an empty array) or unset/`Void` binding
+        // replaced by an array shape the body produced. Drained at the next statement.
+        for cap in capture_refs {
+            let Some(widened) = closure_sig.env.get(cap).cloned() else {
+                continue;
+            };
+            if !matches!(
+                widened,
+                PhpType::Array(_) | PhpType::AssocArray { .. }
+            ) {
+                continue;
+            }
+            let is_widening = match env.get(cap) {
+                Some(PhpType::Array(inner)) => **inner == PhpType::Never,
+                Some(PhpType::Void) | None => true,
+                _ => false,
+            };
+            if is_widening {
+                self.byref_capture_writeback.insert(cap.clone(), widened);
+            }
+        }
         self.resolve_closure_return_type(body, return_type, expr.span, &closure_sig.env)?;
         Ok(PhpType::Callable)
     }
@@ -704,9 +734,14 @@ impl Checker {
                     .insert(var.to_string(), specialized_sig.clone());
                 self.closure_return_types
                     .insert(var.to_string(), specialized_sig.return_type.clone());
+                // A captured prelude adapter (`$f = setlocale(...)`) keeps its contract types
+                // under the calling file's `strict_types`, exactly like a direct call.
+                let strict_sig =
+                    self.first_class_prelude_strict_adapter_signature(&target, &specialized_sig);
+                let validation_sig = strict_sig.as_ref().unwrap_or(&specialized_sig);
                 if descriptor_args {
                     return self.check_known_callable_call_allowing_by_ref_spread(
-                        &specialized_sig,
+                        validation_sig,
                         args,
                         expr.span,
                         env,
@@ -714,7 +749,7 @@ impl Checker {
                     );
                 }
                 return self.check_known_callable_call(
-                    &specialized_sig,
+                    validation_sig,
                     args,
                     expr.span,
                     env,
@@ -915,9 +950,12 @@ impl Checker {
                             .insert(var_name.clone(), specialized_sig.clone());
                         self.closure_return_types
                             .insert(var_name.clone(), specialized_sig.return_type.clone());
+                        let strict_sig = self
+                            .first_class_prelude_strict_adapter_signature(&target, &specialized_sig);
+                        let validation_sig = strict_sig.as_ref().unwrap_or(&specialized_sig);
                         let ret_ty = if descriptor_args {
                             self.check_known_callable_call_allowing_by_ref_spread(
-                                &specialized_sig,
+                                validation_sig,
                                 args,
                                 expr.span,
                                 env,
@@ -925,7 +963,7 @@ impl Checker {
                             )?
                         } else {
                             self.check_known_callable_call(
-                                &specialized_sig,
+                                validation_sig,
                                 args,
                                 expr.span,
                                 env,
@@ -978,6 +1016,8 @@ impl Checker {
                 } else {
                     self.specialize_first_class_callable_target(target, args, expr.span, env)?
                 };
+                let strict_sig = self.first_class_prelude_strict_adapter_signature(target, &sig);
+                let sig = strict_sig.unwrap_or(sig);
                 let ret_ty = if descriptor_dispatch {
                     self.check_known_callable_call_allowing_by_ref_spread(
                         &sig,
@@ -1250,6 +1290,10 @@ impl Checker {
             StaticReceiver::Generic(_) => unreachable!(
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                span,
+                "Dynamic class access is not supported for a callable array",
+            )),
             StaticReceiver::Named(name) => self
                 .resolve_callable_array_class_name(name.as_str())
                 .map(str::to_string)

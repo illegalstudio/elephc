@@ -16,9 +16,16 @@ pub(super) fn lower_first_class_callable(ctx: &mut LoweringContext<'_, '_>, targ
     lower_callable_descriptor(ctx, target, expr, Op::FirstClassCallableNew)
 }
 
-/// Lowers an implicit string or array callable without creating PHP Closure identity.
+/// Lowers an implicit string callable (`'strlen'`, `'Cls::m'`) without creating PHP Closure
+/// identity.
 pub(super) fn lower_callable_value(ctx: &mut LoweringContext<'_, '_>, target: &CallableTarget, expr: &Expr) -> LoweredValue {
     lower_callable_descriptor(ctx, target, expr, Op::CallableValueNew)
+}
+
+/// Lowers an implicit array callable (`[$obj, 'm']`, `['Cls', 'm']`) without creating PHP
+/// Closure identity; the descriptor remembers that PHP sees an array.
+pub(super) fn lower_callable_array_value(ctx: &mut LoweringContext<'_, '_>, target: &CallableTarget, expr: &Expr) -> LoweredValue {
+    lower_callable_descriptor(ctx, target, expr, Op::CallableArrayNew)
 }
 
 /// Shares invocation metadata while preserving whether the source created a PHP object.
@@ -63,6 +70,14 @@ fn lower_instance_callable_descriptor(
 /// Returns the strict-PHP visibility profile attached to runtime callable selection.
 pub(super) fn callable_profile_immediate() -> Option<Immediate> {
     Some(Immediate::Bool(crate::strict_php::is_enabled()))
+}
+
+/// Returns the descriptor-invoke profile: bit 0 is strict PHP, bit 1 requests the
+/// `call_user_func*` by-reference temporary warning.
+pub(super) fn callable_invoke_immediate(warn_by_ref: bool) -> Option<Immediate> {
+    let profile = i64::from(crate::strict_php::is_enabled())
+        | (i64::from(warn_by_ref) << 1);
+    Some(Immediate::I64(profile))
 }
 
 /// Lowers a pointer cast.
@@ -110,6 +125,11 @@ pub(super) fn lower_class_constant(ctx: &mut LoweringContext<'_, '_>, receiver: 
         StaticReceiver::Static => receiver_name(receiver),
         _ => static_receiver_class_name(ctx, receiver).unwrap_or_else(|| receiver_name(receiver)),
     };
+    // An instantiation of a PHPDoc template is named as its template was written, and its
+    // `self::class` is that plain string, exactly as the literal `'Box'` would be.
+    if let Some(php_name) = ctx.classes.get(&name).and_then(|info| info.php_name.clone()) {
+        return lower_string_literal(ctx, &php_name, expr);
+    }
     let data = ctx.intern_class_name(&name);
     ctx.emit_value(
         Op::ConstClassName,
@@ -129,6 +149,13 @@ pub(super) fn lower_object_class_name(
 ) -> LoweredValue {
     let object = lower_expr(ctx, object);
     let ty = ctx.builder.value_php_type(object.value).codegen_repr();
+    let mut operands = vec![object.value];
+    // A callable may be an implicit string or array callable, which `::class` rejects with its
+    // own message; a hidden literal `true` tells get_class() it lowers `::class`. A callable the
+    // IR holds boxed (a `foreach` value, a ternary of callables) is a Mixed here.
+    if matches!(ty, PhpType::Callable | PhpType::Mixed | PhpType::Union(_)) {
+        operands.push(emit_bool_literal(ctx, true, Some(expr.span)).value);
+    }
     // A nullable/mixed receiver can be null at run time. PHP raises its own TypeError
     // (`Cannot use "::class" on null`) instead of delegating to `get_class(null)`, whose
     // message names the builtin argument. A concrete object skips the branch entirely.
@@ -136,7 +163,7 @@ pub(super) fn lower_object_class_name(
         return emit_builtin_call_value(
             ctx,
             "get_class",
-            vec![object.value],
+            operands,
             PhpType::Str,
             expr.span,
             None,
@@ -178,7 +205,7 @@ pub(super) fn lower_object_class_name(
     let class = emit_builtin_call_value(
         ctx,
         "get_class",
-        vec![object.value],
+        operands,
         PhpType::Str,
         expr.span,
         None,
@@ -645,7 +672,17 @@ pub(super) fn lower_scoped_constant_fallback(ctx: &mut LoweringContext<'_, '_>, 
 pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, args: &[Expr], expr: &Expr) -> LoweredValue {
     if matches!(receiver, StaticReceiver::Static) {
         let fallback_class = ctx.current_class.clone().unwrap_or_else(|| receiver_name(receiver));
-        let class_name = lower_class_constant(ctx, receiver, expr);
+        // The called class's compiled name, not the `static::class` PHP name: an instantiation
+        // of a PHPDoc template shares that name with every other instantiation.
+        let data = ctx.intern_class_name(crate::ir::LATE_STATIC_IDENTITY_CLASS);
+        let class_name = ctx.emit_value(
+            Op::ConstClassName,
+            Vec::new(),
+            Some(Immediate::Data(data)),
+            PhpType::Str,
+            Op::ConstClassName.default_effects(),
+            Some(expr.span),
+        );
         crate::ir_lower::property_default_errors::for_dynamic_class(ctx, class_name, expr.span);
         if let Some(value) = super::object_construction::lower_planned_collector_new(
             ctx, class_name, &fallback_class, args, expr,

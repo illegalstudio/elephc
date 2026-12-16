@@ -111,7 +111,11 @@ mod tests {
     /// BUMPED TO 31: eval callables and generic templates record their defining
     /// `strict_types` mode, which changes the serialized payload.
     /// BUMPED TO 32: strict_types declarations must precede every other eval statement.
-    const RECORDED_FINGERPRINT: u64 = 7113286638228405789;
+    /// BUMPED TO 33: Chopper scans and parses included scripts and eval fragments.
+    /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
+    /// the by-reference return flag of eval functions and closures.
+    /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
+    const RECORDED_FINGERPRINT: u64 = 5241366233980699535;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

@@ -20,6 +20,7 @@ pub(super) fn builtin_reflection_class() -> FlattenedClass {
         is_final: false,
         is_readonly_class: false,
         properties: vec![
+            builtin_property("__extension_name", Visibility::Private, Some(TypeExpr::Str), empty_string()),
             builtin_property("name", Visibility::Public, Some(TypeExpr::Str), empty_string()),
             builtin_property(
                 "__name",
@@ -255,7 +256,7 @@ pub(super) fn builtin_reflection_class() -> FlattenedClass {
             builtin_reflection_class_string_method("getName", "__name"),
             builtin_reflection_class_string_method("__toString", "__string"),
             builtin_reflection_constant_false_union_method("getDocComment"),
-            builtin_reflection_constant_false_union_method("getExtensionName"),
+            builtin_reflection_extension_name_method(),
             builtin_reflection_constant_null_mixed_method("getExtension"),
             builtin_reflection_class_string_method("getShortName", "__short_name"),
             builtin_reflection_class_string_method("getNamespaceName", "__namespace_name"),

@@ -285,7 +285,7 @@ class User {
 
 Property type declarations are checked at compile time for both instance and static properties. Defaults and later assignments must be compatible with the declared type, including constructor assignments through untyped parameters. Typed properties without an explicit default start in PHP's uninitialized state; reading an instance or static property before the first assignment is a fatal runtime error, while assigning values such as `0`, `false`, `""`, or `null` to compatible nullable storage initializes the slot normally. Nullable shorthand (`?T`) and union storage use the compiler's boxed mixed representation internally, except `?int` / `int|null`, which keeps an inline `{payload, tag}` pair in the property slot under the default tagged null representation; `var_dump()`, `print_r()`, `var_export()`, `json_encode()`, `serialize()`/`unserialize()`, `get_object_vars()` and `(array)` read either form. `void` and `callable` property types are rejected.
 
-An untyped property with no explicit default (`public $x;`, instance or static) is initialized to `null`, exactly like `public $x = null;` — matching PHP, where untyped properties are implicitly nullable. When later assignments give such a property a concrete scalar or array type, the slot keeps nullable storage (the same layout as a typed `?T` property) so the null default stays observable before the first write; heterogeneous assignments widen the slot to `mixed`. Assignments made inside the class's own constructor initialize the slot before any observable read, so those keep the precise inferred type.
+An untyped property with no explicit default (`public $x;`, instance or static) is initialized to `null`, exactly like `public $x = null;` — matching PHP, where untyped properties are implicitly nullable. When later assignments give such a property a concrete scalar or array type, the slot keeps nullable storage (the same layout as a typed `?T` property) so the null default stays observable before the first write; heterogeneous assignments widen the slot to `mixed`. A default is a writer like any other: `public $d = 5;` next to a method that only assigns `null` stores `mixed`, so `$d` reads `int(5)` until that method runs, and the same holds for a promoted constructor property (its default when the argument is left out, the argument of each `new` site, and a null write of another method each take part). A program that calls `eval()` stores its untyped static properties as `mixed`, since evaluated code can write any value to them. Assignments made inside the class's own constructor initialize the slot before any observable read, so those keep the precise inferred type. A property that no assignment in the program ever gives a non-null value stays a null-only slot: it holds the null sentinel, owns nothing, and `var_dump()`, `print_r()`, `var_export()`, `json_encode()`, `serialize()`, `get_object_vars()` and `(array)` all render it as `null`. A program that can build objects of its own classes from data (it calls `unserialize()`, names it as a callable string or a first-class callable, decodes `--web` sessions, or uses `eval()`) stores every untyped instance property of those classes as `mixed` instead, null-only ones included, because the payload is a writer whose type no assignment shows: `unserialize()` then stores whatever value PHP stores there (`public $d = 5;` given `s:3:"abc";` holds the string). Declared types are unaffected and keep PHP's `TypeError` check.
 
 A named `Foo::class` is a compile-time string, so it can be a property default anywhere a string literal can: `public static string $handler = JsonHandler::class;`, or as an array value or key, as in `public array $map = [Square::class => 4]`. `self::class` and `parent::class` also work in instance, static, array, and promoted-constructor defaults. They bind to the declaring class and its parent, or to the consuming class for a trait, not to a later subclass or caller. Late-static `static::class` and `static::CONST` defaults are rejected.
 
@@ -310,7 +310,7 @@ interfaces have no parent class scope, so `ReflectionParameter::getDefaultValue(
 raises the same catchable missing-parent `Error`. Implementations may supply
 their own valid default without evaluating the interface's default.
 
-Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally.
+Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally. As in PHP, a dynamic `new $variable(...)` that passes more positional arguments than a non-variadic user-declared constructor declares still evaluates every argument in source order and runs `__construct` with the declared ones; the surplus is ignored (and remains visible to `func_get_args()`). A builtin constructor (`Exception`, `SplFileInfo`, ..., also when a user subclass inherits it) throws PHP's `ArgumentCountError` instead. A static `new ClassName(...)` with surplus arguments is still rejected at compile time.
 
 An `array`-typed (or untyped) property may take an associative literal default such as `['a' => 1]`. The property is then stored as an associative array, so string-key reads and writes (`$this->data['a']`, `$this->data[$key]`) type-check and run like any other associative array. A positional literal default (`[1, 2, 3]`) keeps integer-keyed list storage.
 
@@ -514,9 +514,9 @@ Counter::$count = 5;
 echo Counter::bump(); // 6
 ```
 
-Supported receivers are `ClassName::$prop`, `self::$prop`, `parent::$prop`, and `static::$prop`. Static property visibility and declared types are checked at compile time. Typed static properties without defaults use the same uninitialized-read fatal as typed instance properties. Inherited static properties share the declaring class storage until a subclass redeclares the property. Redeclarations follow PHP rules: non-private inherited properties keep invariant declared types, cannot reduce visibility, and cannot override `final` properties. Private static properties redeclared in subclasses are independent slots; `static::$prop` is still late-bound and reports a fatal runtime error if the current method scope cannot access the matched private slot.
+Supported receivers are `ClassName::$prop`, `self::$prop`, `parent::$prop`, and `static::$prop`. A runtime-valued receiver (`$class::$prop` or `($expr)::$prop`) is accepted when a preceding compile-time pass resolves it to a literal class name, such as a literal `foreach` that the optimizer unrolls; a receiver that remains dynamic is reported by the checker. Static property visibility and declared types are checked at compile time. Typed static properties without defaults use the same uninitialized-read fatal as typed instance properties. Inherited static properties share the declaring class storage until a subclass redeclares the property. Redeclarations follow PHP rules: non-private inherited properties keep invariant declared types, cannot reduce visibility, and cannot override `final` properties. Private static properties redeclared in subclasses are independent slots; `static::$prop` is still late-bound and reports a fatal runtime error if the current method scope cannot access the matched private slot.
 
-Static properties in elephc, like in PHP, are always mutable — even on a `readonly class`. PHP's `readonly` modifier only constrains instance properties; declaring `public readonly static` is a compile error in both PHP and elephc.
+Static properties in elephc, like in PHP, are always mutable — even on a `readonly class`. PHP's `readonly` modifier only constrains instance properties; declaring `public readonly static` is a compile error in both PHP and elephc. `C::$prop = &$local` aliases the static slot to the local in both directions, matching PHP's symmetric reference set; the compiler desugars that form into the value store followed by the local-to-static reference binding.
 
 Instance writes through static properties capture the RHS once before selecting the
 current static receiver; computed key expressions keep their PHP evaluation order.
@@ -634,6 +634,20 @@ Binds to lexical class, not runtime child.
 
 ## static::method()
 Late static binding — resolves against called class at runtime.
+
+When the method is a private static method of the class that contains the call, the
+called class's own `method` still decides, as in PHP: a subclass that does not redeclare
+it runs the private method, a public or protected redeclaration (or a class inheriting
+one) runs instead, and a private redeclaration throws
+`Error: Call to private method B::method() from scope A`, unless the called class has
+`__call()` (called on `$this` from an instance method) or `__callStatic()`, which then runs.
+An instance-method redeclaration runs on `$this` from an instance method and throws
+`Error: Non-static method B::method() cannot be called statically` from a static one. A
+static call whose called class is abstract and sees an abstract redeclaration throws
+`Error: Cannot call abstract method B::method()`. Only
+classes that redeclare the method get a runtime check; when none does, the call binds
+directly, and when every redeclaration has the private method's signature the check is a
+branch inside the one call.
 
 ## Static methods
 Called with `::`, no `$this`.
@@ -811,10 +825,26 @@ Rules:
 - `new readonly class { ... }` is supported.
 
 ## Override rules
-Same parameter count, same pass-by-reference positions, same default layout, same variadic shape.
+An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions, same default layout, same variadic shape. As in PHP, an instance method may append trailing optional parameters:
+
+```php
+<?php
+interface PsrContainer { public function get(string $id); }
+class Container implements PsrContainer {
+    public function get(string $id, int $invalidBehavior = 1) { return "$id:$invalidBehavior"; }
+}
+function fetch(PsrContainer $c) { return $c->get("svc"); }
+echo fetch(new Container()); // svc:1
+```
+
+An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
 
 ## Traits
 Flattened at compile time. Support: `use Trait;`, multiple traits, `insteadof`, `as`, trait properties, static trait methods.
+
+An `as` adaptation takes one modifier, an alias, or both: a visibility (`foo as protected;`, `foo as private bar;`) or, as in PHP 8.3+, `final` (`foo as final;` makes the imported method final, `foo as final bar;` only the alias). A word after the modifier is always the alias, so `foo as public final;` aliases the method as `final`. `as static` and `as abstract` are rejected with PHP's `Cannot use "static" as method modifier in trait alias`, and `as readonly` with `Cannot use the readonly modifier on a method`. An abstract trait method made final stays an abstract final method of an abstract class, so no subclass can implement it, and a method of the same name on the importing class, enum or trait fails with `Cannot override final method T::foo`, while a concrete trait method made final can still be replaced there. `as final` on a method the trait declares private warns like `final private`.
+
+Two traits that bring the same method name collide unless `insteadof` picks one, as in PHP: `Trait method B::foo has not been applied as C::foo, because of collision with A::foo`. The same trait method reached along two paths (`trait A { use T; } trait B { use T; } class C { use A, B; }`) is one method, not a collision. An abstract trait method is a requirement, not a definition: another trait's method or the class's own method satisfies it, and must be compatible with its signature.
 
 Traits may declare abstract hooked property contracts. A concrete class using the trait must satisfy the contract directly or inherit it through an abstract base class that is later completed by a concrete child.
 
@@ -890,6 +920,8 @@ echo Color::Red->value;          // 1
 echo Color::from(2) === Color::Green; // 1
 ```
 Pure and backed enums. Every case exposes the read-only `->name` property (the case identifier); backed cases also expose `->value`. Case names are case-sensitive and may use PHP keywords other than the reserved `class` name; their exact declaration spelling is retained, so `case Match` and `case MATCH` are distinct and report `Match` / `MATCH` through `->name`. Plus `::from()`, `::tryFrom()`, `::cases()`. Only `int` and `string` backing types.
+
+As in PHP 8.2+, a backed case value may be a constant expression rather than a literal: a global `const` (also one declared later in the file or in a `require_once`d file), a class or interface constant (including one inherited from a parent class or implemented interface), and concatenation, arithmetic, bitwise shifts, or a constant ternary over them, for example `case Orders = API_PREFIX . "orders";` or `case NotFound = HttpCodes::BASE_ERROR + 4;`. The value is folded at compile time and must produce the backing type: an `int` constant cannot back a `string` enum (`Enum case type int does not match enum backing type string`, as in PHP), and folded duplicates are rejected like literal duplicates (`Duplicate value in enum E for cases A and B`). Not yet folded, and reported as `Enum case value E::A cannot be evaluated at compile time`: the enum's own constants (`self::X`), constants of an enum declared later in the file, runtime `define()` constants, float operands in a concatenation, and enum-case property reads such as `Other::Case->value`.
 
 Like PHP, an `int`-backed enum's `::from()` / `::tryFrom()` accept a numeric string and coerce it to the integer backing value (`Color::from("2")` returns `Color::Green`). A numeric string with no matching case throws `ValueError`; a non-numeric string (e.g. `"x"`, `"1abc"`, `"0x1"`, `"INF"`, or `"NAN"`) throws `TypeError`, matching PHP's coercive typing.
 
@@ -1844,6 +1876,8 @@ Class constants (PHP 7.1+ visibility, PHP 8.1+ `final`, PHP 8.3+ declared types)
 Constants are inherited from parents and implemented interfaces (transitively). At codegen time elephc inlines the constant's foldable value at every access site — there is no runtime lookup. Class constant expressions may reference other class constants through `ClassName::CONST`, `self::CONST`, or `parent::CONST`; `self::class` and `parent::class` are also accepted. `self::` and `parent::` are early-bound to the declaring class, matching PHP. `static::CONST` is rejected in class constant expressions because PHP does not allow late-static binding in compile-time constants. Attributes on class constants are accepted and retained for reflection.
 
 ## Limitations
+- A missing instance method on a `final` class is a compile-time `Undefined method` error, where PHP raises a runtime `Error`. A non-final class accepts the call and raises at run time.
+- A call to an instance method that the static ancestor does not declare, when descendants declare it only privately or protectedly, raises PHP's catchable `Error` naming one such descendant instead of the runtime class. A public descendant method, or a descendant `__call()`, still dispatches on the runtime class.
 - `readonly static` properties are rejected to match PHP. Static properties in a `readonly class` are still mutable.
 - Backed property hooks may read and write their own backing slot.
 - `unset()` is supported on typed declared properties, including object-owned reference cells (the property becomes uninitialized and surviving aliases keep their detached value), untyped fixed properties selected by reachable removal paths (the slot carries an internal removed marker), and dynamic properties (`stdClass`, undeclared names on `#[AllowDynamicProperties]` classes, where the entry is removed). It is rejected on borrowed or untyped reference-property slots, packed fields, and dynamic names of a class that also declares `__unset()`. See "`unset()` limitations" above.

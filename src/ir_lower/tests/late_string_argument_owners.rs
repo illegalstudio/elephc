@@ -24,7 +24,7 @@ eval($code);
 echo $argument;
 "#, std::path::Path::new("main.php"), std::path::Path::new("."),
         crate::codegen::platform::Target::parse(target).unwrap());
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     let (call_index, call) = main.instructions.iter().enumerate().find(|(_, inst)|
         inst.op == Op::Call && matches!(inst.immediate, Some(Immediate::Data(data))
             if module.data.function_names[data.as_raw() as usize] == "lateArgumentAlias"))

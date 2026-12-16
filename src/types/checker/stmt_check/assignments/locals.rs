@@ -118,6 +118,10 @@ pub(super) fn check_assign(
     // promotable itself: its element ops dispatch on the heap kind the value may already have.
     let promotes = checker.prepare_promotable_assignment(name, value, env);
     check_assign_value_type(checker, name, value, span, env, stmt_form)?;
+    // `$total += $n` arrives here as `$total = $total + $n`: an overflow throws when `$total`
+    // is a declared `int`.
+    let declared = checker.typed_local_names.get(name).cloned();
+    checker.record_typed_int_local_store(declared.as_ref(), value);
     // Judged once the value is checked: a call is known to return a promotable value only now.
     if promotes
         && checker.is_promotable_value_expr(value, env)
@@ -158,6 +162,8 @@ fn check_assign_value_type(
     // disagree with the lowering (it routes on the index's runtime IR type) and
     // produce a spurious `AssocArray -> Array(Mixed)` backend error.
     checker.foreach_key_locals.remove(name);
+    // The same store ends any proof of the old value (`Checker::proven_local_views`).
+    checker.end_local_proof(name);
 
     // PHP allows compound assignment on an undefined variable (`$x += 1`),
     // treating the undefined variable as null/0 with a warning. The parser
@@ -294,6 +300,15 @@ fn check_assign_value_type(
     {
         checker.invalidate_local_flow_narrowing(name, env);
     }
+    // A declared scalar local binds the stored value like a parameter and keeps its type.
+    let binding = null_coalesce_default.is_none()
+        .then(|| checker.declared_scalar_binding(name, env))
+        .flatten();
+    checker.record_declared_scalar_store(name, value.span, binding.clone());
+    if let Some(declared) = binding {
+        checker.bind_declared_scalar_local(name, &declared, &ty, value, span, false)?;
+        ty = declared;
+    }
     let merged = merge_local_assignment_type(checker, name, &ty, value, span, env, stmt_form);
     if merged.is_ok() {
         // A completed non-null store ends the missing-binding alternative. Keep the physical
@@ -347,6 +362,10 @@ fn check_assign_value_type(
                     checker.guarded_union_types.remove(name);
                 }
             }
+            // A plain store proves the stored member the way a coalescing one does below.
+            super::store_narrowing::narrow_local_to_stored_value(
+                checker, name, value, &ty, stored_non_null, env,
+            );
         }
         // The assignment merge protects the slot's contract. A coalescing store also proves
         // the current value's narrower type, without changing boxed parameter storage.
@@ -448,16 +467,42 @@ pub(super) fn check_ref_assign(
             if let Some(class) =
                 crate::types::checker::single_object_class_name(&object_ty)
             {
+                // Native property handlers (SimpleXML's selection path) own undeclared names
+                // through their runtime accessor, so only a plain dynamic property is refused.
+                let native_reference = crate::types::builtin_classes::native_property_method(
+                    &class,
+                    property,
+                    elephc_builtin_contract::ObjectProperty::ReferenceSelect,
+                    &checker.classes,
+                )
+                .is_some();
+                if !native_reference
+                    && checker
+                        .classes
+                        .get(&class)
+                        .is_some_and(|info| info.visible_property_index(property).is_none())
+                {
+                    return Err(CompileError::new(
+                        source.span,
+                        "Reference assignment to a dynamic property is not supported; declare the property on the class",
+                    ));
+                }
                 checker
                     .reference_property_promotions
                     .insert((class, property.clone()));
             }
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
+            checker
+                .property_ref_aliased_locals
+                .insert(target.to_string());
             clear_callable_metadata(checker, target);
             Ok(())
         }
-        ExprKind::StaticPropertyAccess { .. } => {
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            if let Some(key) = super::static_properties::static_reference_key(checker, receiver, property) {
+                checker.static_reference_sources.insert(key, span);
+            }
             let target_ty = checker.infer_type(source, env)?;
             target_has_boxed_ref_provenance = target_ty.codegen_repr() == PhpType::Mixed;
             env.insert(target.to_string(), target_ty);
@@ -514,7 +559,45 @@ pub(super) fn check_ref_assign(
                     "Reference assignment to an array element requires an integer or string array key",
                 ));
             }
+            // The alias reads the element's PHP value type, not the container's promoted
+            // storage: boxing an object element into a Mixed cell does not make the reference
+            // itself Mixed, so resolve it before the container promotion below.
             let target_ty = checker.infer_type(source, env)?;
+            // A reference element forces hash storage with boxed Mixed values. Mirror that
+            // promotion in the flow-sensitive type environment so later array builtins see the
+            // same layout the EIR writer installs instead of a stale packed-array type.
+            //
+            // A WeakMap/object receiver stores the reference in its own entry table; promoting
+            // the root array (`$maps[0][$key]`) would turn the array<WeakMap> into a mixed hash
+            // and lose the specialized reference path.
+            let promotes_root_array = !matches!(array_ty.codegen_repr(), PhpType::Object(_));
+            let mut promoted_root = false;
+            let mut root = array;
+            while let ExprKind::ArrayAccess { array, .. } = &root.kind {
+                root = array;
+            }
+            if promotes_root_array {
+                if let ExprKind::Variable(root_name) = &root.kind {
+                    let storage = match env.get(root_name).map(PhpType::codegen_repr) {
+                        Some(PhpType::Array(_)) => Some(PhpType::AssocArray {
+                            key: Box::new(PhpType::Int),
+                            value: Box::new(PhpType::Mixed),
+                        }),
+                        Some(PhpType::AssocArray { key, .. }) => Some(PhpType::AssocArray {
+                            key,
+                            value: Box::new(PhpType::Mixed),
+                        }),
+                        _ => None,
+                    };
+                    if let Some(storage) = storage {
+                        env.insert(root_name.clone(), storage);
+                        promoted_root = true;
+                    }
+                }
+            }
+            // The writer installs a boxed Mixed cell for the promoted element, so the alias
+            // storage is boxed even when the element's PHP value type stays concrete.
+            target_has_boxed_ref_provenance |= promoted_root;
             checker.record_operation_exception_flow(source, env);
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
@@ -578,6 +661,33 @@ fn promote_ref_call_property_argument(
         }
     }
     Ok(())
+}
+
+/// Returns whether `candidate` is exactly `existing` with one `null` alternative added.
+///
+/// The nullable-wrapper pattern (`T` cursor/parameter -> `T|null`) is safe because every
+/// value the variable already holds is still accepted. Any other widening (`array` ->
+/// `array|false`) changes the set of values the declared binding promised, so it stays a
+/// reassignment error.
+fn is_nullable_widening_of(existing: &PhpType, candidate: &PhpType) -> bool {
+    let PhpType::Union(members) = candidate else {
+        return false;
+    };
+    if members.iter().filter(|member| matches!(member, PhpType::Void)).count() != 1 {
+        return false;
+    }
+    let without_null = members
+        .iter()
+        .filter(|member| !matches!(member, PhpType::Void))
+        .cloned()
+        .collect::<Vec<_>>();
+    let existing_members = match existing {
+        PhpType::Union(list) => list.clone(),
+        other => vec![other.clone()],
+    };
+    without_null.len() == existing_members.len()
+        && without_null.iter().all(|member| existing_members.contains(member))
+        && existing_members.iter().all(|member| without_null.contains(member))
 }
 
 /// Rebinds a local by reference while preserving the source slot's type and alias metadata.
@@ -1034,6 +1144,10 @@ fn resolve_static_receiver_class(
         StaticReceiver::Generic(_) => unreachable!(
             "StaticReceiver::Generic must be instantiated by generics::classes"
         ),
+        StaticReceiver::Dynamic(_) => Err(CompileError::new(
+            span,
+            "Dynamic class access is not supported for a static property",
+        )),
         StaticReceiver::Named(name) => resolve_class_name(checker, name.as_str())
             .map(str::to_string)
             .ok_or_else(|| CompileError::new(span, &format!("Undefined class: {}", name))),
@@ -1111,6 +1225,14 @@ fn merge_local_assignment_type(
     // the retype of a `$w = …` at the same position in a library. Exactly ONE name leaves the
     // span's set of re-bound locals; the key itself goes only once the set is empty.
     checker.numeric_region_retypes.remove(&(span, name.to_owned()));
+    if checker.regex_output_rebind_sites.remove(&(span, name.to_owned())) {
+        if let Some(boxed) = checker.mixed_storage_store_sites.get_mut(&span) {
+            boxed.remove(name);
+            if boxed.is_empty() {
+                checker.mixed_storage_store_sites.remove(&span);
+            }
+        }
+    }
     if checker
         .local_retype_sites
         .get(&span)
@@ -1196,6 +1318,36 @@ fn merge_local_assignment_type(
                 .and_then(|original| checker.merged_assignment_type(&original.ty, ty))
         });
         if merged_ty.is_none() {
+            // A typed regex capture took the place of an `array<mixed>` output, which accepted
+            // any array and any `mixed` read of its own cells. Rebinding such a local falls back
+            // to that contract instead of failing against the narrower capture type.
+            //
+            // Another array stored by a STATEMENT of the list the capture ran in keeps
+            // `array<mixed>` here and its own type in lowering: nothing branches between the
+            // two stores, so every later read sees the new array. Any other store makes the
+            // local `mixed` and is recorded as a boxed store site, because the path that skips
+            // it still holds the capture. That includes an expression-form store, which can sit
+            // in a condition of that same list and not run at all (`while ($i < $n && ($m =
+            // [7]))`). The name stays a regex output: a sibling `if` arm is checked against the
+            // capture.
+            let captured_in = checker.regex_output_locals.get(name).copied()
+                .filter(|_| crate::builtins::is_preg_capture_matrix(existing));
+            if let Some(captured_in) = captured_in {
+                let legacy = PhpType::Array(Box::new(PhpType::Mixed));
+                let straight_line = stmt_form && captured_in == checker.current_statement_block;
+                let rebound = straight_line
+                    .then(|| checker.merged_assignment_type(&legacy, ty))
+                    .flatten()
+                    .unwrap_or(PhpType::Mixed);
+                let boxed_store = rebound == PhpType::Mixed;
+                if !boxed_store || span.identifies_a_node() {
+                    if boxed_store {
+                        record_regex_output_rebind(checker, name, span);
+                    }
+                    env.insert(name.to_string(), rebound);
+                    return Ok(());
+                }
+            }
             // `existing` may be a FLOW FACT rather than the binding: inside a guarded region the
             // environment holds the guard's view, and `$g = glob(…); if ($g === false) { $g =
             // []; }` reached here with `false` on the left and `array<never>` on the right. That
@@ -1247,21 +1399,28 @@ fn merge_local_assignment_type(
                 }
             }
             if !checker.strict_locals && stmt_form && checker.local_binding_is_killable(name) {
-                let message = format!(
-                    "${} changes type from {} to {}; the previous value is discarded (compile with --strict-locals to make this an error)",
-                    name, existing, ty
-                );
-                // Filed against the DECISION's key, not pushed straight into `warnings`, so a
-                // later walk that re-decides this site and drops the retype drops the warning
-                // too. A span that names no node files no decision either, so its warning has
-                // nothing that could retract it and goes out directly, as before.
-                if span.identifies_a_node() {
-                    checker.binding_decision_warnings.insert(
-                        (span, name.to_string()),
-                        CompileWarning::new(span, &message),
+                // Parser-generated incdec captures are internal places, not user locals. A
+                // native XML property read captures the proxy object while the operator's
+                // numeric region pre-types the temporary, so reporting the storage widening
+                // would warn about a compiler temporary on valid `$xml->node++` code. The
+                // retype below still runs; only the user-visible diagnostic is withheld.
+                if !name.contains("__elephc_element_incdec_") {
+                    let message = format!(
+                        "${} changes type from {} to {}; the previous value is discarded (compile with --strict-locals to make this an error)",
+                        name, existing, ty
                     );
-                } else {
-                    checker.warnings.push(CompileWarning::new(span, &message));
+                    // Filed against the DECISION's key, not pushed straight into `warnings`, so a
+                    // later walk that re-decides this site and drops the retype drops the warning
+                    // too. A span that names no node files no decision either, so its warning has
+                    // nothing that could retract it and goes out directly, as before.
+                    if span.identifies_a_node() {
+                        checker.binding_decision_warnings.insert(
+                            (span, name.to_string()),
+                            CompileWarning::new(span, &message),
+                        );
+                    } else {
+                        checker.warnings.push(CompileWarning::new(span, &message));
+                    }
                 }
                 // The span EIR lowering consults to abandon the old frame slot instead of
                 // storing the new value through it.
@@ -1303,6 +1462,12 @@ fn merge_local_assignment_type(
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }
+            // Adding `null` is the common cursor/optional-wrapper pattern and keeps every value
+            // the variable could already hold. Broader widenings remain reassignment errors.
+            if is_nullable_widening_of(existing, ty) {
+                env.insert(name.to_string(), ty.clone());
+                return Ok(());
+            }
             return Err(CompileError::new(
                 span,
                 &format!(
@@ -1338,6 +1503,23 @@ fn merge_local_assignment_type(
                     checker.numeric_region_retypes.insert((span, name.to_owned()));
                 }
             }
+            // A regex output that an ordinary merge widens to `mixed` (`$m = $v;` after a
+            // flag-form capture) diverges from the path that skips the store the same way as
+            // the fallback above, and is recorded like it.
+            //
+            // So does an EXPRESSION-form store of a different array (`while ($i < $n && ($m =
+            // [7]))` on a loop's second walk, where the capture already joined to
+            // `array<mixed>`): lowering stores an expression's value at the value's own type,
+            // without the conversion to the local's storage a statement gets, so the path that
+            // skips it would read the capture through the stored array's layout. Such a store
+            // binds `mixed` as well.
+            let regex_output = checker.regex_output_locals.contains_key(name) && span.identifies_a_node();
+            let unconverted_expression_store = regex_output && !stmt_form && merged_ty != *ty
+                && matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+            let merged_ty = if unconverted_expression_store { PhpType::Mixed } else { merged_ty };
+            if regex_output && merged_ty == PhpType::Mixed && *existing != PhpType::Mixed {
+                record_regex_output_rebind(checker, name, span);
+            }
             if &merged_ty != existing {
                 env.insert(name.to_string(), merged_ty);
             }
@@ -1345,6 +1527,7 @@ fn merge_local_assignment_type(
     } else {
         // A fresh binding: remember the conditional depth it was created at, so a later
         // depth-0 `unset`/retype knows whether the store that created it definitely ran.
+        checker.regex_output_locals.remove(name);
         checker
             .local_binding_depth
             .insert(name.to_string(), checker.local_conditional_depth);
@@ -1353,6 +1536,15 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), ty.clone());
     }
     Ok(())
+}
+
+/// Files `span` as a boxed store site of the regex output `name`.
+///
+/// See [`Checker::regex_output_rebind_sites`]. The site also enters `mixed_storage_store_sites`,
+/// the map lowering and the AST optimizer read.
+fn record_regex_output_rebind(checker: &mut Checker, name: &str, span: Span) {
+    checker.regex_output_rebind_sites.insert((span, name.to_string()));
+    checker.mixed_storage_store_sites.entry(span).or_default().insert(name.to_string());
 }
 
 /// Returns whether a type-compatible reassignment should still start a FRESH binding, so two
@@ -1436,7 +1628,15 @@ pub(super) fn check_typed_assign(
     let dynamic_new_satisfies_object =
         matches!(&declared_ty, PhpType::Object(class) if class.is_empty())
             && matches!(value.kind, ExprKind::NewDynamic { .. });
-    if !checker.type_accepts(&declared_ty, &value_ty) && !dynamic_new_satisfies_object {
+    // A declared scalar binds its initializer like a parameter of that type.
+    if crate::types::checker::typed_scalar_locals::binds_like_scalar_param(&declared_ty) {
+        if let Err(error) = checker.bind_declared_scalar_local(
+            name, &declared_ty, &value_ty, value, span, true,
+        ) {
+            poison_unbound_local(env, name);
+            return Err(error);
+        }
+    } else if !checker.type_accepts(&declared_ty, &value_ty) && !dynamic_new_satisfies_object {
         // The initializer typed successfully but violates the declared type. Poison
         // `$name` as `Mixed` for recovery so later uses do not cascade, then report
         // the initialization mismatch as the one real diagnostic.
@@ -1451,6 +1651,7 @@ pub(super) fn check_typed_assign(
     }
     // A declared type is a programmer contract: the local is never kill/retype eligible, in
     // either mode. The binding depth is still recorded so the name has one authority.
+    checker.record_typed_int_local_store(Some(&declared_ty), value);
     checker
         .typed_local_names
         .insert(name.to_string(), declared_ty.clone());

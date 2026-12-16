@@ -331,6 +331,7 @@ pub(super) fn reject_unsupported_mixed_ref_writeback_source(source_ty: &PhpType)
         PhpType::Int
             | PhpType::Bool
             | PhpType::Float
+            | PhpType::Str
             | PhpType::Array(_)
             | PhpType::AssocArray { .. }
             | PhpType::Object(_)
@@ -850,18 +851,37 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
         // releases it itself, before the old value, and leaves 0 there).
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         let cell = abi::int_result_reg(ctx.emitter);
+        // `x0` holds the boxed value the callee left in the cell; scalar targets coerce it
+        // through the same PHP casts an assignment applies, so an `int` written to a typed
+        // `float`/`string` reference becomes `1.0`/`"1"` instead of a fatal.
         abi::emit_load_from_address(ctx.emitter, cell, cell, 0);
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match writeback.source_ty.codegen_repr() {
+            PhpType::Str => {
+                // Every writeback needs its own branch labels: one call can coerce several
+                // boxed results to strings, and fixed names collide in the same assembly unit.
+                let string_payload = ctx.next_label("ref_arg_writeback_string_payload");
+                let string_persist = ctx.next_label("ref_arg_writeback_string_persist");
+                crate::codegen_support::abi::emit_owned_mixed_string(
+                    ctx.emitter,
+                    &string_payload,
+                    &string_persist,
+                );
+                store_current_scalar_result_to_ref_source(ctx, writeback)?;
+            }
             PhpType::Float => {
-                emit_ref_writeback_tag_guard(ctx, 2);
-                emit_low_payload_to_float_result(ctx);
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
+                store_current_scalar_result_to_ref_source(ctx, writeback)?;
+            }
+            PhpType::Int => {
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
             }
             PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_) => {
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
                 emit_heap_ref_writeback(ctx, writeback)?;
             }
             _ => {
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
                 move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
             }
@@ -910,18 +930,6 @@ fn emit_ref_writeback_tag_guard(ctx: &mut FunctionContext<'_>, expected_tag: u8)
         b"Fatal error: a by-reference argument was replaced by a value its typed variable cannot hold\n",
     );
     ctx.emitter.label(&ok);
-}
-
-/// Moves the unboxed low payload word (raw float bits) into the float result register.
-fn emit_low_payload_to_float_result(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("fmov d0, x1");                             // reinterpret the unboxed float bits as the float result
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("movq xmm0, rdi");                          // reinterpret the unboxed float bits as the float result
-        }
-    }
 }
 
 /// Produces an OWNED `array<element>` for the writeback from the unboxed array payload in the
@@ -1039,6 +1047,21 @@ fn emit_typed_array_ref_writeback_payload(ctx: &mut FunctionContext<'_>, element
     ctx.emitter.label(&done);
 }
 
+/// Builds an OWNED `array<element>` from the borrowed indexed array in the result register.
+///
+/// This is the array arm of the by-reference writeback, exposed for a builtin whose runtime
+/// helper returns boxed Mixed slots where the checker types a concrete element layout: boxed
+/// slots are unboxed into the element layout, nested arrays included, and an array that
+/// already has the layout is retained. The caller keeps its own reference to the source. A
+/// value the element layout cannot describe stops the program with the writeback fatal.
+pub(super) fn emit_owned_typed_array_from_borrowed(ctx: &mut FunctionContext<'_>, element: &PhpType) {
+    let element = element.codegen_repr();
+    emit_typed_array_ref_writeback_payload(ctx, &element);
+    if array_elements_need_writeback_guard(&element) {
+        emit_array_elements_writeback_guard(ctx, &element);
+    }
+}
+
 /// Writes an unboxed heap payload (indexed array, hash, or object) back into its typed local.
 ///
 /// The cell keeps its own reference until the caller decrefs it, so the local takes a fresh
@@ -1051,13 +1074,7 @@ fn emit_heap_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWrit
     emit_ref_writeback_tag_guard(ctx, crate::codegen_support::runtime_value_tag(&source_ty));
     move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
     match &source_ty {
-        PhpType::Array(element) => {
-            let element = element.codegen_repr();
-            emit_typed_array_ref_writeback_payload(ctx, &element);
-            if array_elements_need_writeback_guard(&element) {
-                emit_array_elements_writeback_guard(ctx, &element);
-            }
-        }
+        PhpType::Array(element) => emit_owned_typed_array_from_borrowed(ctx, element),
         PhpType::Object(class_name) => {
             emit_object_writeback_class_guard(ctx, class_name);
             abi::emit_incref_if_refcounted(ctx.emitter, &source_ty);

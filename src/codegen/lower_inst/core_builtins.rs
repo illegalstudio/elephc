@@ -22,6 +22,8 @@ mod constants;
 mod handlers;
 mod introspection;
 mod resources;
+mod shutdown;
+mod ticks;
 
 /// Publishes source and frame-reader metadata before an instruction can enter PHP code.
 pub(super) fn prepare_backtrace_call_site(
@@ -75,7 +77,15 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::GetExceptionHandler => handlers::lower_get_exception_handler(ctx),
         CoreBuiltinOp::TriggerError => handlers::lower_trigger_error(ctx, inst, None)?,
         CoreBuiltinOp::BuiltinDeprecated => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,
+        CoreBuiltinOp::BuiltinNotice => handlers::lower_trigger_error(ctx, inst, Some(b"Notice: "))?,
         CoreBuiltinOp::BuiltinWarning => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
+        CoreBuiltinOp::BuiltinWarningAt => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
+        CoreBuiltinOp::BuiltinDeprecatedAt => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,
+        CoreBuiltinOp::StrZero => handlers::lower_str_zero(ctx, inst)?,
+        CoreBuiltinOp::RegisterShutdownFunction => shutdown::lower_register_shutdown_function(ctx, inst)?,
+        CoreBuiltinOp::Tick => ticks::lower_tick(ctx, inst)?,
+        CoreBuiltinOp::RegisterTickFunction => ticks::lower_register_tick_function(ctx, inst)?,
+        CoreBuiltinOp::UnregisterTickFunction => ticks::lower_unregister_tick_function(ctx, inst)?,
         CoreBuiltinOp::DiagnosticCallerLine => backtrace::lower_diagnostic_caller_line(ctx),
         CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
         CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,

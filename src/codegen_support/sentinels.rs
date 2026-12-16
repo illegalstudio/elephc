@@ -137,6 +137,19 @@ pub(crate) fn emit_normalize_pointer_word_tag(
 /// carries it: there a tagged slot is `0`, since it owns no heap reference.
 pub(crate) const TAGGED_SCALAR_PROPERTY_TAG: u64 = 12;
 
+/// Value tag a class property descriptor carries for a null-only slot: an untyped property
+/// whose inferred storage type is still `Void` because no write in the program gives it a
+/// non-null value.
+///
+/// Such a slot holds the in-band [`NULL_SENTINEL`] in its low word and owns nothing. The
+/// descriptors used to describe it as an `int` (`_class_json_desc_*`, so `json_encode` printed
+/// the sentinel as `9223372036854775806`) or as a boxed Mixed cell (`_class_vd_desc_*` and
+/// friends, so `var_dump` dereferenced the sentinel and crashed). It is runtime tag 8, PHP null:
+/// every walker already renders that tag as `NULL` without reading the payload, and the
+/// unserialize hydrator ignores a value aimed at such a row because the slot has no storage
+/// for it. Reference slots keep their payload tag: their cell is not the null-only word.
+pub(crate) const NULL_ONLY_PROPERTY_TAG: u64 = 8;
+
 /// Accepted-tag mask bit that admits a `false` member's boxed tag-3 payload only when it is zero.
 ///
 /// `true` and `false` share runtime value tag 3, so a declared `false` (or `int|false`) member
@@ -434,6 +447,37 @@ pub(crate) const THROWABLE_CREATION_LINE_OFFSET: u64 = 32;
 /// Normal source spans are u32, so their creation-line values never set this bit.
 /// Keeping this flag in the metadata word also preserves it through object cloning.
 pub(crate) const THROWABLE_SCANNED_LOCATION_FLAG: u64 = 1 << 63;
+
+/// Records the prepared CALL SITE as a freshly allocated Throwable's creation location.
+///
+/// A throw raised by a runtime builtin is created at the call that reached it:
+/// `prepare_call_site` published that line into `_php_diagnostic_line` immediately before the
+/// builtin ran, and php names it in the uncaught report (`... in <file> on line N`) exactly as it
+/// names a user `new`. A zero line — no prepared call site — stays unknown instead of inventing
+/// an origin. The scratch register is preserved on the stack, so callers may keep their own
+/// scratch state live across this store.
+pub(crate) fn emit_throwable_creation_line_from_call_site(emitter: &mut Emitter, payload_reg: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x9, x10, [sp, #-16]!");                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "str x9, [{}, #{}]",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("ldp x9, x10, [sp], #16");                      // restore scratch
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push r11");                                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "r11", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "mov QWORD PTR [{} + {}], r11",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("pop r11");                                     // restore scratch
+        }
+    }
+}
 
 /// Clears the creation-line slot of a freshly allocated Throwable payload in `payload_reg`.
 ///

@@ -21,6 +21,8 @@ pub(crate) const MIN_WRAPPER_SCHEME_LEN: usize = 2;
 mod basename;
 mod backtrace_arg;
 mod cstr;
+mod csv_controls;
+mod csv_parse;
 mod disk_space;
 mod dirname;
 mod dirname_levels;
@@ -31,6 +33,7 @@ mod file;
 mod file_get_contents;
 mod file_get_contents_range;
 mod file_get_contents_url;
+mod file_get_contents_wrapper;
 mod file_put_contents;
 mod fileinfo_streams;
 mod fileinfo_stat;
@@ -100,6 +103,7 @@ mod stream_registry;
 mod http_build_request;
 mod stream_context_get_ssl_peer_name;
 mod apply_socket_opts;
+mod stream_context_get_bool_option;
 mod stream_context_get_int_option;
 mod stream_context_get_string_option;
 mod stream_context_set_option_4;
@@ -107,6 +111,8 @@ mod stream_copy_to_stream;
 mod stream_get_contents;
 mod stream_get_line;
 mod stream_get_meta_data;
+mod zip_stream_meta;
+mod stream_wrapper_class;
 mod stream_socket_accept;
 mod stream_socket_client;
 mod pclose;
@@ -147,6 +153,7 @@ mod user_wrapper_set_option;
 mod user_wrapper_url_stat;
 mod print_r_walk;
 mod print_r_buffer;
+mod debug_zval;
 mod var_dump_object;
 mod var_dump_walk;
 
@@ -165,6 +172,7 @@ pub(crate) use file_get_contents_range::{
     emit_file_get_contents_range, FILE_GET_CONTENTS_SEEK_MESSAGES,
 };
 pub(crate) use file_get_contents_url::emit_file_get_contents_url;
+pub(crate) use file_get_contents_wrapper::emit_file_get_contents_wrapper;
 pub(crate) use fd_write::emit_fd_write;
 pub(crate) use file_put_contents::emit_file_put_contents;
 pub(crate) use fileinfo_streams::emit_fileinfo_streams;
@@ -227,6 +235,7 @@ pub(crate) use stream_context_get_ssl_peer_name::emit_get_ssl_peer_name;
 pub(crate) use apply_socket_opts::{
     emit_apply_socket_bindto, emit_apply_socket_client_opts, emit_apply_socket_server_opts,
 };
+pub(crate) use stream_context_get_bool_option::emit_get_bool_context_option;
 pub(crate) use stream_context_get_int_option::emit_get_int_context_option;
 pub(crate) use stream_context_get_string_option::emit_get_string_context_option;
 pub(crate) use stream_context_set_option_4::emit_stream_context_set_option_4;
@@ -234,6 +243,8 @@ pub(crate) use stream_copy_to_stream::emit_stream_copy_to_stream;
 pub(crate) use stream_get_contents::emit_stream_get_contents;
 pub(crate) use stream_get_line::emit_stream_get_line;
 pub(crate) use stream_get_meta_data::emit_stream_get_meta_data;
+pub(crate) use zip_stream_meta::emit_zip_register_stream_meta;
+pub(crate) use stream_wrapper_class::emit_stream_wrapper_class;
 pub(crate) use stream_socket_accept::emit_stream_socket_accept;
 pub(crate) use stream_socket_client::emit_stream_socket_client;
 pub(crate) use pclose::emit_pclose;
@@ -303,6 +314,7 @@ pub(crate) use ob_handler::{
     emit_ob_notice_named, emit_ob_result_to_bytes,
 };
 pub(crate) use ob_status::{emit_ob_get_status, emit_ob_list_handlers, emit_ob_status_entry};
+pub(crate) use debug_zval::emit_debug_zval_helpers;
 pub(crate) use var_dump_object::{
     emit_var_dump_emit_object_key, emit_var_dump_emit_recursion_line,
     emit_var_dump_emit_uninit_line, emit_var_dump_object, emit_var_dump_open_object,

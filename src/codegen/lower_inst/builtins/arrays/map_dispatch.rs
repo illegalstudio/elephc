@@ -51,6 +51,17 @@ pub(crate) fn lower_array_map(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ArrayMapTarget::Indexed,
         )
     };
+    if target == ArrayMapTarget::Boxed {
+        // PHP accepts any value for `($array)` at compile time and raises its run-time
+        // `Argument #2 ($array) must be of type array, <type> given` TypeError. The boxed
+        // helper only answers a bare zero for invalid input, so name the actual payload kind
+        // here, where the box is still addressable, before the helper consumes it.
+        let holder = abi::int_arg_reg_name(ctx.emitter.target, 1);
+        ctx.load_value_to_reg(array, holder)?;
+        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(
+            ctx, "array_map", "#2 ($array)", holder,
+        )?;
+    }
     match ctx.value_php_type(callback)?.codegen_repr() {
         PhpType::Mixed => {
             return boxed_map_callback::lower_array_map_mixed_callback(
@@ -367,6 +378,12 @@ fn try_emit_direct_closure_wrapper(
     if !matches!(element, PhpType::Int | PhpType::Bool | PhpType::Mixed) {
         return Ok(None);
     }
+    // The wrapper returns the closure's `x0` as an owned Mixed cell. Only a closure whose
+    // result is actually boxed uses that ABI; a string/int/bool return arrives raw (or as a
+    // string pair) and must take the generic descriptor path.
+    if closure.return_php_type.codegen_repr() != PhpType::Mixed {
+        return Ok(None);
+    }
     let param = closure.params[0].php_type.codegen_repr();
     if param != PhpType::Mixed && param != element {
         return Ok(None);
@@ -467,7 +484,7 @@ pub(super) fn emit_descriptor_callback_wrapper(
         capture_types: Vec::new(),
         descriptor_prefix_types: Vec::new(),
         descriptor_return_type: Some(return_ty),
-        invocation_scope_class_id: ctx.lexical_class_id(),
+        invocation_scope_class_id: ctx.callable_callback_scope(),
     };
     // Out of line, not spliced into the caller: see `Emitter::begin_out_of_line`.
     let scope = ctx.emitter.begin_out_of_line();

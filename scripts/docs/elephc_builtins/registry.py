@@ -36,7 +36,11 @@ AREAS: list[str] = [
     "Web",
     "Image",
     "XML",
+    "Intl",
     "Tidy",
+    "Filter",
+    "Sodium",
+    "Password",
 ]
 
 
@@ -56,7 +60,7 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     #  - the forty-three `internal: true` `__elephc_curl_*` entry points, which the
     #    elephc-PHP wrappers in `src/curl_prelude.rs` call — these contribute only to
     #    docs/internals/builtins, never to a user-facing builtin page;
-    #  - the thirty-four PHP-visible `curl_*` contracts, which are
+    #  - the thirty-five PHP-visible `curl_*` contracts, which are
     #    `BuiltinKind::PreludeProvided`: `aot.kind == "prelude"` (implemented by the
     #    injected curl prelude, so NOT eval-only) and `eval.kind == "registry"`
     #    (Magician's own `eval_builtin!` homes). They render exactly like the four
@@ -77,6 +81,7 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     "date": ("Date", "Date"),
     "calendar": ("Date", "Calendar"),
     "mysqli": ("Database", "mysqli"),
+    "pgsql": ("Database", "PostgreSQL"),
     "pdo": ("Database", "PDO"),
     "web": ("Web", "Web"),
     "image": ("Image", "Image"),
@@ -88,8 +93,38 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     # `Area::Tidy`: the 24 `tidy_*` prelude functions and the `tidy`/`tidyNode`
     # classes, on a pinned static libtidy 5.8.0 from the native catalog.
     "tidy": ("Tidy", "Tidy"),
+    # `Area::Filter`: the seven filter_* prelude functions and the two
+    # Filter\* exception classes, over the `elephc_filter` bridge.
+    "filter": ("Filter", "Filter"),
     # `ext/random` procedural functions declared by the random prelude.
     "random": ("Math", "Random"),
+    # `ext/sodium` procedural functions backed by the libsodium bridge.
+    "sodium": ("Sodium", "Sodium"),
+    # The core `password` extension's Argon2 provider on top of the sodium bridge.
+    "password": ("Password", "Password"),
+    # `Area::Ftp`: the 36 `ftp_*` prelude functions over the pure-Rust `elephc_ftp`
+    # bridge. They join the "Network" docs area beside curl; the narrative page is
+    # docs/php/ftp.md.
+    "ftp": ("Network", "FTP"),
+    # ext/readline: the 13 prelude functions share `Area::Io` with the stream
+    # functions, so a per-name entry keeps them in one "Readline" family of the IO
+    # docs area; the narrative page is docs/php/readline.md.
+    "readline": ("IO", "Readline"),
+    "readline_add_history": ("IO", "Readline"),
+    "readline_callback_handler_install": ("IO", "Readline"),
+    "readline_callback_handler_remove": ("IO", "Readline"),
+    "readline_callback_read_char": ("IO", "Readline"),
+    "readline_clear_history": ("IO", "Readline"),
+    "readline_completion_function": ("IO", "Readline"),
+    "readline_info": ("IO", "Readline"),
+    "readline_list_history": ("IO", "Readline"),
+    "readline_on_new_line": ("IO", "Readline"),
+    "readline_read_history": ("IO", "Readline"),
+    "readline_redisplay": ("IO", "Readline"),
+    "readline_write_history": ("IO", "Readline"),
+    # `Area::Intl`: the 137 procedural functions the synthetic prelude injects next to
+    # the Intl class family; the narrative page stays in docs/php/intl.md.
+    "intl": ("Intl", "Intl"),
 }
 
 
@@ -132,6 +167,8 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'disk_total_space': ('Filesystem', 'Filesystem'),
     'empty': ('Misc', 'Variable'),
     'enum_exists': ('Class', 'Class'),
+    'escapeshellarg': ('Process', 'Process'),
+    'escapeshellcmd': ('Process', 'Process'),
     'exec': ('Process', 'Process'),
     'exit': ('Process', 'Process'),
     'exp': ('Math', 'Math'),
@@ -215,7 +252,6 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'putenv': ('Filesystem', 'Filesystem'),
     'rand': ('Math', 'Math'),
     'readfile': ('Filesystem', 'Filesystem'),
-    'readline': ('Process', 'Process'),
     'readlink': ('Filesystem', 'Filesystem'),
     'realpath': ('Filesystem', 'Filesystem'),
     'realpath_cache_get': ('Filesystem', 'Filesystem'),
@@ -440,15 +476,15 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'curl_multi_add_handle': ['CurlMultiHandle', 'mixed'],
     'curl_multi_close': ['CurlMultiHandle'],
     'curl_multi_errno': ['CurlMultiHandle'],
-    'curl_multi_exec': ['CurlMultiHandle', 'int'],
+    'curl_multi_exec': ['CurlMultiHandle', 'mixed'],
     'curl_multi_get_handles': ['CurlMultiHandle'],
-    'curl_multi_info_read': ['CurlMultiHandle', 'int'],
+    'curl_multi_info_read': ['CurlMultiHandle', 'mixed'],
     'curl_multi_remove_handle': ['CurlMultiHandle', 'mixed'],
     'curl_multi_select': ['CurlMultiHandle', 'float'],
     'curl_multi_setopt': ['CurlMultiHandle', 'int', 'mixed'],
     'curl_pause': ['CurlHandle', 'int'],
     'curl_reset': ['CurlHandle'],
-    'curl_setopt': ['CurlHandle', 'int', 'mixed'],
+    'curl_setopt': ['CurlHandle', 'mixed', 'mixed'],
     'curl_setopt_array': ['CurlHandle', 'array'],
     'curl_share_close': ['CurlShareHandle'],
     'curl_share_errno': ['CurlShareHandle'],
@@ -668,7 +704,6 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'rawurlencode': ['string'],
     'readdir': ['resource'],
     'readfile': ['string'],
-    'readline': ['string'],
     'readlink': ['string'],
     'realpath': ['string'],
     'rename': ['string', 'string'],
@@ -896,6 +931,8 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     # registry records the union-covering `Mixed` for the whole arity, so the
     # documented return type is recovered here (reference PHP's own signature).
     "phpversion": "string|false",
+    # stristr() returns a slice of the original haystack or false on a miss.
+    "stristr": "string|false",
     # array_shift / array_pop return the shifted element which is `mixed`
     # in PHP's loose type system.
     "array_shift": "mixed",
@@ -967,6 +1004,7 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     # would document a contract the compiler does not enforce.
     "curl_copy_handle": "CurlHandle",
     "curl_exec": "string|bool",
+    "curl_file_create": "CURLFile",
     "curl_init": "CurlHandle",
     "curl_multi_get_handles": "array",
     "curl_multi_getcontent": "?string",

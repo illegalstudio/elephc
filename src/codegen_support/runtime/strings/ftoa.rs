@@ -87,6 +87,8 @@ pub fn emit_ftoa(emitter: &mut Emitter) {
     // -- Apple ARM64 variadic ABI: float arg goes on stack, not in SIMD reg --
     emitter.instruction("str d0, [sp]");                                        // push double onto stack for variadic call
     emitter.bl_c("snprintf");                                                   // format the double at 14 significant digits
+    emitter.instruction("add x0, sp, #8");                                      // normalize the formatted spelling in place
+    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
 
     // -- destination: the caller window, or _concat_buf at the current _concat_off --
     emitter.instruction("ldr x13, [sp, #56]");                                  // caller destination, or 0
@@ -211,6 +213,8 @@ fn emit_ftoa_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "rdx", "_fmt_g");
     emitter.instruction("mov eax, 1");                                          // SysV variadic ABI: one SIMD register is live for the double argument
     emitter.instruction("call snprintf");                                       // format the double at 14 significant digits
+    emitter.instruction("lea rdi, [rbp - 56]");                                 // normalize the formatted spelling in place
+    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
 
     emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // caller destination, or 0
     emitter.instruction("test r10, r10");                                       // did __rt_ftoa_into supply a window?

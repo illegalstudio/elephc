@@ -104,6 +104,7 @@ pub(super) fn declare_function(stmt: &EvalStmt, context: &mut ElephcEvalContext)
         parameter_is_by_ref,
         parameter_is_variadic,
         return_type,
+        returns_by_ref,
         body,
     } = stmt
     else {
@@ -121,6 +122,7 @@ pub(super) fn declare_function(stmt: &EvalStmt, context: &mut ElephcEvalContext)
         .with_parameter_by_ref_flags(parameter_is_by_ref.clone())
         .with_parameter_variadic_flags(parameter_is_variadic.clone())
         .with_return_type(return_type.clone())
+        .with_returns_by_ref(*returns_by_ref)
         .with_strict_types(context.strict_types());
     if let Some(source_location) = source_location {
         function = function.with_source_location(*source_location);
@@ -376,6 +378,18 @@ pub(in crate::interpreter) fn execute_stmt(
         }
         EvalStmt::TypedVar { name, declared, value } => {
             let value = eval_owned_expr(value, context, scope, values)?;
+            // A declared scalar converts its initializer like a parameter of that type.
+            let value = match coerce_declared_scalar_local(declared, value, context, values) {
+                Ok(Some(converted)) => {
+                    eval_release_value(context, values, value)?;
+                    converted
+                }
+                Ok(None) => value,
+                Err(status) => {
+                    let _ = eval_release_value(context, values, value);
+                    return Err(status);
+                }
+            };
             let checked = validate_generic_local(declared, name, value, context, values);
             if let Err(error) = checked { let _ = eval_release_value(context, values, value); return Err(error); }
             let previous = scope.local_type(name).cloned();
@@ -398,7 +412,7 @@ pub(in crate::interpreter) fn execute_stmt(
         }
         EvalStmt::StoreVar { name, value } => {
             let value = eval_owned_expr(value, context, scope, values)?;
-            for replaced in set_owned_scope_cell(
+            for replaced in assign_owned_scope_cell(
                 context,
                 scope,
                 name.clone(),
@@ -424,7 +438,7 @@ pub(in crate::interpreter) fn execute_stmt(
                 }
             };
             eval_release_value(context, values, current)?;
-            for replaced in set_owned_scope_cell(
+            for replaced in assign_owned_scope_cell(
                 context,
                 scope,
                 name.clone(),
@@ -438,15 +452,13 @@ pub(in crate::interpreter) fn execute_stmt(
         EvalStmt::Switch { expr, cases } => {
             execute_switch_stmt(expr, cases, context, scope, values)
         }
+        EvalStmt::ConstDecl { name, value } => {
+            super::const_declarations::eval_const_decl_stmt(name, value, context, scope, values)?;
+            Ok(EvalControl::None)
+        }
         EvalStmt::Throw(expr) => {
             let thrown = eval_owned_expr(expr, context, scope, values)?;
-            let tag = values.type_tag(thrown);
-            if tag != Ok(EVAL_TAG_OBJECT) {
-                let _ = eval_release_value(context, values, thrown);
-                tag?;
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            Ok(EvalControl::Throw(thrown))
+            Ok(EvalControl::Throw(eval_throwable_operand(thrown, context, values)?))
         }
         EvalStmt::Try {
             body,

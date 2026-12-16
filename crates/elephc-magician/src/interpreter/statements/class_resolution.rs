@@ -245,7 +245,7 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
 }
 
 /// Releases a partial receiver while preserving its error and suppressing its destructor.
-fn discard_failed_dynamic_object(object: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps) {
+pub(super) fn discard_failed_dynamic_object(object: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps) {
     if let Ok(identity) = values.object_identity(object) {
         // An escaped `$this` retains class metadata, but PHP never runs its failed receiver's destructor.
         context.suppress_dynamic_object_destructor(identity);
@@ -459,7 +459,8 @@ fn eval_clone_property_reference_is_shared(target: &EvalReferenceTarget, scope: 
                 .as_ref()
                 .is_some_and(|scope| scope.contains_visible(array_name))
         },
-        EvalReferenceTarget::NestedArrayElement { array_target, .. } => {
+        EvalReferenceTarget::NestedArrayElement { array_target, .. }
+        | EvalReferenceTarget::PersistentArrayElement { array_target, .. } => {
             eval_clone_property_reference_is_shared(array_target, scope)
         }
         EvalReferenceTarget::Cell { cell } => scope.map_or(true, |scope| scope.visible_entries()

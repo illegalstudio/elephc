@@ -11,7 +11,7 @@ The default `--web-lifecycle=request` retains the existing behavior in every
 isolation mode: execute the top level and reset PHP state for each request.
 
 ```bash
-elephc --web --web-isolation=worker --web-lifecycle=application bootstrap.php
+elephc build --web --web-isolation=worker --web-lifecycle=application bootstrap.php
 ./bootstrap --listen 127.0.0.1:8080 --workers 4
 ```
 
@@ -70,7 +70,7 @@ application; `main.php` contains its native bootstrap.
 From a source checkout:
 
 ```bash
-target/debug/elephc --web --web-lifecycle=application examples/web-application/main.php
+target/debug/elephc build --web --web-lifecycle=application examples/web-application/main.php
 examples/web-application/main --listen 127.0.0.1:8080 --workers 1
 ```
 
@@ -114,7 +114,9 @@ and stream wrapper/filter definitions, also remain worker state. Applications
 that install a registration temporarily must restore it in `finally`.
 Native extern callback bindings also remain worker state. Final teardown releases
 them after PHP and resource cleanup, then collects cycles detached by their captures.
-Session deployment settings and request parser controls are prepared afresh.
+Session deployment settings, request parser controls, `include_path` and `max_execution_time`
+are prepared afresh: a request starts from their startup values (`--ini`), whatever bootstrap or
+an earlier request set. The application lifecycle records `set_time_limit()` but arms no timer.
 Ambient stream-context options and notification callbacks are request scoped;
 create them inside `handle()` when needed. Replacing those registrations and
 ending a request release their preceding owners.

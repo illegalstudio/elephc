@@ -164,18 +164,3 @@ fn emit_x86_64(emitter: &mut Emitter, name: &str, begin: &str, end: &str, inner:
     emitter.instruction("leave");                                               // drop the frame and restore the host's frame pointer
     emitter.instruction("ret");                                                 // return the wrapper's result to the host
 }
-
-/// How many 8-byte words of an export's C arguments arrive on the stack.
-pub(super) fn stack_words(emitter: &Emitter, export: &crate::exports::ExportedFunction) -> usize {
-    let mut types = boundary::flattened_c_param_types(export);
-    // A string-returning export takes its output pointer and length after
-    // the PHP arguments (`owned_string::emit_save_public_arguments`); missing
-    // them left a host's stack-passed outputs behind (a SIGBUS in the e2e).
-    if crate::exports::is_string_return_signature(&export.source_sig) {
-        types.extend([crate::types::PhpType::Int, crate::types::PhpType::Int]);
-    }
-    abi::build_outgoing_arg_assignments_for_target(emitter.target, &types, 0)
-        .iter()
-        .filter(|assignment| !assignment.in_register())
-        .count()
-}

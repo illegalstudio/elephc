@@ -32,7 +32,7 @@ fn main_ir(source: &str, optimized: bool) -> String {
     );
     let text = String::from_utf8(output.stdout).expect("EIR is UTF-8");
     let main = text
-        .split("  function main()")
+        .split("  function {main}()")
         .nth(1)
         .expect("main function")
         .to_string();

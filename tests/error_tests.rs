@@ -52,6 +52,16 @@ fn check_source_strict(src: &str) -> Result<(), String> {
 /// defines and the `CheckOptions` the two callers otherwise hand-duplicated. Keeping ONE copy of
 /// this pipeline means [`check_source_with_defines`] and [`check_source_strict`] cannot drift out
 /// of step with each other — the full suite exercising both is the proof they still agree.
+/// Returns the host platform the locale prelude must be specialized for.
+fn host_platform() -> elephc::codegen_support::platform::Platform {
+    if cfg!(target_os = "macos") {
+        elephc::codegen_support::platform::Platform::MacOS
+    } else {
+        elephc::codegen_support::platform::Platform::Linux
+    }
+}
+
+/// Runs the frontend on `src` with the supplied defines and check options.
 fn check_source_with_defines_and_options(
     src: &str,
     defines: &[&str],
@@ -72,16 +82,34 @@ fn check_source_with_defines_and_options(
     // arity diagnostics. Injection is gated on usage, so no other test is affected.
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
     let ast = elephc::hash_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::filter_prelude::inject_if_used(ast, &mut prelude_inventory);
+    // The locale surface is a prelude too: without it `setlocale()` reports `Undefined
+    // function` before its arity diagnostic can run.
+    let locale_used = elephc::locale_prelude::program_uses_locale(&ast);
+    let ast = elephc::locale_prelude::inject_if_used(ast, locale_used, host_platform());
     let ast = elephc::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
+    let ast = elephc::parse_str_prelude::inject_if_used(ast, &[], &mut prelude_inventory);
     let ast = elephc::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::tokenizer_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // The curl prelude's OpenBaseDir guard reads ini_get/ini_set; the ini wrappers are
+    // pay-for-use prelude functions the production pipeline injects for a program that
+    // references them (here: through the curl prelude itself).
+    let ast = elephc::opcache_prelude::inject_ini_wrappers(
+        ast,
+        elephc::web_prelude::PhpVersion::default(),
+        &elephc::codegen_support::ini_overrides(),
+        &mut prelude_inventory,
+    );
     let ast = elephc::name_resolver::resolve(ast).map_err(|e| e.message.clone())?;
     // Mirrors `pipeline::compile`: the object-cast prelude is injected past name resolution,
     // so a `(object)` cast has the helper it is lowered to and a program that declares that
@@ -92,6 +120,8 @@ fn check_source_with_defines_and_options(
     // desugared into a hidden variadic parameter plus plain PHP before the checker runs, so
     // their own diagnostics reach this harness instead of a bare `Undefined function`.
     let ast = elephc::func_args::desugar(ast).map_err(|e| e.message.clone())?;
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let ast = elephc::assertions::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
     // Mirrors `pipeline::compile`: checking runs to a generic-instantiation fixpoint. A generic
     // CLASS is instantiated by that driver, not by the checker, so a plain `check_with_options`
@@ -111,6 +141,11 @@ fn check_source_full(src: &str) -> Result<elephc::types::CheckResult, elephc::er
     let ast = elephc::autoload::collect_aliases(ast)?;
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
     let ast = elephc::hash_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::filter_prelude::inject_if_used(ast, &mut prelude_inventory);
+    // The locale surface is a prelude too: without it `setlocale()` reports `Undefined
+    // function` before its arity diagnostic can run.
+    let locale_used = elephc::locale_prelude::program_uses_locale(&ast);
+    let ast = elephc::locale_prelude::inject_if_used(ast, locale_used, host_platform());
     let ast = elephc::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
     let ast = elephc::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
@@ -118,12 +153,17 @@ fn check_source_full(src: &str) -> Result<elephc::types::CheckResult, elephc::er
     let ast = elephc::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::tokenizer_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::name_resolver::resolve(ast)?;
     let ast = elephc::object_cast_prelude::inject_if_used(ast, &mut prelude_inventory)?;
     let ast = elephc::func_args::desugar(ast)?;
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let ast = elephc::assertions::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
     let (_, result) = elephc::generics::monomorphize(ast, |program, bounds| {
         types::check_with_options_and_bounds(program, types::CheckOptions::default(), bounds)
@@ -320,6 +360,8 @@ mod property_default_scope;
 mod generics_review;
 #[path = "error_tests/typed_object_arrays.rs"]
 mod typed_object_arrays;
+#[path = "error_tests/declared_map_loops.rs"]
+mod declared_map_loops;
 #[path = "error_tests/list_hash_param_binding.rs"]
 mod list_hash_param_binding;
 #[path = "error_tests/extensions.rs"]
@@ -338,6 +380,10 @@ mod random;
 mod bcmath_number;
 #[path = "error_tests/string_builtins.rs"]
 mod string_builtins;
+#[path = "error_tests/parse_str.rs"]
+mod parse_str;
+#[path = "error_tests/reference_arrays.rs"]
+mod reference_arrays;
 #[path = "error_tests/mbstring.rs"]
 mod mbstring;
 #[path = "error_tests/io_builtins/mod.rs"]
@@ -348,8 +394,14 @@ mod array_builtins;
 mod nested_write_review;
 #[path = "error_tests/registry_arity.rs"]
 mod registry_arity;
+#[path = "error_tests/ini_config.rs"]
+mod ini_config;
 #[path = "error_tests/memory_metrics.rs"]
 mod memory_metrics;
+#[path = "error_tests/time_limit.rs"]
+mod time_limit;
+#[path = "error_tests/assert.rs"]
+mod assert;
 #[path = "error_tests/callables.rs"]
 mod callables;
 #[path = "error_tests/never.rs"]
@@ -501,3 +553,14 @@ function gen() { yield from not_gen(); }
 
 #[path = "error_tests/fileinfo.rs"]
 mod fileinfo;
+
+#[path = "error_tests/filter.rs"]
+mod filter;
+
+#[path = "error_tests/ftp.rs"]
+mod ftp;
+#[path = "error_tests/readline.rs"]
+mod readline;
+
+#[path = "error_tests/pgsql.rs"]
+mod pgsql;

@@ -88,6 +88,7 @@ pub(crate) fn lower(
     web: bool,
 ) -> Result<Module, LoweringError> {
     crate::compiler_stack::with_compiler_stack(|| {
+        let _param_lines = super::expr::install_param_decl_lines(program, &check_result.classes);
         lower_on_compiler_stack(program, check_result, target, source_path, web)
     })
 }
@@ -100,11 +101,29 @@ fn lower_on_compiler_stack(
     source_path: Option<&Path>,
     web: bool,
 ) -> Result<Module, LoweringError> {
+    crate::ir_lower::expr::clear_descendant_cache();
     super::diagnostics::begin_collection();
+    // Program globals live in compile-time-named symbols. A runtime `$GLOBALS` key cannot
+    // address one, so lowering refuses instead of reading or writing a detached projection.
+    if let Some(span) = crate::global_decls::find_dynamic_globals_key(program) {
+        return Err(LoweringError::Unsupported(crate::errors::CompileError::new(
+            span,
+            "Dynamic $GLOBALS keys are not supported; use a literal key",
+        )));
+    }
     let _closure_param_hints =
         crate::ir_lower::closure_param_hints::install(&check_result.closure_param_hints);
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
+    // A program that runs dynamic `eval()` code can define constants after schema creation.
+    // Declared initializers must ask the eval runtime for those names instead of reading native
+    // global storage, which never receives them.
+    let _program_eval = crate::ir_lower::program_eval::install(
+        check_result.program_contains_eval || crate::ir_lower::body_contains_eval_call(program),
+        &check_result.native_defined_constants,
+    );
     let mut module = Module::new(target);
+    module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
+    module.checker_hydrates_objects = check_result.program_names_unserialize;
     module.source_path = source_path.map(crate::source::canonical_source_path);
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
     // Paths are canonicalized exactly like `_script_source_file` and `__FILE__`: the CLI may
@@ -167,7 +186,9 @@ fn lower_on_compiler_stack(
     lower_literal_eval_aot_functions(&mut module, check_result, &constants, &fiber_return_sigs);
     lower_dynamic_constructor_thunks(&mut module, check_result, &constants, &fiber_return_sigs);
     function::lower_optional_interface_adapters(&mut module);
+    function::lower_narrowed_vtable_adapters(&mut module);
     function::lower_object_comparison_dispatch(&mut module);
+    function::lower_user_wrapper_context_dispatch(&mut module);
     include_lowered_runtime_features(&mut module);
     super::reflection::lower_referenced_builtin_methods(
         &mut module,
@@ -191,7 +212,36 @@ fn lower_on_compiler_stack(
         &constants,
         &fiber_return_sigs,
     )?;
+    // Sodium prelude helpers carry cryptographic operands. php-src strips argument values
+    // from every frame of an exception raised by ext/sodium. The eight by-reference
+    // mutators are public prelude functions, so their helpers stay hidden to avoid a
+    // duplicate frame; every registry builtin has no public AST function, so its helper
+    // publishes the public `sodium_*` name for the internal-function frame php-src prints.
+    const SODIUM_MUTATORS: &[&str] = &[
+        "sodium_add",
+        "sodium_increment",
+        "sodium_memzero",
+        "sodium_crypto_generichash_update",
+        "sodium_crypto_generichash_final",
+        "sodium_crypto_secretstream_xchacha20poly1305_push",
+        "sodium_crypto_secretstream_xchacha20poly1305_pull",
+        "sodium_crypto_secretstream_xchacha20poly1305_rekey",
+    ];
+    for function in &mut module.functions {
+        if let Some(suffix) = function.name.strip_prefix("__elephc_sodium_") {
+            let public = format!("sodium_{suffix}");
+            let is_builtin = elephc_builtin_contract::SODIUM_FUNCTIONS
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&public));
+            let is_mutator = SODIUM_MUTATORS
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&public));
+            function.source_name = (is_builtin && !is_mutator).then_some(public);
+            function.flags.is_synthetic = true;
+        }
+    }
     super::boxed_operators::lower_requested(&mut module);
+    super::string_bitwise::lower_requested(&mut module);
     include_lowered_runtime_features(&mut module);
     super::boxed_array_appends::normalize_module(&mut module);
     super::closure_scopes::specialize_module(&mut module);

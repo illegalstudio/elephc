@@ -1,5 +1,5 @@
 //! Purpose:
-//! Resolves an exact catalogued GitHub release asset after exhausted gateway failures.
+//! Resolves an exact catalogued GitHub release asset after exhausted gateway or HTTP 618 failures.
 //!
 //! Called from:
 //! - The native HTTP downloader after its ordinary source retries.

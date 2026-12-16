@@ -37,12 +37,12 @@ description: "Compiler internals for hash(): lowering path, type checks, and run
 ## Signature summary
 
 ```php
-function hash(string $algo, string $data, bool $binary = false): string
+function hash(string $algo, string $data, bool $binary = false, array $options = []): string
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes 2–3 arguments (1 optional).
+- **Arity**: takes 2–4 arguments (2 optional).
 
 ## Eval interpreter (magician)
 

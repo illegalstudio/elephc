@@ -41,7 +41,13 @@ pub(crate) fn undefined_probe_root_variable<'a>(arg: &'a Expr, env: &TypeEnv) ->
         match &current.kind {
             ExprKind::Variable(name) => {
                 let name = name.as_str();
-                return (!env.contains_key(name)).then_some(name);
+                // `$GLOBALS` and the auto-globals are never ordinary undefined locals. Probing
+                // `unset($GLOBALS['x'])` must not materialize `GLOBALS` as a pending root and
+                // poison every earlier `isset($GLOBALS[...])` in the same top-level pass.
+                return (!env.contains_key(name)
+                    && name != "GLOBALS"
+                    && !crate::superglobals::is_superglobal(name))
+                    .then_some(name);
             }
             ExprKind::ArrayAccess { array, .. } => current = array,
             ExprKind::PropertyAccess { object, .. }

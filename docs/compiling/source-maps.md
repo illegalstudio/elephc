@@ -5,13 +5,13 @@ sidebar:
   order: 7
 ---
 
-`elephc --source-map file.php` (or `file.lfc`) writes a `file.map` sidecar next
+`elephc build --source-map file.php` (or `file.lfc`) writes a `file.map` sidecar next
 to the generated assembly, mapping the assembly back to user source. The map is a JSON document
 with a versioned, machine-readable schema intended for external tooling
 (debuggers, profilers, disassembly viewers).
 
 ```bash
-elephc --emit-asm --source-map hello.php
+elephc build --emit-asm --source-map hello.php
 # writes hello.s and hello.map
 ```
 
@@ -30,7 +30,7 @@ line directives in the assembly itself; the two flags compose.
   "asm": "hello.s",
   "functions": [
     {"name": "add", "symbol": "_fn_add", "asm_start": 1, "asm_end": 105, "synthetic": false},
-    {"name": "main", "symbol": "_main", "asm_start": 4985, "asm_end": 5162, "synthetic": false}
+    {"name": "{main}", "symbol": "_main", "asm_start": 4985, "asm_end": 5162, "synthetic": false}
   ],
   "labels": [
     {"name": "_fn_add", "asm_line": 6, "function": 0, "block": null},
@@ -62,7 +62,7 @@ One entry per emitted function body, in assembly order.
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `name` | string | PHP-level name (`add`, `Foo::bar`, `main`). |
+| `name` | string | PHP-level name (`add`, `Foo::bar`, `{main}` for the top-level script body). |
 | `symbol` | string | Assembly entry symbol (`_fn_add`, `_method_Foo_bar`, `_main`). |
 | `asm_start` / `asm_end` | integer | 1-based inclusive line range in the `.s` file. |
 | `synthetic` | boolean | `true` for compiler-generated bodies with no user-written PHP source: property-default init thunks and builtin class methods (Reflection, SPL, DateTime) linked into the user assembly. Tools that only care about user code can filter on this. |

@@ -56,6 +56,7 @@ mod array_grow;
 mod array_hash_union;
 mod array_internal_pointer;
 mod array_intersect;
+mod array_intersect_hash;
 mod array_intersect_refcounted;
 mod array_intersect_key;
 mod array_is_list;
@@ -86,6 +87,7 @@ mod keyed_kernels;
 mod array_push_int;
 mod array_push_refcounted;
 mod array_push_str;
+mod array_set_callable;
 mod array_set_int;
 mod array_set_mixed;
 mod array_set_mixed_key;
@@ -122,6 +124,7 @@ mod array_to_hash_unique;
 mod hash_to_hash_unique;
 mod array_to_mixed;
 mod array_to_pointer_words;
+mod array_change_key_case;
 mod array_udiff_uintersect;
 mod array_union;
 mod array_unshift;
@@ -135,6 +138,7 @@ mod decref_array;
 mod decref_hash;
 mod decref_mixed;
 mod decref_object;
+pub(super) mod deferred_free;
 mod eval_array_references;
 pub(crate) mod gc_candidates;
 mod gc_collect_cycles;
@@ -143,6 +147,7 @@ mod gc_collect_cycles_x86_64;
 mod gc_control;
 mod gc_collect_budget;
 mod memory;
+mod bridge_memory;
 mod gc_destructors;
 mod gc_weak_observers;
 mod gc_exceptions;
@@ -153,6 +158,7 @@ mod gc_frame_children;
 mod gc_frame_slots;
 pub(crate) use gc_frame_slots::emit_native_frame_owners;
 mod gc_mark_reachable;
+mod gc_mark_stack;
 mod gc_note_child_ref;
 mod hash_count;
 mod hash_append;
@@ -178,6 +184,7 @@ mod hash_entry_reference;
 mod hash_flip;
 mod hash_slice;
 mod hash_insert_owned;
+mod hash_reindex_dense;
 mod hash_map;
 mod hash_iter;
 mod hash_new;
@@ -247,6 +254,7 @@ mod sort_str;
 mod undefined_array_key_warning;
 mod float_compare_slots;
 mod float_sort;
+mod merge_sort;
 mod php_compare_slots;
 mod usort;
 mod usort_str;
@@ -327,7 +335,7 @@ pub use heap_grow_tail::emit_heap_grow_tail;
 pub use array_hash_union::emit_array_hash_union;
 /// Emit array hash union helper.
 pub use array_intersect::emit_array_intersect;
-/// Emit array intersection helper.
+pub use array_intersect_hash::emit_array_intersect_hash;
 pub use array_intersect_refcounted::emit_array_intersect_refcounted;
 /// Emit array intersection by key helper.
 pub use array_intersect_key::emit_array_intersect_key;
@@ -381,6 +389,7 @@ pub use array_push_refcounted::emit_array_push_refcounted;
 /// Emit refcounted array push helper.
 pub use array_push_str::emit_array_push_str;
 /// Emit string-optimized array push helper.
+pub use array_set_callable::emit_array_set_callable;
 pub use array_set_int::emit_array_set_int;
 /// Emit scalar indexed-array set helper.
 pub use array_set_mixed::emit_array_set_mixed;
@@ -449,7 +458,14 @@ pub use hash_to_hash_unique::emit_hash_to_hash_unique;
 pub use array_to_mixed::emit_array_to_mixed;
 pub use array_to_pointer_words::emit_array_to_pointer_words;
 /// Emit array-to-Mixed conversion helper.
+/// Emit the `array_change_key_case()` key folding helper.
+pub use array_change_key_case::emit_array_change_key_case;
 pub use array_udiff_uintersect::emit_array_udiff_uintersect;
+/// Mode bits of the comparator set helper, combined by the lowering of each set operation.
+pub use array_udiff_uintersect::{
+    SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_VALUES_IGNORED,
+};
 /// Emit array udiff/uintersect comparator helper.
 pub use array_union::emit_array_union;
 /// Emit array union helper.
@@ -471,6 +487,8 @@ pub use decref_any::emit_decref_any;
 /// Emit generic reference decrement helper.
 pub use decref_mixed::emit_decref_mixed;
 /// Emit Mixed reference decrement helper.
+pub use deferred_free::emit_deferred_free;
+/// Emit the stack-bounded deferred release helpers.
 pub use hash_count::emit_hash_count;
 /// Emit hash count helper.
 pub use hash_append::emit_hash_append;
@@ -483,6 +501,8 @@ pub use gc_collect_cycles::emit_gc_collect_cycles;
 /// Emit garbage collection cycle collector.
 pub use gc_control::emit_gc_control;
 pub use memory::emit_memory;
+/// Emits the C-ABI routines that charge bridge allocations against `memory_limit`.
+pub use bridge_memory::emit_bridge_memory;
 /// Emits pinned destructor snapshots for both cycle collectors.
 pub use gc_destructors::emit_gc_destructors;
 /// Emits eval-owned object GC edges and final-release dispatch.
@@ -491,6 +511,7 @@ pub use gc_callable_children::emit_gc_callable_children;
 pub use gc_object_children::emit_gc_object_children;
 /// Emit garbage collection control and status helpers.
 pub use gc_mark_reachable::emit_gc_mark_reachable;
+pub use gc_mark_stack::emit_gc_mark_stack;
 /// Emit GC mark reachable helper.
 pub use gc_note_child_ref::emit_gc_note_child_ref;
 /// Emit GC note child reference helper.
@@ -525,6 +546,7 @@ pub use hash_new::emit_hash_new;
 pub use hash_set::emit_hash_set;
 /// Emit hash set helper.
 pub use hash_sort::emit_hash_sort;
+pub use hash_reindex_dense::emit_hash_reindex_dense;
 /// Emit the hash key/value insertion-order sort helpers.
 pub use hash_spread::emit_hash_spread;
 /// Emit hash spread (array-literal flatten) helper.
@@ -612,7 +634,7 @@ pub use int_pow_checked::emit_int_pow_checked;
 pub use mixed_numeric_pow::emit_mixed_numeric_pow;
 /// Emit checked integer add/sub/mul helpers with overflow-to-float promotion.
 pub use mixed_strict_eq::emit_mixed_strict_eq;
-pub use in_array_boxed::emit_in_array_boxed;
+pub use in_array_boxed::{emit_array_search_boxed, emit_in_array_boxed};
 /// Emit Mixed strict equality check helper.
 pub use mixed_unbox::emit_mixed_unbox;
 /// Emit Mixed unbox helper.
@@ -624,7 +646,7 @@ pub use range::emit_range;
 /// Emit range helper.
 pub use refcount::emit_refcount;
 /// Emit reference count helper.
-pub use shuffle::emit_shuffle;
+pub use shuffle::{emit_hash_shuffle_links, emit_shuffle};
 /// Emit array shuffle helper.
 pub use sort_int::emit_sort_int;
 /// Emit string sort helper.
@@ -636,8 +658,10 @@ pub use float_key_to_int::emit_float_key_to_int;
 pub use float_compare_slots::emit_float_compare_slots;
 /// Emit PHP-compatible sorting for raw float arrays.
 pub use float_sort::emit_float_sort;
+/// Emit the shared stable merge sort behind `sort()`, `rsort()` and `usort()`.
+pub use merge_sort::emit_merge_sort;
 /// Emit user-defined sort helper.
-pub use php_compare_slots::emit_php_compare_slots;
+pub use php_compare_slots::{emit_hash_sort_require_scalars, emit_php_compare_slots};
 pub use usort::emit_usort;
 /// Emit user-defined string-array sort helper.
 pub use usort_str::emit_usort_str;

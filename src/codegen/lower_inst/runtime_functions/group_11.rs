@@ -52,6 +52,60 @@ pub(super) fn lower(
         RuntimeFnId::Getenv => Some({
             crate::codegen::lower_inst::builtins::system::lower_getenv(ctx, inst)
         }),
+        RuntimeFnId::Dl => Some({
+            crate::codegen::lower_inst::builtins::system::lower_dl(ctx, inst)
+        }),
+        RuntimeFnId::ErrorClearLast => Some({
+            crate::codegen::lower_inst::builtins::system::lower_error_clear_last(ctx, inst)
+        }),
+        RuntimeFnId::ErrorGetLast => Some({
+            crate::codegen::lower_inst::builtins::system::lower_error_get_last(ctx, inst)
+        }),
+        RuntimeFnId::GetCfgVar => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_cfg_var(ctx, inst)
+        }),
+        RuntimeFnId::GetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_include_path(ctx, inst)
+        }),
+        RuntimeFnId::IniParseQuantity => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_parse_quantity(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniLoadedFile => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_loaded_file(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniScannedFiles => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_scanned_files(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniSetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_set_include_path(ctx, inst)
+        }),
+        RuntimeFnId::SetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_set_include_path(ctx, inst)
+        }),
+        RuntimeFnId::SetTimeLimit => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_set_time_limit(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitGet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitSet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_set(ctx, inst)
+        }),
+        RuntimeFnId::Assert => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert(ctx, inst)
+        }),
+        RuntimeFnId::AssertOptions => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert_options(ctx, inst)
+        }),
+        RuntimeFnId::ElephcAssertionsEnabled => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assertions_enabled(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertGet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertSet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_set(ctx, inst)
+        }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),
@@ -100,6 +154,9 @@ pub(super) fn lower(
         | RuntimeFnId::MemoryGetUsage
         | RuntimeFnId::MemoryResetPeakUsage
         => Some(crate::codegen::lower_inst::builtins::memory::lower(ctx, inst, target)),
+        RuntimeFnId::ElephcSetDisplayErrors => Some({
+            crate::codegen::lower_inst::builtins::memory::lower_set_display_errors(ctx, inst)
+        }),
         RuntimeFnId::ElephcSetMemoryLimit => Some({
             crate::codegen::lower_inst::builtins::memory::lower_set_memory_limit(ctx, inst)
         }),
@@ -135,6 +192,15 @@ pub(super) fn lower(
         }),
         RuntimeFnId::PregSplit => Some({
             crate::codegen::lower_inst::builtins::regex::lower_preg_split(ctx, inst)
+        }),
+        RuntimeFnId::PregCompile => Some({
+            crate::codegen::lower_inst::builtins::regex_compiled::lower_preg_compile(ctx, inst)
+        }),
+        RuntimeFnId::PregFree => Some({
+            crate::codegen::lower_inst::builtins::regex_compiled::lower_preg_free(ctx, inst)
+        }),
+        RuntimeFnId::PregMatchCompiled => Some({
+            crate::codegen::lower_inst::builtins::regex_compiled::lower_preg_match_compiled(ctx, inst)
         }),
         RuntimeFnId::Putenv => Some({
             crate::codegen::lower_inst::builtins::system::lower_putenv(ctx, inst)

@@ -21,6 +21,9 @@ pub(super) fn lower_typed_assign(
     let direct_closure = matches!(value.kind, ExprKind::Closure { .. });
     ctx.clear_pending_static_callable_result();
     let php_type = ctx.type_expr_to_php_type_for_value(type_expr);
+    // A literal the scalar parameter rule decides is stored as that literal (`"42"` as `42`).
+    let bound_literal = crate::ir_lower::expr::declared_scalar_literal(&php_type, value);
+    let value = bound_literal.as_ref().unwrap_or(value);
     let static_callable = static_callable_binding_for_expr(ctx, value);
     let reflected_class = reflection_class_binding_for_expr(ctx, value);
     let reflected_property = reflection_property_binding_for_expr(ctx, value);
@@ -30,7 +33,16 @@ pub(super) fn lower_typed_assign(
         .as_ref()
         .map(|assignment| assignment.value)
         .unwrap_or_else(|| lower_expr(ctx, value));
-    let lowered = crate::ir_lower::expr::coerce_integer_arithmetic(ctx, lowered, &php_type, span);
+    // A declared `int` binds an overflowed result like an `int` parameter; every declared
+    // scalar converts or checks its value with the same parameter rule.
+    let lowered = if php_type == PhpType::Int {
+        crate::ir_lower::expr::narrow_checked_integer_for_int_local(ctx, name, lowered, span)
+    } else {
+        lowered
+    };
+    let lowered = crate::ir_lower::expr::bind_declared_scalar_local(
+        ctx, name, &php_type, value.span, lowered, span,
+    );
     // `?ptr<T> $x = null` (or a packed record address) stores the pointer word.
     let lowered = ctx.retype_packed_address_for_pointer_sink(lowered, &php_type, Some(span));
     let lowered = coerce_typed_assign_value(ctx, lowered, &php_type, span);
@@ -229,10 +241,63 @@ fn lower_foreach_selected(
     ctx: &mut LoweringContext<'_, '_>, array: &Expr, key_var: Option<&str>,
     value_var: &str, value_by_ref: bool, body: &[Stmt], loop_span: Span,
 ) {
+    // FFI CData iteration yields CData view objects: mutating `$value->cdata` writes through
+    // to the underlying memory, so the loop does not need an engine reference binding.
+    let ffi_receiver = match &array.kind {
+        ExprKind::Variable(name) => match ctx.local_type(name) {
+            PhpType::Object(class) if class.eq_ignore_ascii_case("FFI\\CData") => Some(true),
+            PhpType::Object(class) if class.eq_ignore_ascii_case("FFI") => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
+    // A `mixed` local may hold CData at runtime (common for `$ffi->new(...)` when the FFI
+    // helper's result is widened). The prelude helper returns a storage-sharing view for
+    // CData and the original value otherwise, so nested by-value loops keep independent
+    // cursors while arrays and other iterables retain their ordinary path.
+    let ffi_maybe_cdata = !value_by_ref
+        && ffi_receiver.is_none()
+        && ctx.classes.contains_key("FFI\\CData")
+        && match &array.kind {
+            ExprKind::Variable(name) => matches!(ctx.local_type(name), PhpType::Mixed | PhpType::Union(_)),
+            _ => false,
+        };
+    let ffi_cdata_source = ffi_receiver.is_some();
+    let by_ref_requested = value_by_ref;
+    // php-src's iterator keeps a writable CData wrapper for `foreach ($array as &$value)` but
+    // converts scalar elements to PHP scalars for a value loop. Each loop also needs its own
+    // cursor: the CData object carries `__elephc_index`, so iterating it directly makes a
+    // nested loop consume the outer one. The static helper returns a storage-sharing view with
+    // an independent cursor and by-reference mode. An `FFI` context object is iterable but has
+    // no C array storage, so only CData receives the view.
+    let view_source;
+    let array = if ffi_receiver == Some(true) || ffi_maybe_cdata {
+        let method = if ffi_receiver == Some(true) {
+            "__elephc_iter_view"
+        } else {
+            "__elephc_iter_source"
+        };
+        view_source = Expr::new(
+            ExprKind::StaticMethodCall {
+                receiver: StaticReceiver::Named(crate::names::Name::unqualified("FFI")),
+                method: method.to_string(),
+                args: vec![
+                    array.clone(),
+                    Expr::new(ExprKind::BoolLiteral(by_ref_requested), array.span),
+                ],
+            },
+            array.span,
+        );
+        &view_source
+    } else {
+        array
+    };
+    let value_by_ref = value_by_ref && !ffi_cdata_source;
     // Apply the checker-computed loop header contract before lowering the source expression so
     // an iterated-and-mutated array is loaded with its stable payload representation.
     apply_loop_storage_contracts(ctx, loop_span, Some(array.span));
     apply_null_entry_boxing(ctx, None, body, None);
+    let boxed = apply_null_store_boxing(ctx, None, body, None);
     if value_by_ref {
         if let ExprKind::Variable(name) = &array.kind {
             if let Some(view) = ctx.live_native_mutation_locals.get(name).cloned() {
@@ -364,8 +429,10 @@ fn lower_foreach_selected(
                 value_needs_null_init,
                 array.span,
             );
-        } else if value_needs_null_init {
-            ctx.declare_local(value_var, value_ty.clone());
+        } else {
+            if value_needs_null_init {
+                ctx.declare_local(value_var, value_ty.clone());
+            }
             ctx.set_local_type(value_var, value_ty);
         }
     }
@@ -503,9 +570,13 @@ fn lower_foreach_selected(
     if let Some(pin) = receiver_pin {
         crate::ir_lower::ownership::release_if_owned(ctx, pin.value, Some(pin.span));
     }
+    finish_null_store_boxing(ctx, &boxed);
 }
 
-/// Reifies a property, static property, or nested element source as a local reference.
+/// Reifies a property, static property, nested element, or by-reference-returning call source as
+/// a local reference.
+///
+/// A by-reference-returning call adopts the callee's cell through `lower_ref_assign_call`.
 ///
 /// Iterator relocation can only reload a local slot. A synthetic alias turns an addressable
 /// non-local source into such a slot without copying the container: instance properties use
@@ -562,6 +633,23 @@ fn prepare_addressable_by_ref_foreach_source(
                 &element,
                 source.span,
             );
+            Some(Expr::new(ExprKind::Variable(alias), source.span))
+        }
+        ExprKind::FunctionCall { .. }
+        | ExprKind::MethodCall { .. }
+        | ExprKind::StaticMethodCall { .. }
+        | ExprKind::ClosureCall { .. }
+        | ExprKind::ExprCall { .. }
+            if crate::ir_lower::expr::call_returns_by_reference(ctx, source) =>
+        {
+            // A by-reference-returning callee hands the loop its own reference cell. Binding it
+            // to a managed local makes that cell the iterator origin, so the loop mutates the
+            // array the caller's variable aliases instead of a detached copy
+            // (`foreach (ref_id($array) as &$v)`, and the same for a method, static method,
+            // closure or immediately-invoked closure), matching php's `bug67633.phpt`. A by-VALUE
+            // call stays on the ordinary path and iterates a copy, as PHP does.
+            let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            crate::ir_lower::expr::lower_ref_assign_call(ctx, &alias, source, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         _ => None,

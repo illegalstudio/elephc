@@ -39,6 +39,7 @@ const EVAL_STATUS_UNCAUGHT_THROWABLE: i64 = 3;
 const EVAL_STATUS_UNSUPPORTED: i64 = 4;
 const EVAL_STATUS_ESCAPING_PCNTL_CALLABLE: i64 = 6;
 const EVAL_STATUS_USER_FATAL: i64 = 7;
+const EVAL_STATUS_EXIT: i64 = 8;
 const EVAL_PARSE_ERROR_MESSAGE: &str = "Parse error: eval() fragment is invalid\n";
 const EVAL_UNSUPPORTED_MESSAGE: &str =
     "Fatal error: eval() fragment uses an unsupported construct\n";
@@ -147,6 +148,9 @@ struct EvalNativeFunctionRegistration {
     signature: FunctionSig,
     bridge_supported: bool,
     is_internal: bool,
+    /// The target is a compiled runtime builtin reached through its callable wrapper, not a
+    /// function of this module.
+    runtime_builtin: bool,
 }
 
 /// A module-local method signature that can be registered with the eval context.
@@ -270,6 +274,7 @@ mod default_errors;
 mod default_source;
 mod user_constants;
 mod function_registration;
+mod runtime_bridge;
 mod method_registration;
 mod constructor_registration;
 mod property_attribute_registration;
@@ -325,6 +330,7 @@ use default_errors::*;
 use user_constants::*;
 #[allow(unused_imports)]
 use function_registration::*;
+use runtime_bridge::*;
 #[allow(unused_imports)]
 use method_registration::*;
 #[allow(unused_imports)]
@@ -358,6 +364,7 @@ pub(super) use dynamic_calls::{
     lower_eval_native_frame_static_property_get, lower_eval_native_frame_static_property_set,
     lower_eval_object_new, lower_eval_object_new_dynamic_fallback, lower_eval_static_method_call,
 };
+pub(in crate::codegen::lower_inst) use constructorless::lower_pgsql_runtime_fetch;
 mod constructorless;
 pub(super) use constructorless::lower_eval_constructorless_fallback;
 mod reflection_class;
@@ -374,6 +381,6 @@ pub(in crate::codegen::lower_inst) use introspection::lower_callable_parameter_i
 pub(super) use scope_access::{lower_eval_scope_get, lower_eval_scope_set};
 pub(super) use symbol_queries::{
     has_eval_context, lower_eval_class_constant_fetch, lower_eval_class_exists,
-    lower_eval_constant_exists, lower_eval_constant_fetch, lower_eval_function_exists,
-    lower_eval_static_property_get, lower_eval_static_property_set,
+    lower_eval_constant_exists, lower_eval_constant_fetch, lower_eval_constant_fetch_or_global,
+    lower_eval_function_exists, lower_eval_static_property_get, lower_eval_static_property_set,
 };

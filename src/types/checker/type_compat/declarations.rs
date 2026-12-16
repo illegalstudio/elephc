@@ -84,6 +84,26 @@ impl Checker {
         }
     }
 
+    /// Resolves the declared hint of one parameter to the storage its frame slot uses.
+    ///
+    /// A compiler-synthesized parameter carries a dummy span, where bare `array` resolves to
+    /// the concrete `Array(Mixed)` internal ABI. That layout is the callee's only when it owns
+    /// the container: a by-reference parameter writes through the caller's cell, which may hold
+    /// packed or associative storage on different paths, so it keeps the `php_array()` contract
+    /// exactly like a user-written `array &$x` hint at a real source span.
+    pub(crate) fn resolve_declared_param_storage_hint(
+        &self,
+        type_expr: &TypeExpr,
+        span: crate::span::Span,
+        context: &str,
+        by_ref: bool,
+    ) -> Result<PhpType, CompileError> {
+        let ty = self.resolve_declared_param_type_hint(type_expr, span, context)?;
+        let bare_array = matches!(type_expr, TypeExpr::Named(name)
+            if name.as_str().eq_ignore_ascii_case("array"));
+        Ok(if by_ref && bare_array { PhpType::php_array() } else { ty })
+    }
+
     /// Resolves a return type hint from a `TypeExpr` to a `PhpType`. Unlike parameter hints,
     /// `never` is allowed here as a standalone return type but not nested inside other types.
     pub(crate) fn resolve_declared_return_type_hint(
@@ -388,6 +408,39 @@ impl Checker {
             if expected_ty.codegen_repr() == PhpType::Mixed && can_widen_local {
                 return Ok(());
             }
+            // A property-backed reference cannot be passed as the property's concrete cell to a
+            // mixed by-reference parameter. EIR lowering rewrites the argument to the property
+            // place, passes a boxed temporary, and writes it back through the property with
+            // PHP's typed-property coercion. Direct property arguments use the same rewrite.
+            if expected_ty.codegen_repr() == PhpType::Mixed {
+                match &arg.kind {
+                    ExprKind::Variable(name)
+                        if self.property_ref_aliased_locals.contains(name) =>
+                    {
+                        return Ok(());
+                    }
+                    ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } => {
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            // A previous by-reference call already promoted this local to a boxed Mixed cell
+            // (for example the OO parseCurrency call followed by the procedural one on the same
+            // offset). The static value type stays concrete, but the storage is the boxed cell
+            // every later mixed reference expects.
+            if expected_ty.codegen_repr() == PhpType::Mixed
+                && self.boxed_reference_layout_precedes(arg)
+            {
+                return Ok(());
+            }
+            if expected_ty.codegen_repr() == PhpType::Mixed {
+                if let ExprKind::Variable(name) = &arg.kind {
+                    if self.mixed_storage_locals.contains(name) {
+                        return Ok(());
+                    }
+                }
+            }
             // `lower_by_ref_array_element_arg_with_signature` widens a local
             // indexed array to Mixed slots before taking the element address.
             // Only an addressable element or property has this conversion, not arbitrary
@@ -462,6 +515,17 @@ impl Checker {
             ));
         }
         if *actual_ty == PhpType::Void && !Self::declared_type_accepts_null(expected_ty) {
+            // `parse_str()` is PHP's untyped by-reference output: `zend_try_array_init()`
+            // replaces an unset variable with the parsed array. Lowering seeds the caller's
+            // slot before the call, so the checker must not reject the documented
+            // `array &$result` contract here. A shared reference cell keeps the general
+            // diagnostic because its static read type cannot be replaced safely.
+            if expected_ty.is_php_array()
+                && context.eq_ignore_ascii_case("Function 'parse_str' parameter $result")
+                && matches!(by_ref_storage_place(arg).kind, ExprKind::Variable(_))
+            {
+                return Ok(());
+            }
             return Err(CompileError::new(
                 arg.span,
                 // The recovery names the VARIABLE in both branches, deliberately. Saying
@@ -555,7 +619,10 @@ impl Checker {
     /// Returns whether a by-reference call may give one ordinary local canonical Mixed storage.
     pub(crate) fn by_ref_argument_can_widen_local_to_mixed(&self, arg: &Expr) -> bool {
         let mut arg = arg;
-        while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &arg.kind {
+        while let ExprKind::NamedArg { value, .. }
+        | ExprKind::ErrorSuppress(value)
+        | ExprKind::Reference(value) = &arg.kind
+        {
             arg = value;
         }
         let ExprKind::Variable(name) = &arg.kind else {
@@ -731,10 +798,11 @@ impl Checker {
         let mut param_types = Vec::new();
         for (idx, param_name) in decl.params.iter().enumerate() {
             if let Some(type_ann) = decl.param_types.get(idx).and_then(|t| t.as_ref()) {
-                let declared_ty = self.resolve_declared_param_type_hint(
+                let declared_ty = self.resolve_declared_param_storage_hint(
                     type_ann,
                     decl.span,
                     &format!("Function '{}' parameter ${}", name, param_name),
+                    decl.ref_params.get(idx).copied().unwrap_or(false),
                 )?;
                 self.validate_resolved_declared_default_type(
                     &declared_ty,
@@ -746,7 +814,15 @@ impl Checker {
             } else if decl.ref_params.get(idx).copied().unwrap_or(false) {
                 param_types.push((param_name.clone(), PhpType::Mixed));
             } else if let Some(default_expr) = decl.defaults.get(idx).and_then(|d| d.as_ref()) {
-                param_types.push((param_name.clone(), self.declaration_default_type(default_expr)));
+                // A `null` default keeps an untyped parameter `mixed`, not `null`-only: PHP
+                // still accepts any value, so narrowing to `Void` would reject valid bodies.
+                let inferred = self.declaration_default_type(default_expr);
+                let inferred = if matches!(inferred, PhpType::Void | PhpType::Never) {
+                    PhpType::Mixed
+                } else {
+                    inferred
+                };
+                param_types.push((param_name.clone(), inferred));
             } else {
                 param_types.push((param_name.clone(), PhpType::Int));
             }
@@ -764,6 +840,11 @@ impl Checker {
                 PhpType::Int
             };
             param_types.push((variadic_name.clone(), PhpType::Array(Box::new(elem_ty))));
+        }
+        // The body must see the same boxed storage the callers pass. Reflection keeps the
+        // declaration from `param_type_exprs`; see `fileinfo_prelude::abi`.
+        if decl.internal_prelude {
+            crate::fileinfo_prelude::abi::widen_function_params(name, &mut param_types);
         }
         Ok(param_types)
     }
@@ -853,6 +934,8 @@ impl Checker {
         let saved_globals = self.active_globals.clone();
         let saved_statics = self.active_statics.clone();
         let saved_foreach_keys = self.foreach_key_locals.clone();
+        let saved_proven_local_views = std::mem::take(&mut self.proven_local_views);
+        let saved_proof_scopes = std::mem::take(&mut self.proof_scope_invalidations);
         let saved_eval_barrier_active = self.eval_barrier_active;
         let saved_break_continue_depth = self.break_continue_depth;
         let saved_finally_break_continue_bases = self.finally_break_continue_bases.clone();
@@ -895,19 +978,34 @@ impl Checker {
         let candidates = super::super::promotable_arrays::find_candidates(self, body);
         let saved_promotable_array_candidates =
             std::mem::replace(&mut self.promotable_array_candidates, candidates);
+        let saved_key_sort_alias_sites = self.install_key_sort_alias_sites(body);
         self.activate_promotable_params(&pre_bound_own_storage);
         let (sites, dependents) = super::super::numeric_regions::find(body, &pre_bound_own_storage);
         self.numeric_region_sites = sites;
         self.numeric_region_dependents = dependents;
+        let saved_converting_locals = std::mem::replace(
+            &mut self.converting_typed_locals,
+            super::super::integer_locals::converting_typed_locals(body),
+        );
+        let integer_locals = super::super::integer_locals::find(
+            self, body, &pre_bound_own_storage, &self.active_ref_params,
+        );
+        let saved_integer_locals = std::mem::replace(&mut self.integer_valued_locals, integer_locals);
 
         let result = f(self);
 
+        self.integer_valued_locals = saved_integer_locals;
+        self.converting_typed_locals = saved_converting_locals;
+
         self.promotable_array_candidates = saved_promotable_array_candidates;
+        self.key_sort_alias_sites = saved_key_sort_alias_sites;
         self.active_ref_params = saved_ref_params;
         self.active_external_ref_bindings = saved_external_ref_bindings;
         self.active_globals = saved_globals;
         self.active_statics = saved_statics;
         self.foreach_key_locals = saved_foreach_keys;
+        self.proven_local_views = saved_proven_local_views;
+        self.proof_scope_invalidations = saved_proof_scopes;
         self.eval_barrier_active = saved_eval_barrier_active;
         self.break_continue_depth = saved_break_continue_depth;
         self.finally_break_continue_bases = saved_finally_break_continue_bases;
@@ -921,7 +1019,10 @@ impl Checker {
 /// Returns the storage place a by-reference argument names, past named-argument wrappers.
 fn by_ref_storage_place(arg: &Expr) -> &Expr {
     let mut arg = arg;
-    while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &arg.kind {
+    while let ExprKind::NamedArg { value, .. }
+    | ExprKind::ErrorSuppress(value)
+    | ExprKind::Reference(value) = &arg.kind
+    {
         arg = value;
     }
     arg
@@ -933,6 +1034,10 @@ fn requires_by_ref_boxed_storage(ty: &PhpType) -> bool {
 }
 
 /// Returns true when an argument variable's storage can accept boxed or nullable writebacks.
+///
+/// A `Void` slot holds PHP null (for example a `mixed &$position = null` parameter), which a
+/// boxed reference cell can replace without changing any concrete storage representation.
 fn supports_by_ref_boxed_storage(ty: &PhpType) -> bool {
     matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::TaggedScalar)
+        || matches!(ty, PhpType::Void)
 }

@@ -402,15 +402,35 @@ pub(super) fn emit_empty_string_result(ctx: &mut FunctionContext<'_>) {
 /// Moves the target ABI string result pair into caller-selected registers when needed.
 pub(super) fn move_string_result_to_regs(ctx: &mut FunctionContext<'_>, ptr_reg: &str, len_reg: &str) {
     let (result_ptr_reg, result_len_reg) = abi::string_result_regs(ctx.emitter);
-    if ptr_reg != result_ptr_reg {
+    if ptr_reg == result_ptr_reg && len_reg == result_len_reg {
+        return;
+    }
+    // On x86_64 the length result lives in `rdx`, which is also the subject-pointer argument
+    // of `preg_split`/`preg_replace_callback`. Writing the pointer first would overwrite the
+    // length source, so move whichever destination aliases the other result register first.
+    if ptr_reg == result_len_reg && len_reg == result_ptr_reg {
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        ctx.emitter.instruction(&format!("mov {scratch}, {result_ptr_reg}"));   // save the pointer while its register still holds the length
+        ctx.emitter.instruction(&format!("mov {len_reg}, {result_len_reg}"));   // move the length after the pointer source is saved
+        ctx.emitter.instruction(&format!("mov {ptr_reg}, {scratch}"));          // move the pointer from the scratch register
+    } else if ptr_reg == result_len_reg {
+        ctx.emitter.instruction(
+            &format!("mov {}, {}", len_reg, result_len_reg)
+        );                                                                      // move the cast string length before its source is overwritten
         ctx.emitter.instruction(
             &format!("mov {}, {}", ptr_reg, result_ptr_reg)
         );                                                                      // move the cast string pointer into the requested argument register
-    }
-    if len_reg != result_len_reg {
-        ctx.emitter.instruction(
-            &format!("mov {}, {}", len_reg, result_len_reg)
-        );                                                                      // move the cast string length into the requested argument register
+    } else {
+        if ptr_reg != result_ptr_reg {
+            ctx.emitter.instruction(
+                &format!("mov {}, {}", ptr_reg, result_ptr_reg)
+            );                                                                  // move the cast string pointer into the requested argument register
+        }
+        if len_reg != result_len_reg {
+            ctx.emitter.instruction(
+                &format!("mov {}, {}", len_reg, result_len_reg)
+            );                                                                  // move the cast string length into the requested argument register
+        }
     }
 }
 

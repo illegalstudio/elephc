@@ -12,6 +12,9 @@
 //! - A scalar left operand may join a right-hand chain for commutative add/mul only.
 //! - The fused opcode retains the ordered operation list so codegen can switch to PHP float
 //!   semantics at the first overflowing operation and evaluate the remaining suffix exactly.
+//! - A typed `int` local's narrowing (`TypedLocalCheckedToInt`) is also a sink. Its chain keeps
+//!   the narrowing's `IntBoundary`: a strict one throws at the first overflow, a coercive one
+//!   finishes in float semantics and binds the result like an `int` parameter.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,12 +38,10 @@ impl IrPass for CheckedNumericChain {
         "checked_numeric_chain"
     }
 
-    /// Requires an integer cast fed by dynamic numeric arithmetic or a candidate private-local load.
+    /// Requires an integer sink fed by dynamic numeric arithmetic or a candidate private-local load.
     fn is_applicable(&self, function: &Function) -> bool {
         function.instructions.iter().any(|inst| {
-            inst.op == Op::Cast
-                && inst.result_php_type == PhpType::Int
-                && matches!(inst.immediate, Some(Immediate::CastTarget(IrType::I64)))
+            integer_sink(inst)
                 && inst.operands.first().is_some_and(|value| {
                     defining_instruction(function, *value)
                         .is_some_and(|(_, definition)| matches!(definition.op, Op::MixedNumericBinop | Op::LoadLocal))
@@ -49,20 +50,15 @@ impl IrPass for CheckedNumericChain {
     }
 
     /// Fuses private-local chains across blocks first, then independent direct arithmetic chains.
-    fn run(&self, function: &mut Function, _data: &mut DataPool) -> bool {
-        let locals_changed = locals::run(function);
+    fn run(&self, function: &mut Function, data: &mut DataPool) -> bool {
+        let locals_changed = locals::run(function, data);
         let uses = instruction_uses(function);
         let terminator_uses = terminator_used_values(function);
         let candidates: Vec<InstId> = function
             .instructions
             .iter()
             .enumerate()
-            .filter_map(|(raw, inst)| {
-                (inst.op == Op::Cast
-                    && inst.result_php_type == PhpType::Int
-                    && matches!(inst.immediate, Some(Immediate::CastTarget(IrType::I64))))
-                .then_some(InstId::from_raw(raw as u32))
-            })
+            .filter_map(|(raw, inst)| integer_sink(inst).then_some(InstId::from_raw(raw as u32)))
             .collect();
         let mut changed = locals_changed;
 
@@ -70,10 +66,22 @@ impl IrPass for CheckedNumericChain {
             let Some(rewrite) = analyze_candidate(function, sink, &uses, &terminator_uses) else {
                 continue;
             };
-            apply_rewrite(function, sink, rewrite);
+            apply_rewrite(function, sink, rewrite, data);
             changed = true;
         }
         changed
+    }
+}
+
+/// Accepts an explicit `(int)` cast or a typed `int` local's narrowing as a chain sink.
+fn integer_sink(inst: &crate::ir::Instruction) -> bool {
+    match inst.op {
+        Op::Cast => {
+            inst.result_php_type == PhpType::Int
+                && matches!(inst.immediate, Some(Immediate::CastTarget(IrType::I64)))
+        }
+        Op::TypedLocalCheckedToInt => matches!(inst.immediate, Some(Immediate::IntBoundary(_))),
+        _ => false,
     }
 }
 
@@ -257,7 +265,7 @@ fn terminator_used_values(function: &Function) -> HashSet<ValueId> {
 }
 
 /// Replaces the cast with the fused scalar opcode and erases proven boxed scaffolding.
-fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite) {
+fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite, data: &mut DataPool) {
     for instruction in rewrite.neutralize {
         if let Some(inst) = function.instruction_mut(instruction) {
             neutralize_to_nop(inst);
@@ -265,15 +273,30 @@ fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite) {
     }
     let result = function.instruction(sink).and_then(|inst| inst.result);
     if let Some(inst) = function.instruction_mut(sink) {
+        // A typed local's narrowing keeps its binding; a cast finishes in float semantics.
+        let boundary = match (inst.op, &inst.immediate) {
+            (Op::TypedLocalCheckedToInt, Some(Immediate::IntBoundary(boundary))) => {
+                Some(crate::ir::IntBoundary {
+                    message: super::checked_int_sink::unmarked_message(data, boundary.message),
+                    strict: boundary.strict,
+                })
+            }
+            _ => None,
+        };
+        let chain = match boundary {
+            Some(boundary) => CheckedNumericChainImmediate::bound(rewrite.operations, boundary),
+            None => CheckedNumericChainImmediate::new(rewrite.operations),
+        };
         inst.op = Op::ICheckedNumericChainToInt;
         inst.operands = rewrite.operands;
-        inst.immediate = Some(Immediate::CheckedNumericChain(Box::new(
-            CheckedNumericChainImmediate::new(rewrite.operations),
-        )));
+        inst.immediate = Some(Immediate::CheckedNumericChain(Box::new(chain)));
         inst.result_type = IrType::I64;
         inst.result_php_type = PhpType::Int;
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = Op::ICheckedNumericChainToInt.default_effects();
+        if boundary.is_some() {
+            inst.effects |= crate::ir::Effects::MAY_THROW | crate::ir::Effects::MAY_FATAL;
+        }
     }
     if let Some(result) = result.and_then(|value| function.value_mut(value)) {
         result.ir_type = IrType::I64;

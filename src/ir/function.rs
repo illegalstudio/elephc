@@ -49,6 +49,12 @@ impl LocalSlotId {
     }
 }
 
+/// EIR name of the synthetic function holding the script's top-level statements.
+///
+/// It matches PHP's own `{main}` frame label and, unlike `main`, cannot be declared by a PHP
+/// program, so name-keyed function tables never confuse the script body with a user function.
+pub const MAIN_FUNCTION_NAME: &str = "{main}";
+
 /// EIR function body and its function-local tables.
 #[derive(Debug, Clone)]
 pub struct Function {
@@ -319,6 +325,9 @@ pub struct FunctionFlags {
     pub is_static: bool,
     /// `true` when the function/closure returns by reference (`function &f()` / `fn &()`).
     pub by_ref_return: bool,
+    /// The source declared PHP's standalone `null` return type. Its EIR body storage is Mixed
+    /// so a fallthrough can throw, but diagnostics still spell the type as `null`.
+    pub is_null_return: bool,
     /// `true` for compiler-generated bodies that have no user-written PHP source:
     /// property-default init thunks and builtin class methods (Reflection, SPL,
     /// DateTime) lowered into the module. Consumed by source-map emission.

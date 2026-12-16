@@ -110,8 +110,11 @@ pub(super) fn execute_link_command(rendered: RenderedCommand) {
 }
 
 /// Executes a prepared external tool and exits with a concise failure diagnostic.
+///
+/// Tool output is captured and forwarded to stderr: stdout belongs to the compiled program
+/// (especially under `elephc run`), so a driver or linker note must never be written there.
 pub(super) fn run_tool(name: &str, command: &mut Command) {
-    match command.status() {
+    match execute_tool(command, &mut std::io::stderr()) {
         Ok(status) if status.success() => {}
         Ok(status) => {
             eprintln!("{name} failed with exit code {status}");
@@ -122,6 +125,19 @@ pub(super) fn run_tool(name: &str, command: &mut Command) {
             process::exit(1);
         }
     }
+}
+
+/// Runs one tool, copying its stdout and stderr into `sink` in that order.
+fn execute_tool(
+    command: &mut Command,
+    sink: &mut dyn std::io::Write,
+) -> std::io::Result<std::process::ExitStatus> {
+    let output = command.output()?;
+    // The tool's status is authoritative: a closed sink (EPIPE on stderr, for example)
+    // must not turn a successful assemble/link into a reported execution failure.
+    let _ = sink.write_all(&output.stdout);
+    let _ = sink.write_all(&output.stderr);
+    Ok(output.status)
 }
 
 /// Returns the minimum-OS version recorded in `-platform_version`.
@@ -306,6 +322,14 @@ fn append_link_inputs(args: &mut Vec<OsString>, plan: &LinkPlan, platform: Platf
             LinkItem::NamedLibrary { name, .. } if name != "System" => {
                 args.push(OsString::from(format!("-l{name}")));
             }
+            LinkItem::UndefinedSymbol { name, .. } => {
+                args.push(OsString::from("-u"));
+                args.push(OsString::from(if platform == Platform::MacOS {
+                    format!("_{name}")
+                } else {
+                    name.clone()
+                }));
+            }
             LinkItem::NamedLibrary { .. }
             | LinkItem::SearchPath(_)
             | LinkItem::Framework(_) => {}
@@ -327,6 +351,7 @@ fn has_link_inputs(plan: &LinkPlan) -> bool {
     plan.items().iter().any(|item| match item {
         LinkItem::StaticArchive { .. } => true,
         LinkItem::NamedLibrary { name, .. } => name != "System",
+        LinkItem::UndefinedSymbol { .. } => true,
         LinkItem::SearchPath(_) | LinkItem::Framework(_) => false,
     })
 }
@@ -707,5 +732,37 @@ mod tests {
     #[test]
     fn renderer_fixture_paths_are_stable() {
         assert_eq!(PathBuf::from("out"), paths().bin);
+    }
+
+    /// External tool output is forwarded to the caller's sink, never to stdout.
+    #[cfg(unix)]
+    #[test]
+    fn tool_stdout_is_forwarded_with_its_stderr() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf out; printf err >&2"]);
+        let mut sink = Vec::new();
+        let status = execute_tool(&mut command, &mut sink).expect("tool must run");
+        assert!(status.success());
+        assert_eq!(sink, b"outerr");
+    }
+
+    /// A closed output sink must not turn a successful tool into a failed one.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_sink_keeps_the_tool_status() {
+        struct FailingSink;
+        impl std::io::Write for FailingSink {
+            fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 0"]);
+        let status = execute_tool(&mut command, &mut FailingSink).expect("tool must run");
+        assert!(status.success());
     }
 }

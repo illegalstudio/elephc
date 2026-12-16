@@ -308,3 +308,33 @@ fn test_eliminate_dead_code_reduces_empty_if_to_effectful_condition_eval() {
         Stmt::new(StmtKind::ExprStmt(touch), Span::dummy()),
     );
 }
+
+/// A branch that boxes a local on one of its paths only receives no tail
+/// (`CheckResult::branch_boxed_store_sites`). The local is `mixed` after the join and the tail
+/// was checked against that, so a copy in the path that skips the store would be lowered
+/// against the concrete value that path still holds. Without the site the same tail is sunk,
+/// which is what tells the two outcomes apart.
+#[test]
+fn test_tail_stays_out_of_a_branch_that_boxes_a_local_on_one_path() {
+    let source = "<?php function f($c, $m) { if ($c) { $m = 'x'; } return strlen($m); }";
+    let tokens = crate::lexer::tokenize(source).expect("fixture must tokenize");
+    let program = crate::parser::parse(&tokens).expect("fixture must parse");
+    let StmtKind::FunctionDecl { body, .. } = &program[0].kind else {
+        panic!("the fixture declares one function");
+    };
+    let StmtKind::If { then_body, .. } = &body[0].kind else {
+        panic!("the function starts with the branch");
+    };
+    let store = then_body[0].span;
+    let body_len = |eliminated: &Program| match &eliminated[0].kind {
+        StmtKind::FunctionDecl { body, .. } => body.len(),
+        other => panic!("expected the function, got {other:?}"),
+    };
+
+    let decisions = HashSet::from([store]);
+    let sunk = crate::optimize::eliminate_dead_code(program.clone(), decisions.clone(), HashSet::new());
+    assert_eq!(body_len(&sunk), 1, "a store that is boxed on every path lets the tail sink");
+
+    let kept = crate::optimize::eliminate_dead_code(program, decisions.clone(), decisions);
+    assert_eq!(body_len(&kept), 2, "the tail must stay after the branch");
+}

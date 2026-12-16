@@ -4,17 +4,26 @@
 //! and `$_FILES` under `--web`.
 //!
 //! Called from:
-//! - `crate::request_state` (lazily, on the first `elephc_web_multipart_*` getter
+//! - `crate::uploads` (lazily, on the first `elephc_web_multipart_*` getter
 //!   call for the current request).
 //!
 //! Key details:
 //! - The body is treated as raw bytes (file uploads are binary); only the part
-//!   headers are interpreted as ASCII.
+//!   headers are interpreted as ASCII. Part contents are borrowed from the body,
+//!   never copied.
 //! - The boundary comes from the `Content-Type: multipart/form-data; boundary=…`
 //!   header. A part with a `filename` is a file upload; otherwise it is a field.
+//! - The scan is bounded: it stops after `max_parts` parts (php's
+//!   `max_multipart_body_parts`), and a part whose header block exceeds
+//!   [`MAX_PART_HEADER_BYTES`] is skipped without being interpreted, so a hostile
+//!   body costs time proportional to the bound, not to its size.
 
-/// One parsed multipart part.
-pub(crate) struct Part {
+/// Largest part header block, in bytes, that is interpreted. A part with a longer
+/// block is counted but skipped: real clients send a few hundred bytes.
+pub(crate) const MAX_PART_HEADER_BYTES: usize = 16 * 1024;
+
+/// One parsed multipart part, borrowing its content from the request body.
+pub(crate) struct Part<'a> {
     /// The `name="…"` from Content-Disposition.
     pub name: String,
     /// The `filename="…"` from Content-Disposition, if present (file upload).
@@ -22,29 +31,51 @@ pub(crate) struct Part {
     /// The part's `Content-Type`, or empty.
     pub content_type: String,
     /// The raw part body (binary-safe).
-    pub content: Vec<u8>,
+    pub content: &'a [u8],
 }
 
-/// Parses `body` as `multipart/form-data` using the boundary in `content_type`.
-/// Returns an empty vec if the content type is not multipart or has no boundary.
-pub(crate) fn parse(body: &[u8], content_type: &str) -> Vec<Part> {
+/// The result of a bounded multipart scan.
+pub(crate) struct Scan<'a> {
+    /// The interpretable parts, in body order.
+    pub parts: Vec<Part<'a>>,
+    /// True when the scan stopped because more than `max_parts` parts followed.
+    pub truncated: bool,
+}
+
+/// Scans `body` as `multipart/form-data` using the boundary in `content_type`,
+/// looking at no more than `max_parts` parts (malformed ones included). Returns
+/// an empty scan if the content type is not multipart or has no boundary.
+pub(crate) fn parse<'a>(body: &'a [u8], content_type: &str, max_parts: usize) -> Scan<'a> {
+    let mut scan = Scan {
+        parts: Vec::new(),
+        truncated: false,
+    };
     let Some(boundary) = extract_boundary(content_type) else {
-        return Vec::new();
+        return scan;
     };
     let delim = format!("--{}", boundary).into_bytes();
-    let positions = find_all(body, &delim);
-    let mut parts = Vec::new();
-    for pair in positions.windows(2) {
-        let seg = &body[pair[0] + delim.len()..pair[1]];
+    let mut positions = memchr::memmem::find_iter(body, &delim);
+    let Some(mut previous) = positions.next() else {
+        return scan;
+    };
+    let mut seen = 0usize;
+    for next in positions {
+        seen += 1;
+        if seen > max_parts {
+            scan.truncated = true;
+            break;
+        }
+        let seg = &body[previous + delim.len()..next];
+        previous = next;
         // Each segment starts with CRLF (after the delimiter) and ends with CRLF
         // (before the next delimiter); strip both before parsing the part.
         let seg = strip_prefix(seg, b"\r\n");
         let seg = strip_suffix(seg, b"\r\n");
         if let Some(part) = parse_part(seg) {
-            parts.push(part);
+            scan.parts.push(part);
         }
     }
-    parts
+    scan
 }
 
 /// Extracts the `boundary=…` value from a multipart Content-Type, unquoting it.
@@ -65,10 +96,13 @@ fn extract_boundary(content_type: &str) -> Option<String> {
 }
 
 /// Parses one part (its header block + body) into a `Part`.
-fn parse_part(seg: &[u8]) -> Option<Part> {
+fn parse_part(seg: &[u8]) -> Option<Part<'_>> {
     let split = find(seg, b"\r\n\r\n")?;
+    if split > MAX_PART_HEADER_BYTES {
+        return None;
+    }
     let header_bytes = &seg[..split];
-    let content = seg[split + 4..].to_vec();
+    let content = &seg[split + 4..];
     let headers = String::from_utf8_lossy(header_bytes);
     let mut name: Option<String> = None;
     let mut filename: Option<String> = None;
@@ -177,14 +211,6 @@ fn parse_attribute_value(raw: &str) -> Option<String> {
     None
 }
 
-/// Returns the byte offsets of every occurrence of `needle` in `haystack`.
-fn find_all(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    memchr::memmem::find_iter(haystack, needle).collect()
-}
-
 /// Returns the byte offset of the first occurrence of `needle` in `haystack`.
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {
@@ -212,7 +238,7 @@ mod tests {
     fn parses_field_and_file() {
         let ct = "multipart/form-data; boundary=X";
         let body = b"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\nFILEDATA\r\n--X--\r\n";
-        let parts = parse(body, ct);
+        let parts = parse(body, ct, usize::MAX).parts;
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].name, "a");
         assert!(parts[0].filename.is_none());
@@ -226,7 +252,39 @@ mod tests {
     /// Verifies a non-multipart content type yields no parts.
     #[test]
     fn non_multipart_is_empty() {
-        assert!(parse(b"x=1", "application/x-www-form-urlencoded").is_empty());
+        assert!(parse(b"x=1", "application/x-www-form-urlencoded", usize::MAX)
+            .parts
+            .is_empty());
+    }
+
+    /// The scan stops after `max_parts` parts and reports the cut; an exact fit is not a cut.
+    #[test]
+    fn part_count_is_bounded() {
+        let ct = "multipart/form-data; boundary=X";
+        let mut body = String::new();
+        for i in 0..100_000 {
+            body.push_str(&format!("--X\r\nContent-Disposition: form-data; name=\"e{i}\"; filename=\"\"\r\n\r\n\r\n"));
+        }
+        body.push_str("--X--\r\n");
+        let scan = parse(body.as_bytes(), ct, 1020);
+        assert_eq!(scan.parts.len(), 1020);
+        assert!(scan.truncated);
+        let exact = parse(body.as_bytes(), ct, 100_000);
+        assert_eq!(exact.parts.len(), 100_000);
+        assert!(!exact.truncated);
+    }
+
+    /// A part whose header block is over the cap is skipped, not interpreted.
+    #[test]
+    fn oversized_part_header_is_skipped() {
+        let ct = "multipart/form-data; boundary=X";
+        let long = "a".repeat(MAX_PART_HEADER_BYTES + 1);
+        let body = format!(
+            "--X\r\nContent-Disposition: form-data; name=\"a\"\r\nX-Pad: {long}\r\n\r\nv\r\n--X\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\nw\r\n--X--\r\n"
+        );
+        let parts = parse(body.as_bytes(), ct, usize::MAX).parts;
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].name, "b");
     }
 
     /// Matches php-src's `php_ap_getword_conf`: quoted values unescape `\\` and
@@ -237,7 +295,7 @@ mod tests {
     fn parses_escaped_and_unquoted_attribute_values() {
         let ct = "multipart/form-data; boundary=X";
         let body = b"--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a\\\"b\\\\c.txt\"\r\n\r\nDATA\r\n--X\r\nContent-Disposition: form-data; filename=x.txt; name=f2\r\n\r\nDATA2\r\n--X\r\nContent-Disposition: form-data; name=\"description filename=notes\"\r\n\r\nTEXT\r\n--X\r\nContent-Disposition: form-data; name=\"a; filename=b\"\r\n\r\nTEXT2\r\n--X--\r\n";
-        let parts = parse(body, ct);
+        let parts = parse(body, ct, usize::MAX).parts;
         assert_eq!(parts.len(), 4);
         assert_eq!(parts[0].name, "f");
         assert_eq!(

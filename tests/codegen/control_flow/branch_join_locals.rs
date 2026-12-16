@@ -666,3 +666,49 @@ echo implode(",", names(3)), "|", implode(",", names2(["a", "b", "c"])), "\n";
     );
     assert_eq!(out, "yes|yes|yes|n,nnn|A,C\n");
 }
+
+/// A scalar local that a loop may set to `null` keeps its entry value on the path that never
+/// runs the body, and reads `null` back after a later iteration stored it under an `if`. Its slot
+/// held both untagged and the exit kept the body's `null` fact (`while` read `NULL` for `int(1)`,
+/// a conditional `null` in a `foreach` read `int(0)`).
+#[test]
+fn test_loop_null_store_keeps_the_scalar_entry_value() {
+    let out = compile_and_run(
+        r#"<?php
+$n = $argc;
+$a = 1; while ($n > 5) { $a = null; $n--; } var_dump($a);
+$b = true; do { if ($n > 5) { $b = null; } } while ($n > 5); var_dump($b);
+$c = "s"; for ($i = 0; $i < $n - 1; $i++) { $c = null; } var_dump($c);
+$d = 1.5; foreach (array_slice([1], $n) as $x) { $d = null; } var_dump($d);
+$e = 1; foreach ([1, 2] as $x) { if ($x === $n) { $e = null; } } var_dump($e);
+$f = 7; foreach ([1, 2, 3] as $x) { if ($x === $n + 1) { $f = null; break; } } var_dump($f);
+$g = 2; for ($i = 0; $i < 3; $i++) { if ($i === $n) { $g = null; } var_dump($g); }
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(1)\nbool(true)\nstring(1) \"s\"\nfloat(1.5)\nNULL\nNULL\nint(2)\nNULL\nNULL\n"
+    );
+}
+
+/// The boxed string slot owns each value it is given: the entry string, the `null` a later
+/// iteration stores, and the string kept by a loop that never runs, with a clean heap.
+#[test]
+fn test_loop_null_store_boxed_string_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$s = str_repeat("ab", $argc + 1);
+for ($i = 0; $i < 3; $i++) { if ($i === $argc) { $s = null; } }
+var_dump($s);
+$t = str_repeat("cd", $argc + 1);
+while ($argc > 5) { $t = null; }
+echo $t, "\n";
+"#,
+    );
+    assert_eq!(out.stdout, "NULL\ncdcd\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected clean heap summary, got: {}",
+        out.stderr
+    );
+}

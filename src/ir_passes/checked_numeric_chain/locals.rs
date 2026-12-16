@@ -21,7 +21,7 @@ struct Region {
 }
 
 /// Collects connected numeric graphs and removes their storage only after all observers pass.
-pub(super) fn run(function: &mut Function) -> bool {
+pub(super) fn run(function: &mut Function, data: &mut DataPool) -> bool {
     if function.instructions.len() > 4096 || crate::ir_passes::cfg::has_exception_handlers(function)
         || crate::ir_passes::local_scope::has_dynamic_eval(function)
         || function.flags.is_generator || function.flags.is_fiber_wrapper
@@ -38,7 +38,7 @@ pub(super) fn run(function: &mut Function) -> bool {
         let terms = terminator_used_values(function);
         let mut region = Region::default();
         if !gather(function, sink, &uses, &terms, &mut region) || region.slots.is_empty() { continue; }
-        for (sink, rewrite) in region.sinks { apply_rewrite(function, sink, rewrite); }
+        for (sink, rewrite) in region.sinks { apply_rewrite(function, sink, rewrite, data); }
         for id in region.instructions { neutralize_to_nop(&mut function.instructions[id.as_raw() as usize]); }
         for slot in region.slots {
             // A cloned fast path can eliminate its writer while the generic copy still

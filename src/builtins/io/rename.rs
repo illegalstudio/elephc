@@ -6,6 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - No `check` hook: `rename` is a pure-data builtin whose `Bool` return type is
 //!   fully determined by its declaration. The registry common path infers the
 //!   arguments and enforces the exactly-2-argument arity before falling back to

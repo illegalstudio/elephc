@@ -371,6 +371,7 @@ extern "elephc_pdo" {
     // backslash-escaping is unsafe (an escaped quote does not actually escape)
     // and must fall back to ''-doubling only, matching mysqlnd's own behavior.
     function elephc_pdo_no_backslash_escapes(int $conn): int;
+    function elephc_pdo_real_escape_string(int $conn, string $data, int $len): int;
     // v22: a live transaction-state read backing PDO::inTransaction() /
     // beginTransaction()'s already-active guard (P1-g). SQLite reads native
     // autocommit; PostgreSQL/MySQL use bridge-maintained state updated after every
@@ -3392,25 +3393,12 @@ class PDO {
             return false;
         }
         if ($_driver === "mysql") {
-            if (elephc_pdo_no_backslash_escapes($this->conn) != 0) {
-                // P1-f (SECURITY): under the MySQL NO_BACKSLASH_ESCAPES sql_mode,
-                // backslash is a literal character inside a string literal, so
-                // backslash-escaping is actively unsafe there — an escaped quote
-                // (\') does not escape at all and lets a crafted string break out
-                // of the literal. mysqlnd itself switches to quote-doubling-only
-                // in that mode; mirror that via the bridge's live sql_mode read.
-                $_s = str_replace("'", "''", $string);
-            } else {
-                // MySQL: ''-doubling alone is injectable with a trailing-backslash
-                // payload, so backslash-escape. Escape the backslash first, then the
-                // quotes and the control bytes MySQL recognizes in string literals.
-                $_s = str_replace("\\", "\\\\", $string);
-                $_s = str_replace("'", "\\'", $_s);
-                $_s = str_replace("\"", "\\\"", $_s);
-                $_s = str_replace(chr(0), "\\0", $_s);
-                $_s = str_replace(chr(10), "\\n", $_s);
-                $_s = str_replace(chr(13), "\\r", $_s);
-                $_s = str_replace(chr(26), "\\Z", $_s);
+            // One charset-aware escape shared with mysqli: the connection's live
+            // charset and NO_BACKSLASH_ESCAPES decide how bytes are escaped.
+            $_len = elephc_pdo_real_escape_string($this->conn, $string, strlen($string));
+            $_s = "";
+            if ($_len > 0) {
+                $_s = __elephc_ptr_read_string(elephc_pdo_blob_data_ptr(), $_len);
             }
             $_quoted = "'" . $_s . "'";
             if ($type == 3) {

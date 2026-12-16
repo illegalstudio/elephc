@@ -14,7 +14,10 @@
 //!   kind 6 = CurlHandle (__rt_curl_easy_free, which runs curl_easy_cleanup through the
 //!   elephc_curl bridge), kind 7 = CurlMultiHandle (__rt_curl_multi_free), kind 8 =
 //!   CurlShareHandle/CurlSharePersistentHandle (__rt_curl_share_free — a documented no-op
-//!   for the persistent case, see `crates/elephc-curl/src/share.rs`). Kind 6 is what makes
+//!   for the persistent case, see `crates/elephc-curl/src/share.rs`), kind 15 = a
+//!   `proc_open()` process (`elephc_proc_release` through the `_elephc_proc_release_fn`
+//!   slot, which only a proc-using program publishes, so the shared runtime never names
+//!   the bridge). Kind 6 is what makes
 //!   a `CurlHandle` OBJECT's ordinary teardown close its transfer: the object holds the
 //!   cell in a property, property release reaches here, and this ladder is the only free
 //!   path for the native handle.
@@ -40,11 +43,9 @@
 //!   so no EIR call names it.
 
 use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::runtime::exceptions::deep_cleanup::Scope;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::RuntimeFeatures;
-
-const CLEANUP: Scope = Scope { arm: 16, x86: 32 };
+use crate::codegen_support::runtime::PROCESS_RESOURCE_KIND;
 
 /// mixed_free_deep: free a mixed cell and release its owned child payload.
 /// Input: x0 = mixed cell pointer
@@ -113,6 +114,13 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.instruction("ldr x9, [x0, #16]");                                   // load the resource kind from the high payload word
 
+    emitter.instruction("sub x10, x9, #11");                                    // identify the four object-backed PostgreSQL resource subtypes
+    emitter.instruction("cmp x10, #3");                                         // unsigned range check rejects earlier native subtypes
+    emitter.instruction("b.hi __rt_mixed_free_deep_resource_native");           // continue with stream, hash and curl cleanup
+    emitter.instruction("ldr x10, [x0, #8]");                                   // closed cells already released the object reference
+    emitter.instruction("tbnz x10, #63, __rt_mixed_free_deep_box");             // preserve the retired resource id without a second release
+    emitter.instruction("b __rt_mixed_free_deep_value_any");                    // release the live backing object exactly once
+    emitter.label("__rt_mixed_free_deep_resource_native");
     emitter.instruction("cbz x9, __rt_mixed_free_deep_box");                    // kind 0 = generic/unknown resource, no destructor
 
     emitter.instruction("cmp x9, #1");                                          // is the resource a native stream fd?
@@ -147,6 +155,11 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource_curl_share");       // CurlShareHandle needs curl_share_cleanup via the elephc_curl bridge (a no-op if persistent)
 
+    // -- kind 15: a proc_open() process resource --
+    emitter.instruction(&format!("cmp x9, #{PROCESS_RESOURCE_KIND}"));          // is the resource a proc_open() process?
+
+    emitter.instruction("b.eq __rt_mixed_free_deep_resource_proc");             // processes are reaped through the published elephc_proc slot
+
     emitter.instruction("b __rt_mixed_free_deep_box");                          // unknown resource kind, free the box without destructor
 
 
@@ -167,6 +180,8 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.instruction("b.hs __rt_mixed_free_deep_box");                       // skip close for synthetic/already-closed handles
 
+    crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // the next stream on this fd number must not inherit the php:// marker
     emitter.syscall(6);                                                         // close(fd) — AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
 
@@ -239,6 +254,20 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after releasing the handle
 
 
+    // -- kind 15: release a proc_open() process dropped without proc_close() --
+    emitter.label("__rt_mixed_free_deep_resource_proc");
+    emitter.instruction("ldr x0, [x0, #8]");                                    // load the bridge process id (>= 1 << 40) from the low payload word
+
+    emitter.instruction("tbnz x0, #63, __rt_mixed_free_deep_box");              // proc_close() leaves a negative closed sentinel: nothing left to release
+    // -- call the bridge release entry the proc_open() lowering published --
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x9", crate::codegen_support::runtime::data::PROC_RELEASE_SLOT, 0); // load the published elephc_proc_release entry
+    emitter.instruction("cbz x9, __rt_mixed_free_deep_box");                    // no proc_open() call published the bridge release entry
+
+    emitter.instruction("blr x9");                                              // release the pipes and reap the child without blocking
+
+    emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after releasing the process
+
+
     emitter.label("__rt_mixed_free_deep_string");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed string pointer
 
@@ -249,7 +278,6 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the mixed pointer after child release
 
     emitter.instruction("bl __rt_heap_free");                                   // free the mixed cell storage itself
-    CLEANUP.finish(emitter);
 
     super::deep_cleanup::finish(emitter, "__rt_mixed_free_deep_return");
     emitter.label("__rt_mixed_free_deep_done");
@@ -322,6 +350,13 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.instruction("mov r9, QWORD PTR [rax + 16]");                        // load the resource kind from the high payload word
 
+    emitter.instruction("lea r10, [r9 - 11]");                                  // translate the four PostgreSQL resource subtypes
+    emitter.instruction("cmp r10, 3");                                          // unsigned range check rejects earlier native subtypes
+    emitter.instruction("ja __rt_mixed_free_deep_resource_native");             // continue with ordinary native handles
+    emitter.instruction("cmp QWORD PTR [rax + 8], 0");                          // explicit release stores a negative resource id
+    emitter.instruction("jl __rt_mixed_free_deep_box");                         // skip an already-released backing object
+    emitter.instruction("jmp __rt_mixed_free_deep_value_any");                  // release the live object reference
+    emitter.label("__rt_mixed_free_deep_resource_native");
     emitter.instruction("test r9, r9");                                         // kind 0 = generic/unknown resource?
 
     emitter.instruction("jz __rt_mixed_free_deep_box");                         // no destructor for generic resources
@@ -358,6 +393,11 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.instruction("je __rt_mixed_free_deep_resource_curl_share");         // CurlShareHandle needs curl_share_cleanup via the elephc_curl bridge (a no-op if persistent)
 
+    // -- kind 15: a proc_open() process resource --
+    emitter.instruction(&format!("cmp r9, {PROCESS_RESOURCE_KIND}"));           // is the resource a proc_open() process?
+
+    emitter.instruction("je __rt_mixed_free_deep_resource_proc");               // processes are reaped through the published elephc_proc slot
+
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // unknown resource kind, free the box without destructor
 
 
@@ -377,6 +417,8 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.instruction("jae __rt_mixed_free_deep_box");                        // skip synthetic/already-closed handles
 
+    crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "rdi", "r9", "r10");
+    emitter.instruction("mov BYTE PTR [r9], 0");                                // the next stream on this fd number must not inherit the php:// marker
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after closing the native fd
@@ -446,6 +488,24 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after releasing the handle
 
 
+    // -- kind 15: release a proc_open() process dropped without proc_close() --
+    emitter.label("__rt_mixed_free_deep_resource_proc");
+    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the bridge process id (>= 1 << 40) from the low payload word
+
+    emitter.instruction("test rdi, rdi");                                       // proc_close() leaves a negative closed sentinel
+
+    emitter.instruction("js __rt_mixed_free_deep_box");                         // an already closed process has nothing left to release
+    // -- call the bridge release entry the proc_open() lowering published --
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r9", crate::codegen_support::runtime::data::PROC_RELEASE_SLOT, 0); // load the published elephc_proc_release entry
+    emitter.instruction("test r9, r9");                                         // did a proc_open() call publish the bridge release entry?
+
+    emitter.instruction("jz __rt_mixed_free_deep_box");                         // no published entry: nothing to release
+
+    emitter.instruction("call r9");                                             // release the pipes and reap the child without blocking
+
+    emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after releasing the process
+
+
     emitter.label("__rt_mixed_free_deep_string");
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed string pointer from the mixed payload before releasing it
 
@@ -456,7 +516,6 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the mixed pointer after the optional child release helper call
 
     emitter.instruction("call __rt_heap_free");                                 // release the mixed box storage itself through the shared x86_64 heap wrapper
-    CLEANUP.finish(emitter);
 
     super::deep_cleanup::finish(emitter, "__rt_mixed_free_deep_return");
     emitter.label("__rt_mixed_free_deep_done");

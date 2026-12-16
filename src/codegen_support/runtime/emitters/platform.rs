@@ -18,7 +18,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // I/O runtime functions
     // The terminal-stdout indirection every echo/print travels through. Always
     // emitted (every program can echo); its body differs for `--web` builds.
-    io::emit_stdout_write(emitter, features.web, mbstring);
+    io::emit_stdout_write(emitter, features.web, mbstring, features.ffi);
     // Backs file_get_contents('php://input'); reads the request body under --web,
     // returns false (null) otherwise. Always emitted so the EIR call resolves.
     io::emit_php_input(emitter, features.web);
@@ -27,7 +27,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_header(emitter, features.web, mbstring);
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
-    io::emit_fopen(emitter);
+    io::emit_fopen(emitter, features.user_stream_wrapper);
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);
     io::emit_fgets(emitter);
@@ -75,7 +75,11 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);
-    io::emit_stream_get_meta_data(emitter);
+    io::emit_stream_get_meta_data(emitter, features.user_stream_wrapper);
+    if features.user_stream_wrapper {
+        io::emit_zip_register_stream_meta(emitter);
+    }
+    io::emit_stream_wrapper_class(emitter);
     io::emit_gethostname(emitter);
     io::emit_gethostbyname(emitter);
     io::emit_gethostbyaddr(emitter);
@@ -89,6 +93,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_context_set_option_4(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
+    io::emit_get_bool_context_option(emitter);
     io::emit_apply_socket_client_opts(emitter);
     io::emit_apply_socket_server_opts(emitter);
     io::emit_socket_backlog(emitter);
@@ -124,6 +129,10 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_user_wrapper_dir_rewinddir(emitter);
     io::emit_touch_meta_array(emitter);
     io::emit_stash_connect_host(emitter);
+    // Growable per-fd tables: the shared grow path and the --web request clear.
+    crate::codegen_support::fd_tables::emit_fd_slot_grow(emitter);
+    crate::codegen_support::fd_tables::emit_fd_table_clear(emitter);
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once(emitter);
     io::emit_fire_notification(emitter);
     io::emit_user_wrapper_stream_cast(emitter);
     io::emit_stream_filter_register(emitter);
@@ -161,6 +170,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_var_dump_emit_bool_line(emitter);
     io::emit_var_dump_emit_float_line(emitter);
     io::emit_var_dump_emit_null_line(emitter);
+    io::emit_debug_zval_helpers(emitter);
     io::emit_print_r_spaces(emitter);
     io::emit_print_r_open(emitter);
     io::emit_print_r_close(emitter);
@@ -208,7 +218,10 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_fd_write(emitter);
     io::emit_phar_write(emitter);
     io::emit_phar_read(emitter);
-    io::emit_file_get_contents_url(emitter);
+    io::emit_file_get_contents_url(emitter, features.user_stream_wrapper);
+    if features.user_stream_wrapper {
+        io::emit_file_get_contents_wrapper(emitter);
+    }
     io::emit_fputcsv(emitter);
     io::emit_basename(emitter);
     io::emit_dirname(emitter);
@@ -287,6 +300,34 @@ mod tests {
                 assert_eq!(assembly.contains("__rt_mbstring_output_header:"), selected, "{name}");
                 assert_eq!(assembly.contains("elephc_mbstring_response_commit_v1"), selected, "{name}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod zip_metadata_runtime_tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Verifies the zip wrapper metadata helpers follow the user-wrapper feature gate.
+    #[test]
+    fn zip_stream_runtime_helpers_are_gated() {
+        for name in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_platform_runtime(&mut emitter, RuntimeFeatures::none());
+            let assembly = emitter.output();
+            assert!(assembly.contains("elephc_runtime_stream_wrapper_class"), "{name}");
+            assert!(!assembly.contains("__rt_zip_register_stream_meta"), "{name}");
+            assert!(!assembly.contains("__rt_file_get_contents_wrapper"), "{name}");
+            assert!(!assembly.contains("_zip_stream_uri"), "{name}");
+
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_platform_runtime(&mut emitter, RuntimeFeatures {
+                user_stream_wrapper: true, ..RuntimeFeatures::none()
+            });
+            let assembly = emitter.output();
+            assert!(assembly.contains("__rt_zip_register_stream_meta"), "{name}");
+            assert!(assembly.contains("__rt_file_get_contents_wrapper"), "{name}");
         }
     }
 }

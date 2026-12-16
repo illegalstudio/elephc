@@ -523,7 +523,7 @@ fn reaches_deprecated_read(
                     StaticReceiver::Parent => scope
                         .and_then(|scope| tables.classes.get(scope))
                         .and_then(|class| class.parent.clone()),
-                    StaticReceiver::Generic(_) => None,
+                    StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
                 };
                 if let Some((owner, value)) = receiver_class
                     .and_then(|receiver| lookup_constant_value(tables, &receiver, name))
@@ -1111,8 +1111,8 @@ fn visit_direct_children(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
         ExprKind::ArrayLiteralMixed(entries) => {
             for entry in entries {
                 match entry {
-                    ArrayEntry::Spread(value) | ArrayEntry::Value(value) => visit(value),
-                    ArrayEntry::Keyed(key, value) => {
+                    ArrayEntry::Spread(value) | ArrayEntry::Value(value) | ArrayEntry::Reference(value) => visit(value),
+                    ArrayEntry::Keyed(key, value) | ArrayEntry::KeyReference(key, value) => {
                         visit(key);
                         visit(value);
                     }
@@ -1179,7 +1179,7 @@ fn resolve_receiver(ctx: &LoweringContext<'_, '_>, scope: Option<&str>, receiver
         StaticReceiver::Parent => scope
             .and_then(|scope| ctx.classes.get(scope))
             .and_then(|class| class.parent.clone()),
-        StaticReceiver::Generic(_) => None,
+        StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
     }
 }
 

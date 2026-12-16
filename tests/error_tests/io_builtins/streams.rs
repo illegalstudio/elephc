@@ -15,6 +15,12 @@ fn test_error_var_dump_wrong_args() {
     expect_error("<?php var_dump();", "var_dump() takes at least 1 argument");
 }
 
+/// Verifies debug_zval_dump() produces correct error when called with no arguments.
+#[test]
+fn test_error_debug_zval_dump_wrong_args() {
+    expect_error("<?php debug_zval_dump();", "debug_zval_dump() takes at least 1 argument");
+}
+
 /// Verifies print_r() produces correct error when called with no arguments.
 #[test]
 fn test_error_print_r_wrong_args() {
@@ -455,7 +461,7 @@ fn test_error_stream_context_and_bucket_wrong_args() {
 fn test_error_stream_socket_server_wrong_args() {
     expect_error(
         "<?php stream_socket_server();",
-        "stream_socket_server() takes exactly 1 argument",
+        "stream_socket_server() takes 1 to 3 arguments",
     );
 }
 

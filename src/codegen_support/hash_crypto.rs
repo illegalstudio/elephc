@@ -39,7 +39,9 @@ pub(crate) fn publish_elephc_crypto_function_pointers(emitter: &mut Emitter) {
     const ENTRIES: &[(&str, &str)] = &[
         ("elephc_crypto_hash", "_elephc_crypto_hash_fn"),
         ("elephc_crypto_hmac", "_elephc_crypto_hmac_fn"),
-        ("elephc_crypto_init", "_elephc_crypto_init_fn"),
+        // The context opener takes a SPEC (algorithm name plus an optional tagged HMAC
+        // key, seed or secret), which the hash prelude builds after validating the name.
+        ("elephc_crypto_init_spec", "_elephc_crypto_init_fn"),
         ("elephc_crypto_update", "_elephc_crypto_update_fn"),
         ("elephc_crypto_final", "_elephc_crypto_final_fn"),
         ("elephc_crypto_clone", "_elephc_crypto_clone_fn"),

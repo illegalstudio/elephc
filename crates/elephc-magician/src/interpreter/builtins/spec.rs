@@ -13,8 +13,8 @@
 //! - Hook enums keep calls monomorphized over `RuntimeValueOps`.
 
 use elephc_builtin_contract::{
-    eval_execution, eval_signature, lookup_constant, lookup_id, BuiltinId, BuiltinKind, ConstValue,
-    DefaultSpec, EvalExecution, ParamSpec, RuntimeBuiltinId,
+    eval_execution, eval_signature, lookup_constant, lookup_id, BuiltinContract, BuiltinId,
+    BuiltinKind, ConstValue, DefaultSpec, EvalExecution, ParamSpec, PathArgument, RuntimeBuiltinId,
 };
 
 pub(in crate::interpreter) use super::hooks::{EvalDirectHook, EvalValuesHook};
@@ -40,6 +40,8 @@ pub(in crate::interpreter) enum EvalArea {
     Formatting,
     /// `ext/gmp` procedural builtins, forwarded to the compiled GMP prelude helpers.
     Gmp,
+    /// `ext/sodium` procedural builtins, forwarded to the compiled sodium prelude helpers.
+    Sodium,
     /// JSON encoding, decoding, validation, and error-state builtins.
     Json,
     /// Numeric and mathematical builtins.
@@ -48,6 +50,8 @@ pub(in crate::interpreter) enum EvalArea {
     NetworkEnv,
     /// Process control, child waiting, and POSIX signal builtins.
     Pcntl,
+    /// PostgreSQL procedural functions.
+    Pgsql,
     /// PCRE-style regex builtins.
     Regex,
     /// Raw pointer and buffer extension builtins.
@@ -60,6 +64,12 @@ pub(in crate::interpreter) enum EvalArea {
     Time,
     /// `ext/tidy` builtins, forwarded to the compiled tidy prelude.
     Tidy,
+    /// `ext/filter` builtins, forwarded to the compiled filter prelude.
+    Filter,
+    /// `ext/ftp` builtins, forwarded to the compiled ftp prelude.
+    Ftp,
+    /// `ext/readline` builtins, forwarded to the compiled readline prelude.
+    Readline,
     /// Scalar conversion and type-related builtins.
     Types,
     /// `ext/xml` and `ext/xmlwriter` builtins, forwarded to the compiled xml prelude.
@@ -77,9 +87,11 @@ impl EvalArea {
             EvalArea::Filesystem => "filesystem",
             EvalArea::Formatting => "formatting",
             EvalArea::Gmp => "gmp",
+            EvalArea::Sodium => "sodium",
             EvalArea::Json => "json",
             EvalArea::Math => "math",
             EvalArea::NetworkEnv => "network_env",
+            EvalArea::Pgsql => "pgsql",
             EvalArea::Pcntl => "pcntl",
             EvalArea::Regex => "regex",
             EvalArea::RawMemory => "raw_memory",
@@ -89,6 +101,9 @@ impl EvalArea {
             EvalArea::Types => "types",
             EvalArea::Xml => "xml",
             EvalArea::Tidy => "tidy",
+            EvalArea::Filter => "filter",
+            EvalArea::Ftp => "ftp",
+            EvalArea::Readline => "readline",
         }
     }
 }
@@ -154,6 +169,13 @@ pub(in crate::interpreter) struct EvalBuiltinSpec {
     language_construct: bool,
     /// Argument counts PHP accepts, which may be wider than this signature's parameter list.
     php_arity: EvalBuiltinArity,
+    /// The shared contract this binding implements (names the `ValueError` for a NUL byte).
+    pub(in crate::interpreter) contract: &'static BuiltinContract,
+    /// String arguments php hands to libc as C strings, resolved once from the contract.
+    ///
+    /// The eval dispatcher applies each entry's NUL-byte policy before any builtin
+    /// implementation runs, so no implementation repeats the check.
+    pub(in crate::interpreter) path_arguments: &'static [PathArgument],
 }
 
 impl EvalBuiltinSpec {
@@ -222,6 +244,8 @@ impl EvalBuiltinSpec {
             extension: contract.extension,
             language_construct: contract.kind == BuiltinKind::LanguageConstruct,
             php_arity,
+            contract,
+            path_arguments: contract.path_arguments(),
         }
     }
 
@@ -321,8 +345,9 @@ fn eval_default_value(default: DefaultSpec) -> EvalBuiltinDefaultValue {
                 "DefaultSpec::Constant({name:?}) reached an eval registry binding without a fixed scalar constant"
             ),
         },
-        // Only prelude-provided contracts declare expression defaults, and none of them has
-        // an eval registry binding (see `elephc_builtin_contract::eval_support`).
+        // PHP's overloaded internal functions allow omission without exposing a default.
+        // Host forwarding passes the supplied argument count through to the native wrapper.
+        DefaultSpec::Expr("UNKNOWN") => EvalBuiltinDefaultValue::Unknown,
         DefaultSpec::Expr(source) => panic!(
             "DefaultSpec::Expr({source:?}) reached an eval registry binding; only \
              prelude-provided contracts may declare a non-literal default"

@@ -180,6 +180,54 @@ impl ExceptionFlowAnalysis {
         }
     }
 
+    /// Computes throws raised while a refused declared `int` return releases its value.
+    ///
+    /// The boundary releases only an owned temporary: a returned variable stays owned by its
+    /// slot, and the allowlisted operators yield an int, a float, a bool or a string, whose
+    /// box has no destructor. `+` can yield a container (an array union) and a synthesized
+    /// `BinOp::NullCoalesce` yields one of its operands, so both recurse. The parser's `??` is
+    /// `ExprKind::NullCoalesce`, which, like any other form, falls back to the temporary summary.
+    pub(super) fn int_return_refusal_throws(
+        &self,
+        expr: &Expr,
+        class_context: Option<&ExceptionClassContext>,
+    ) -> ThrownTypes {
+        match &expr.kind {
+            ExprKind::Variable(_) => ThrownTypes::default(),
+            ExprKind::BinaryOp { left, op: BinOp::Add | BinOp::NullCoalesce, right } => self
+                .int_return_refusal_throws(left, class_context)
+                .combined(self.int_return_refusal_throws(right, class_context)),
+            ExprKind::BinaryOp {
+                op:
+                    BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Mod
+                    | BinOp::Pow
+                    | BinOp::Concat
+                    | BinOp::Eq
+                    | BinOp::NotEq
+                    | BinOp::StrictEq
+                    | BinOp::StrictNotEq
+                    | BinOp::Lt
+                    | BinOp::Gt
+                    | BinOp::LtEq
+                    | BinOp::GtEq
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Xor
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::ShiftLeft
+                    | BinOp::ShiftRight
+                    | BinOp::Spaceship,
+                ..
+            } => ThrownTypes::default(),
+            _ => self.temporary_destruction_throws(expr, class_context),
+        }
+    }
+
     /// Computes throws raised while retiring the value an expression leaves at this site.
     ///
     /// Literals and non-heap operator forms own nothing, which is what keeps scalar-only code

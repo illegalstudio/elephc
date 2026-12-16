@@ -41,7 +41,7 @@ function read_file(): string {
 fn test_error_hash_file_wrong_args() {
     expect_error(
         r#"<?php hash_file("sha256");"#,
-        "hash_file() takes 2 or 3 arguments",
+        "hash_file() takes 2 to 4 arguments",
     );
 }
 

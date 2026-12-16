@@ -105,7 +105,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Format 31 records each eval function, method, and generic template's defining
 /// `strict_types` mode, which changes the serialized callable layout.
 /// Format 32 rejects a `declare(strict_types=...)` that follows another eval statement.
-pub(crate) const FORMAT_VERSION: u32 = 32;
+/// Format 33 reparses cached scripts and parse failures with the shared Chopper frontend.
+/// Format 34 records the `as final` flag of a trait alias adaptation.
+/// Format 35 adds the `@` and `throw` expressions, `const` statements, the `@` token, and the
+/// by-reference return flag of eval functions and closures.
+/// Format 36 adds the enum-case receiver check of property fetches in `const` initializers.
+/// Format 38 adds the exit status an evaluated `exit` reports to a `--web` handler.
+pub(crate) const FORMAT_VERSION: u32 = 38;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///

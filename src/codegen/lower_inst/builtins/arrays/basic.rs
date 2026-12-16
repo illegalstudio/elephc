@@ -95,6 +95,15 @@ pub(crate) fn lower_array_pad(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     let array = expect_operand(inst, 0)?;
     let target_size = expect_operand(inst, 1)?;
     let pad_value = expect_operand(inst, 2)?;
+    if let PhpType::AssocArray { key, value } = ctx.value_php_type(array)?.codegen_repr() {
+        if key.codegen_repr() == PhpType::Int && value.codegen_repr() == PhpType::Int {
+            let pad_value_ty = ctx.value_php_type(pad_value)?.codegen_repr();
+            require_array_pad_value_type(&PhpType::Int, &pad_value_ty)?;
+            super::slice_splice::lower_hash_int_array_pad_call(ctx, array, target_size, pad_value)?;
+            store_if_result(ctx, inst)?;
+            return Ok(());
+        }
+    }
     let source_elem_ty = array_pad_source_element_type(ctx.value_php_type(array)?)?;
     let pad_value_ty = ctx.value_php_type(pad_value)?.codegen_repr();
     let result_elem_ty =
@@ -160,8 +169,49 @@ pub(crate) fn lower_array_combine(ctx: &mut FunctionContext<'_>, inst: &Instruct
     require_array_combine_key_layout(&key_elem_ty)?;
     require_array_combine_value_layout(&value_elem_ty)?;
     require_array_combine_result_type(&value_elem_ty, &inst.result_php_type.codegen_repr())?;
+    // The helpers read `values[i]` for each key index, so a shorter values array would be read
+    // past its end; PHP rejects any length mismatch before building anything.
+    emit_array_combine_length_guard(ctx, keys, values)?;
     lower_array_combine_call(ctx, keys, values, &value_elem_ty)?;
     store_if_result(ctx, inst)
+}
+
+/// Throws PHP's `ValueError` unless `keys` and `values` hold the same number of elements.
+///
+/// Both counts are the first word of their array header. The keys count waits in a temporary
+/// slot while `values` is materialized, because loading an operand may use any scratch register.
+fn emit_array_combine_length_guard(
+    ctx: &mut FunctionContext<'_>,
+    keys: ValueId,
+    values: ValueId,
+) -> Result<()> {
+    let result = abi::int_result_reg(ctx.emitter);
+    let keys_count = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    ctx.load_value_to_reg(keys, result)?;
+    abi::emit_load_from_address(ctx.emitter, result, result, 0);
+    abi::emit_store_to_sp(ctx.emitter, result, 0);
+    ctx.load_value_to_reg(values, result)?;
+    abi::emit_load_from_address(ctx.emitter, result, result, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, keys_count, 0);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    let same_length = ctx.next_label("array_combine_same_length");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {}, {}", result, keys_count)); // compare the values count with the keys count
+            ctx.emitter.instruction(&format!("b.eq {}", same_length));          // equal lengths pair every key with a value
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {}, {}", result, keys_count)); // compare the values count with the keys count
+            ctx.emitter.instruction(&format!("je {}", same_length));            // equal lengths pair every key with a value
+        }
+    }
+    crate::codegen::lower_inst::exceptions::emit_value_error(
+        ctx,
+        "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements",
+    );
+    ctx.emitter.label(&same_length);
+    Ok(())
 }
 
 /// Lowers `array_column()` through the target-aware column helpers.

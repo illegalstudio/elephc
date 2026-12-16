@@ -6,6 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - Pure-data builtin: return type (`Void`) is fully determined by the declaration.
 
 

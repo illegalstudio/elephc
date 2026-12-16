@@ -138,6 +138,23 @@ fn flag_type_error_prefix(target: RuntimeFnId) -> String {
     format!("{}(): Argument #1 ($real_usage) must be of type bool, ", target.as_eir())
 }
 
+/// Lowers `__elephc_set_display_errors(mode)`: publishes the live `display_errors` mode.
+///
+/// The diagnostic writer reads `_rt_display_errors` on every warning, so this store is the
+/// runtime half of `ini_set('display_errors', …)`; the compile-time prologue installs the
+/// `--ini`/default value into the same symbol.
+pub(crate) fn lower_set_display_errors(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    shared::ensure_arg_count(inst, "__elephc_set_display_errors", 1)?;
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    ctx.emitter.comment("__elephc_set_display_errors()");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_rt_display_errors", 0);
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `__elephc_set_memory_limit(bytes)` by publishing a request that the fixed arena can
 /// honor as the allocator's live ceiling.
 ///
@@ -145,6 +162,13 @@ fn flag_type_error_prefix(target: RuntimeFnId) -> String {
 /// means "the whole arena" here, exactly like the compile-time `--ini memory_limit=-1` path.
 /// A finite request above `_heap_max` cannot be honored at all: this returns `1` without
 /// touching `_heap_limit` so the caller can refuse it and keep the reported directive honest.
+/// `_heap_limit` is the ceiling net of bridge charges (`_bridge_live`, see
+/// `runtime::arrays::bridge_memory`), so the published value is the request minus the bytes
+/// bridges already hold; a finite request below those bytes is refused like an oversized one.
+/// That refusal is defensive: both callers (`memory_limit_set` and `memory_limit_restore` in
+/// `shared_ini_prelude.rs`) first compare the request with `memory_get_usage()` rounded up to a
+/// chunk, which includes `_bridge_live`, and emit php's "Current memory usage" warning instead,
+/// so no PHP-visible path reaches it today.
 /// Success publishes the request and returns `0`.
 pub(crate) fn lower_set_memory_limit(
     ctx: &mut FunctionContext<'_>,
@@ -164,9 +188,15 @@ pub(crate) fn lower_set_memory_limit(
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_heap_max", 0);
             ctx.emitter.instruction("cmp x0, x9");                              // compare the request against the reserved capacity
             ctx.emitter.instruction(&format!("b.hi {rejected}"));               // a finite request above the arena cannot be honored
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_bridge_live", 0);
+            ctx.emitter.instruction("subs x0, x0, x9");                         // the live ceiling is the request minus the bytes bridges hold
+            ctx.emitter.instruction(&format!("b.lo {rejected}"));               // a request below the bridge charges cannot be honored
             ctx.emitter.instruction(&format!("b {publish}"));                   // publish an in-arena ceiling
             ctx.emitter.label(&unlimited);
             abi::emit_load_symbol_to_reg(ctx.emitter, "x0", "_heap_max", 0);   // unlimited is the whole reserved arena
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_bridge_live", 0);
+            ctx.emitter.instruction("subs x0, x0, x9");                         // bridge charges still come out of the arena-wide ceiling
+            ctx.emitter.instruction("csel x0, xzr, x0, lo");                    // charges beyond the arena leave no heap budget, never a wrapped one
             ctx.emitter.label(&publish);
             abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_heap_limit", 0);
             ctx.emitter.instruction("mov x0, #0");                              // report a successful installation
@@ -181,9 +211,16 @@ pub(crate) fn lower_set_memory_limit(
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_heap_max", 0);
             ctx.emitter.instruction("cmp rax, r10");                            // compare the request against the reserved capacity
             ctx.emitter.instruction(&format!("ja {rejected}"));                 // a finite request above the arena cannot be honored
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_bridge_live", 0);
+            ctx.emitter.instruction("sub rax, r10");                            // the live ceiling is the request minus the bytes bridges hold
+            ctx.emitter.instruction(&format!("jb {rejected}"));                 // a request below the bridge charges cannot be honored
             ctx.emitter.instruction(&format!("jmp {publish}"));                 // publish an in-arena ceiling
             ctx.emitter.label(&unlimited);
             abi::emit_load_symbol_to_reg(ctx.emitter, "rax", "_heap_max", 0);  // unlimited is the whole reserved arena
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_bridge_live", 0);
+            ctx.emitter.instruction("xor r11d, r11d");                          // zero is the clamp value
+            ctx.emitter.instruction("sub rax, r10");                            // bridge charges still come out of the arena-wide ceiling
+            ctx.emitter.instruction("cmovb rax, r11");                          // charges beyond the arena leave no heap budget, never a wrapped one
             ctx.emitter.label(&publish);
             abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_heap_limit", 0);
             ctx.emitter.instruction("xor eax, eax");                            // report a successful installation

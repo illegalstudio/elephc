@@ -25,6 +25,7 @@ mod erasure;
 mod function_variants;
 pub(crate) use constructors::parameter_name;
 pub mod methods;
+mod php_names;
 pub mod promotable_clones;
 mod report;
 mod shared;
@@ -228,6 +229,9 @@ where
     // A clone body repeats the original's diagnostics under its own source identity.
     collected_warnings.retain(|warning| !promotable_clones::is_clone_span(warning.span));
     check_result.warnings = collected_warnings;
+    // php-src has one class where a PHPDoc template has several instantiations, so each one
+    // reports the template's written name at run time.
+    php_names::apply(&mut check_result.classes, &class_templates);
     // A template is not a function: its annotations name types with no representation, so it
     // must never reach lowering. Every instantiation the program reaches now exists.
     let program = function_variants::specialize(program, &mut check_result);
@@ -766,11 +770,6 @@ pub fn describe_type(ty: &TypeExpr) -> String {
 /// Renders a `TypeExpr` for a diagnostic, in the spelling a programmer would write.
 fn describe(ty: &TypeExpr) -> String {
     describe_with_roots(ty, false)
-}
-
-/// Renders parser-owned call arguments without losing explicit roots before name resolution.
-pub(crate) fn describe_written_type(ty: &TypeExpr) -> String {
-    describe_with_roots(ty, true)
 }
 
 /// Renders nested type syntax in either canonical identity or unresolved source mode.

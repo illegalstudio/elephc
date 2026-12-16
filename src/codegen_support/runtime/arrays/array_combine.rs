@@ -14,7 +14,8 @@ use crate::codegen_support::platform::Arch;
 /// array_combine: create associative array from keys array + values array.
 /// Input:  x0=keys_array (string array), x1=values_array, x2=value_type_tag
 /// Output: x0=new hash table
-/// Both arrays must have the same length.
+/// Both arrays must have the same length: `lower_array_combine()` throws PHP's `ValueError`
+/// on a mismatch before the call, since `values[i]` is read without a bound check.
 pub fn emit_array_combine(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_array_combine_linux_x86_64(emitter);
@@ -98,7 +99,8 @@ pub fn emit_array_combine(emitter: &mut Emitter) {
 /// x86_64 Linux variant of `emit_array_combine`.
 /// Input:  rdi=keys_array (string array), rsi=values_array, rdx=value_type_tag
 /// Output: rax=new hash table
-/// Both arrays must have the same length.
+/// Both arrays must have the same length: `lower_array_combine()` throws PHP's `ValueError`
+/// on a mismatch before the call, since `values[i]` is read without a bound check.
 fn emit_array_combine_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_combine ---");

@@ -113,7 +113,7 @@ fn validate_call_graph(
                             &instruction.operands[..instruction.operands.len().min(1)],
                         Op::Cast if !contains_native_handle(&instruction.result_php_type) =>
                             &instruction.operands[..instruction.operands.len().min(1)],
-                        Op::ArraySet | Op::ArraySetMixedKey | Op::ArrayPush | Op::HashSet | Op::HashAppend | Op::PropSet =>
+                        Op::ArraySet | Op::ArraySetMixedKey | Op::ArrayPush | Op::HashSet | Op::HashSetValue | Op::HashAppend | Op::PropSet =>
                             instruction.operands.get(1..).unwrap_or(&[]),
                         Op::RuntimeCall => instruction.operands.as_slice(),
                         _ => &[],
@@ -455,7 +455,8 @@ fn validate_runtime_call<'a>(
     let Some(target) = runtime_function_id(instruction.immediate.as_ref()) else {
         return Ok(());
     };
-    if let Some(index) = target.string_callback_operand_index() {
+    // A builtin with two comparators exposes both callback operands to the same checks.
+    for index in target.string_callback_operand_indices() {
         let Some(callback) = instruction.operands.get(index).copied() else {
             return reject_runtime_call(export, instruction, path, target, "has no statically inspectable callback operand");
         };
