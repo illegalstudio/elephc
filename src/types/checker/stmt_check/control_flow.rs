@@ -943,7 +943,11 @@ impl Checker {
                 for (var, previous) in &saved {
                     restore_narrowed_var(env, var, previous);
                 }
+                let exits_on_condition = can_exit && !frame.has_breaks();
                 self.publish_loop_flow(frame, env);
+                if exits_on_condition && !guards.is_empty() {
+                    self.keep_loop_exit_complement(condition, env)?;
+                }
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 if errors.is_empty() {
@@ -1328,6 +1332,37 @@ impl Checker {
         let frame = self.pop_loop_flow();
         self.publish_loop_flow(frame, env);
         errors
+    }
+
+    /// Keeps the facts a false loop condition proves for the code after the loop.
+    ///
+    /// Called when the condition is the only way out: the last thing such a loop does is to
+    /// evaluate it to false, so `while (!is_array($v)) { ... }` leaves `$v` an array. The local
+    /// keeps its storage, as it does after an `if` whose branches all diverge. A local left
+    /// holding only the sentinel the loop waited for (`!== false`, `!== null`) keeps its
+    /// declared type: no later read gains from knowing that.
+    fn keep_loop_exit_complement(
+        &mut self,
+        condition: &Expr,
+        env: &mut TypeEnv,
+    ) -> Result<(), CompileError> {
+        let mut kept = Vec::new();
+        for guard in self.guard_narrowings(condition, env)? {
+            if Self::narrowed_place_key_is_property(&guard.var)
+                || matches!(guard.else_ty, PhpType::Void | PhpType::False)
+            {
+                continue;
+            }
+            let Some(storage) = env.insert(guard.var.clone(), guard.else_ty) else {
+                continue;
+            };
+            self.guarded_union_types.entry(guard.var.clone())
+                .and_modify(|entry| entry.coalesced = false)
+                .or_insert(super::super::GuardedLocalStorage { ty: storage, coalesced: false });
+            kept.push(guard.var);
+        }
+        self.record_kept_guard_views(kept.iter().map(String::as_str), env);
+        Ok(())
     }
 
     /// Saves the normal back edge separately from break and continue snapshots.

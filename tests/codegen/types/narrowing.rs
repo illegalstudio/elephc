@@ -1010,3 +1010,95 @@ for ($i = 0; $i < 3; $i++) {
     assert_eq!(output.stdout, format!("{}{}{}", line(0), line(1), line(2)), "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Verifies the labels of a `match (true)` narrow a `mixed` value in the arm they select, and
+/// that an arm also knows every earlier label failed.
+///
+/// Covers a negated label, several labels on one arm, a compound label, class and null guards,
+/// a label that is truthy without being `true`, and one that rebinds the value by reference.
+#[test]
+fn test_match_true_labels_narrow_the_arm_they_select() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+interface Shape {}
+class Circle implements Shape { public int $r = 3; }
+class Box implements Shape { public string $n = "box"; }
+function orWrap(mixed $v): array { return match (true) { is_array($v) => $v, default => [$v] }; }
+function negated(mixed $v): array { return match (true) { !is_array($v) => [$v], default => $v }; }
+function each(mixed $v): string {
+    return match (true) {
+        is_array($v) => "a" . count($v),
+        is_string($v) => strtoupper($v),
+        is_int($v), is_float($v) => "n" . ($v + 1),
+        $v === null => "null",
+        default => "other",
+    };
+}
+function both(mixed $v, mixed $w): array {
+    return match (true) { is_array($v) && is_array($w) => [...$v, ...$w], is_array($v) => $v, is_array($w) => $w, default => [] };
+}
+function shape(Shape $s): string { return match (true) { $s instanceof Circle => "r" . $s->r, $s instanceof Box => $s->n, default => "?" }; }
+function orEmpty(?array $v): array { return match (true) { $v === null => [], default => $v }; }
+function strict(mixed $v): string { return match (true) { $v => "true", default => gettype($v) }; }
+function change(mixed &$v): bool { $v = "changed"; return false; }
+function rebound(mixed $v): string { return match (true) { !is_string($v) && change($v) => "no", is_array($v) => "array", default => gettype($v) }; }
+for ($i = 0; $i < 2; $i++) {
+    foreach ([[1, 2], "str", 5, 2.5, null, true, ["k" => "v"]] as $v) {
+        echo json_encode(orWrap($v)), json_encode(negated($v)), each($v), " ", json_encode(both($v, [9])), json_encode(both([8], $v)), strict($v), " ", rebound($v), "\n";
+    }
+    echo shape(new Circle), shape(new Box), json_encode(orEmpty(null)), json_encode(orEmpty([4])), "\n";
+}
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, MATCH_TRUE_LABELS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the `match (true)` program above.
+const MATCH_TRUE_LABELS: &str = "\
+[1,2][1,2]a2 [1,2,9][8,1,2]array string\n\
+[\"str\"][\"str\"]STR [9][8]string string\n\
+[5][5]n6 [9][8]integer string\n\
+[2.5][2.5]n3.5 [9][8]double string\n\
+[null][null]null [9][8]NULL string\n\
+[true][true]other [9][8]true string\n\
+{\"k\":\"v\"}{\"k\":\"v\"}a1 {\"k\":\"v\",\"0\":9}{\"0\":8,\"k\":\"v\"}array string\n\
+r3box[][4]\n\
+";
+
+/// Verifies a `while` left only through its condition keeps what the false condition proves, so
+/// `while (!is_array($v)) { ... }` leaves an array that can be returned, read and grown.
+#[test]
+fn test_while_exit_condition_narrows_the_code_after_it() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function wrap(mixed $v): array { while (!is_array($v)) { $v = [$v]; } return $v; }
+function next_value(mixed $v): mixed { return $v === 3 ? [1] : 3; }
+function called(mixed $v): array { while (!is_array($v)) { $v = next_value($v); } return $v; }
+function skips(mixed $v): array { $n = 0; while (!is_array($v)) { if ($n++ < 2) { continue; } $v = [$n]; } return $v; }
+function pairs(mixed $v): string { while (!is_array($v)) { $v = [$v]; } $s = ""; foreach ($v as $k => $x) { $s .= $k . "=" . $x . ","; } return $s; }
+function grows(mixed $v): array { while (!is_array($v)) { $v = [$v]; } $v[] = 1; $v["z"] = 2; return $v; }
+function text(mixed $v): string { while (!is_string($v)) { $v = "s"; } return $v . strlen($v); }
+function filled(?int $n): int { while ($n === null) { $n = 4; } return $n + 1; }
+function emptied(?int $n): string { while ($n !== null) { $n = $n > 2 ? null : $n + 1; } $n = 7; return "n" . $n; }
+for ($i = 0; $i < 2; $i++) {
+    foreach ([5, [1, 2], ["k" => 7]] as $v) {
+        echo json_encode([wrap($v), called($v), skips($v), pairs($v), grows($v), text($v), text("abc")]), "\n";
+    }
+    echo filled(null), filled(8), emptied(1), emptied(null), "\n";
+}
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, WHILE_EXITS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the `while` program above.
+const WHILE_EXITS: &str = "\
+[[5],[1],[3],\"0=5,\",{\"0\":5,\"1\":1,\"z\":2},\"s1\",\"abc3\"]\n\
+[[1,2],[1,2],[1,2],\"0=1,1=2,\",{\"0\":1,\"1\":2,\"2\":1,\"z\":2},\"s1\",\"abc3\"]\n\
+[{\"k\":7},{\"k\":7},{\"k\":7},\"k=7,\",{\"k\":7,\"0\":1,\"z\":2},\"s1\",\"abc3\"]\n\
+59n7n7\n\
+";

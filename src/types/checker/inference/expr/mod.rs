@@ -23,6 +23,7 @@ pub(in crate::types::checker) use conditional_flow::{ConditionalFlow, FlowSnapsh
 mod effects;
 mod eager_operands;
 mod calls_objects;
+mod match_true_guards;
 mod null_coalesce;
 mod stored_value_proofs;
 mod static_closure;

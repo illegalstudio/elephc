@@ -26,6 +26,13 @@ pub(super) struct LoopFlowFrame {
     backedge_can_exit: bool,
 }
 
+impl LoopFlowFrame {
+    /// Reports whether a `break` leaves this target without evaluating its condition again.
+    pub(super) fn has_breaks(&self) -> bool {
+        !self.breaks.is_empty()
+    }
+}
+
 impl Checker {
     /// Opens a loop target before checking its body and update expressions.
     pub(super) fn begin_loop_flow(&mut self, flow: ConditionalFlow, entry_is_exit: bool, backedge_can_exit: bool) {
