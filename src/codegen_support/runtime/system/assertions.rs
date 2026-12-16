@@ -1328,7 +1328,8 @@ fn emit_assert(emitter: &mut Emitter) {
     a.call("__rt_decref_object");
     a.label("unwind_exit");
     a.note("-- assert.bail without an exception: zend_throw_unwind_exit() --");
-    abi::emit_exit(a.e, 0);
+    a.note("-- the shutdown functions, then the hosted extensions' shutdown, as any exit --");
+    abi::emit_runtime_exit(a.e, 0);
     a.label("failed");
     a.load(t0, A_PENDING);
     a.bri(Cond::Eq, t0, 0, "answer_false");
@@ -1643,6 +1644,34 @@ fn callback_call_body(emitter: &mut Emitter) {
             emitter.instruction("mov rdx, QWORD PTR [rsp + 240]");              // the scope word of the site that bound the callback
             emitter.instruction("call __rt_callable_invoke_owned_descriptor_args"); // call the callback as call_user_function() does
             emitter.instruction("call __rt_decref_mixed");                      // php-src discards the callback's return value
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::{Arch, Platform, Target};
+
+    /// `assert.bail` ends the program from the runtime, whose emitter knows no program's exit
+    /// hook: its exits, with or without a hidden callback report, still shut the hosted PHP
+    /// extensions down after the shutdown functions, as the visible report's exit does.
+    #[test]
+    fn assert_bail_exits_through_the_hosted_extension_shutdown() {
+        for target in [
+            Target::new(Platform::Linux, Arch::X86_64),
+            Target::new(Platform::Linux, Arch::AArch64),
+            Target::new(Platform::MacOS, Arch::AArch64),
+        ] {
+            let mut emitter = Emitter::new(target);
+            emit_assertions(&mut emitter);
+            let asm = emitter.output();
+            let start = asm.find("__rt_assert:\n").expect("__rt_assert is emitted");
+            let end = start + asm[start..].find("__rt_assert_options:\n").expect("assert_options follows");
+            let body = &asm[start..end];
+            let shutdown = body.find("__rt_shutdown_hook").expect("the shutdown functions run");
+            let hook = body.find("__rt_run_exit_hook").unwrap_or_else(|| panic!("{target:?}: no extension shutdown"));
+            assert!(shutdown < hook, "{target:?}: the extensions shut down after the shutdown functions");
         }
     }
 }
