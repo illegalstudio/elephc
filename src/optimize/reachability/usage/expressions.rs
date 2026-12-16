@@ -366,7 +366,7 @@ impl Scanner<'_> {
                     self.scan_callable_argument(value);
                 }
             }
-            "ini_set" | "ini_alter" if names_assert_callback_directive(first) => {
+            "ini_set" | "ini_alter" if may_name_assert_callback_directive(first) => {
                 if let Some(value) = normalized.get(1) {
                     self.scan_callable_argument(value);
                 }
@@ -1586,11 +1586,11 @@ fn may_name_assert_callback(option: Option<&Expr>) -> bool {
     }
 }
 
-/// Returns whether an `ini_set()` directive names `assert.callback`. A directive known only at
-/// run time is not followed, so a callback set that way needs another reference to stay.
-fn names_assert_callback_directive(directive: Option<&Expr>) -> bool {
-    matches!(
-        directive.map(|directive| &directive.kind),
-        Some(ExprKind::StringLiteral(name)) if name.eq_ignore_ascii_case("assert.callback")
-    )
+/// Returns whether an `ini_set()` directive can be `assert.callback`: it is that name, or not
+/// known before run time, since the ini wrapper stores and binds the callback either way.
+fn may_name_assert_callback_directive(directive: Option<&Expr>) -> bool {
+    match directive.map(|directive| &directive.kind) {
+        Some(ExprKind::StringLiteral(name)) => name.eq_ignore_ascii_case("assert.callback"),
+        _ => true,
+    }
 }

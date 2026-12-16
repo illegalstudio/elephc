@@ -1237,3 +1237,22 @@ outer after
 "##
     );
 }
+
+/// An `ini_set()` whose directive is known only at run time can store `assert.callback`, so
+/// the callback it names stays in the program even when nothing else calls it, and a failed
+/// assertion calls it as PHP 8.5.12 does.
+#[test]
+fn test_core_assert_callback_set_through_a_dynamic_directive_is_kept() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function only_cb($file, $line, $code, $description = "none") {
+    echo "only_cb ", $line, " ", $description, "\n";
+}
+ini_set("assert.exception", "0");
+ini_set($argc > 0 ? "assert.callback" : "other", "only_cb");
+var_dump(assert(false, "dynamic"));
+"##,
+    );
+    assert_eq!(out, "only_cb 8 dynamic\nbool(false)\n");
+}
