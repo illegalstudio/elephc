@@ -219,7 +219,7 @@ fn program_declares_introspection_name(program: &[Stmt]) -> bool {
 /// builtin there resolves to the user function.
 fn declared_forwarding_functions(program: &[Stmt]) -> HashSet<String> {
     let mut declared = HashSet::new();
-    visit_declared_function_names(program, &mut |name| {
+    visit_bound_function_names(program, &mut |name| {
         let segment = name.rsplit('\\').next().unwrap_or(name);
         if segment.eq_ignore_ascii_case("forward_static_call")
             || segment.eq_ignore_ascii_case("forward_static_call_array")
@@ -228,6 +228,38 @@ fn declared_forwarding_functions(program: &[Stmt]) -> HashSet<String> {
         }
     });
     declared
+}
+
+/// Calls `visit` with the name of every function a call can resolve to at compile time: the
+/// declarations name resolution binds (`collect_symbols`), at the top level, in namespaces and
+/// in `if` branches.
+///
+/// A function declared in a function or method body, a loop, an `ifdef`, a `switch` or a `try`
+/// is not bound, so a call spelled like it in the global namespace still names the builtin.
+fn visit_bound_function_names(stmts: &[Stmt], visit: &mut dyn FnMut(&str)) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::FunctionDecl { name, .. } => visit(name),
+            StmtKind::NamespaceBlock { body, .. }
+            | StmtKind::Synthetic(body)
+            | StmtKind::IncludeOnceGuard { body, .. } => visit_bound_function_names(body, visit),
+            StmtKind::If {
+                then_body,
+                elseif_clauses,
+                else_body,
+                ..
+            } => {
+                visit_bound_function_names(then_body, visit);
+                for (_, body) in elseif_clauses {
+                    visit_bound_function_names(body, visit);
+                }
+                if let Some(body) = else_body {
+                    visit_bound_function_names(body, visit);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Calls `visit` with the name of every function a statement list declares, including the

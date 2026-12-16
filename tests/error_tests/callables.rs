@@ -266,6 +266,31 @@ namespace { Foo\A::m(); }
     );
 }
 
+/// Verifies a `forward_static_call*()` declaration that name resolution does not bind, nested in
+/// a function body or a loop, leaves the builtin refusing a `func_*()` callback.
+#[test]
+fn test_error_forward_static_call_func_args_callback_beside_an_unbound_forwarder() {
+    expect_error(
+        r#"<?php
+function define_later() {
+    function forward_static_call_array($callback, $args) {}
+}
+forward_static_call_array('func_get_args', []);
+"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php
+while (false) {
+    function forward_static_call($callback) {}
+}
+class A { public static function m() { forward_static_call('func_num_args'); } }
+A::m();
+"#,
+        "Cannot call func_num_args() dynamically",
+    );
+}
+
 /// Verifies that error function exists wrong args.
 #[test]
 fn test_error_function_exists_wrong_args() {
