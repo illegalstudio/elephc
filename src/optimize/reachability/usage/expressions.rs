@@ -518,8 +518,21 @@ impl Scanner<'_> {
     /// the option's place may name `assert.callback` and supply its value only at run time, so
     /// it keeps every callable.
     fn scan_assert_callback_install(&mut self, installer: &str, args: &[Expr]) {
-        let expanded = crate::ir_lower::expand_static_call_spread_args(args);
-        let forwarded = self.normalized_function_arguments(installer, &expanded);
+        // Lowering flattens the static spreads of a call without named arguments before it
+        // plans it, and leaves them to the planner otherwise, where a name-keyed spread may
+        // precede an indexed tail.
+        let expanded;
+        let args = if crate::types::call_args::has_named_args(args) {
+            args
+        } else {
+            expanded = crate::ir_lower::expand_static_call_spread_args(args);
+            &expanded
+        };
+        let forwarded = self.normalized_function_arguments(installer, args);
+        if forwarded.is_empty() && !args.is_empty() {
+            // A call the planner refuses here may still bind an option lowering accepts.
+            return self.unresolved_callable_hazard();
+        }
         let option = forwarded.first().map(unwrap_named_arg);
         if option.is_some_and(|option| matches!(option.kind, ExprKind::Spread(_))) {
             return self.unresolved_callable_hazard();

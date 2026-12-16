@@ -1314,6 +1314,33 @@ var_dump(assert(false, "assert_options"));
     );
 }
 
+/// An option given through a spread keyed by parameter name, followed by a spread of the
+/// callback, stores `assert.callback` through `ini_set()`, `assert_options()` and a string
+/// callee alike, so the callback stays in the program and a failed assertion calls it as
+/// PHP 8.5.12 does.
+#[test]
+fn test_core_assert_callback_installed_through_a_named_then_indexed_spread_is_kept() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function f_cb($file, $line, $code, $description = "none") { echo "f_cb ", $description, "\n"; }
+function g_cb($file, $line, $code, $description = "none") { echo "g_cb ", $description, "\n"; }
+function h_cb($file, $line, $code, $description = "none") { echo "h_cb ", $description, "\n"; }
+ini_set("assert.exception", "0");
+ini_set(...["option" => "assert.callback"], ...["f_cb"]);
+var_dump(assert(false, "ini_set"));
+assert_options(...["option" => ASSERT_CALLBACK], ...["g_cb"]);
+var_dump(assert(false, "assert_options"));
+('ini_set')(...["option" => "assert.callback"], ...["h_cb"]);
+var_dump(assert(false, "string callee"));
+"##,
+    );
+    assert_eq!(
+        out,
+        "f_cb ini_set\nbool(false)\ng_cb assert_options\nbool(false)\nh_cb string callee\nbool(false)\n"
+    );
+}
+
 /// An `ini_set()` given its arguments through a spread known only at run time may store
 /// `assert.callback`, so every callable stays in the program and the failed assertion calls
 /// the one it names, as PHP 8.5.12 does.
