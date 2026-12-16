@@ -17,6 +17,7 @@ sidebar:
 | `sleep()` | `sleep($seconds): int` | Sleep for seconds |
 | `usleep()` | `usleep($microseconds): void` | Sleep for microseconds |
 | `getenv()` | `getenv($name = null, $local_only = false): string\|array\|false` | Get one environment variable, or — with no argument — the whole environment as a string-keyed array. Answers `false` for a name that is not set, and `""` for one set to the empty string. `$local_only` is accepted and has no effect: there is no environment here separate from the process's |
+| `getopt()` | `getopt(string $short_options, array $long_options = [], &$rest_index = null): array\|false` | Parse the program's command-line options the way php-src does: `a` is a flag, `a:` takes a value, `a::` an optional one that must be attached. Answers the options found and sets `$rest_index` to the index of the first argument left unparsed; see [`getopt()`](#getopt) |
 | `putenv()` | `putenv($assignment): bool` | Set an environment variable (`KEY=VALUE`), or remove it when the argument has no `=`. Answers the platform's own status, so `false` when libc refuses the change |
 | `define()` | `define($name, $value): bool` | Define a compile-time global constant with a string-literal name |
 | `defined()` | `defined($name): bool` | Check whether a string-literal global or `Class::CONST` name is defined |
@@ -181,6 +182,42 @@ foreach ($argv as $i => $arg) {   // correct
     echo $i, ": ", $arg, "\n";
 }
 ```
+
+### `getopt()`
+
+`getopt()` follows php-src's parser rule for rule, quirks included:
+
+```php
+// ./tool -v -o out.txt --mode=fast input.txt
+$options = getopt("vo:", ["mode:", "dry-run"], $rest);
+// ["v" => false, "o" => "out.txt", "mode" => "fast"]
+echo $argv[$rest];               // input.txt
+```
+
+- A flag answers `false`; an option given more than once answers a list of every value.
+- A required value is the rest of the argument (`-oout.txt`, `-o=out.txt`, `--mode=fast`) or
+  the next argument, even one that starts with `-`. An optional value (`::`) is only taken
+  when it is attached, so `--mode fast` sets `mode` to `false` and stops at `fast`.
+- Parsing stops at the first argument that is not an option, at a lone `-`, and after `--`;
+  an unknown option is skipped.
+- An option name that is an integer, such as `1` or `--42`, is an integer key.
+- Each long option is converted to a string as PHP converts it: an array becomes `Array`
+  with the `Array to string conversion` warning, an object goes through `__toString()`, and
+  an object without one throws PHP's `Error`. The name ends at its first NUL byte, as in
+  php-src.
+
+It reads the arguments the program was started with, as the PHP CLI does: assigning
+`$argv` or `$_SERVER['argv']` does not change what it parses. Under
+[`--web`](../beyond-php/web.md) there are no program arguments: `getopt()` answers `false`
+and sets `$rest_index` to 1, like PHP-FPM and `php -S`.
+
+**Known incompatibility:** compiled with an `--ini variables_order=...` override that leaves
+out `S`, PHP has no startup copy of the arguments and parses the global `$argv` as it stands
+at the call (answering `false` when it is not an array). elephc still parses the program's
+arguments.
+
+`$rest_index` must be a plain variable, as for `similar_text()`'s `$percent`: an array
+element or a property is a compile error. `getopt()` is not yet available inside `eval()`.
 
 ## PHP version surface
 

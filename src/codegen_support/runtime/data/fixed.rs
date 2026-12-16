@@ -524,6 +524,8 @@ pub(crate) fn emit_runtime_data_fixed(
     for (symbol, value) in crate::codegen_support::runtime::system::LAST_ERROR_TEXTS {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
+    // -- the argument index getopt() stopped at, for its $rest_index --
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the live max_execution_time, the timer selection and the timeout fatal error texts --

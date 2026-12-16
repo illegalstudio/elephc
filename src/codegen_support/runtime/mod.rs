@@ -69,6 +69,8 @@ pub(crate) use strings::HTTP_QUERY_DEFAULT_SEPARATOR;
 pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
+/// The data word `getopt()` leaves its `$rest_index` in.
+pub(crate) use system::GETOPT_REST_INDEX;
 #[cfg(test)]
 mod hosted_fatals;
 /// zval pack/unpack bridge helpers (elephc values ↔ PHP zval structs).

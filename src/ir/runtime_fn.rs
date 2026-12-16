@@ -994,6 +994,11 @@ pub enum RuntimeFnId {
     Dl,
     ErrorClearLast,
     ErrorGetLast,
+    /// `getopt()`: parses the process arguments and boxes the array of options it found.
+    Getopt,
+    /// The `$rest_index` of the last `getopt()` call; its operand is that call's result, so
+    /// the read stays after it.
+    GetoptRestIndex,
     GetCfgVar,
     GetIncludePath,
     IniParseQuantity,
@@ -1128,6 +1133,7 @@ impl RuntimeFnId {
             return Some((0, None));
         }
         match self {
+            RuntimeFnId::GetoptRestIndex => Some((1, Some(1))),
             // `$value::class` lowers to get_class() with a hidden literal second operand that
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
@@ -1544,6 +1550,12 @@ impl RuntimeFnId {
             // The `Throwable|string|null` description reaches the helper boxed, which tells the
             // three apart and refuses the rest with php's TypeError.
             RuntimeFnId::Assert => set_callable_param_type(sig, 1, PhpType::Mixed),
+            // `getopt()` stores `$rest_index` into the caller's variable, which a wrapper's
+            // parameter is not; its `array|false` is the boxed result.
+            RuntimeFnId::Getopt => {
+                truncate_callable_params(sig, 2);
+                sig.return_type = PhpType::Mixed;
+            }
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -1936,6 +1948,16 @@ impl RuntimeFnId {
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::REFCOUNT_OP.bits(),
             ),
+            // `getopt()` reads the process arguments, publishes where it stopped, and builds a
+            // fresh array. Converting a long option to string runs `__toString()` or a warning
+            // handler, arbitrary PHP that can throw, as `implode()`'s conversions do; the parse
+            // itself performs no network or blocking operation.
+            RuntimeFnId::Getopt => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
+            RuntimeFnId::GetoptRestIndex => crate::ir::Effects::READS_GLOBAL,
             RuntimeFnId::ErrorClearLast => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
@@ -3315,6 +3337,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcResourceClose
                 | RuntimeFnId::ElephcResourceKind
                 | RuntimeFnId::ElephcResourcePayload
+                // The `$rest_index` of the last `getopt()` call is a machine integer.
+                | RuntimeFnId::GetoptRestIndex
                 // Both array mutators answer the resulting element count. The returned
                 // machine integer cannot keep any variadic value operand alive.
                 | RuntimeFnId::ArrayPush
@@ -3669,6 +3693,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Hrtime
                 // `error_get_last()` boxes null or a newly built hash of copied strings.
                 | RuntimeFnId::ErrorGetLast
+                // `getopt()` boxes a newly built hash of copied strings, or `false`.
+                | RuntimeFnId::Getopt
                 // The ini configuration functions box a copy of a runtime or data string, or
                 // `false`, and never hand back an argument.
                 | RuntimeFnId::GetCfgVar
@@ -4626,6 +4652,8 @@ impl RuntimeFnId {
             RuntimeFnId::Dl => "dl",
             RuntimeFnId::ErrorClearLast => "error_clear_last",
             RuntimeFnId::ErrorGetLast => "error_get_last",
+            RuntimeFnId::Getopt => "getopt",
+            RuntimeFnId::GetoptRestIndex => "__elephc_getopt_rest_index",
             RuntimeFnId::GetCfgVar => "get_cfg_var",
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",

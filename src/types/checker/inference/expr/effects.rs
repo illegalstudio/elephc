@@ -437,7 +437,7 @@ impl Checker {
                         if preg_output_type(preg_capture.as_ref(), arg, idx).is_some()
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
                             || prelude_output_type(builtin_name, arg, idx).is_some()
-                            || similar_text_output_type(builtin_name, arg, idx).is_some()
+                            || scalar_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
                                 && is_openssl_encrypt_tag_arg(arg, idx))
                         {
@@ -498,7 +498,7 @@ impl Checker {
                             env.insert(name.clone(), output_ty);
                         }
                     }
-                    if let Some(output_ty) = similar_text_output_type(builtin_name, arg, idx) {
+                    if let Some(output_ty) = scalar_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
                             self.record_local_storage_effect(name, &output_ty);
                             self.definitely_bound_locals.insert(name.clone());
@@ -1016,17 +1016,20 @@ fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpTyp
     outputs.contains(&parameter.as_str()).then_some(PhpType::Mixed)
 }
 
-/// Returns the post-call type of `similar_text()`'s write-only `$percent` output: the
-/// percentage the builtin's lowering assigns, so the variable is a `float` after the call.
-fn similar_text_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
-    if php_symbol_key(builtin) != "similar_text" {
-        return None;
-    }
-    let is_percent = match &arg.kind {
-        ExprKind::NamedArg { name, .. } => php_symbol_key(name) == "percent",
-        _ => index == 2,
+/// Returns the post-call type of a write-only scalar output that a builtin's lowering
+/// assigns: `similar_text()`'s `$percent` is a `float` and `getopt()`'s `$rest_index` an
+/// `int` after the call.
+fn scalar_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+    let (parameter, position, output) = match php_symbol_key(builtin).as_str() {
+        "similar_text" => ("percent", 2, PhpType::Float),
+        "getopt" => ("rest_index", 2, PhpType::Int),
+        _ => return None,
     };
-    is_percent.then_some(PhpType::Float)
+    let is_output = match &arg.kind {
+        ExprKind::NamedArg { name, .. } => php_symbol_key(name) == parameter,
+        _ => index == position,
+    };
+    is_output.then_some(output)
 }
 
 /// Returns true when one source-order argument is OpenSSL encrypt's by-reference tag.
