@@ -156,6 +156,28 @@ fn test_error_forward_static_call_wrong_args() {
     );
 }
 
+/// Verifies the compile-time callback diagnostics of `forward_static_call*()` name the builtin
+/// that was called, not the `call_user_func*()` checks they share.
+#[test]
+fn test_error_forward_static_call_diagnostics_name_the_called_builtin() {
+    expect_error(
+        r#"<?php class A { public static function run() { forward_static_call(1); } }"#,
+        "forward_static_call() callback must be callable",
+    );
+    expect_error(
+        r#"<?php class A { public static function run() { forward_static_call_array(1, []); } }"#,
+        "forward_static_call_array() callback must be callable",
+    );
+    expect_error(
+        r#"<?php function take(int $n) {} class A { public static function run() { forward_static_call('take', 'x'); } }"#,
+        "forward_static_call() callback parameter $n expects int, got string",
+    );
+    expect_error(
+        r#"<?php class A { public static function run() { call_user_func(1); } }"#,
+        "call_user_func() callback must be callable",
+    );
+}
+
 /// Verifies that error function exists wrong args.
 #[test]
 fn test_error_function_exists_wrong_args() {
