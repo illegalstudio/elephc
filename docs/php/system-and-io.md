@@ -411,8 +411,8 @@ The differences from php-src:
   function or `eval()`, so a private or protected method is refused there (#2824). The startup
   callback is resolved when `{main}` starts. A callback `assert_options()` stores through
   `call_user_func()`, a variable function or `eval()` is called only after a later direct
-  `assert_options()` call or an `ini_set()`, `ini_alter()` or `ini_restore()` of an `assert.*`
-  directive.
+  `assert_options()` call or an `ini_set()`, `ini_alter()` or `ini_restore()` of
+  `zend.assertions` or an `assert.*` directive.
 - `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
   exception report (#2785).
 
