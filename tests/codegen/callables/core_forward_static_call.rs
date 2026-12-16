@@ -186,6 +186,45 @@ B::run();
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Verifies a `[static::class, 'm']` callback, written out or held in a local, names the frame's
+/// called class at run time: the subclass's override runs, through `forward_static_call*()` and
+/// a direct call alike, while `[self::class, 'm']` keeps the lexical class (PHP 8.5 output).
+#[test]
+fn test_core_forward_static_call_resolves_a_static_class_callback_at_run_time() {
+    let out = compile_and_run(
+        r##"<?php
+class A {
+    public static function who() { echo "Awho ", static::class, "\n"; }
+    private static function hidden() { echo "hidden ", static::class, "\n"; }
+    public static function run() {
+        forward_static_call([static::class, 'who']);
+        forward_static_call_array([static::class, 'who'], []);
+        $cb = [static::class, 'who'];
+        forward_static_call($cb);
+        call_user_func([static::class, 'who']);
+        ([static::class, 'who'])();
+        $cb();
+        forward_static_call([self::class, 'who']);
+        forward_static_call([self::class, 'hidden']);
+        call_user_func([self::class, 'hidden']);
+    }
+}
+class B extends A {
+    public static function who() { echo "Bwho ", static::class, "\n"; }
+}
+class C extends B {}
+B::run();
+echo "--\n";
+C::run();
+"##,
+    );
+    assert_eq!(
+        out,
+        "Bwho B\nBwho B\nBwho B\nBwho B\nBwho B\nBwho B\nAwho B\nhidden B\nhidden A\n--\n\
+         Bwho C\nBwho C\nBwho C\nBwho C\nBwho C\nBwho C\nAwho C\nhidden C\nhidden A\n"
+    );
+}
+
 /// Verifies the caller's called class reaches the method through every compile-time callback
 /// form (array literal, first-class callable, `self::class`), from a static method, a closure
 /// and an instance method, while `call_user_func()` keeps the callback's class, a builtin or
