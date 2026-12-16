@@ -162,3 +162,47 @@ var_dump([Q::ONE2, Q::ONE2], [Q::NUL2], [En::D]);
     .concat();
     assert_eq!(out, expected);
 }
+
+/// A global constant that aliases a class constant, or is computed from one, is typed by the value
+/// its initializer lowers to: directly, through a class constant that aliases it, and in a merge.
+#[test]
+fn test_global_constant_aliases_keep_the_value_type() {
+    let source = r#"<?php
+class A { const S = "yes"; const F = 2.5; const L = [1.5]; const N = null; }
+const G = A::S; const GG = G; const GF = A::F; const GL = A::L; const GN = A::N;
+const GC = A::S . "!"; const GP = A::F + 1; const GE = A::L[0];
+class Q { const X = G; const Y = self::X; const Z = GF; const W = self::Z; const P = GP; const L = GL; }
+echo json_encode([[Q::X], [Q::Y], [Q::W], [Q::P], [Q::L[0]]]), "\n";
+echo json_encode([[G], [GG], [GF], [GL[0]], [GN], [GC], [GP], [GE]]), "\n";
+echo json_encode([["k" => G], ["k" => GG], ["k" => GF], ["k" => GC], ["k" => GP], ["k" => Q::Y]]), "\n";
+echo json_encode([(array) G, (array) GF, (array) Q::Y]), "\n";
+var_dump(Q::Y ?: Q::X, GF ?: 1, GC ?: "n", GP ?: "z", $argc ? GL[0] : GE);
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[[\"yes\"],[\"yes\"],[2.5],[3.5],[1.5]]\n",
+            "[[\"yes\"],[\"yes\"],[2.5],[1.5],[null],[\"yes!\"],[3.5],[1.5]]\n",
+            "[{\"k\":\"yes\"},{\"k\":\"yes\"},{\"k\":2.5},{\"k\":\"yes!\"},{\"k\":3.5},{\"k\":\"yes\"}]\n",
+            "[[\"yes\"],[2.5],[\"yes\"]]\n",
+            "string(3) \"yes\"\nfloat(2.5)\nstring(4) \"yes!\"\nfloat(3.5)\nfloat(1.5)\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// A global constant chosen by a ternary over another constant keeps its branch type.
+#[test]
+fn test_global_constant_ternary_keeps_the_value_type() {
+    let out = compile_and_run(
+        r#"<?php
+class A { const N = null; }
+const GT = A::N ? "on" : "off";
+class Q { const T = GT; }
+echo json_encode([[GT], [Q::T], ["k" => GT]]), " ", GT ?: 0, "\n";
+"#,
+    );
+    assert_eq!(out, "[[\"off\"],[\"off\"],{\"k\":\"off\"}] off\n");
+}

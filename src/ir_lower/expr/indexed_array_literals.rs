@@ -1080,9 +1080,7 @@ fn array_literal_element_type_for_ir_unboxed(
         // Literal inference already returns materializable container storage.
         ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, item),
         ExprKind::ArrayLiteralAssoc(pairs) => assoc_array_literal_type_for_ir(ctx, pairs, item),
-        ExprKind::ConstRef(name) => ctx
-            .constant_value(name.as_str())
-            .map(|(_, ty)| ir_array_storage_type(ty))
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), item.span)
             .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item))),
         ExprKind::ScopedConstantAccess { receiver, name } => {
             scoped_constant_value_type_for_ir(ctx, receiver, name, item)
