@@ -1238,6 +1238,34 @@ outer after
     );
 }
 
+/// A literal `call_user_func()` or `call_user_func_array()` of `ini_set()`, `ini_alter()` or
+/// `assert_options()` stores `assert.callback` as a direct call does, so the callback it names
+/// stays in the program even when nothing else calls it, and a failed assertion calls it as
+/// PHP 8.5.12 does (the `assert_options()` one once a later ini change binds it).
+#[test]
+fn test_core_assert_callback_installed_through_call_user_func_is_kept() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function a_cb($file, $line, $code, $description = "none") { echo "a_cb ", $description, "\n"; }
+function b_cb($file, $line, $code, $description = "none") { echo "b_cb ", $description, "\n"; }
+function c_cb($file, $line, $code, $description = "none") { echo "c_cb ", $description, "\n"; }
+ini_set("assert.exception", "0");
+call_user_func('ini_set', 'assert.callback', 'a_cb');
+var_dump(assert(false, "ini_set"));
+call_user_func_array('INI_ALTER', ['option' => 'assert.callback', 'value' => 'b_cb']);
+var_dump(assert(false, "ini_alter"));
+call_user_func('assert_options', ASSERT_CALLBACK, 'c_cb');
+ini_set("assert.warning", "1");
+var_dump(assert(false, "assert_options"));
+"##,
+    );
+    assert_eq!(
+        out,
+        "a_cb ini_set\nbool(false)\nb_cb ini_alter\nbool(false)\nc_cb assert_options\nbool(false)\n"
+    );
+}
+
 /// An `ini_set()` whose directive is known only at run time can store `assert.callback`, so
 /// the callback it names stays in the program even when nothing else calls it, and a failed
 /// assertion calls it as PHP 8.5.12 does.

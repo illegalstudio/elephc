@@ -357,6 +357,7 @@ impl Scanner<'_> {
                     crate::builtins::call_user_func_equivalent(&key),
                     &normalized,
                 );
+                self.scan_call_user_func_assert_callback(&key, &normalized);
             }
             "method_exists" => self.method_exists(args),
             // The `assert.callback` callback is called when an assertion fails: a value given to
@@ -489,6 +490,45 @@ impl Scanner<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Follows the `assert.callback` value through a literal `call_user_func*()` (or
+    /// `forward_static_call*()`) call of `ini_set()`, `ini_alter()` or `assert_options()`, which
+    /// stores it as a direct call would. An argument array known only at run time may hold any
+    /// callback, so it keeps every callable.
+    fn scan_call_user_func_assert_callback(&mut self, function: &str, args: &[Expr]) {
+        let Some((callback, remaining)) = args.split_first() else {
+            return;
+        };
+        let ExprKind::StringLiteral(name) = &unwrap_named_arg(callback).kind else {
+            return;
+        };
+        let installer = php_symbol_key(name.trim_start_matches('\\'));
+        if !matches!(installer.as_str(), "ini_set" | "ini_alter" | "assert_options") {
+            return;
+        }
+        let forwarded = match function {
+            "call_user_func" | "forward_static_call" => remaining.to_vec(),
+            "call_user_func_array" | "forward_static_call_array" => {
+                match remaining.first().map(unwrap_named_arg).and_then(static_call_user_func_array_args) {
+                    Some(forwarded) => forwarded,
+                    None => return self.unresolved_callable_hazard(),
+                }
+            }
+            _ => return,
+        };
+        let forwarded = self.normalized_function_arguments(&installer, &forwarded);
+        let option = forwarded.first().map(unwrap_named_arg);
+        let may_name = if installer == "assert_options" {
+            may_name_assert_callback(option)
+        } else {
+            may_name_assert_callback_directive(option)
+        };
+        if may_name {
+            if let Some(value) = forwarded.get(1) {
+                self.scan_callable_argument(value);
+            }
         }
     }
 
