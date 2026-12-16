@@ -1373,7 +1373,7 @@ impl BridgeStaticlib {
         let built = profile_dir.join(self.archive_filename());
         let destination_dir = self.magician_curl_destination_dir(workspace, release);
         std::fs::create_dir_all(&destination_dir).map_err(|_| self.magician_curl_missing_error())?;
-        std::fs::copy(&built, destination_dir.join(filename))
+        publish_archive(&built, &destination_dir.join(filename))
             .map_err(|_| self.magician_curl_missing_error())?;
         Ok(())
     }
@@ -1560,7 +1560,7 @@ impl BridgeStaticlib {
         let Some(workspace) = self.find_workspace() else {
             return archive;
         };
-        if !rebuild_replaces(&archive, &rebuild_output_dir(&workspace)) {
+        if !rebuild_supersedes(&archive, &rebuild_output_dir(&workspace), &self.archive_search_dirs()) {
             // The rebuild can only ever write Cargo's own output directory, so an archive
             // found anywhere else is one it cannot refresh. Two very different situations
             // reach this point and they must not be reported the same way:
@@ -1833,6 +1833,49 @@ fn rebuild_replaces(archive: &Path, output_dir: &Path) -> bool {
         (Ok(archive_dir), Ok(output_dir)) => archive_dir == output_dir,
         _ => false,
     }
+}
+
+/// Returns whether a rebuild writing into `output_dir` makes the lookup link a fresh archive
+/// instead of `archive`.
+///
+/// It does when the rebuild replaces `archive`, and also when `output_dir` is searched before
+/// the directory `archive` was found in: a source-tree compilation builds debug archives, so
+/// a stale release archive it found only because the debug one is missing is superseded by
+/// the debug archive the rebuild produces. An output directory that does not exist yet is
+/// compared by its parent, since the rebuild creates it.
+fn rebuild_supersedes(archive: &Path, output_dir: &Path, searched: &[PathBuf]) -> bool {
+    if rebuild_replaces(archive, output_dir) {
+        return true;
+    }
+    let (Some(archive_dir), Some(output_dir)) = (archive.parent().and_then(resolved_dir), resolved_dir(output_dir))
+    else {
+        return false;
+    };
+    let searched: Vec<Option<PathBuf>> = searched.iter().map(|directory| resolved_dir(directory)).collect();
+    let position = |wanted: &PathBuf| searched.iter().position(|directory| directory.as_ref() == Some(wanted));
+    matches!((position(&output_dir), position(&archive_dir)), (Some(output), Some(found)) if output < found)
+}
+
+/// Resolves `directory` through the file system, or, when it does not exist yet, its parent
+/// joined with its name.
+fn resolved_dir(directory: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(directory).ok().or_else(|| {
+        let parent = std::fs::canonicalize(directory.parent()?).ok()?;
+        Some(parent.join(directory.file_name()?))
+    })
+}
+
+/// Copies a built archive to `destination` through a temporary file in the same directory,
+/// renamed into place, so a compilation reading `destination` sees the previous archive or the
+/// new one, never a partial copy, and a failed copy leaves the previous archive whole.
+fn publish_archive(built: &Path, destination: &Path) -> std::io::Result<()> {
+    let name = destination.file_name().unwrap_or_default().to_string_lossy();
+    let partial = destination.with_file_name(format!(".{name}.{}.partial", std::process::id()));
+    let published = std::fs::copy(built, &partial).and_then(|_| std::fs::rename(&partial, destination));
+    if published.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    published
 }
 
 /// Returns whether an FFI archive carries the test-only `php-src-fixtures` symbols.
@@ -2175,6 +2218,50 @@ mod tests {
             }
             other => panic!("expected cargo's text as a line, got {other:?}"),
         }
+    }
+
+    /// A rebuild supersedes an archive it replaces, or one found in a directory searched after
+    /// the rebuild's own, even before the rebuild has created that directory; an archive found
+    /// before the rebuild's directory, or where the rebuild never writes, is left alone.
+    #[test]
+    fn rebuild_supersedes_archives_found_after_its_output() {
+        let root = scratch("supersedes");
+        let (debug, release) = (root.join("target/debug"), root.join("target/release"));
+        std::fs::create_dir_all(&release).expect("release dir");
+        let archive = release.join("libelephc_crypto.a");
+        std::fs::write(&archive, b"!<arch>\n").expect("archive");
+        let searched = vec![debug.clone(), release.clone()];
+        assert!(rebuild_supersedes(&archive, &debug, &searched), "debug output is searched first");
+        assert!(rebuild_supersedes(&archive, &release, &searched), "the rebuild replaces it");
+        let reversed = vec![release.clone(), debug.clone()];
+        assert!(!rebuild_supersedes(&archive, &debug, &reversed), "the release archive is still found first");
+        assert!(!rebuild_supersedes(&archive, &root.join("elsewhere"), &searched), "the rebuild writes elsewhere");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Publishing an archive replaces the destination by rename, not by rewriting it in place, and
+    /// leaves no temporary file; a failed copy leaves the previous archive untouched.
+    #[cfg(unix)]
+    #[test]
+    fn archives_are_published_by_rename() {
+        use std::os::unix::fs::MetadataExt;
+        let root = scratch("publish");
+        let (built, destination) = (root.join("built.a"), root.join("libelephc_magician_curl.a"));
+        std::fs::write(&built, b"new archive").expect("built");
+        std::fs::write(&destination, b"old archive").expect("previous");
+        let previous = std::fs::metadata(&destination).expect("previous metadata").ino();
+        assert!(publish_archive(&root.join("absent.a"), &destination).is_err());
+        assert_eq!(std::fs::read(&destination).expect("previous survives"), b"old archive");
+        publish_archive(&built, &destination).expect("publish");
+        assert_eq!(std::fs::read(&destination).expect("published"), b"new archive");
+        assert_ne!(std::fs::metadata(&destination).expect("metadata").ino(), previous, "replaced by rename");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .expect("list")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".partial"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The rebuild targets Cargo's own output directory for a build run in the workspace.
