@@ -14,6 +14,29 @@
 
 use crate::support::*;
 
+/// Verifies a namespaced user function named `forward_static_call()` or
+/// `forward_static_call_array()` is called with a `func_*()` string like any other argument
+/// (PHP 8.5 output).
+#[test]
+fn test_core_user_forward_static_call_functions_take_func_args_names() {
+    let out = compile_and_run(
+        r#"<?php
+namespace Foo {
+    function forward_static_call($c) { echo "user:$c\n"; }
+    function forward_static_call_array($c, $a) { echo "user-array:$c\n"; }
+    class A {
+        public static function m() {
+            forward_static_call('func_num_args');
+            forward_static_call_array('func_get_args', []);
+        }
+    }
+}
+namespace { Foo\A::m(); }
+"#,
+    );
+    assert_eq!(out, "user:func_num_args\nuser-array:func_get_args\n");
+}
+
 /// Verifies a `func_*()` callback outside a class meets `forward_static_call()`'s class-scope
 /// check first, in a function or at top level, whatever its spelling, as in PHP 8.5.
 #[test]
