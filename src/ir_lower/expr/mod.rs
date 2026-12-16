@@ -361,6 +361,17 @@ pub(crate) use static_method_calls::static_receiver_class_name;
 
 /// Lowers an expression and returns its EIR value.
 pub(crate) fn lower_expr(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredValue {
+    // The callback and the arguments of a `forward_static_call*()` call whose binding is
+    // lowered coercively are evaluated in the calling file's own mode.
+    if let Some(strict_types) = ctx.caller_argument_strict_types.take() {
+        let profile = crate::source::SourceProfile {
+            mode: crate::source::current_parse_mode(),
+            strict_types,
+        };
+        let value = crate::source::with_parse_mode(profile, || lower_expr(ctx, expr));
+        ctx.caller_argument_strict_types = Some(strict_types);
+        return value;
+    }
     ctx.expression_depth += 1;
     let value = lower_expr_inner(ctx, expr);
     ctx.expression_depth -= 1;

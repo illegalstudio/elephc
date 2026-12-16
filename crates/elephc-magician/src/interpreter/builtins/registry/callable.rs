@@ -130,7 +130,9 @@ pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
                     }
                 }
             }
-            eval_evaluated_callable_with_call_array_args(&callback, evaluated_args, context, values)
+            forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
+                eval_evaluated_callable_with_call_array_args(&callback, evaluated_args, context, values)
+            })
         })
     })
 }
@@ -174,12 +176,14 @@ pub(in crate::interpreter) fn eval_call_user_func_values_as(
                 }
             }
         }
-        eval_evaluated_callable_with_call_user_func_values(
-            &callback,
-            callback_args.to_vec(),
-            context,
-            values,
-        )
+        forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
+            eval_evaluated_callable_with_call_user_func_values(
+                &callback,
+                callback_args.to_vec(),
+                context,
+                values,
+            )
+        })
     })
 }
 

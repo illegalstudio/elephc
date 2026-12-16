@@ -64,6 +64,8 @@ pub(in crate::interpreter) fn eval_call_user_func_with_call_args_from_scope(
                 }
             }
         }
-        eval_evaluated_callable_with_by_value_call_args(&callback, callback_args, context, values)
+        super::forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
+            eval_evaluated_callable_with_by_value_call_args(&callback, callback_args, context, values)
+        })
     })
 }

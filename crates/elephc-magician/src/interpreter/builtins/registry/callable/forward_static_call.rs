@@ -3,7 +3,8 @@
 //! `forward_static_call_array()` to a callback `call_user_func()` already resolved.
 //!
 //! Called from:
-//! - `super::eval_call_user_func_values_as()` and `super::eval_call_user_func_array_values_as()`.
+//! - `super::eval_call_user_func_values_as()`, `super::eval_call_user_func_array_values_as()`
+//!   and `super::call_user_func::eval_call_user_func_with_call_args_from_scope()`.
 //!
 //! Key details:
 //! - php-src (`ZEND_FUNCTION(forward_static_call)`) keeps the callback as `call_user_func()`
@@ -14,6 +15,9 @@
 //!   keeps its object and its class.
 //! - `forward_static_call()` refuses a frame without a class scope once the callback passed
 //!   validation; `forward_static_call_array()` has no such check.
+//! - php-src calls the callback from the internal function's frame, which is never strict, so
+//!   its parameters bind coercively even in a fragment that declared `strict_types=1`
+//!   (`eval_in_forwarding_frame`); `call_user_func()` forwards the caller's mode instead.
 
 use super::*;
 
@@ -123,5 +127,26 @@ fn eval_class_name_is_a(
     for operand in operands {
         values.release(operand)?;
     }
+    result
+}
+
+/// Runs `invoke` in the frame php-src calls the callback of `function_name` from.
+///
+/// `forward_static_call()` and `forward_static_call_array()` call it from their internal frame,
+/// which is never strict, so its parameters bind coercively; the callee's body then runs in its
+/// own mode. Any other name keeps the calling fragment's mode, which `call_user_func*()`
+/// forwards to its callback.
+pub(super) fn eval_in_forwarding_frame<T>(
+    function_name: &str,
+    context: &mut ElephcEvalContext,
+    invoke: impl FnOnce(&mut ElephcEvalContext) -> T,
+) -> T {
+    if !matches!(function_name, "forward_static_call" | "forward_static_call_array") {
+        return invoke(context);
+    }
+    let caller_strict_types = context.strict_types();
+    context.set_strict_types(false);
+    let result = invoke(context);
+    context.set_strict_types(caller_strict_types);
     result
 }

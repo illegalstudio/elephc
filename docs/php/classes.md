@@ -656,7 +656,9 @@ call a callback like `call_user_func()` and `call_user_func_array()`, with the s
 binding, but a static method keeps the caller's late static binding: when the calling
 class is the callback's class or one of its descendants, `static::` inside the method names
 the calling class, as `parent::method()` would. Any other callback (a function, a closure,
-an object method) is called unchanged.
+an object method) is called unchanged. Unlike `call_user_func()`, the callback's parameters
+bind coercively even in a file that declared `strict_types=1`, because PHP calls it from the
+internal function's frame.
 
 ```php
 <?php

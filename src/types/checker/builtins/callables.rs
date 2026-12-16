@@ -1,7 +1,8 @@
 //! Purpose:
 //! Shared callback/callable type-checking library for the callables builtin family.
 //! Holds the per-builtin `pub(crate)` check functions (`check_call_user_func`,
-//! `check_call_user_func_array`, `check_function_exists`, `check_preg_replace_callback_first_class_call`)
+//! `check_call_user_func_array`, their `forward_static_call*` twins, `check_function_exists`,
+//! `check_preg_replace_callback_first_class_call`)
 //! relocated out of the old `check_builtin` dispatcher, plus the shared callback-validation helpers
 //! (`check_callback_builtin_call`, contextual array-argument builders, etc.) reused across
 //! the array and spl builtin checkers.
@@ -1511,6 +1512,36 @@ pub(crate) fn check_call_user_func_array(
     for arg in args {
         checker.infer_type(arg, env)?;
     }
+    check_call_user_func_array_callback(checker, args, span, env)
+}
+
+/// Type-checks a `forward_static_call_array` call as `check_call_user_func_array` does, with the
+/// callback bound coercively.
+///
+/// The callback and the argument array are evaluated in the calling file's `strict_types` mode,
+/// then php-src binds the callback from its internal frame, which is never strict.
+pub(crate) fn check_forward_static_call_array(
+    checker: &mut Checker,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
+    for arg in args {
+        checker.infer_type(arg, env)?;
+    }
+    checker.with_weak_param_binding(|checker| {
+        check_call_user_func_array_callback(checker, args, span, env)
+    })
+}
+
+/// Checks the callback of a `call_user_func_array`-shaped call against its argument array,
+/// once both are inferred, in the checker's current `strict_types` mode.
+fn check_call_user_func_array_callback(
+    checker: &mut Checker,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
     let static_args = static_call_user_func_array_args(&args[1]);
     if let ExprKind::FirstClassCallable(target) = &args[0].kind {
         let sig = if let Some(elems) = static_args.as_deref() {
@@ -1817,6 +1848,31 @@ pub(crate) fn check_call_user_func(
     span: crate::span::Span,
     env: &TypeEnv,
 ) -> Result<PhpType, CompileError> {
+    infer_call_user_func_args(checker, args, env)?;
+    check_call_user_func_callback(checker, args, span, env)
+}
+
+/// Type-checks a `forward_static_call` call as `check_call_user_func` does, with the callback
+/// bound coercively.
+///
+/// The callback and its arguments are evaluated in the calling file's `strict_types` mode, then
+/// php-src binds the callback from its internal frame, which is never strict.
+pub(crate) fn check_forward_static_call(
+    checker: &mut Checker,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
+    infer_call_user_func_args(checker, args, env)?;
+    checker.with_weak_param_binding(|checker| check_call_user_func_callback(checker, args, span, env))
+}
+
+/// Infers the callback and the arguments of a `call_user_func`-shaped call.
+fn infer_call_user_func_args(
+    checker: &mut Checker,
+    args: &[Expr],
+    env: &TypeEnv,
+) -> Result<(), CompileError> {
     for (index, arg) in args.iter().enumerate() {
         if index == 0 {
             checker.infer_type(arg, env)?;
@@ -1824,6 +1880,17 @@ pub(crate) fn check_call_user_func(
             checker.infer_descriptor_call_arg_type(arg, env)?;
         }
     }
+    Ok(())
+}
+
+/// Checks the callback of a `call_user_func`-shaped call against `args[1..]`, once they are
+/// inferred, in the checker's current `strict_types` mode.
+fn check_call_user_func_callback(
+    checker: &mut Checker,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
     let has_traversable_spread =
         checker.descriptor_call_has_traversable_spread(&args[1..], env)?;
     if let ExprKind::FirstClassCallable(target) = &args[0].kind {

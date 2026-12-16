@@ -450,3 +450,50 @@ C::bind();
         out.stderr
     );
 }
+
+/// Verifies a file that declared `strict_types=1` binds the callback coercively, as php-src does
+/// from the internal function's frame: a literal `true` is accepted at compile time and a
+/// `mixed` string at run time, for every callback form and both wrappers, a named entry of the
+/// array form and a builtin. `call_user_func()` keeps the file's strict binding, and the
+/// arguments are still evaluated strictly (PHP 8.5 output).
+#[test]
+fn test_core_forward_static_call_binds_its_callback_coercively_in_strict_files() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+declare(strict_types=1);
+function take(int $n): string { return "take " . $n; }
+function strict_arg(int $n): int { return $n; }
+class A {
+    public static function m(int $n): string { return static::class . " m " . $n; }
+}
+class B extends A {
+    public static function run(mixed $v): void {
+        echo forward_static_call('take', true), "\n";
+        echo forward_static_call('take', $v), "\n";
+        echo forward_static_call([A::class, 'm'], $v), "\n";
+        echo forward_static_call(function (int $n) { return "closure " . $n; }, $v), "\n";
+        echo forward_static_call(A::m(...), $v), "\n";
+        echo forward_static_call_array('take', [$v]), "\n";
+        echo forward_static_call_array([self::class, 'm'], ['n' => $v]), "\n";
+        echo forward_static_call_array([self::class, 'm'], [true]), "\n";
+        echo forward_static_call('strlen', 12345), "\n";
+        $name = 'take';
+        echo forward_static_call($name, $v), "\n";
+        try { call_user_func('take', $v); } catch (TypeError $e) { echo "call_user_func: ", explode(',', $e->getMessage())[0], "\n"; }
+        try { forward_static_call('take', strict_arg($v)); } catch (TypeError $e) { echo "argument: ", explode(',', $e->getMessage())[0], "\n"; }
+    }
+}
+B::run(json_decode('"8"'));
+"##,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "take 1\ntake 8\nB m 8\nclosure 8\nB m 8\ntake 8\nB m 8\nB m 1\n5\ntake 8\n\
+         call_user_func: take(): Argument #1 ($n) must be of type int\n\
+         argument: strict_arg(): Argument #1 ($n) must be of type int\n",
+        "stderr={}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

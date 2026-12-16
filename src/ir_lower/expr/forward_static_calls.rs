@@ -32,6 +32,10 @@
 //!   `call_user_func_array()`.
 //! - Any other callback (a function, a closure, an instance method, or one known only at run
 //!   time) is handed back to the `call_user_func*()` lowering, which calls it unchanged.
+//! - php-src binds the callback from its internal frame, which is never strict. In a file that
+//!   declared `strict_types=1` the whole call is lowered coercively, and the callback and the
+//!   arguments are evaluated in the file's own mode through
+//!   `LoweringContext::caller_argument_strict_types`.
 
 use super::*;
 
@@ -58,6 +62,46 @@ pub(super) fn lower_forward_static_call(
         "forward_static_call_array" => (true, "call_user_func_array"),
         _ => return ForwardStaticCall::NotForwarding,
     };
+    if !crate::source::current_strict_types() {
+        return lower_forwarding_call(ctx, array_form, equivalent, args, expr);
+    }
+    // php-src calls the callback from the internal function's frame, which is never strict, so
+    // a strict file's call is lowered coercively; `lower_expr` evaluates the callback and the
+    // arguments themselves in the file's own mode.
+    let outer = ctx.caller_argument_strict_types.replace(true);
+    let profile = crate::source::SourceProfile {
+        mode: crate::source::current_parse_mode(),
+        strict_types: false,
+    };
+    let value = crate::source::with_parse_mode(profile, || {
+        match lower_forwarding_call(ctx, array_form, equivalent, args, expr) {
+            ForwardStaticCall::Lowered(value) => value,
+            ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
+                super::function_calls::lower_function_call_unviewed(
+                    ctx,
+                    &Name::from(equivalent),
+                    &positional,
+                    expr,
+                )
+            }
+            ForwardStaticCall::NotForwarding => {
+                unreachable!("forward_static_call*() always lowers or falls back to call_user_func*()")
+            }
+        }
+    });
+    ctx.caller_argument_strict_types = outer;
+    ForwardStaticCall::Lowered(value)
+}
+
+/// Lowers a `forward_static_call*()` call in the current `strict_types` mode, or hands it back as
+/// the `equivalent` `call_user_func*()` call.
+fn lower_forwarding_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    array_form: bool,
+    equivalent: &'static str,
+    args: &[Expr],
+    expr: &Expr,
+) -> ForwardStaticCall {
     if !array_form && ctx.current_class.is_none() {
         return ForwardStaticCall::Lowered(lower_without_class_scope(ctx, args, expr));
     }

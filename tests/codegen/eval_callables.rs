@@ -2893,6 +2893,27 @@ B::run();
     );
 }
 
+/// Verifies eval's `forward_static_call*()` binds its callback coercively in a fragment that
+/// declared `strict_types=1`, for a function, a static method with a named entry and a closure,
+/// while `call_user_func()` keeps the fragment's strict binding (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_binds_its_callback_coercively_in_strict_fragments() {
+    let out = compile_and_run(
+        r#"<?php
+function take(int $n): string { return "take " . $n; }
+class A {
+    public static function m(int $n): string { return static::class . " m " . $n; }
+}
+eval('declare(strict_types=1); class E extends A { public static function run($v) { echo forward_static_call("take", $v), "\n"; echo forward_static_call_array([A::class, "m"], ["n" => $v]), "\n"; echo forward_static_call(function (int $n) { return "closure " . $n; }, $v), "\n"; try { call_user_func("take", $v); } catch (TypeError $e) { echo "call_user_func: ", explode(",", $e->getMessage())[0], "\n"; } } }');
+E::run("9");
+"#,
+    );
+    assert_eq!(
+        out,
+        "take 9\nE m 9\nclosure 9\ncall_user_func: take(): Argument #1 ($n) must be of type int\n"
+    );
+}
+
 /// Verifies eval's `forward_static_call*()` forwards a static method reached through an object
 /// against the object's runtime class, keeps an instance method's class, and throws the
 /// class-scope `Error` for a `func_*()` callback outside a class (PHP 8.6 output).
