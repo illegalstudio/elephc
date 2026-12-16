@@ -591,3 +591,43 @@ echo implode('', $instance);
     );
     assert_eq!(out, "123|321|123");
 }
+
+/// A local holding an introspection construct name throws PHP's `Error` when called
+/// dynamically instead of aborting code generation (issue #2830).
+///
+/// Callable lowering folds the local's known string into a builtin binding; the arguments are
+/// still evaluated first, as in PHP.
+#[test]
+fn test_func_args_name_held_in_local_throws_when_called_dynamically() {
+    let out = compile_and_run(
+        r#"<?php
+function side() { echo "side|"; return 0; }
+function dynamicIntrospection($x) {
+    try {
+        $cb = 'func_num_args';
+        var_dump(call_user_func($cb));
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "|";
+    }
+    try {
+        $f = 'FUNC_GET_ARGS';
+        var_dump($f(side()));
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "|";
+    }
+    try {
+        $f = 'func_get_arg';
+        var_dump(call_user_func_array($f, [0]));
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "|";
+    }
+    return $x;
+}
+echo dynamicIntrospection(5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "Error: Cannot call func_num_args() dynamically|side|Error: Cannot call func_get_args() dynamically|Error: Cannot call func_get_arg() dynamically|5"
+    );
+}
