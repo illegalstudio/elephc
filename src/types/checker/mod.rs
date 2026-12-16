@@ -38,6 +38,7 @@ mod generic_method;
 mod generic_new;
 mod generic_variance;
 mod inference;
+pub(crate) mod constant_cycles;
 mod loop_storage;
 mod loop_flow;
 mod finally_flow;
@@ -78,7 +79,7 @@ pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_loca
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
 pub(crate) use schema::normalize_signature_default_receivers;
-pub(crate) use schema::normalize_lexical_callable_default;
+pub(crate) use schema::{deferred_default_error, normalize_lexical_callable_default};
 pub(crate) use builtin_types::REFLECTION_CLASS_NAMES;
 use builtin_types::validate_magic_method_contracts;
 use schema::propagate_abstract_return_types;

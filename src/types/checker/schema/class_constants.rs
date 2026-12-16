@@ -85,6 +85,10 @@ fn validate_constant_declaration(
             return;
         }
     };
+    // PHP reports a self-referencing constant where it is read, so its declaration is valid.
+    if checker.self_referencing_constant(owner, &constant.name).is_some() {
+        return;
+    }
     let value = constant_value(checker, owner, &constant.name)
         .unwrap_or_else(|| constant.value.clone());
     let previous_class = checker.current_class.replace(owner.to_string());

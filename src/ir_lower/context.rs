@@ -1347,11 +1347,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns a class or interface constant expression resolved with PHP lookup order.
+    ///
+    /// A constant whose initializer leads back to itself answers the `Error` PHP throws when it
+    /// is read, so no caller follows the cycle.
     pub(crate) fn scoped_constant_value(
         &self,
         class_name: &str,
         const_name: &str,
     ) -> Option<crate::parser::ast::Expr> {
+        let scopes = crate::types::checker::constant_cycles::ConstantScopes {
+            classes: self.classes, interfaces: self.interfaces, enums: self.enums,
+        };
+        if let Some((message, span)) = scopes.self_reference(class_name, const_name) {
+            return Some(crate::types::checker::deferred_default_error(message, span));
+        }
         let mut current = Some(class_name);
         while let Some(name) = current {
             if let Some(info) = self.classes.get(name) {

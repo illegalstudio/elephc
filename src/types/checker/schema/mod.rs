@@ -25,6 +25,7 @@ pub(crate) use attribute_refs::drop_unresolvable_attribute_arg_refs;
 pub(crate) use class_constants::validate_deferred_class_constants;
 pub(crate) use defaults::validate_deferred_declaration_defaults;
 pub(crate) use defaults::normalize_signature_default_receivers;
+pub(crate) use classes::deferred_default_error;
 pub(crate) use defaults::normalize_lexical_callable_default;
 pub(crate) use property_default_selectors::collect_globals as collect_global_constants;
 pub(crate) use classes::validate_trait_property_defaults;

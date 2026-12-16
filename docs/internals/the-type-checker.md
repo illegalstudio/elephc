@@ -1249,6 +1249,8 @@ the DESCENDANT's visibility.
 
 `src/types/checker/schema/class_constants.rs` validates typed constant declarations on classes, interfaces, enums, and traits. Validation is deferred until all class-like schemas exist, so object and interface relationships named in constant types resolve. Declared types are recorded in `constant_types`; initializer values are checked strictly against the declared type apart from PHP's allowed int-to-float widening, with a conservative `Mixed` inference accepted when an initializer cannot be narrowed statically. Inherited redeclarations must satisfy covariant type contracts, and constants declared `final` (PHP 8.1+) cannot be redeclared.
 
+A class constant whose initializer leads back to itself is refused where it is read, with PHP's `Cannot declare self-referencing constant` message (`src/types/checker/constant_cycles.rs`). PHP throws that error at run time, on the first read. A cycle nothing reads compiles, as in PHP. An untyped property or parameter default is not inferred, so EIR lowering gives it the runtime `Error` instead.
+
 `constants` on `ClassInfo` and `InterfaceInfo` is a map and carries no order, so each schema also records `constant_order`, the names in PHP's declaration order:
 - a class lists its own constants as declared, then those its traits bring in (`src/types/traits/merge.rs` sorts a compatible redeclaration back to its own position);
 - an enum interleaves cases and constants by their source spans, since the parser keeps them in two lists;
