@@ -45,6 +45,10 @@ impl Scanner<'_> {
                 } else {
                     self.unresolved_callable_hazard();
                 }
+                // `('ini_set')(...)` is lowered as `call_user_func('ini_set', ...)` is.
+                if let Some(installer) = assert_callback_installer(callee) {
+                    self.scan_assert_callback_install(&installer, args);
+                }
                 self.scan_class_introspection_callable(callee, args);
                 self.scan_expr(callee);
                 self.scan_exprs(args);
@@ -501,24 +505,25 @@ impl Scanner<'_> {
         let Some((callback, remaining)) = args.split_first() else {
             return;
         };
-        let ExprKind::StringLiteral(name) = &unwrap_named_arg(callback).kind else {
+        let Some(installer) = assert_callback_installer(unwrap_named_arg(callback)) else {
             return;
         };
-        let installer = php_symbol_key(name.trim_start_matches('\\'));
-        if !matches!(installer.as_str(), "ini_set" | "ini_alter" | "assert_options") {
-            return;
-        }
-        let forwarded = match function {
-            "call_user_func" | "forward_static_call" => remaining.to_vec(),
+        match function {
+            "call_user_func" | "forward_static_call" => self.scan_assert_callback_install(&installer, remaining),
             "call_user_func_array" | "forward_static_call_array" => {
                 match remaining.first().map(unwrap_named_arg).and_then(static_call_user_func_array_args) {
-                    Some(forwarded) => forwarded,
-                    None => return self.unresolved_callable_hazard(),
+                    Some(forwarded) => self.scan_assert_callback_install(&installer, &forwarded),
+                    None => self.unresolved_callable_hazard(),
                 }
             }
-            _ => return,
-        };
-        let forwarded = self.normalized_function_arguments(&installer, &forwarded);
+            _ => {}
+        }
+    }
+
+    /// Follows the `assert.callback` value an indirect call of `installer` (`ini_set`,
+    /// `ini_alter` or `assert_options`) stores, given the arguments that call receives.
+    fn scan_assert_callback_install(&mut self, installer: &str, args: &[Expr]) {
+        let forwarded = self.normalized_function_arguments(installer, args);
         let option = forwarded.first().map(unwrap_named_arg);
         let may_name = if installer == "assert_options" {
             may_name_assert_callback(option)
@@ -1611,6 +1616,16 @@ mod tests {
             }
         }
     }
+}
+
+/// Returns the key of the installer a literal callable string names when it is `ini_set`,
+/// `ini_alter` or `assert_options`, which can store `assert.callback`.
+fn assert_callback_installer(callback: &Expr) -> Option<String> {
+    let ExprKind::StringLiteral(name) = &callback.kind else {
+        return None;
+    };
+    let installer = php_symbol_key(name.trim_start_matches('\\'));
+    matches!(installer.as_str(), "ini_set" | "ini_alter" | "assert_options").then_some(installer)
 }
 
 /// Returns whether an `assert_options()` option can be `ASSERT_CALLBACK` (2): it is that value

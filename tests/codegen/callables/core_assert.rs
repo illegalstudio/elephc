@@ -1266,6 +1266,27 @@ var_dump(assert(false, "assert_options"));
     );
 }
 
+/// A call through a literal string callee, `('ini_set')(...)` or `('assert_options')(...)`,
+/// stores `assert.callback` as `call_user_func()` does, so the callback it names stays in the
+/// program and a failed assertion calls it as PHP 8.5.12 does.
+#[test]
+fn test_core_assert_callback_installed_through_a_string_callee_is_kept() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function a_cb($file, $line, $code, $description = "none") { echo "a_cb ", $description, "\n"; }
+function c_cb($file, $line, $code, $description = "none") { echo "c_cb ", $description, "\n"; }
+ini_set("assert.exception", "0");
+('ini_set')('assert.callback', 'a_cb');
+var_dump(assert(false, "ini_set"));
+('ASSERT_OPTIONS')(ASSERT_CALLBACK, 'c_cb');
+ini_set("assert.warning", "1");
+var_dump(assert(false, "assert_options"));
+"##,
+    );
+    assert_eq!(out, "a_cb ini_set\nbool(false)\nc_cb assert_options\nbool(false)\n");
+}
+
 /// An `ini_set()` whose directive is known only at run time can store `assert.callback`, so
 /// the callback it names stays in the program even when nothing else calls it, and a failed
 /// assertion calls it as PHP 8.5.12 does.
