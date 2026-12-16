@@ -315,6 +315,28 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
     Ok(())
 }
 
+/// How a static descriptor entry owns the string its single selected implementation returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaticStringResult {
+    /// A compiled PHP implementation publishes whether its return path hands over an owned
+    /// string, and persisting one it already owns would leak the original: only a borrowed
+    /// string is persisted.
+    FollowMarker,
+    /// Any other implementation does not take part in that protocol, and the marker register
+    /// may hold a stale value: its string is always persisted.
+    AlwaysPersist,
+}
+
+/// Chooses how a static descriptor entry owns the string result of `impl_class::method_key`.
+fn static_string_result(module: &crate::ir::Module, impl_class: &str, method_key: &str) -> StaticStringResult {
+    use crate::codegen::runtime_callable_invoker::compiled_class_method;
+    if compiled_class_method(module, impl_class, method_key, true).is_some() {
+        StaticStringResult::FollowMarker
+    } else {
+        StaticStringResult::AlwaysPersist
+    }
+}
+
 /// Gives every selected static implementation one owned result without copying an owned string.
 /// A direct call to a compiled PHP implementation reads the callee's return ownership marker;
 /// dynamic overrides select their own ownership proof using the saved called-class id.
@@ -325,20 +347,20 @@ fn emit_late_static_owned_string_result(
     dynamic_slot: Option<usize>,
     called_class_offset: usize,
 ) {
-    use crate::codegen::runtime_callable_invoker::{compiled_class_method, method_returns_owned_string};
+    use crate::codegen::runtime_callable_invoker::method_returns_owned_string;
     if dynamic_slot.is_none() {
-        // A compiled PHP implementation publishes whether its return path hands over an owned
-        // string, and persisting one it already owns would leak the original. Any other
-        // implementation does not take part in that protocol: its string is always persisted.
-        if compiled_class_method(ctx.module, impl_class, method_key, true).is_some() {
-            let owned = ctx.next_label("static_descriptor_string_owned");
-            abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
-            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-            abi::emit_php_return_status(ctx.emitter, true);
-            ctx.emitter.label(&owned);
-        } else {
-            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-            abi::emit_php_return_status(ctx.emitter, true);
+        match static_string_result(ctx.module, impl_class, method_key) {
+            StaticStringResult::FollowMarker => {
+                let owned = ctx.next_label("static_descriptor_string_owned");
+                abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
+                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+                abi::emit_php_return_status(ctx.emitter, true);
+                ctx.emitter.label(&owned);
+            }
+            StaticStringResult::AlwaysPersist => {
+                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+                abi::emit_php_return_status(ctx.emitter, true);
+            }
         }
         return;
     }
@@ -448,3 +470,6 @@ pub(super) fn descriptor_entry_stack_offsets(
     }
     (offsets, next_offset)
 }
+
+#[cfg(test)]
+mod tests;

@@ -37,6 +37,42 @@ try { forward_static_call(callback: 'FUNC_GET_ARGS'); } catch (Error $e) { echo 
     );
 }
 
+/// Verifies a forwarded call or a `static::`/`parent::` first-class callable reaching a
+/// static method declared in the class, imported from a trait or inherited hands back its
+/// string without leaking it or freeing it twice (PHP 8.5 output).
+#[test]
+fn test_core_forward_static_call_owns_strings_of_trait_and_inherited_methods() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+trait T { public static function tname(string $p) { return strtoupper($p . static::class); } }
+class A {
+    use T;
+    public static function aname(string $p) { return implode(",", [$p, static::class]); }
+    public static function lit() { return "lit"; }
+}
+class B extends A {
+    public static function run() {
+        for ($i = 0; $i < 2; $i++) {
+            echo forward_static_call(["A", "tname"], "t"), " ";
+            echo forward_static_call_array(["A", "aname"], ["a"]), " ";
+            echo forward_static_call(["A", "lit"]), " ";
+            $f = static::tname(...);
+            echo $f("u"), " ";
+            $g = static::aname(...);
+            echo $g("v"), " ";
+            $h = parent::lit(...);
+            echo $h(), "\n";
+        }
+    }
+}
+B::run();
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "TB a,B lit UB v,B lit\nTB a,B lit UB v,B lit\n", "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies a forwarded call hands back the string its method returns without leaking it: an
 /// owned result (`implode()`, `strtoupper()`) is taken over, a borrowed one is copied once.
 #[test]
