@@ -113,6 +113,42 @@ echo "static-forms "; var_dump($s1 === $s2);
     ));
 }
 
+/// Loose equality of two closures made from one callable is true even though they are two
+/// objects, as PHP's closure comparison does; closure literals equal only themselves.
+#[test]
+fn test_closure_loose_equality_between_closure_values() {
+    assert_factory_output(r#"<?php
+function f($x) { return $x; }
+function g($x) { return $x; }
+class K {
+    public function m() {} public function n() {}
+    public static function s() {} public static function t() {}
+    public function __invoke() {}
+}
+$a = Closure::fromCallable('f'); $b = Closure::fromCallable('f');
+echo "issue "; var_dump($a == $b, $a === $b, $a != $b);
+echo "functions "; var_dump(f(...) == f(...), f(...) == g(...), $a == f(...), Closure::fromCallable('F') == f(...));
+$o = new K(); $p = new K();
+echo "methods "; var_dump($o->m(...) == $o->m(...), $o->m(...) == $o->n(...), $o->m(...) == $p->m(...), Closure::fromCallable([$o, 'm']) == $o->m(...));
+echo "statics "; var_dump(K::s(...) == K::s(...), K::s(...) == K::t(...), Closure::fromCallable('K::s') == K::s(...));
+echo "builtins "; var_dump(strlen(...) == strlen(...), strlen(...) == strrev(...), strlen(...) == Closure::fromCallable('strlen'));
+echo "invokable "; var_dump(Closure::fromCallable($o) == Closure::fromCallable($o), Closure::fromCallable($o) == Closure::fromCallable($p));
+$c1 = function () {}; $c2 = $c1;
+$mk = fn() => function () {};
+echo "literals "; var_dump($c1 == $c2, $c1 == function () {}, $mk() == $mk(), $c1 == $a);
+echo "containers "; var_dump(in_array(f(...), [$a]), [$o->m(...)] == [$o->m(...)], in_array($mk(), [$mk()]));
+"#, concat!(
+        "issue bool(true)\nbool(false)\nbool(false)\n",
+        "functions bool(true)\nbool(false)\nbool(true)\nbool(true)\n",
+        "methods bool(true)\nbool(false)\nbool(false)\nbool(true)\n",
+        "statics bool(true)\nbool(false)\nbool(true)\n",
+        "builtins bool(true)\nbool(false)\nbool(true)\n",
+        "invokable bool(true)\nbool(false)\n",
+        "literals bool(true)\nbool(false)\nbool(false)\nbool(false)\n",
+        "containers bool(true)\nbool(true)\nbool(false)\n",
+    ));
+}
+
 /// Every conversion of a name, a method string or a static callable array creates a new
 /// closure, like PHP, while converting an existing closure keeps returning that closure.
 #[test]

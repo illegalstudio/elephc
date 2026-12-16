@@ -18,8 +18,10 @@
 //!   numeric comparison. Reordering any two of those changes observable results.
 //! - `__rt_mixed_loose_eq_d` carries recursion depth. The ordinary depth-0 entry
 //!   uses snapshots; `_refs` also accepts live boxed reference storage addresses.
-//! - Same-tag int/resource/callable payloads compare word-for-word rather than
-//!   through `double`, so large integers do not lose precision.
+//! - Same-tag int/resource payloads compare word-for-word rather than through `double`, so
+//!   large integers do not lose precision. Two Closures go to `__rt_closure_loose_eq`, which
+//!   also lets two Closures made from the same callable match, as php-src's
+//!   `zend_closure_compare()` does.
 //! - A resource against an int, float or string compares numerically: the resource
 //!   converts to its display id and a string to its leading numeric run, so a resource
 //!   with id 5 equals `5`, `5.0` and `"5abc"`, as in PHP.
@@ -155,8 +157,8 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
 
     emitter.instruction("cmp x9, #10");                                         // is the left operand a Closure descriptor?
     emitter.instruction("b.ne __rt_mle_left_not_callable");                     // only the right operand can still be callable
-    emitter.instruction("cmp x10, #10");                                        // two Closure descriptors retain identity comparison
-    emitter.instruction("b.eq __rt_mle_numeric");                               // compare callable identities without numeric conversion
+    emitter.instruction("cmp x10, #10");                                        // is the right operand a Closure descriptor too?
+    emitter.instruction("b.eq __rt_mle_closures");                              // two Closures compare by identity or by callable target
     emitter.instruction("b __rt_mle_object_vs_number_right");                   // a Closure converts to one against int or float
     emitter.label("__rt_mle_left_not_callable");
     emitter.instruction("cmp x10, #10");                                        // is the right operand a Closure descriptor?
@@ -329,6 +331,12 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cset x0, eq");                                         // materialize the same-tag payload equality
     emitter.instruction("b __rt_mle_done");                                     // return the exact payload comparison
 
+    emitter.label("__rt_mle_closures");
+    emitter.instruction("ldr x0, [sp, #32]");                                   // pass the left Closure descriptor
+    emitter.instruction("ldr x1, [sp, #56]");                                   // pass the right Closure descriptor
+    emitter.instruction("bl __rt_closure_loose_eq");                            // php-src's zend_closure_compare() equality
+    emitter.instruction("b __rt_mle_done");                                     // return the Closure comparison result
+
     emitter.label("__rt_mle_numeric_float");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the left boxed operand
     emitter.instruction("bl __rt_mixed_cast_float");                            // read the numeric value of the left operand
@@ -499,8 +507,8 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("cmp r10, 10");                                         // is the left operand a Closure descriptor?
     emitter.instruction("jne __rt_mle_left_not_callable");                      // only the right operand can still be callable
-    emitter.instruction("cmp r11, 10");                                         // two Closure descriptors retain identity comparison
-    emitter.instruction("je __rt_mle_numeric");                                 // compare callable identities without numeric conversion
+    emitter.instruction("cmp r11, 10");                                         // is the right operand a Closure descriptor too?
+    emitter.instruction("je __rt_mle_closures");                                // two Closures compare by identity or by callable target
     emitter.instruction("jmp __rt_mle_object_vs_number_right");                 // a Closure converts to one against int or float
     emitter.label("__rt_mle_left_not_callable");
     emitter.instruction("cmp r11, 10");                                         // is the right operand a Closure descriptor?
@@ -675,6 +683,12 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sete al");                                             // materialize the same-tag payload equality
     emitter.instruction("movzx rax, al");                                       // widen the boolean byte into the result register
     emitter.instruction("jmp __rt_mle_done");                                   // return the exact payload comparison
+
+    emitter.label("__rt_mle_closures");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass the left Closure descriptor
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // pass the right Closure descriptor
+    abi::emit_call_label(emitter, "__rt_closure_loose_eq"); // php-src's zend_closure_compare() equality
+    emitter.instruction("jmp __rt_mle_done");                                   // return the Closure comparison result
 
     emitter.label("__rt_mle_numeric_float");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the left boxed operand
