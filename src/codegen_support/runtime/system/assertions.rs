@@ -39,10 +39,13 @@
 //!   What an error handler throws for the `assert.callback` deprecation waits in
 //!   `_assert_deferred_throw` until that code has bound the new callback and called
 //!   `__rt_assert_callback_settle`.
-//!   An exception the callback throws, or the `Error` of an invalid one, becomes the previous
-//!   exception of the `AssertionError`, silences the warning when a user error handler takes
-//!   warnings, is reported as `Warning: Uncaught ...` under `assert.bail`, and is thrown
-//!   otherwise, as php-src does.
+//!   An exception the callback throws, or the `Error` of an invalid one, is handled as php-src
+//!   does. Under `assert.exception=1` it becomes the previous exception of the
+//!   `AssertionError`, and `assert.bail` reports that as a fatal uncaught exception and exits
+//!   with status 255. Under `assert.exception=0` no `AssertionError` is built: the warning is
+//!   skipped when a user error handler takes warnings, the exception is thrown, and
+//!   `assert.bail` reports it as `Warning: Uncaught ...` (following `display_errors`, hidden
+//!   like a warning) and exits with status 0.
 //! - Converting a value to a string can run an object's `__toString()`, which can throw: an
 //!   owned cell stays published in a cleanup record of the helper's frame meanwhile, so the
 //!   unwinder releases it.
