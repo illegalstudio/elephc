@@ -1,6 +1,7 @@
 //! Purpose:
 //! Regression tests for array_pop, array_shift and array_splice through local references
-//! while a value copy still shares the array.
+//! while a value copy still shares the array, and for sort, usort and array_unshift on a slot
+//! whose reference binding may be skipped at runtime.
 //!
 //! Called from:
 //! - `tests/codegen/runtime_gc.rs` through the native codegen harness.
@@ -10,6 +11,8 @@
 //!   `unshift_reference_cow` pins for array_unshift.
 //! - Copies stay readable after the split, through two-hop aliases, and when taken before the
 //!   reference.
+//! - A slot whose reference binding was skipped stays raw at runtime, so
+//!   `prepare_consuming_storeback` must not take the ref-cell path's extra owner there.
 
 use crate::support::compile_and_run_with_heap_debug;
 
@@ -78,5 +81,53 @@ echo implode(",", $a), "|", implode(",", $b), "|", implode(",", $c), "\n";
 "#);
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, "1|3|1,2,3\n");
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// sort on a slot whose reference binding was skipped leaves a clean heap; a taken binding
+/// on the same kind of slot still keeps the copy.
+#[test]
+fn test_sort_skipped_reference_binding_leaves_clean_heap() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$a = [3, 1, 2]; if ($argc > 100) { $ra = &$a; }
+for ($i = 0; $i < 2; $i++) { sort($a); }
+$b = [3, 1, 2]; if ($argc > 0) { $rb = &$b; } $cb = $b;
+sort($b);
+echo implode(",", $a), "|", implode(",", $b), "|", implode(",", $cb), "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "1,2,3|1,2,3|3,1,2\n");
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// usort on a slot whose reference binding was skipped leaves a clean heap; a taken binding
+/// on the same kind of slot still keeps the copy.
+#[test]
+fn test_usort_skipped_reference_binding_leaves_clean_heap() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$a = [3, 1, 2]; if ($argc > 100) { $ra = &$a; }
+for ($i = 0; $i < 2; $i++) { usort($a, fn($x, $y) => $x <=> $y); }
+$b = [3, 1, 2]; if ($argc > 0) { $rb = &$b; } $cb = $b;
+usort($b, fn($x, $y) => $x <=> $y);
+echo implode(",", $a), "|", implode(",", $b), "|", implode(",", $cb), "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "1,2,3|1,2,3|3,1,2\n");
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// array_unshift on a slot whose reference binding was skipped leaves a clean heap; a taken
+/// binding on the same kind of slot still keeps the copy.
+#[test]
+fn test_unshift_skipped_reference_binding_leaves_clean_heap() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$a = [3, 1, 2]; if ($argc > 100) { $ra = &$a; }
+for ($i = 0; $i < 2; $i++) { array_unshift($a, 0); }
+$b = [3, 1, 2]; if ($argc > 0) { $rb = &$b; } $cb = $b;
+array_unshift($b, 9);
+echo implode(",", $a), "|", implode(",", $b), "|", implode(",", $cb), "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "0,0,3,1,2|9,3,1,2|3,1,2\n");
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }

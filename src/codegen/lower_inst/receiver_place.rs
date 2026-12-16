@@ -132,6 +132,9 @@ impl ReceiverPlace {
     /// containers unboxed from a Mixed raw local already carry a detached owner; releasing the
     /// superseded box transfers that owner into the helper. An unpromoted reference load instead
     /// borrows the payload, so the raw-local prepare acquires its lease before dropping the box.
+    /// A dynamic ref-cell slot whose reference binding was skipped is still raw at runtime: its
+    /// store-back overwrites without retiring, so that path transfers the slot's own owner like
+    /// a raw local and the extra owner is only taken once the slot holds a ref cell.
     pub(super) fn prepare_consuming_storeback(
         &self,
         ctx: &mut FunctionContext<'_>,
@@ -139,9 +142,17 @@ impl ReceiverPlace {
     ) -> Result<()> {
         match self {
             Self::Local(slot) => ctx.prepare_mutated_source_local_owner(*slot, value),
-            Self::RefCell(_) => {
+            Self::RefCell(slot) => {
                 let value_ty = ctx.load_value_to_result(value)?;
+                let raw_path = if ctx.local_ref_cell_representation_is_dynamic(*slot) {
+                    Some(branch_if_raw_at_runtime(ctx, *slot)?)
+                } else {
+                    None
+                };
                 abi::emit_incref_if_refcounted(ctx.emitter, &value_ty);
+                if let Some(label) = raw_path {
+                    ctx.emitter.label(&label);
+                }
                 Ok(())
             }
             // The symbol keeps its own owner of the cell and the helpers mutate the cell in
@@ -154,27 +165,17 @@ impl ReceiverPlace {
     ///
     /// `array_pop`, `array_shift` and `array_splice` split a ref-cell receiver and publish it with
     /// `Retire`, so the split and the store-back each need an owner to release. Every other
-    /// receiver kind needs nothing here. A slot whose reference binding may have been skipped is
-    /// still raw at runtime: its store-back overwrites without retiring, so that path keeps the
-    /// slot's own owner and the extra one is only taken once the slot holds a ref cell.
+    /// receiver kind needs nothing here; `prepare_consuming_storeback` skips the extra owner while
+    /// a dynamic slot is still raw at runtime.
     pub(super) fn prepare_ref_cell_consuming_split(
         &self,
         ctx: &mut FunctionContext<'_>,
         value: ValueId,
     ) -> Result<()> {
-        let Self::RefCell(slot) = self else {
-            return Ok(());
-        };
-        let raw_path = if ctx.local_ref_cell_representation_is_dynamic(*slot) {
-            Some(branch_if_raw_at_runtime(ctx, *slot)?)
-        } else {
-            None
-        };
-        self.prepare_consuming_storeback(ctx, value)?;
-        if let Some(label) = raw_path {
-            ctx.emitter.label(&label);
+        match self {
+            Self::RefCell(_) => self.prepare_consuming_storeback(ctx, value),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Re-prepares a receiver for a second consuming helper after a publish.
@@ -326,7 +327,8 @@ impl ReceiverPlace {
     /// - A raw local's store overwrites the slot without retiring it, so the consumed owner is
     ///   the slot's and the new container simply replaces it.
     /// - A ref-cell receiver had an extra owner added by `prepare_consuming_storeback`; the
-    ///   consumed owner is that one, and `Retire` on the store drops the cell's own.
+    ///   consumed owner is that one, and `Retire` on the store drops the cell's own. A dynamic
+    ///   slot still raw at runtime took no extra owner and its store overwrites like a raw local.
     /// - A global symbol has no such extra owner: the helper consumed the symbol's, so the new
     ///   container is published with `Keep`, exactly as a container write-back publishes a
     ///   grown table. When nothing was shared the helper hands back the same pointer and the
@@ -391,9 +393,9 @@ fn branch_if_raw_at_runtime(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) ->
             slot.as_raw()
         ))
     })?;
-    let raw = ctx.next_label("consuming_split_raw_slot");
+    let raw = ctx.next_label("consuming_storeback_raw_slot");
     let state_reg = abi::secondary_scratch_reg(ctx.emitter);
-    // -- skip the split's extra owner while the slot is still raw at runtime --
+    // -- skip the helper's extra owner while the slot is still raw at runtime --
     abi::load_at_offset(ctx.emitter, state_reg, state_offset);
     match ctx.emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
