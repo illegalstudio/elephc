@@ -40,6 +40,27 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&done);
 }
 
+/// Clears the local whose value this return path moved into the result, so the walker skips it.
+pub(super) fn emit_detach_returned_local(
+    ctx: &mut FunctionContext<'_>, skip_return_slot: Option<LocalSlotId>, selection: Option<usize>,
+) {
+    for (_, slot, _, offset) in super::function_cleanup_locals(ctx, None) {
+        if let Some(selection) = selection {
+            let done = ctx.next_label("destructor_return_detach_done");
+            let result = abi::int_result_reg(ctx.emitter);
+            let scratch = abi::secondary_scratch_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, result, selection);
+            abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(slot.as_raw()) + 1);
+            ctx.emitter.instruction(&format!("cmp {result}, {scratch}"));       // compare this local with the path's transferred owner
+            abi::emit_branch_if_not_equal_wide(ctx.emitter, &done);
+            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+            ctx.emitter.label(&done);
+        } else if skip_return_slot == Some(slot) {
+            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+        }
+    }
+}
+
 /// Emits the shared normal/exceptional cleanup walker and its individual protected owner steps.
 pub(super) fn emit_callback(ctx: &mut FunctionContext<'_>, entry: &str) {
     let callback = format!("{entry}__cdylib_exception_cleanup");

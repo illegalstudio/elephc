@@ -187,6 +187,7 @@ fn lower_on_compiler_stack(
     lower_dynamic_constructor_thunks(&mut module, check_result, &constants, &fiber_return_sigs);
     function::lower_optional_interface_adapters(&mut module);
     function::lower_narrowed_vtable_adapters(&mut module);
+    function::lower_destructor_discard_adapters(&mut module);
     function::lower_object_comparison_dispatch(&mut module);
     function::lower_user_wrapper_context_dispatch(&mut module);
     include_lowered_runtime_features(&mut module);
