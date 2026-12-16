@@ -2515,7 +2515,10 @@ impl RuntimeFnId {
                     E::READS_HEAP.bits() | E::WRITES_HEAP.bits() | E::REFCOUNT_OP.bits(),
                 )
             }
-            RuntimeFnId::CallUserFunc | RuntimeFnId::ForwardStaticCall => E::PURE,
+            RuntimeFnId::CallUserFunc => E::PURE,
+            // `forward_static_call()` throws php's `Error` outside a class scope whatever its
+            // callback does, so a call with a pure callback is still observable.
+            RuntimeFnId::ForwardStaticCall => E::MAY_THROW,
             RuntimeFnId::CallUserFuncArray | RuntimeFnId::ForwardStaticCallArray => E::READS_HEAP,
             _ => self.effects(),
         }

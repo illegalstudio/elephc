@@ -239,6 +239,37 @@ Exception: from c, previous Error
     );
 }
 
+/// Verifies an unused `forward_static_call()` whose callback is pure (an arrow function, a
+/// builtin's first-class callable) still throws the class-scope `Error` outside a class: the
+/// optimizer must not delete the call. The array form has no such check (PHP 8.5 output).
+#[test]
+fn test_core_forward_static_call_with_a_pure_callback_still_needs_a_class_scope() {
+    let out = compile_and_run(
+        r##"<?php
+try {
+    forward_static_call(fn() => 1);
+    echo "alive\n";
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+try {
+    forward_static_call(strtoupper(...), "a");
+    echo "alive\n";
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+forward_static_call_array(fn() => 1, []);
+echo "done\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        "Error: Cannot call forward_static_call() when no class scope is active\n\
+         Error: Cannot call forward_static_call() when no class scope is active\n\
+         done\n"
+    );
+}
+
 /// Verifies an object callback naming a static method forwards against the object's runtime
 /// class (a descendant object keeps its own class when the frame is not one of its
 /// descendants), while an instance method keeps its object's class.
