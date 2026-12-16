@@ -371,16 +371,20 @@ A startup value from `--ini zend.assertions=-1` compiles every `assert()` call a
 arguments included, as php does for a php.ini value; `0` keeps the calls but skips them and
 their arguments. A `--web` request starts from the startup values.
 
-When an assertion fails, `assert()` first calls the `assert.callback` callback, as php-src
-does: with the file, the line, `null` and, when there is one, the whole description (NUL bytes
-included), ignoring what it returns. A function name, a `Class::method` string, an array
-callable, a closure and a first-class callable all work, and an empty or null run-time value
-falls back to the startup callback. A value that cannot be called raises php-src's
-`Invalid callback NAME, REASON` `Error`. That `Error`, or an exception the callback throws,
-becomes the previous exception of the `AssertionError`; under `assert.exception=0` it
+When an assertion fails with a Throwable description, `assert()` throws that Throwable as it
+is, with no callback and no bail. On any other failure it first calls the `assert.callback`
+callback, as php-src does: with the file, the line, `null` and, when there is one, the whole
+description (NUL bytes included), ignoring what it returns. A function name, a `Class::method`
+string, an array callable, a closure and a first-class callable all work, and an empty or null
+run-time value falls back to the startup callback. A value that cannot be called raises
+php-src's `Invalid callback NAME, REASON` `Error`. That `Error`, or an exception the callback
+throws, becomes the previous exception of the `AssertionError`; under `assert.exception=0` it
 propagates from `assert()`, and the warning is skipped when an error handler would receive it.
-Under `assert.bail` it is reported as `Warning: Uncaught ...`, which `@`, an
-`error_reporting()` mask without `E_WARNING` and `display_errors=0` hide, then the shutdown
+Under `assert.bail`, the default `assert.exception=1` reports the `AssertionError`, with that
+exception before it, as a fatal uncaught exception, runs the shutdown functions and exits with
+status 255. With `assert.exception=0` the callback's exception is reported as
+`Warning: Uncaught ...`, which follows `display_errors` (stderr included) and which `@`, an
+`error_reporting()` mask without `E_WARNING` and `display_errors=0` hide; then the shutdown
 functions run and the program exits with status 0.
 
 The differences from php-src:
@@ -404,8 +408,8 @@ The differences from php-src:
   where `assert()` runs (a private method installed inside its class stays callable). A
   callback stored through `call_user_func()`, a variable function or `eval()` is called only
   after a later direct call of one of those functions.
-- that `Warning: Uncaught ...` report goes to stdout under `display_errors=stderr` too, and
-  `error_get_last()` does not see it, as for every uncaught exception report (#2785).
+- `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
+  exception report (#2785).
 
 ### Availability
 
