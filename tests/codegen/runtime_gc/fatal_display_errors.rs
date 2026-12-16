@@ -172,3 +172,45 @@ fn test_shutdown_function_output_is_not_routed_with_the_report() {
         assert!(!stderr.contains("shutdown\n"), "display_errors={mode}: {stderr:?}");
     }
 }
+
+/// php-src writes a diagnostic routed by display_errors=stderr as `Type: msg in file on line N`
+/// with no leading blank line; the leading newline belongs only to the stdout form. This covers
+/// an engine warning, a trigger_error() notice and the uncaught exception report.
+#[test]
+fn test_stderr_diagnostics_have_no_leading_blank_line() {
+    let fatal = Fatal {
+        source: "<?php\n{INI}echo \"before\\n\";\necho $undefined;\ntrigger_error(\"u\", E_USER_NOTICE);\nthrow new RuntimeException(\"boom\");\n",
+        ini: &[],
+        needle: "Fatal error: Uncaught RuntimeException: boom in ",
+    };
+    // The run-time variant's `ini_set` line moves every later statement down by one.
+    for (name, compile_time, run_time, line) in
+        [("ct", Some("stderr"), None, 3), ("rt", None, Some("stderr"), 4)]
+    {
+        let (stdout, stderr, code) =
+            run_fatal(&format!("elephc_stderr_no_blank_{name}"), &fatal, compile_time, run_time);
+        assert_eq!(code, Some(255), "{name}: {stdout:?} {stderr:?}");
+        assert_eq!(stdout, "before\n", "{name}");
+        let file = stderr
+            .strip_prefix("Warning: Undefined variable $undefined in ")
+            .and_then(|rest| rest.split_once(" on line "))
+            .map(|(file, _)| file.to_string())
+            .unwrap_or_else(|| panic!("{name}: stderr must start with the warning: {stderr:?}"));
+        let (notice, thrown) = (line + 1, line + 2);
+        let expected = format!(
+            "Warning: Undefined variable $undefined in {file} on line {line}\n\
+             Notice: u in {file} on line {notice}\n\
+             Fatal error: Uncaught RuntimeException: boom in {file}:{thrown}\n\
+             Stack trace:\n#0 {{main}}\n  thrown in {file} on line {thrown}\n"
+        );
+        assert_eq!(stderr, expected, "{name}");
+    }
+}
+
+/// A memory-exhausted fatal routed to stderr starts at `Fatal error:` too.
+#[test]
+fn test_stderr_memory_fatal_has_no_leading_blank_line() {
+    let (_, stderr, code) = run_fatal("elephc_stderr_no_blank_memory", &MEMORY, Some("stderr"), None);
+    assert_eq!(code, Some(255), "{stderr:?}");
+    assert!(stderr.starts_with(MEMORY.needle), "{stderr:?}");
+}
