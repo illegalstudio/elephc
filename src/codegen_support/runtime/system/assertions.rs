@@ -38,7 +38,8 @@
 //!   and `_assert_callback_pending` tells that `_assert_callback` changed since it was bound.
 //!   What an error handler throws for the `assert.callback` deprecation waits in
 //!   `_assert_deferred_throw` until that code has bound the new callback and called
-//!   `__rt_assert_callback_settle`.
+//!   `__rt_assert_callback_settle`; `__rt_assert_reset` releases one still waiting, so it never
+//!   reaches a later program or request.
 //!   An exception the callback throws, or the `Error` of an invalid one, is handled as php-src
 //!   does. Under `assert.exception=1` it becomes the previous exception of the
 //!   `AssertionError`, and `assert.bail` reports that as a fatal uncaught exception and exits
@@ -309,8 +310,8 @@ fn raise_with(a: &mut Asm<'_>, symbol: &str) {
     a.call("__rt_diag_warning");
 }
 
-/// Emits `__rt_assert_reset`: frees the texts and the callback the program installed and puts
-/// the startup values back. The prologues call it before any PHP code, the exit path, the end
+/// Emits `__rt_assert_reset`: frees the texts and the callback the program installed, releases
+/// an exception still waiting in `_assert_deferred_throw`, and puts the startup values back. The prologues call it before any PHP code, the exit path, the end
 /// of a web request and the next request's reset after the shutdown functions.
 fn emit_reset(emitter: &mut Emitter) {
     emitter.blank();
@@ -337,6 +338,13 @@ fn emit_reset(emitter: &mut Emitter) {
     a.call("__rt_decref_mixed");
     a.label("unbind");
     drop_current_binding(&mut a);
+    a.note("-- a deferred exception no binding settled goes with the program or request --");
+    a.symbol(t1, "_assert_deferred_throw");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.bri(Cond::Eq, ret, 0, "values");
+    a.call("__rt_decref_object");
     a.label("values");
     a.symbol(t1, "_assert_startup_values");
     a.symbol(t2, "_assert_values");
@@ -1675,6 +1683,30 @@ mod tests {
             let shutdown = body.find("__rt_shutdown_hook").expect("the shutdown functions run");
             let hook = body.find("__rt_run_exit_hook").unwrap_or_else(|| panic!("{target:?}: no extension shutdown"));
             assert!(shutdown < hook, "{target:?}: the extensions shut down after the shutdown functions");
+        }
+    }
+
+    /// The reset that ends a program or a web request releases and clears an exception still
+    /// deferred for `__rt_assert_callback_settle`, so a later `ini_set()` or the next request
+    /// never throws a stale or freed object.
+    #[test]
+    fn assert_reset_releases_a_deferred_exception() {
+        for target in [
+            Target::new(Platform::Linux, Arch::X86_64),
+            Target::new(Platform::Linux, Arch::AArch64),
+            Target::new(Platform::MacOS, Arch::AArch64),
+        ] {
+            let mut emitter = Emitter::new(target);
+            emit_assertions(&mut emitter);
+            let asm = emitter.output();
+            let start = asm.find("__rt_assert_reset:\n").expect("__rt_assert_reset is emitted");
+            let end = start + asm[start..].find("__rt_ini_assert_get:\n").expect("ini_assert_get follows");
+            let body = &asm[start..end];
+            let deferred = body.find("_assert_deferred_throw").unwrap_or_else(|| panic!("{target:?}: no deferred slot"));
+            assert!(
+                body[deferred..].contains("__rt_decref_object"),
+                "{target:?}: the deferred exception is released"
+            );
         }
     }
 }
