@@ -106,7 +106,8 @@ version's GitHub release; `https://` and `file://` locations are accepted.
    provides `release/bridge-bundles.json` before publishing the crate (`build.rs`), else
    the index downloaded next to the bundles. An index naming another version or build id
    stops here, before the large download: the compiler was built from other sources than
-   the release.
+   the release. So does an entry whose file is not the target's bundle name, since that
+   name becomes a path in the cache and part of the download URL.
 4. The bundle is downloaded into `<cache>/downloads/` with its size bounded by the index
    and its SHA-256 checked against it.
 5. It is extracted into a staging directory beside the final one. Only regular files
@@ -116,7 +117,9 @@ version's GitHub release; `https://` and `file://` locations are accepted.
    unusable installation is moved aside and removed.
 
 `elephc bridges prune` removes other versions' directories, `downloads/` and interrupted
-staging directories.
+staging directories. Every installation holds `<cache>/locks/cache.lock` shared and prune
+holds it exclusively, so prune waits (up to a minute) for installations in other processes
+instead of removing their download or staging directory.
 
 ## Who uses a bundle
 

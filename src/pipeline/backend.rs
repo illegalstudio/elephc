@@ -51,6 +51,9 @@ pub(super) struct BackendInputs<'a> {
     pub(super) keep_symbols: bool,
     pub(super) output_paths: &'a OutputPaths,
     pub(super) emit_source_map: bool,
+    /// The entry text that was compiled when it did not come from the file at `filename`, so
+    /// the source map's checksum names the text its mappings describe.
+    pub(super) source_text: Option<&'a str>,
     pub(super) emit_asm: bool,
     /// The managed native-package cache root a library compilation chose, `None` for the
     /// command line's environment-derived root.
@@ -107,6 +110,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         keep_symbols,
         output_paths,
         emit_source_map,
+        source_text,
         emit_asm,
         native_cache_dir,
         php_config,
@@ -323,6 +327,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             source_map::write_source_map(
                 &user_asm,
                 Path::new(filename),
+                source_text,
                 &output_paths.asm,
                 &output_paths.source_map,
             )

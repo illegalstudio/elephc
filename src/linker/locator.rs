@@ -105,14 +105,26 @@ pub(crate) fn source_tree_has_bridges() -> bool {
 }
 
 /// The Cargo output directories of `tree`, debug first: where a source build leaves its
-/// bridge archives. `CARGO_TARGET_DIR` is honoured because the `cargo build` that fills them
-/// inherits it.
+/// bridge archives. `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET` are honoured because the
+/// `cargo build` that fills them inherits both.
 pub(crate) fn source_tree_output_dirs(tree: &Path) -> Vec<PathBuf> {
-    let root = match std::env::var_os("CARGO_TARGET_DIR").filter(|directory| !directory.is_empty()) {
-        Some(directory) => tree.join(directory),
-        None => tree.join("target"),
-    };
-    vec![root.join("debug"), root.join("release")]
+    source_tree_output_dirs_with(
+        tree,
+        std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+        std::env::var_os("CARGO_BUILD_TARGET").as_deref(),
+    )
+}
+
+/// [`source_tree_output_dirs`] for an explicit target directory and build target.
+fn source_tree_output_dirs_with(
+    tree: &Path,
+    target_dir: Option<&std::ffi::OsStr>,
+    build_target: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    [false, true]
+        .into_iter()
+        .map(|release| super::bridges::cargo_output_dir(tree, target_dir, build_target, release))
+        .collect()
 }
 
 #[cfg(test)]
@@ -135,5 +147,24 @@ mod tests {
         let dirs = source_tree_output_dirs(Path::new("/src/elephc"));
         assert_eq!(dirs.len(), 2);
         assert!(dirs[0].ends_with("debug") && dirs[1].ends_with("release"));
+    }
+
+    /// The lookup follows the directories the inherited `cargo build` writes: under the
+    /// target directory it names, and under the build target's triple when one is set.
+    #[test]
+    fn source_tree_output_follows_the_cargo_environment() {
+        use std::ffi::OsStr;
+        let tree = Path::new("/src/elephc");
+        assert_eq!(
+            source_tree_output_dirs_with(tree, None, None),
+            vec![tree.join("target/debug"), tree.join("target/release")]
+        );
+        assert_eq!(
+            source_tree_output_dirs_with(tree, Some(OsStr::new("out")), Some(OsStr::new("x86_64-unknown-linux-gnu"))),
+            vec![
+                tree.join("out/x86_64-unknown-linux-gnu/debug"),
+                tree.join("out/x86_64-unknown-linux-gnu/release"),
+            ]
+        );
     }
 }

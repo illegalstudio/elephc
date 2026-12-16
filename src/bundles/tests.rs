@@ -165,3 +165,46 @@ fn prune_keeps_only_this_version() {
     assert!(!cache.join("v0.0.1").exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Prune leaves a cache alone while an installation in another process holds it, and cleans
+/// it once the installation is over.
+#[test]
+fn prune_waits_for_installations_in_progress() {
+    let root = scratch("prune_busy");
+    let cache = root.join("cache");
+    let staging = cache.join(format!("v{}", version())).join(".staging-linux-x86_64-1");
+    fs::create_dir_all(&staging).expect("staging");
+    fs::create_dir_all(cache.join("downloads")).expect("downloads");
+    let settings = settings(&cache, &root);
+    let installing = fetch::cache_lock(&settings, false, std::time::Duration::from_secs(5)).expect("installation lock");
+    let error = fetch::prune_within(&settings, std::time::Duration::from_millis(200)).expect_err("the cache is busy");
+    assert!(error.message.contains("busy"), "{error}");
+    assert!(staging.is_dir() && cache.join("downloads").is_dir(), "nothing is removed while busy");
+    drop(installing);
+    let removed = fetch::prune_within(&settings, std::time::Duration::from_millis(200)).expect("prune");
+    assert_eq!(removed.len(), 2, "{removed:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// An index whose entry names anything but the bundle's own file is refused before the name
+/// reaches a path or a URL.
+#[test]
+fn index_entries_must_name_the_bundle_file() {
+    let root = scratch("index_names");
+    let mirror = root.join("mirror");
+    let linux = Target::parse("linux-x86_64").expect("target");
+    publish(&root, &mirror, &[linux]);
+    let index_path = mirror.join(index_file_name());
+    let original = ReleaseIndex::parse(&fs::read(&index_path).expect("read index")).expect("parse");
+    let outside = root.join("outside.tar.gz");
+    for file in ["../../outside.tar.gz".to_string(), outside.display().to_string()] {
+        let mut index = original.clone();
+        index.bundles.get_mut("linux-x86_64").expect("linux entry").file = file.clone();
+        fs::write(&index_path, index.to_json()).expect("write index");
+        let settings = settings(&root.join("cache"), &mirror);
+        let error = ensure(linux, &settings).expect_err("a path in the index");
+        assert_eq!(error.kind, BundleErrorKind::Corrupt, "{file}: {error}");
+        assert!(!outside.exists(), "{file} wrote outside the cache");
+    }
+    let _ = fs::remove_dir_all(&root);
+}

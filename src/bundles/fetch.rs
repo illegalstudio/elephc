@@ -13,10 +13,12 @@
 //! - Installation runs under an advisory lock per version and target, downloads into
 //!   `<cache>/downloads/`, extracts into a staging directory beside the final one and renames
 //!   it into place, so a reader never sees a partial bundle.
+//! - Every installation also holds the cache-wide lock shared, and pruning holds it
+//!   exclusively, so a prune never removes what a fetch in another process is writing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::index::{IndexEntry, ReleaseIndex, MAX_INDEX_BYTES};
 use super::manifest::{Manifest, MAX_MANIFEST_BYTES};
@@ -28,6 +30,49 @@ const RECEIPT: &str = "receipt.json";
 
 /// How long to wait for another process installing the same bundle.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// How long `prune` waits for installations in other processes to finish.
+const PRUNE_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Takes the cache-wide lock, shared for an installation and exclusive for a prune, waiting
+/// at most `timeout`. The lock is released when the returned file is closed.
+///
+/// An installation writes into `downloads/` and a staging directory before it renames the
+/// bundle into place; a prune that removed either under it would break the installation.
+pub(super) fn cache_lock(settings: &BundleSettings, exclusive: bool, timeout: Duration) -> Result<fs::File, BundleError> {
+    let locks = settings.cache_root.join("locks");
+    fs::create_dir_all(&locks).map_err(|error| BundleError::io("create", &locks, error))?;
+    let path = locks.join("cache.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|error| BundleError::io("open", &path, error))?;
+    let started = Instant::now();
+    loop {
+        let attempt = if exclusive { file.try_lock() } else { file.try_lock_shared() };
+        match attempt {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(BundleError::new(
+                    BundleErrorKind::Io,
+                    format!(
+                        "the bridge cache '{}' stayed busy for {}s: another elephc process is \
+                         installing a bundle there; try again once it finishes",
+                        settings.cache_root.display(),
+                        timeout.as_secs()
+                    ),
+                ));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(BundleError::io("lock", &path, error)),
+        }
+    }
+}
 
 /// The directory an installed bundle of `target` lives in.
 fn install_dir(settings: &BundleSettings, target: Target) -> PathBuf {
@@ -85,6 +130,7 @@ pub(crate) fn ensure(target: Target, settings: &BundleSettings) -> Result<PathBu
         )
         .with_recovery(format!("elephc bridges fetch --target {}", target.as_str())));
     }
+    let _cache = cache_lock(settings, false, LOCK_TIMEOUT)?;
     let locks = settings.cache_root.join("locks");
     let lock_path = locks.join(format!("v{}-{}.lock", super::version(), target.as_str()));
     let _lock = crate::native_deps::cache::acquire_lock(&lock_path, "bridges fetch", LOCK_TIMEOUT)
@@ -156,12 +202,23 @@ fn release_entry(target: Target, settings: &BundleSettings) -> Result<IndexEntry
             super::build_id()
         )));
     }
-    index.bundles.get(target.as_str()).cloned().ok_or_else(|| {
+    let entry = index.bundles.get(target.as_str()).cloned().ok_or_else(|| {
         BundleError::new(
             BundleErrorKind::Unavailable,
             format!("elephc {} publishes no bridge bundle for {}", super::version(), target.as_str()),
         )
-    })
+    })?;
+    // The name is joined onto the download directory and the mirror's URL, so anything but
+    // the bundle's own file name could read or write outside them.
+    let expected = super::bundle_file_name(target);
+    if entry.file != expected {
+        return Err(BundleError::corrupt(format!(
+            "the bridge bundle index names '{}' for {}, not '{expected}'",
+            entry.file,
+            target.as_str()
+        )));
+    }
+    Ok(entry)
 }
 
 /// Downloads and parses the release index.
@@ -189,10 +246,20 @@ fn download_index(settings: &BundleSettings) -> Result<ReleaseIndex, BundleError
 }
 
 /// Removes installed bundles of other versions, leftover downloads and staging directories;
-/// returns what was removed.
+/// returns what was removed. Waits for installations in progress to finish first.
 pub(crate) fn prune(settings: &BundleSettings) -> Result<Vec<PathBuf>, BundleError> {
+    prune_within(settings, PRUNE_LOCK_TIMEOUT)
+}
+
+/// [`prune`], waiting at most `timeout` for the cache-wide lock.
+pub(super) fn prune_within(settings: &BundleSettings, timeout: Duration) -> Result<Vec<PathBuf>, BundleError> {
     let mut removed = Vec::new();
     let current = format!("v{}", super::version());
+    match fs::symlink_metadata(&settings.cache_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(removed),
+        _ => {}
+    }
+    let _cache = cache_lock(settings, true, timeout)?;
     let entries = match fs::read_dir(&settings.cache_root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(removed),

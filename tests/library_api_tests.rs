@@ -102,6 +102,28 @@ fn incompatible_options_are_a_configuration_failure() {
     assert!(failure.to_string().contains("iOS targets do not emit standalone executables"));
 }
 
+/// An output path that is one of the build's own intermediates, or the logical path of
+/// in-memory code when a file is there, is refused before anything is written, as for a file.
+#[test]
+fn in_memory_builds_refuse_colliding_outputs() {
+    let dir = test_dir("collisions");
+    let failure = Compiler::with_options(CompileOptions::new().output_file(dir.join("app.o")))
+        .build(&Source::code_at("<?php echo 1;", dir.join("app.php")))
+        .expect_err("the binary cannot replace the object it links");
+    assert_eq!(failure.kind, FailureKind::Io);
+    assert!(failure.to_string().contains("both the object and the binary"), "{failure}");
+
+    let saved = dir.join("saved.php");
+    fs::write(&saved, "<?php echo 'saved';").expect("write the saved source");
+    let failure = Compiler::with_options(CompileOptions::new().output_file(&saved))
+        .build(&Source::code_at("<?php echo 'edited';", &saved))
+        .expect_err("the binary cannot replace the source file");
+    assert_eq!(failure.kind, FailureKind::Io);
+    assert!(failure.to_string().contains("it is the source file"), "{failure}");
+    assert_eq!(fs::read_to_string(&saved).expect("the source survives"), "<?php echo 'saved';");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A host executable built from in-memory code runs and prints its output; compiler warnings
 /// are returned as diagnostics.
 #[test]
@@ -265,10 +287,18 @@ fn auto_bridges_link_from_the_compiler_source_tree() {
 /// try to rebuild it.
 fn stage_source_tree_crypto() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = match std::env::var_os("CARGO_TARGET_DIR").filter(|dir| !dir.is_empty()) {
+    let mut output = match std::env::var_os("CARGO_TARGET_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => root.join(dir),
         None => root.join("target"),
     };
+    // Cargo puts a build for an explicit target under its triple, and the lookup follows it.
+    if let Some(triple) = std::env::var_os("CARGO_BUILD_TARGET").filter(|triple| !triple.is_empty()) {
+        let triple = std::path::PathBuf::from(triple);
+        match triple.extension().filter(|extension| *extension == "json") {
+            Some(_) => output.push(triple.file_stem().expect("a target specification has a name")),
+            None => output.push(triple),
+        }
+    }
     let staged = output.join("debug").join("libelephc_crypto.a");
     if staged.is_file() || output.join("release").join("libelephc_crypto.a").is_file() {
         return;

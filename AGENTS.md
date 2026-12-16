@@ -264,7 +264,10 @@ with the exact version, and give it `version.workspace = true` without `publish 
 The published compiler crate carries only what `include` in the root `Cargo.toml` lists, and
 Cargo never packages files of a nested crate. Non-test code under `src/` must therefore not
 `include_str!`/`include_bytes!`/`#[path]` into `crates/`: a file both the compiler and a bridge
-need lives under `shared/` (`tests/package_contents_tests.rs` enforces this). Generated files
+need lives under `shared/` (`tests/package_contents_tests.rs` enforces this). A crate that embeds
+a file from `shared/` lists its directory in `[package.metadata.elephc] inputs` of its manifest,
+so the linker rebuilds the bridge archive when that file changes (a unit test in
+`src/bridge_sources/tests.rs` enforces this). Generated files
 the compiler embeds from elephc-zend are committed snapshots in `shared/zend/`; after an ABI
 change, refresh them with `ELEPHC_UPDATE_SNAPSHOTS=1 cargo test --test integration
 shared_snapshot_tests::`.

@@ -9,6 +9,7 @@
 //! - Normal/build and target-specific path dependencies participate; dev dependencies do not.
 //! - Optional dependencies conservatively participate, while Cargo decides what to rebuild.
 //! - Build output is ignored, and canonical directory identities bound dependency cycles.
+//! - Directories a crate embeds from outside itself (`shared/`) are declared in its manifest.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ pub fn local_inputs_newer_than(workspace: &Path, crate_name: &str, built_at: Sys
         add_dependencies(&manifest, &directory, workspace, workspace_manifest.as_ref(), &mut pending);
         if let Some(table) = manifest.as_table() {
             pending.extend(external_source_crates(table, &directory));
+            pending.extend(declared_inputs(table, &directory));
         }
         if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
             for target in targets.values() {
@@ -81,6 +83,25 @@ pub fn external_source_crates(manifest: &toml::Table, crate_dir: &Path) -> Vec<P
         }
     }
     dirs
+}
+
+/// Returns the directories outside `crate_dir` that its sources embed, as the manifest lists
+/// them in `[package.metadata.elephc] inputs` relative to the crate.
+///
+/// A bridge that `include_str!`s a file under the workspace's `shared/` builds from that file
+/// without a dependency naming it, so the archive's freshness has to be told about it. A
+/// unit test requires every crate that reaches into `shared/` to list the directory here.
+pub fn declared_inputs(manifest: &toml::Table, crate_dir: &Path) -> Vec<PathBuf> {
+    manifest
+        .get("package")
+        .and_then(|package| package.get("metadata"))
+        .and_then(|metadata| metadata.get("elephc"))
+        .and_then(|elephc| elephc.get("inputs"))
+        .and_then(toml::Value::as_array)
+        .map(|inputs| {
+            inputs.iter().filter_map(toml::Value::as_str).map(|input| crate_dir.join(input)).collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Collects normal and build path dependencies, resolving workspace-inherited declarations.

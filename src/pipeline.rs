@@ -300,7 +300,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     if let Err(error) = artifact_io::reject_unsafe_destinations(&output_paths, &artifact_plan) {
         return Err(PipelineFailure::message(FailureKind::Io, format!("error: {error}")));
     }
-    if !entry.is_virtual() {
+    // A library build of in-memory text is virtual too, but its outputs and its logical source
+    // path belong to the caller exactly like a file build's, so they are checked the same way.
+    if !(entry.is_repl_host() || entry.is_test_suite()) {
         if let Err(error) = artifact_io::reject_colliding_destinations(
             &output_paths,
             &artifact_plan,
@@ -1536,6 +1538,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         keep_symbols,
         output_paths: &output_paths,
         emit_source_map,
+        source_text: entry.generated_source(),
         emit_asm,
         native_cache_dir: native_cache_dir.as_deref(),
         php_config: php_config.as_deref(),
