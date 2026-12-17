@@ -1894,7 +1894,7 @@ fn rebuild_replaces(archive: &Path, output_dir: &Path) -> bool {
 /// the directory `archive` was found in: a source-tree compilation builds debug archives, so
 /// a stale release archive it found only because the debug one is missing is superseded by
 /// the debug archive the rebuild produces. An output directory that does not exist yet is
-/// compared by its parent, since the rebuild creates it.
+/// compared through its nearest existing ancestor, since the rebuild creates it.
 fn rebuild_supersedes(archive: &Path, output_dir: &Path, searched: &[PathBuf]) -> bool {
     if rebuild_replaces(archive, output_dir) {
         return true;
@@ -1908,13 +1908,19 @@ fn rebuild_supersedes(archive: &Path, output_dir: &Path, searched: &[PathBuf]) -
     matches!((position(&output_dir), position(&archive_dir)), (Some(output), Some(found)) if output < found)
 }
 
-/// Resolves `directory` through the file system, or, when it does not exist yet, its parent
-/// joined with its name.
+/// Resolves `directory` through the file system. When it does not exist yet, its nearest
+/// existing ancestor is resolved and the missing components are joined back: a library
+/// compilation's output (`target/elephc-library-bridges/debug`) can lack two levels.
 fn resolved_dir(directory: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(directory).ok().or_else(|| {
-        let parent = std::fs::canonicalize(directory.parent()?).ok()?;
-        Some(parent.join(directory.file_name()?))
-    })
+    let mut existing = directory;
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(existing) {
+            return Some(missing.iter().rev().fold(resolved, |path, name| path.join(name)));
+        }
+        missing.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
 }
 
 /// Copies a built archive to `destination` through a temporary file in the same directory,
@@ -2319,6 +2325,26 @@ mod tests {
         let reversed = vec![release.clone(), debug.clone()];
         assert!(!rebuild_supersedes(&archive, &debug, &reversed), "the release archive is still found first");
         assert!(!rebuild_supersedes(&archive, &root.join("elsewhere"), &searched), "the rebuild writes elsewhere");
+
+        // A library compilation's output sits two levels below `target/` and does not exist
+        // until its first rebuild, yet it is searched before the checkout's own output.
+        let library = root.join("target/elephc-library-bridges/debug");
+        std::fs::create_dir_all(&debug).expect("debug dir");
+        let checkout_archive = debug.join("libelephc_crypto.a");
+        std::fs::write(&checkout_archive, b"!<arch>\n").expect("archive");
+        let library_first = vec![library.clone(), debug.clone(), release.clone()];
+        assert!(
+            rebuild_supersedes(&checkout_archive, &library, &library_first),
+            "the library output the rebuild creates is searched first"
+        );
+        let vendored = root.join("vendor");
+        std::fs::create_dir_all(&vendored).expect("vendor dir");
+        let outside = vendored.join("libelephc_crypto.a");
+        std::fs::write(&outside, b"!<arch>\n").expect("archive");
+        assert!(
+            !rebuild_supersedes(&outside, &library, &library_first),
+            "an archive outside the searched directories is left alone"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
