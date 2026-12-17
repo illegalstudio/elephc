@@ -98,3 +98,66 @@ echo "DONE\n";
         out.stderr
     );
 }
+
+/// A static filled on the first call is read back on later calls (#2761).
+///
+/// `static $memo = [];` typed the static as an empty array for the whole body, so a call that
+/// skipped the filling branch read an element of `array<never>`: an "Undefined array key"
+/// warning and a garbage value. With a declared `string` key, string keys or array values the
+/// program did not compile at all.
+#[test]
+fn test_static_empty_array_cache_reads_entries_stored_by_earlier_calls() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function cached($k) {
+    static $memo = [];
+    if (!isset($memo[$k])) {
+        $memo[$k] = strlen($k);
+    }
+    return $memo[$k];
+}
+function scaled(int $k) {
+    static $memo = [];
+    if (!isset($memo[$k])) { $memo[$k] = $k * 10; }
+    return $memo[$k];
+}
+function typed(string $k): int {
+    static $memo = [];
+    if (!isset($memo[$k])) { $memo[$k] = strlen($k); }
+    return $memo[$k];
+}
+function pairs(string $k): array {
+    static $memo = [];
+    if (!isset($memo[$k])) { $memo[$k] = [1.5, 2.5]; }
+    return $memo[$k];
+}
+function keyed(): int {
+    static $m = [];
+    if (count($m) == 0) { $m["a"] = 7; return 0; }
+    return $m["a"];
+}
+function pushed(): string {
+    static $m = [];
+    if (count($m) == 0) { $m[] = "x"; return "-"; }
+    return $m[0] . count($m);
+}
+var_dump(cached("abc"), cached("abc"), cached("de"));
+var_dump(scaled(3), scaled(3));
+var_dump(typed("abc"), typed("abc"));
+echo implode(",", pairs("p")), "|", implode(",", pairs("p")), "\n";
+var_dump(keyed(), keyed());
+var_dump(pushed(), pushed());
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        "int(3)\nint(3)\nint(2)\nint(30)\nint(30)\nint(3)\nint(3)\n1.5,2.5|1.5,2.5\nint(0)\nint(7)\nstring(1) \"-\"\nstring(2) \"x1\"\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "static array caches leaked: {}",
+        out.stderr
+    );
+}
