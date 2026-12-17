@@ -688,6 +688,55 @@ fn new_array(a: &mut Asm<'_>) {
     a.store(ret, INNER);
 }
 
+/// The array name's integer key is `(zend_ulong) strtoul(name, NULL, 0)`, not the decimal value
+/// `is_numeric_string()` read: after the blanks and the sign, a `0` starts an octal number that
+/// stops at the first byte outside `0`-`7` (`+010` is 8, `+08` is 0, `-010` is -8). Replaces
+/// the decimal value in `OP` when the name is octal; the name is the string at `KEY`/`KEY_HIGH`.
+fn strtoul_octal(a: &mut Asm<'_>) {
+    let [text, length, index, byte, negative, total] = a.t;
+    a.load(text, KEY);
+    a.load(length, KEY_HIGH);
+    a.li(index, 0);
+    a.label("octal_blank");
+    a.br(Cond::Hs, index, length, "octal_done");
+    a.ldrb(byte, text, index);
+    a.bri(Cond::Eq, byte, b' ' as i64, "octal_blank_next");
+    a.bri(Cond::Lo, byte, 9, "octal_sign");
+    a.bri(Cond::Hi, byte, 13, "octal_sign");
+    a.label("octal_blank_next");
+    a.addi(index, 1);
+    a.jmp("octal_blank");
+    a.label("octal_sign");
+    a.li(negative, 0);
+    a.bri(Cond::Eq, byte, b'+' as i64, "octal_signed");
+    a.bri(Cond::Ne, byte, b'-' as i64, "octal_first");
+    a.li(negative, 1);
+    a.label("octal_signed");
+    a.addi(index, 1);
+    a.br(Cond::Hs, index, length, "octal_done");
+    a.ldrb(byte, text, index);
+    a.label("octal_first");
+    a.bri(Cond::Ne, byte, b'0' as i64, "octal_done");
+    a.li(total, 0);
+    a.label("octal_digit");
+    a.addi(index, 1);
+    a.br(Cond::Hs, index, length, "octal_read");
+    a.ldrb(byte, text, index);
+    a.subi(byte, b'0' as u32);
+    a.bri(Cond::Hi, byte, 7, "octal_read");
+    a.shl(total, 3);
+    a.add(total, byte);
+    a.jmp("octal_digit");
+    a.label("octal_read");
+    a.bri(Cond::Eq, negative, 0, "octal_store");
+    a.li(byte, 0);
+    a.sub(byte, total);
+    a.mov(total, byte);
+    a.label("octal_store");
+    a.store(total, OP);
+    a.label("octal_done");
+}
+
 /// The parser callbacks: a section, `name = value` and `name[offset] = value`.
 fn emit_callbacks(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, ..] = a.t;
@@ -741,7 +790,10 @@ fn emit_callbacks(a: &mut Asm<'_>) {
         if ops::x86(a) { ("rax", "rdx", "r8") } else { ("x0", "x1", "x3") };
     a.bri(Cond::Eq, numeric, 0, "pop_find");
     a.bri(Cond::Ne, kind, 1, "pop_find");
-    a.store(value, KEY);
+    a.store(value, OP);
+    strtoul_octal(a);
+    a.load(t0, OP);
+    a.store(t0, KEY);
     a.li(t0, INT_KEY);
     a.store(t0, KEY_HIGH);
     a.label("pop_find");

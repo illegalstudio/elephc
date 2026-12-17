@@ -184,6 +184,86 @@ show(parse_ini_string("big[9223372036854775807] = max\nbig[] = lost\nbig[] = los
     );
 }
 
+/// The key of a `name[]` entry: php-src reads it with `strtoul(name, NULL, 0)` when the name is
+/// an integer, so a signed name with a leading `0` is octal, while a longer name starting with
+/// `0`, a float or an integer past `PHP_INT_MAX` stays a string key.
+#[test]
+fn test_parse_ini_string_array_names_as_php_keys() {
+    assert_parse_ini(
+        r##"foreach (["0[]=a", "0=a\n0[]=b", "+010[]=a", "+08[]=a", "-010[]=a", "+0100[]=a", " 017[]=a", "010[]=a", "-0[]=a", "+7[]=a", "9223372036854775807[]=a", "9223372036854775808[]=a", "1.5[]=a"] as $ini) {
+    echo json_encode($ini), " => ";
+    show(parse_ini_string($ini));
+}
+"##,
+        r##""0[]=a" => [
+  0 => [
+    0 => "a"
+  ]
+]
+"0=a\n0[]=b" => [
+  0 => [
+    0 => "b"
+  ]
+]
+"+010[]=a" => [
+  8 => [
+    0 => "a"
+  ]
+]
+"+08[]=a" => [
+  0 => [
+    0 => "a"
+  ]
+]
+"-010[]=a" => [
+  -8 => [
+    0 => "a"
+  ]
+]
+"+0100[]=a" => [
+  64 => [
+    0 => "a"
+  ]
+]
+" 017[]=a" => [
+  '017' => [
+    0 => "a"
+  ]
+]
+"010[]=a" => [
+  '010' => [
+    0 => "a"
+  ]
+]
+"-0[]=a" => [
+  0 => [
+    0 => "a"
+  ]
+]
+"+7[]=a" => [
+  7 => [
+    0 => "a"
+  ]
+]
+"9223372036854775807[]=a" => [
+  9223372036854775807 => [
+    0 => "a"
+  ]
+]
+"9223372036854775808[]=a" => [
+  '9223372036854775808' => [
+    0 => "a"
+  ]
+]
+"1.5[]=a" => [
+  '1.5' => [
+    0 => "a"
+  ]
+]
+"##,
+    );
+}
+
 /// The same text in the normal, raw and typed scanner modes: keywords, numbers that become
 /// ints or floats in typed mode, and the values typed mode leaves as strings.
 #[test]
