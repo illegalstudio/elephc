@@ -886,3 +886,41 @@ fn test_simplexml_followup_str_replace_rejects_unlowerable_array_search() {
         );
     }
 }
+
+/// A statically known array at a builtin's `bool`, `int` or `float` parameter is php's
+/// `TypeError`, not a truthiness test or an integer cast (#2884).
+#[test]
+fn test_builtin_scalar_params_reject_static_array() {
+    for (source, message) in [
+        (
+            "<?php var_dump(in_array(1, [1], []));",
+            "in_array(): Argument #3 ($strict) must be of type bool, array given",
+        ),
+        (
+            "<?php echo str_pad(\"a\", []);",
+            "str_pad(): Argument #2 ($length) must be of type int, array given",
+        ),
+        (
+            "<?php echo str_repeat(\"ab\", []);",
+            "str_repeat(): Argument #2 ($times) must be of type int, array given",
+        ),
+        (
+            "<?php echo htmlspecialchars(\"a\", []);",
+            "htmlspecialchars(): Argument #2 ($flags) must be of type int, array given",
+        ),
+        (
+            "<?php echo str_repeat(times: [2], string: \"ab\");",
+            "str_repeat(): Argument #2 ($times) must be of type int, array given",
+        ),
+        (
+            "<?php echo round(1.5, [1]);",
+            "round(): Argument #2 ($precision) must be of type int, array given",
+        ),
+        (
+            "<?php echo fmod(1.5, []);",
+            "fmod(): Argument #2 ($num2) must be of type float, array given",
+        ),
+    ] {
+        expect_error(source, message);
+    }
+}

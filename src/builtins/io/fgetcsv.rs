@@ -41,7 +41,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         &cx.args[0],
         cx.env,
     )?;
-    crate::types::checker::builtins::reject_hooked_array_args_at_string_params(cx)?;
+    crate::types::checker::builtins::reject_hooked_array_args_at_scalar_params(cx)?;
     // php binds `$length` as `?int`: an array, or a string that is not fully numeric
     // (`"5x"` included), throws `TypeError`. Booleans, `null` and floats coerce.
     crate::types::checker::builtins::reject_hooked_arg_type(cx, 1, "?int", |arg, ty| {

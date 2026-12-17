@@ -20,7 +20,7 @@ mod language_constructs;
 pub(crate) mod spl;
 
 pub(crate) use arg_type_checks::{
-    is_non_numeric_string_literal, reject_hooked_arg_type, reject_hooked_array_args_at_string_params,
+    is_non_numeric_string_literal, reject_hooked_arg_type, reject_hooked_array_args_at_scalar_params,
 };
 
 use crate::errors::CompileError;
@@ -398,7 +398,7 @@ impl Checker {
                     }
                     arg_types.push(self.infer_type(arg, env)?);
                 }
-                reject_array_at_string_param(name, &def.params, def.variadic.is_some(), args, &arg_types)?;
+                reject_array_at_scalar_param(def, args, &arg_types)?;
                 let semantic_input = crate::builtins::semantics::BuiltinSemanticInput {
                     name: &builtin_key,
                     args,
@@ -475,27 +475,36 @@ impl Checker {
     }
 }
 
-/// Refuses a statically-known ARRAY at a builtin parameter declared `string`.
+/// Refuses a statically-known ARRAY at a builtin parameter declared `string`, `int`, `float` or
+/// `bool`, or a nullable form of one of them.
 ///
 /// A builtin with no checker hook is validated for arity only, and its arguments then meet their
 /// parameters in the IR, where `string <- mixed` is a runtime cast. A bare `array` declaration is
 /// `array<mixed>|array<mixed, mixed>`, whose codegen form is `mixed`, so it took that cast and
 /// became the string "Array": `str_replace($a, "z", "xyx")` returned `xyx`, searching for "Array",
-/// silently. php throws `TypeError` for an array at a string parameter, and a typed `array<int>` was
-/// already refused further down; this gives the bare declaration the same answer, at compile time,
-/// in php's own words.
+/// silently. The scalar parameters took a cast too: `str_repeat("ab", [])` repeated by the array's
+/// truthiness. php throws `TypeError` for an array at any of these parameters, and a typed
+/// `array<int>` was already refused further down; this gives the bare declaration the same answer,
+/// at compile time, in php's own words (`?int` for a nullable parameter).
 ///
 /// Some of these builtins accept `array|string` in php-src (`str_replace`, `substr_replace`,
 /// `preg_replace`) where elephc's contract narrows the parameter to `string`. For those this is the
-/// honest refusal of a form elephc does not implement, instead of a wrong answer.
-pub(super) fn reject_array_at_string_param(
-    name: &str,
-    params: &[(String, PhpType)],
-    variadic: bool,
+/// honest refusal of a form elephc does not implement, instead of a wrong answer. Unions and `mixed`
+/// parameters are left alone, as are mixed, union and object arguments.
+pub(super) fn reject_array_at_scalar_param(
+    def: &crate::builtins::registry::BuiltinDef,
     args: &[Expr],
     arg_types: &[PhpType],
 ) -> Result<(), CompileError> {
-    let fixed = if variadic { params.len().saturating_sub(1) } else { params.len() };
+    // These lowerings hand the source value to a runtime helper that applies php's own parameter
+    // conversion, so it already throws the catchable `TypeError` for an array at a scalar.
+    let runtime_converts = matches!(
+        def.spec.semantics.argument_lowering,
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues
+            | crate::builtins::semantics::BuiltinArgumentLowering::PreserveUncoerced
+    );
+    let params = &def.params;
+    let fixed = if def.variadic.is_some() { params.len().saturating_sub(1) } else { params.len() };
     for (index, (arg, ty)) in args.iter().zip(arg_types).enumerate() {
         // A named argument reaches the same parameter by name, and php numbers it by that
         // parameter's position; a spread's targets are unknown until it is unpacked.
@@ -510,20 +519,49 @@ pub(super) fn reject_array_at_string_param(
             _ if index >= fixed => break,
             _ => index,
         };
-        let (param, param_ty) = &params[index];
+        let Some(expected) = def
+            .spec
+            .params
+            .get(index)
+            .and_then(|spec| array_refusing_param_type_name(&spec.ty, runtime_converts))
+        else {
+            continue;
+        };
         let is_array = ty.is_php_array()
             || matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. });
-        if *param_ty == PhpType::Str && is_array {
+        if is_array {
             return Err(CompileError::new(
                 arg.span,
                 &format!(
-                    "{}(): Argument #{} (${}) must be of type string, array given",
-                    name,
+                    "{}(): Argument #{} (${}) must be of type {}, array given",
+                    def.name,
                     index + 1,
-                    param
+                    params[index].0,
+                    expected
                 ),
             ));
         }
     }
     Ok(())
+}
+
+/// php's spelling of a scalar parameter declaration that refuses an array, or `None` for any
+/// other declaration (unions, `mixed`, `array`, classes, untyped). When the builtin's runtime
+/// converts its arguments itself, only a plain `string` is refused here, as before.
+fn array_refusing_param_type_name(
+    ty: &crate::builtins::spec::TypeSpec,
+    runtime_converts: bool,
+) -> Option<String> {
+    use crate::builtins::spec::TypeSpec;
+    match ty {
+        TypeSpec::Str => Some("string".to_string()),
+        _ if runtime_converts => None,
+        TypeSpec::Int => Some("int".to_string()),
+        TypeSpec::Float => Some("float".to_string()),
+        TypeSpec::Bool => Some("bool".to_string()),
+        TypeSpec::Nullable(inner) => {
+            array_refusing_param_type_name(inner, runtime_converts).map(|name| format!("?{name}"))
+        }
+        _ => None,
+    }
 }
