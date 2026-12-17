@@ -90,6 +90,24 @@ unlink("exclusive.txt");
     assert_eq!(out, "original|refused|original");
 }
 
+/// A plus anywhere among the mode modifiers enables reading back the written bytes.
+#[test]
+fn test_fopen_binary_update_modes_round_trip() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["xb+", "x+b", "xbe+", "wb+", "ab+"] as $mode) {
+    $file = fopen("binary.txt", $mode);
+    fwrite($file, "ok");
+    rewind($file);
+    echo $mode, "=", fread($file, 2), "|";
+    fclose($file);
+    unlink("binary.txt");
+}
+"#,
+    );
+    assert_eq!(out, "xb+=ok|x+b=ok|xbe+=ok|wb+=ok|ab+=ok|");
+}
+
 /// Check the O_CREAT and O_EXCL bits in the native open flags for each target.
 #[test]
 fn test_fopen_exclusive_creation_target_flags() {
