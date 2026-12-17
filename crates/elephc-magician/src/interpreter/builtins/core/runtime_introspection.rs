@@ -306,6 +306,14 @@ fn eval_trigger_error(
             values,
         );
     }
+    if level == E_USER_ERROR && crate::eval_php_profile::eval_php_version_id() >= 80_400 {
+        eval_dispatch_php_error(
+            "Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead",
+            E_DEPRECATED,
+            context,
+            values,
+        )?;
+    }
     let handled = eval_dispatch_php_error(&message, level, context, values)?;
     if !handled && level == E_USER_ERROR {
         return Err(EvalStatus::UserFatal);

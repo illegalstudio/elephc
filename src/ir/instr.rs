@@ -1057,8 +1057,9 @@ impl CoreBuiltinOp {
             | Self::AssertCallbackBind
             | Self::AssertCallbackRefuse => 2,
             Self::Tick | Self::UnregisterTickFunction => 1,
-            Self::TriggerError
-            | Self::BuiltinNotice
+            // `trigger_error` also carries the message and level of its E_USER_ERROR deprecation.
+            Self::TriggerError => 6,
+            Self::BuiltinNotice
             | Self::BuiltinWarning
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt

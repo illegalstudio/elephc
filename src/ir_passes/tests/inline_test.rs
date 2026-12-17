@@ -99,10 +99,13 @@ fn make_notice_callee(module: &mut Module, span: Span) -> Function {
     let level = b.emit_const_i64(1024);
     let file = b.emit_const_str(file_data);
     let line = b.emit_const_i64(2);
+    let deprecated_data = module.data.intern_string("deprecated");
+    let deprecated = b.emit_const_str(deprecated_data);
+    let deprecated_level = b.emit_const_i64(8192);
     let _ = b
         .emit_with_effects(
             Op::CoreBuiltin,
-            vec![message, level, file, line],
+            vec![message, level, file, line, deprecated, deprecated_level],
             Some(Immediate::I64(CoreBuiltinOp::TriggerError.as_i64())),
             IrType::I64,
             PhpType::Bool,
