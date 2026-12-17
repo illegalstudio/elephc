@@ -167,6 +167,44 @@ fn test_var_dump_resource_uses_stream_shape() {
     assert_eq!(out, "resource(2) of type (stream)\n");
 }
 
+/// Verifies a standard stream stored in a `mixed` array slot (an indexed or string-keyed
+/// literal next to other values, or an append) keeps its resource tag instead of reading back
+/// as the `int(0)` descriptor it wraps (#2887).
+#[test]
+fn test_standard_stream_in_mixed_array_slot_stays_a_resource() {
+    let out = compile_and_run(
+        r#"<?php
+$c = [[STDIN, 0]];
+var_dump($c[0][0]);
+$e = [["x", STDIN]];
+var_dump($e[0][1]);
+$g = [[null, 1], [STDIN, 2]];
+var_dump($g[1][0]);
+$h = [STDIN, 0];
+var_dump($h[0]);
+$m = ["a" => STDIN, "b" => 0];
+var_dump($m["a"]);
+$l = [];
+$l[] = STDOUT;
+$l[] = "x";
+var_dump($l[0]);
+$n = ["x" => 1];
+$n["s"] = STDERR;
+var_dump($n["s"]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "resource(1) of type (stream)\n\
+         resource(1) of type (stream)\n\
+         resource(1) of type (stream)\n\
+         resource(1) of type (stream)\n\
+         resource(1) of type (stream)\n\
+         resource(2) of type (stream)\n\
+         resource(3) of type (stream)\n"
+    );
+}
+
 /// Verifies fopen/fwrite/fclose/fread round-trip: write "test data" to a file and read it back.
 #[test]
 fn test_fopen_fwrite_fclose_fread() {
