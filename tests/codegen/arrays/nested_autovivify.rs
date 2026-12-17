@@ -60,7 +60,6 @@ echo $a[7][1] . "\n";
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
-    let _ = std::fs::remove_dir_all(&dir);
     (stdout, stderr)
 }
 

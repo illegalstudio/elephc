@@ -125,11 +125,20 @@ fn replace_archive(item: LinkItem, replacements: &HashMap<PathBuf, PathBuf>) -> 
 /// access, and plant a symlink named after a bridge archive; the copy would then truncate and
 /// overwrite the symlink's target with the compiler user's permissions (issue #889).
 fn create_private_scratch() -> Option<PathBuf> {
+    create_private_dir("elephc-link-dedup-")
+}
+
+/// Creates `<temp>/<prefix>XXXXXX` with `mkdtemp(3)`: an unpredictable name, created
+/// exclusively (an existing path is never adopted), mode `0700` from the first instant.
+///
+/// Shared by every compiler step that needs a private scratch directory in the temporary
+/// directory; returns `None` when the directory cannot be created.
+pub(crate) fn create_private_dir(prefix: &str) -> Option<PathBuf> {
     use std::ffi::{CString, OsStr};
     use std::os::unix::ffi::OsStrExt;
 
     let mut template = std::env::temp_dir();
-    template.push("elephc-link-dedup-XXXXXX");
+    template.push(format!("{prefix}XXXXXX"));
     let template = CString::new(template.as_os_str().as_bytes()).ok()?;
     let mut buffer = template.into_bytes_with_nul();
     // SAFETY: `buffer` is a NUL-terminated, writable C string ending in the six `X`

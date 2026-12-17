@@ -202,6 +202,7 @@ fn invoker_scalar_guards(
     if guarded.is_empty() {
         return None;
     }
+    super::emit_invoker_refuse_argument_helper(ctx);
     if !strict_only && guarded.iter().any(|ty| matches!(ty, PhpType::Int | PhpType::Float)) {
         super::scalar_param_guard::emit_invoker_numeric_param_helpers(ctx);
     }

@@ -46,7 +46,6 @@ fn run(source: &str, optimized: bool) -> String {
         assert_eq!(output.stdout, php.stdout, "actual PHP oracle");
     }
     let text = String::from_utf8(output.stdout).unwrap();
-    fs::remove_dir_all(dir).unwrap();
     text
 }
 
@@ -144,7 +143,6 @@ fn test_bounded_mixed_counter_emits_on_all_supported_targets() {
             assert!(!fs::read_to_string(path.with_extension("s"))
                 .unwrap()
                 .is_empty());
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }
@@ -188,5 +186,4 @@ fn test_bounded_mixed_counter_real_lowering_uses_integer_recurrence() {
             assert!(body.contains("str_inc_dec"), "{body}");
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }

@@ -20,7 +20,7 @@ fn test_fread_inside_user_function_does_not_overwrite_other_locals() {
     // pair, so the second 8 bytes clobbered the adjacent local — typically
     // the just-opened $f resource — and the next fclose($f) crashed because
     // it tried to mixed-unbox an integer length.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("readfn.txt", "elephc");
 function read_back() {
@@ -34,13 +34,12 @@ unlink("readfn.txt");
 "#,
     );
     assert_eq!(out, "elephc");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for mkdir rmdir.
 #[test]
 fn test_mkdir_rmdir() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("testdir");
 if (is_dir("testdir")) { echo "made"; }
@@ -49,14 +48,13 @@ if (!is_dir("testdir")) { echo "gone"; }
 "#,
     );
     assert_eq!(out, "madegone");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies copy, unlink, and file existence by creating a file, copying it,
 /// reading through the copy, deleting both files, and confirming removal.
 #[test]
 fn test_copy_unlink() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("orig.txt", "content");
 copy("orig.txt", "dup.txt");
@@ -67,14 +65,13 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "content|gone");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies rename by creating a file, renaming it, confirming the new name
 /// holds the data, confirming the old name is gone, and cleaning up.
 #[test]
 fn test_rename_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("old.txt", "data");
 rename("old.txt", "new.txt");
@@ -84,7 +81,6 @@ unlink("new.txt");
 "#,
     );
     assert_eq!(out, "data|moved");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies getcwd returns a non-empty string (platform-independent check).
@@ -116,7 +112,7 @@ echo $tmp;
 /// path, confirming the change by checking path length increased after chdir.
 #[test]
 fn test_chdir_getcwd() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("subdir");
 $before = getcwd();
@@ -128,14 +124,13 @@ rmdir("subdir");
 "#,
     );
     assert_eq!(out, "changed");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies scandir by creating two files, confirming all four entries (. .. a.txt b.txt)
 /// appear in the result, and cleaning up the directory.
 #[test]
 fn test_scandir() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("sd");
 file_put_contents("sd/a.txt", "a");
@@ -156,14 +151,13 @@ rmdir("sd");
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies glob by creating two files matching a pattern, confirming both
 /// are returned with their full paths, and cleaning up.
 #[test]
 fn test_glob_fn() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("gd");
 file_put_contents("gd/g1.txt", "a");
@@ -182,7 +176,6 @@ rmdir("gd");
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies tempnam creates a unique file in the given directory and that it
@@ -193,7 +186,7 @@ fn test_glob_stream_wrapper_iterates_matches() {
     // resource backed by libc glob; readdir iterates the matches, closedir
     // releases the gl_pathv, rewinddir restarts the iteration. libc glob
     // returns the matches in sorted order on every target we support.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("gw");
 file_put_contents("gw/a.txt", "1");
@@ -212,13 +205,12 @@ rmdir("gw");
 "#,
     );
     assert_eq!(out, "gw/a.txt|gw/b.txt|end|gw/a.txt");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies canonical paths, fallback notices, and rejection of truncated C paths.
 #[test]
 fn test_tempnam_resolves_directory() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r##"<?php
 function check_tempnam(string $directory, string $expected, string $prefix = "test"): void {
     $path = tempnam($directory, $prefix);
@@ -271,7 +263,6 @@ foreach (["target\0ignored", "target"] as $directory) {
 echo count(glob("target/*")) === 0 ? "empty\n" : "file leaked\n";
 "##,
     );
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(out, "ok\nok\nok\nok\nok\nok\nnotice\nok\nnotice\nok\nok\ninvalid\ninvalid\nempty\n");
 }
 
@@ -388,7 +379,7 @@ echo ($free + 1.0) > $free ? "a" : "!";
 /// mode read back with `fileperms()`.
 #[test]
 fn test_mkdir_permissions_and_recursive() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 var_dump(mkdir("root"));
 var_dump(@mkdir("root/a/b"));
@@ -406,7 +397,6 @@ printf("%o\n", fileperms("root/x/y/z") & 0777);
         "bool(true)\nbool(false)\nbool(false)\nbool(true)\nbool(true)\nbool(true)\n\
          bool(false)\nbool(true)\n700\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Issue #506: `file_put_contents()` takes PHP's `$flags`, honouring `FILE_APPEND` and
@@ -422,7 +412,7 @@ printf("%o\n", fileperms("root/x/y/z") & 0777);
 /// one is what catches a missing truncate: the file would keep the tail.
 #[test]
 fn test_file_put_contents_flags() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $f = "log.txt";
 var_dump(file_put_contents($f, "a\n", 0));
@@ -446,7 +436,6 @@ echo file_get_contents($f);
         out,
         "int(2)\nint(2)\nb\nint(4)\nint(4)\nint(6)\none\ntwo\nthree\nint(5)\nlast\nx\ny\nshort\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Issue #506, raised in review: the two expanded signatures are reachable by the spellings
@@ -459,7 +448,7 @@ echo file_get_contents($f);
 /// Every expectation is the host PHP 8.5.10 output for the same fixture.
 #[test]
 fn test_mkdir_and_file_put_contents_optional_arguments_are_case_insensitive() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 var_dump(MKDIR("upper/deep", 0700, true));
 var_dump(is_dir("upper/deep"));
@@ -477,7 +466,6 @@ echo file_get_contents($f);
         out,
         "bool(true)\nbool(true)\n700\nbool(true)\nint(4)\nint(4)\nint(6)\none\ntwo\nthree\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `file_put_contents()` into a directory that does not exist fails without writing the

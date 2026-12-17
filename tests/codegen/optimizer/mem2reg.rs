@@ -46,7 +46,6 @@ fn function_ir(source: &str, optimized: bool, name: &str) -> String {
     let header = format!("  function {name}(");
     let body = text.split_once(&header).expect("named function").1;
     let function = body.split("\n  function ").next().expect("function body").to_string();
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     function
 }
 
@@ -69,7 +68,6 @@ fn run_variant_with_args(source: &str, optimized: bool, args: &[&str]) -> String
     let run = run_binary_with_args(&dir.join("main"), &dir, args);
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let stdout = String::from_utf8(run.stdout).expect("stdout is UTF-8");
-    fs::remove_dir_all(dir).expect("remove fixture directory");
     stdout
 }
 

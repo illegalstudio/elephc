@@ -34,7 +34,7 @@ fn test_fopen_beyond_256_descriptors_does_not_crash() {
     if !ensure_fd_headroom("test_fopen_beyond_256_descriptors_does_not_crash", NEEDED_FDS) {
         return;
     }
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $h = [];
 for ($i = 0; $i < 300; $i++) { $h[] = fopen("x_" . $i, "w+"); }
@@ -47,7 +47,6 @@ echo "closed\n";
 "#,
     );
     assert_eq!(out, "opened 300\nlast\nclosed\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// File reads/writes, the `feof()` loop, metadata, chunk size, built-in filters on both
@@ -120,7 +119,7 @@ foreach ($pad as $p) { fclose($p); }
 echo "done\n";
 "#
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(
         out,
         concat!(
@@ -152,7 +151,6 @@ echo "done\n";
             "done\n",
         )
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// User filters (per-fd instance pairs), `glob://` directory handles (registered on a `dup`ed
@@ -216,7 +214,7 @@ foreach ($pad as $p) { fclose($p); }
 echo "done\n";
 "#
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(
         out,
         concat!(
@@ -228,7 +226,6 @@ echo "done\n";
             "done\n",
         )
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The grown tables live outside the PHP heap, so a high-fd program stays heap-debug clean.
@@ -288,15 +285,14 @@ pclose($p);
 foreach ($pad as $q) { fclose($q); }
 "#
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(out, "int(8192)\nint(8192)\nbool(true)\nbool(false)\nhi\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The same EOF reuse at low descriptor numbers, with no padding (pre-existing bug).
 #[test]
 fn test_fclose_retires_eof_before_popen_reuses_low_fd() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("a.txt", "x");
 $f = fopen("a.txt", "r");
@@ -309,7 +305,6 @@ pclose($p);
 "#,
     );
     assert_eq!(out, "bool(false)\nhi\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Filters on user-wrapper streams (synthetic descriptors) have no per-fd entry yet. PHP
@@ -394,13 +389,12 @@ echo "done\n";
 "#
         .replace("__PORT__", &port.to_string())
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(out, "bool(true)\ndone\n");
     let first = rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("loopback peer reported the first byte");
     assert_eq!(first, Some(0x16), "the write must start a TLS handshake record");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// php://memory and php://temp streams opened above fd 300 keep their origin stamp: the

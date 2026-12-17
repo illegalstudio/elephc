@@ -14,6 +14,14 @@ mod archive_dedup;
 mod bridges;
 mod chunked_assembly;
 mod command;
+pub mod in_tree;
+pub mod libsystem_stub;
+// The assembler is kept byte-identical to the feature branch that also cuts a listing into
+// parallel slices (`Names::promoted`, `prefetch_build_version` and `Assembled::final_sect` serve
+// that follow-up), so the parts this driver does not call yet are allowed to be unused.
+#[allow(dead_code)]
+mod inhouse;
+mod object_compare;
 mod native_packages;
 mod pdo;
 mod sdk;
@@ -21,7 +29,7 @@ mod sdk;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
-use crate::codegen::platform::{AppleVariant, Platform, Target};
+use crate::codegen::platform::{AppleVariant, Arch, Platform, Target};
 use crate::codegen::Emit;
 use crate::link_plan::{LinkItem, LinkPlan};
 
@@ -212,8 +220,50 @@ pub(crate) fn assembler_command(target: Target) -> Command {
     assembler
 }
 
-/// Invokes the target assembler for one generated assembly source file.
+/// Assembles one generated assembly source file: in process on macOS AArch64 (see
+/// [`in_tree`]), otherwise, or when the in-tree assembler refuses the listing, with the system
+/// assembler.
 pub(crate) fn assemble(target: Target, asm_path: &Path, obj_path: &Path) {
+    let system = |out: &Path| {
+        assemble_with_system(target, asm_path, out);
+        Ok(())
+    };
+    if let Err(error) = in_tree::assemble_file(target, asm_path, obj_path, &system) {
+        eprintln!("Assembler error: {error}");
+        process::exit(1);
+    }
+}
+
+/// Assembles a runtime listing file into a cache object, in process where the in-tree
+/// assembler applies and with the system assembler otherwise or on refusal.
+pub(crate) fn assemble_runtime_file(
+    target: Target,
+    asm_path: &Path,
+    obj_path: &Path,
+) -> Result<(), String> {
+    let system = |out: &Path| {
+        let mut assembler = assembler_command(target);
+        assembler.arg("-o").arg(out).arg(asm_path);
+        let status = assembler.status().map_err(|err| {
+            format!(
+                "failed to run runtime assembler '{}' for '{}': {}",
+                target.assembler_cmd(),
+                out.display(),
+                err
+            )
+        })?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("runtime assembler failed".to_string())
+        }
+    };
+    in_tree::assemble_file(target, asm_path, obj_path, &system).map(|_| ())
+}
+
+/// Invokes the target's system assembler for one generated assembly source file, through the
+/// chunked path when the listing is large enough to need it.
+fn assemble_with_system(target: Target, asm_path: &Path, obj_path: &Path) {
     match chunked_assembly::try_assemble(target, asm_path, obj_path) {
         Ok(true) => return,
         Ok(false) => {}
@@ -367,8 +417,9 @@ pub(crate) fn link_with_plan_and_inputs(
     // iOS build resolves the iOS SDK even though it runs on macOS.
     let apple_sdk = target.apple_sdk_name();
     let sdk_path = (target.platform == Platform::MacOS).then(|| sdk::macos_sdk_path(apple_sdk));
-    let sdk_version =
-        (target.platform == Platform::MacOS).then(|| sdk::macos_sdk_version(apple_sdk));
+    let sdk_version = sdk_path
+        .as_deref()
+        .map(|path| sdk::macos_sdk_version(apple_sdk, path));
     let mac_sdk = sdk_path
         .as_deref()
         .zip(sdk_version.as_deref())
@@ -381,7 +432,7 @@ pub(crate) fn link_with_plan_and_inputs(
         Vec::new()
     };
 
-    let rendered = command::render_link_command(
+    let mut rendered = command::render_link_command(
         target,
         emit,
         LinkPaths {
@@ -394,7 +445,20 @@ pub(crate) fn link_with_plan_and_inputs(
         mac_sdk,
         &homebrew_paths,
     );
-    command::execute_link_command(rendered);
+    if let Some(real_ld) = sdk_path.as_deref().and_then(sdk::direct_linker) {
+        rendered.use_program(real_ld);
+    }
+    match (&sdk_path, &sdk_version) {
+        (Some(sdk_path), Some(sdk_version)) if emit == Emit::Executable => {
+            // The flat libSystem stub only ever replaces the macOS arm64 libSystem lookup; every
+            // other Apple variant, and any link needing more SDK libraries, links the real SDK.
+            let eligible = target.apple_variant == AppleVariant::MacOS
+                && target.arch == Arch::AArch64
+                && libsystem_stub::plan_allows_stub(render_plan);
+            command::execute_macos_link(rendered, sdk_path, sdk_version, eligible, bin_path);
+        }
+        _ => command::execute_link_command(rendered),
+    }
 
     if let Some(prepared) = prepared {
         prepared.cleanup();

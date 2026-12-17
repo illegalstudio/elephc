@@ -9,7 +9,7 @@
 //! - Rendering is pure and unit-testable; SDK and Homebrew probes are injected as data.
 //! - Whole-archive flags are scoped to exactly one archive and item order is preserved.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::{self, Command};
 
@@ -69,6 +69,24 @@ impl RenderedCommand {
         command
     }
 
+    /// Replaces the program with a resolved absolute path to the same tool, keeping every argument.
+    pub(super) fn use_program(&mut self, program: impl Into<OsString>) {
+        self.program = program.into();
+    }
+
+    /// Returns a copy with the value after `-syslibroot` and after `-o` replaced.
+    pub(super) fn with_syslibroot_and_output(&self, root: &OsStr, output: &Path) -> RenderedCommand {
+        let mut copy = self.clone();
+        for index in 0..copy.args.len().saturating_sub(1) {
+            if copy.args[index] == "-syslibroot" {
+                copy.args[index + 1] = root.to_owned();
+            } else if copy.args[index] == "-o" {
+                copy.args[index + 1] = output.as_os_str().to_owned();
+            }
+        }
+        copy
+    }
+
     /// Returns arguments as lossy strings for focused renderer tests.
     #[cfg(test)]
     fn arguments_lossy(&self) -> Vec<String> {
@@ -107,6 +125,45 @@ pub(super) fn render_link_command(
 pub(super) fn execute_link_command(rendered: RenderedCommand) {
     let mut command = rendered.into_command();
     run_tool("Linker", &mut command);
+}
+
+/// Executes a macOS link, through the flat libSystem stub where it applies (see
+/// `libsystem_stub`), and exits on failure like [`execute_link_command`].
+///
+/// A failed stub link is retried against the real SDK, whose output is what gets reported.
+pub(super) fn execute_macos_link(
+    rendered: RenderedCommand,
+    sdk_path: &str,
+    sdk_version: &str,
+    eligible: bool,
+    bin: &Path,
+) {
+    let run = |root: &OsStr, out: &Path| {
+        rendered.with_syslibroot_and_output(root, out).into_command().output()
+    };
+    let result = super::libsystem_stub::link_with_stub(
+        super::libsystem_stub::StubMode::from_env(),
+        eligible,
+        sdk_path,
+        sdk_version,
+        bin,
+        &run,
+    );
+    match result {
+        Ok(output) => {
+            let mut sink = std::io::stderr();
+            let _ = std::io::Write::write_all(&mut sink, &output.stdout);
+            let _ = std::io::Write::write_all(&mut sink, &output.stderr);
+            if !output.status.success() {
+                eprintln!("Linker failed with exit code {}", output.status);
+                process::exit(1);
+            }
+        }
+        Err(message) => {
+            eprintln!("Failed to run Linker: {message}");
+            process::exit(1);
+        }
+    }
 }
 
 /// Executes a prepared external tool and exits with a concise failure diagnostic.
@@ -465,6 +522,58 @@ mod tests {
             &["/brew/lib"],
         )
         .arguments_lossy()
+    }
+
+    /// A program that needs no bridge links exactly two objects and libSystem: no archive, no
+    /// forced load, no search path, and swapping in a resolved linker path keeps every argument.
+    #[test]
+    fn macos_link_without_bridges_has_no_archive_and_keeps_args_under_a_resolved_linker() {
+        let mut rendered = render_link_command(
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Emit::Executable,
+            paths(),
+            &LinkPlan::new(),
+            false,
+            Some(MacSdk { path: "/SDK", version: "15.0" }),
+            &[],
+        );
+        assert_eq!(rendered.program, OsString::from("ld"));
+        let before = rendered.arguments_lossy();
+        assert!(!before.iter().any(|arg| arg == "-force_load" || arg.ends_with(".a")));
+        assert!(!before.iter().any(|arg| arg.starts_with("-L")));
+        assert_eq!(before.last().map(String::as_str), Some("-lSystem"));
+        rendered.use_program("/Library/Developer/CommandLineTools/usr/bin/ld");
+        assert_eq!(rendered.arguments_lossy(), before);
+        assert_eq!(
+            rendered.program,
+            OsString::from("/Library/Developer/CommandLineTools/usr/bin/ld")
+        );
+    }
+
+    /// The link line with the stub differs from the real-SDK line only in the SDK root (and the
+    /// output path when verifying); every other argument, including `-lSystem`, is unchanged.
+    #[test]
+    fn stub_link_line_differs_only_in_syslibroot_and_output() {
+        let rendered = render_link_command(
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Emit::Executable,
+            paths(),
+            &LinkPlan::new(),
+            false,
+            Some(MacSdk { path: "/SDK", version: "15.0" }),
+            &[],
+        );
+        let real = rendered.arguments_lossy();
+        let stub = rendered
+            .with_syslibroot_and_output(OsStr::new("/cache/stub"), Path::new("/tmp/probe/out"))
+            .arguments_lossy();
+        assert_eq!(real.len(), stub.len());
+        let changed: Vec<_> = real.iter().zip(&stub).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        let position = stub.iter().position(|arg| arg == "-syslibroot").unwrap();
+        assert_eq!(stub[position + 1], "/cache/stub");
+        assert_eq!(real[position + 1], "/SDK");
+        assert_eq!(stub.last().map(String::as_str), Some("-lSystem"));
     }
 
     /// Verifies iOS device and simulator links carry distinct platform tokens

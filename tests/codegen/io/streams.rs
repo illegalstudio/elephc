@@ -59,7 +59,7 @@ echo STDOUT;
 /// Verifies fopen() returns a stream resource and that resource-to-string coercion produces the PHP display string.
 #[test]
 fn test_fopen_returns_stream_resource() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("resource.txt", "w");
 echo gettype($f) . "|";
@@ -69,7 +69,6 @@ unlink("resource.txt");
 "#,
     );
     assert!(out.starts_with("resource|Resource id #"), "unexpected output: {out}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fopen() returns false with a warning when opening a non-existent file for reading.
@@ -124,7 +123,7 @@ echo ($empty === false ? "e" : "!");
 /// Verifies a stream resource passed through a mixed-type parameter preserves its resource type.
 #[test]
 fn test_mixed_file_handle_preserves_resource_type() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 function identity(mixed $value): mixed {
     return $value;
@@ -138,7 +137,6 @@ unlink("mixed-resource.txt");
 "#,
     );
     assert!(out.starts_with("resource|Resource id #"), "unexpected output: {out}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies stream resources use PHP's resource display string ("Resource id #N") in string concatenation.
@@ -172,7 +170,7 @@ fn test_var_dump_resource_uses_stream_shape() {
 /// Verifies fopen/fwrite/fclose/fread round-trip: write "test data" to a file and read it back.
 #[test]
 fn test_fopen_fwrite_fclose_fread() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("rw.txt", "w");
 fwrite($f, "test data");
@@ -185,7 +183,6 @@ unlink("rw.txt");
 "#,
     );
     assert_eq!(out, "test data");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fgets() reads one line from STDIN when piped input is provided.
@@ -266,7 +263,7 @@ fgets(identity("not a stream"));
 /// Verifies fopen() result can be guarded with a false check before reading from it.
 #[test]
 fn test_fopen_guarded_resource_path_can_read() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("guarded.txt", "safe");
 $f = fopen("guarded.txt", "r");
@@ -280,13 +277,12 @@ unlink("guarded.txt");
 "#,
     );
     assert_eq!(out, "safe");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies feof() is not incorrectly set stale when a file descriptor is closed and reopened.
 #[test]
 fn test_fopen_clears_stale_eof_for_reused_descriptor() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("first.txt", "x");
 file_put_contents("second.txt", "y");
@@ -302,13 +298,12 @@ unlink("second.txt");
 "#,
     );
     assert_eq!(out, "not-eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fseek() positions and ftell() reports the correct offset; fread reads from the seek position.
 #[test]
 fn test_fseek_ftell() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seek.txt", "abcdefghij");
 $f = fopen("seek.txt", "r");
@@ -322,13 +317,12 @@ unlink("seek.txt");
 "#,
     );
     assert_eq!(out, "05fghij");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fseek() returns 0 on success and SEEK_SET/SEEK_CUR/SEEK_END constant modes work correctly.
 #[test]
 fn test_fseek_return_value() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seek2.txt", "hello world");
 $f = fopen("seek2.txt", "r");
@@ -344,13 +338,12 @@ unlink("seek2.txt");
 "#,
     );
     assert_eq!(out, "0005");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fseek() clears the EOF flag after reading past end-of-file.
 #[test]
 fn test_fseek_clears_eof_after_successful_seek() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seek-eof.txt", "x");
 $f = fopen("seek-eof.txt", "r");
@@ -364,13 +357,12 @@ unlink("seek-eof.txt");
 "#,
     );
     assert_eq!(out, "eof|not-eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fgetcsv() parses a single CSV row and access to the first field.
 #[test]
 fn test_fgetcsv() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("data.csv", "alice,30,NY\n");
 $f = fopen("data.csv", "r");
@@ -381,7 +373,6 @@ unlink("data.csv");
 "#,
     );
     assert_eq!(out, "alice");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the PHP manual's own `fgetcsv()` read loop terminates and yields every row.
@@ -395,7 +386,7 @@ unlink("data.csv");
 /// the empty third line is the part that fails if EOF is confused with an empty row.
 #[test]
 fn test_fgetcsv_manual_read_loop_terminates_and_narrows() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("rows.csv", "a,b,c\n1,2,3\n\nx,y,z\n");
 $h = fopen("rows.csv", "r");
@@ -410,7 +401,6 @@ unlink("rows.csv");
 "#,
     );
     assert_eq!(out, "[3:a][3:1][1:][3:x]|rows=4");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the `while` guard narrowing does not outlive its loop.
@@ -422,7 +412,7 @@ unlink("rows.csv");
 /// array, which the conservative restore has to keep working too.
 #[test]
 fn test_while_guard_narrowing_does_not_outlive_the_loop() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("w.csv", "a,b\nc,d\n");
 $h = fopen("w.csv", "r");
@@ -442,13 +432,12 @@ unlink("w.csv");
 "#,
     );
     assert_eq!(out, "seen=4 after=false|broke=array");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fputcsv() writes a valid CSV line and file_get_contents() reads it back.
 #[test]
 fn test_fputcsv() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("out.csv", "w");
 $data = ["hello", "world"];
@@ -460,13 +449,12 @@ unlink("out.csv");
 "#,
     );
     assert_eq!(out, "hello,world");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies rewind() resets the read position to the start and data can be re-read.
 #[test]
 fn test_rewind() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("rw.txt", "abcdef");
 $f = fopen("rw.txt", "r");
@@ -479,13 +467,12 @@ unlink("rw.txt");
 "#,
     );
     assert_eq!(out, "abc|abc");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies rewind() clears the EOF flag after reading past end-of-file.
 #[test]
 fn test_rewind_clears_eof_after_successful_seek() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("rewind-eof.txt", "x");
 $f = fopen("rewind-eof.txt", "r");
@@ -499,13 +486,12 @@ unlink("rewind-eof.txt");
 "#,
     );
     assert_eq!(out, "eof|not-eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies feof() returns true only after reading past the end of a file.
 #[test]
 fn test_feof() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("eof.txt", "hi");
 $f = fopen("eof.txt", "r");
@@ -517,7 +503,6 @@ unlink("eof.txt");
 "#,
     );
     assert_eq!(out, "eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 // --- resource & stream introspection (streams/sockets phase 1) ---
@@ -584,7 +569,7 @@ fn test_resource_introspection_is_case_insensitive() {
 /// Verifies compiled PHP output for stream isatty false for regular file.
 #[test]
 fn test_stream_isatty_false_for_regular_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("tty_probe.txt", "w");
 var_dump(stream_isatty($f));
@@ -593,7 +578,6 @@ unlink("tty_probe.txt");
 "#,
     );
     assert_eq!(out, "bool(false)\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream is local and supports lock are true.
@@ -850,7 +834,7 @@ fn test_compress_zlib_wrapper_round_trips_through_deflate() {
     // compress.zlib:// opens a file and attaches the zlib.inflate read filter
     // so subsequent reads see decompressed bytes. Pairs with zlib.deflate
     // write to round-trip a payload through the filesystem.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $w = fopen("czlib_rt.bin", "w");
 stream_filter_append($w, "zlib.deflate", STREAM_FILTER_WRITE);
@@ -862,7 +846,6 @@ fclose($r);
 "#,
     );
     assert_eq!(out, "elephc compress.zlib round-trip payload");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for compress bzip2 wrapper decompresses file.
@@ -872,7 +855,7 @@ fn test_compress_bzip2_wrapper_decompresses_file() {
     // BZ2_bzBuffToBuffDecompress over it before exposing the bytes through
     // the file descriptor. The hex payload below is `bzip2 -c < "elephc
     // bzip2 round-trip"` captured at fixture-generation time.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $raw = hex2bin("425a6839314159265359814f1ef10000039980400210001e65d610200031434d300050f440c9ea7a8c1e5b5022c8cab9a05c297c5dc914e14242053c7bc4");
 file_put_contents("cbz2_rt.bin", $raw);
@@ -882,7 +865,6 @@ fclose($f);
 "#,
     );
     assert_eq!(out, "elephc bzip2 round-trip");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter bzip2 compress then decompress roundtrip.
@@ -892,7 +874,7 @@ fn test_stream_filter_bzip2_compress_then_decompress_roundtrip() {
     // and flushes the tail at fclose; bzip2.decompress (read) one-shot
     // decompresses it back. The compressed file must be smaller and the restored
     // bytes must match the original exactly.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("bzip2 stream filter round-trip. ", 12);
 $w = fopen("bz2rt.bin", "w");
@@ -909,7 +891,6 @@ echo ($restored === $payload) ? "|match" : "|MISMATCH";
 "#,
     );
     assert_eq!(out, "smaller|match");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter params compression level round trips.
@@ -919,7 +900,7 @@ fn test_stream_filter_params_compression_level_round_trips() {
     // (zlib.deflate) / blockSize (bzip2.compress). A bare int literal is honored
     // at codegen; both filters must still produce a valid stream that the matching
     // decompressor restores exactly. zlib uses level 9, bzip2 blockSize 1.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("stream filter params round-trip. ", 16);
 
@@ -945,7 +926,6 @@ echo ($brestored === $payload) ? "|bok" : "|bBAD";
 "#,
     );
     assert_eq!(out, "zok|bok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter params array form round trips.
@@ -955,7 +935,7 @@ fn test_stream_filter_params_array_form_round_trips() {
     // zlib.deflate reads ['level' => N] and bzip2.compress reads
     // ['blocks' => N, 'work' => N]. Both array forms must be honored at codegen
     // and still produce a stream the matching decompressor restores exactly.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("array-form stream filter params round-trip. ", 16);
 
@@ -981,7 +961,6 @@ echo ($brestored === $payload) ? "|bok" : "|bBAD";
 "#,
     );
     assert_eq!(out, "zok|bok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter bzip2 decompress reads real bzip2.
@@ -990,7 +969,7 @@ fn test_stream_filter_bzip2_decompress_reads_real_bzip2() {
     // bzip2.decompress (the FILTER path, distinct from the compress.bzip2://
     // wrapper) must decode a genuine bzip2 stream. The hex payload is
     // `bzip2 -c < "elephc bzip2 round-trip"` captured at fixture-generation time.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $raw = hex2bin("425a6839314159265359814f1ef10000039980400210001e65d610200031434d300050f440c9ea7a8c1e5b5022c8cab9a05c297c5dc914e14242053c7bc4");
 file_put_contents("bz2fix.bin", $raw);
@@ -1001,7 +980,6 @@ fclose($f);
 "#,
     );
     assert_eq!(out, "elephc bzip2 round-trip");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for compress bzip2 wrapper missing file returns false.
@@ -1118,7 +1096,7 @@ fclose($f);
 fn test_stream_filter_iconv_write_then_read_roundtrips() {
     // Write through the UTF-8->UTF-16LE write filter, then read back through the
     // UTF-16LE->UTF-8 read filter: the original text is recovered.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $w = fopen("ic.bin", "w");
 stream_filter_append($w, "convert.iconv.UTF-8/UTF-16LE", STREAM_FILTER_WRITE);
@@ -1131,7 +1109,6 @@ fclose($r);
 "#,
     );
     assert_eq!(out, "Hello");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter iconv read still default on all mode.
@@ -1349,7 +1326,7 @@ fclose($m);
 /// Verifies compiled PHP output for stream get contents reads whole stream.
 #[test]
 fn test_stream_get_contents_reads_whole_stream() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgc.txt", "elephc stream contents");
 $f = fopen("sgc.txt", "r");
@@ -1359,13 +1336,12 @@ unlink("sgc.txt");
 "#,
     );
     assert_eq!(out, "elephc stream contents");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get contents reads from current position.
 #[test]
 fn test_stream_get_contents_reads_from_current_position() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgc_pos.txt", "HEADERbody");
 $f = fopen("sgc_pos.txt", "r");
@@ -1376,13 +1352,12 @@ unlink("sgc_pos.txt");
 "#,
     );
     assert_eq!(out, "body");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get contents empty at eof.
 #[test]
 fn test_stream_get_contents_empty_at_eof() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgc_eof.txt", "x");
 $f = fopen("sgc_eof.txt", "r");
@@ -1394,7 +1369,6 @@ unlink("sgc_eof.txt");
 "#,
     );
     assert_eq!(out, "[]0");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the optional `$length` and `$offset` arguments of
@@ -1491,7 +1465,7 @@ fclose($m);
 /// Verifies compiled PHP output for stream copy to stream copies all bytes.
 #[test]
 fn test_stream_copy_to_stream_copies_all_bytes() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("scts_src.txt", "copy me through a stream");
 $from = fopen("scts_src.txt", "r");
@@ -1505,13 +1479,12 @@ unlink("scts_dst.txt");
 "#,
     );
     assert_eq!(out, "24:copy me through a stream");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream copy to stream resumes from position.
 #[test]
 fn test_stream_copy_to_stream_resumes_from_position() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("scts_p_src.txt", "SKIPkeep");
 $from = fopen("scts_p_src.txt", "r");
@@ -1526,13 +1499,12 @@ unlink("scts_p_dst.txt");
 "#,
     );
     assert_eq!(out, "4:keep");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream copy to stream empty source.
 #[test]
 fn test_stream_copy_to_stream_empty_source() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("scts_e_src.txt", "");
 $from = fopen("scts_e_src.txt", "r");
@@ -1545,7 +1517,6 @@ unlink("scts_e_dst.txt");
 "#,
     );
     assert_eq!(out, "0");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the optional `$length` and `$offset` arguments of
@@ -2178,7 +2149,6 @@ echo (fclose($f) ? "ok" : "fail") . $n;
     );
     assert_eq!(out, "ok12");
     let bytes = fs::read(dir.join("out.phar")).expect("phar archive written");
-    let _ = fs::remove_dir_all(&dir);
     // Global manifest flags carry PHAR_HDR_SIGNATURE (0x00010000) at offset 39
     // (29-byte stub + manifest_len(4) + num_files(4) + api_version(2)).
     assert_eq!(
@@ -2205,7 +2175,6 @@ echo file_put_contents("phar://out.phar/note.txt", "via fpc");
     );
     assert_eq!(out, "7"); // strlen("via fpc")
     let bytes = fs::read(dir.join("out.phar")).expect("phar archive written");
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(
         &bytes[39..43],
         &[0x00, 0x00, 0x01, 0x00],
@@ -3325,7 +3294,7 @@ echo "|" . (file_get_contents("phar://{p}/nope.txt") === false ? "false" : "open
 /// runtime path; a missing entry returns `false`.
 #[test]
 fn test_file_get_contents_phar_runtime_path() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("phar://fg.phar/data.txt", "w");
 fwrite($f, "runtime fgc");
@@ -3335,7 +3304,6 @@ echo file_get_contents("phar://" . $p . "/data.txt");
 echo "|" . (file_get_contents("phar://" . $p . "/missing.txt") === false ? "false" : "open");
 "#,
     );
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(out, "runtime fgc|false");
 }
 
@@ -3847,7 +3815,7 @@ unlink($path);
 /// Verifies compiled PHP output for stream get line splits on delimiter.
 #[test]
 fn test_stream_get_line_splits_on_delimiter() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgl.txt", "alpha\nbeta\ngamma");
 $f = fopen("sgl.txt", "r");
@@ -3859,13 +3827,12 @@ unlink("sgl.txt");
 "#,
     );
     assert_eq!(out, "alpha|beta|gamma");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get line respects length cap.
 #[test]
 fn test_stream_get_line_respects_length_cap() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgl_cap.txt", "0123456789");
 $f = fopen("sgl_cap.txt", "r");
@@ -3875,13 +3842,12 @@ unlink("sgl_cap.txt");
 "#,
     );
     assert_eq!(out, "0123");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get line loop terminates at eof.
 #[test]
 fn test_stream_get_line_loop_terminates_at_eof() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgl_eof.txt", "x\ny\n");
 $f = fopen("sgl_eof.txt", "r");
@@ -3896,7 +3862,6 @@ unlink("sgl_eof.txt");
 "#,
     );
     assert_eq!(out, "2");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream set blocking toggles mode.
@@ -6802,7 +6767,7 @@ echo file_exists("no_such_elephc_probe.txt") ? "Y" : "N";
 /// as 4 and `lstat()` as 4|1. A wrapper that branches on the link bit needs that exact value.
 #[test]
 fn test_stat_and_lstat_dispatch_to_wrapper_url_stat() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 class StatW {
     public function url_stat(string $path, int $flags) {
@@ -6824,7 +6789,6 @@ unlink("statw_probe.txt");
 "#,
     );
     assert_eq!(out, "[4]77:5|[5]77|4");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies every stat-family builtin that consults a wrapper hands it the flags PHP hands it.
@@ -8777,7 +8741,7 @@ echo "n=" . $n . " kept=" . count($r);
 /// BSS globals and `fclose()` failed with a bogus TypeError.
 #[test]
 fn test_fread_larger_than_concat_scratch_keeps_stream_table_intact() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("0123456789", 10000);
 file_put_contents("big_fread.bin", $payload);
@@ -8792,14 +8756,13 @@ echo "closed";
 "#,
     );
     assert_eq!(out, "100000|01234|56789|same|res|closed");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `stream_get_contents()` drains a stream larger than the 64 KiB concat scratch buffer
 /// into one contiguous, byte-exact result through the growable reservation.
 #[test]
 fn test_stream_get_contents_larger_than_concat_scratch() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("abcdefghij", 10000);
 file_put_contents("big_sgc.bin", $payload);
@@ -8811,14 +8774,13 @@ echo strlen($data), "|", ($data === $payload ? "same" : "DIFF");
 "#,
     );
     assert_eq!(out, "100000|same");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the bounded `stream_get_contents($f, $length)` form also honours a cap larger than the
 /// 64 KiB concat scratch buffer without overrunning it.
 #[test]
 fn test_stream_get_contents_bounded_larger_than_concat_scratch() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("abcdefghij", 10000);
 file_put_contents("big_sgc_b.bin", $payload);
@@ -8830,14 +8792,13 @@ echo strlen($data), "|", ($data === substr($payload, 0, 70000) ? "same" : "DIFF"
 "#,
     );
     assert_eq!(out, "70000|same");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fgets()` returns a line longer than the 64 KiB concat scratch buffer intact: the line
 /// accumulator grows into owned heap storage instead of writing past `_concat_buf`.
 #[test]
 fn test_fgets_line_larger_than_concat_scratch() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $w = fopen("big_line.txt", "w");
 fwrite($w, "first\n");
@@ -8854,14 +8815,13 @@ echo rtrim($a), "|", strlen($b), "|", substr($b, 0, 3), "|", rtrim($c);
 "#,
     );
     assert_eq!(out, "first|200001|ZZZ|last");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `stream_get_line()` honours a byte budget larger than the 64 KiB concat scratch
 /// buffer, returning the full delimiter-stripped line from the reserved destination.
 #[test]
 fn test_stream_get_line_budget_larger_than_concat_scratch() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $long = str_repeat("Q", 150000);
 file_put_contents("big_sgl.txt", $long . "|tail");
@@ -8874,7 +8834,6 @@ echo strlen($a), "|", substr($a, 0, 3), "|", $b;
 "#,
     );
     assert_eq!(out, "150000|QQQ|tail");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a wrapper declaring the PHP manual's `stream_read(): string|false` returns its

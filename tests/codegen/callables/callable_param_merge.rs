@@ -222,7 +222,6 @@ fn emitted_ir(source: &str) -> String {
     std::fs::write(&path, source).unwrap();
     let output = elephc_cli_command(&dir).arg("--emit-ir").arg(&path).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    std::fs::remove_dir_all(dir).unwrap();
     String::from_utf8(output.stdout).unwrap()
 }
 

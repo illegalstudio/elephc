@@ -19,14 +19,12 @@ fn check_append(source: &str, expected: &str) {
         let compile = elephc_cli_command(&dir).args([mode, "--heap-debug"])
             .arg(&php_path).output().expect("compile append fixture");
         if !compile.status.success() {
-            fs::remove_dir_all(&dir).expect("remove failed append fixture");
             panic!("{mode}: {}", String::from_utf8_lossy(&compile.stderr));
         }
         let output = run_binary(&dir.join("main"), &dir);
         let oracle = std::env::var_os("ELEPHC_PHP_CHECK").map(|_| {
             Command::new("php").arg("-n").arg(&php_path).output().expect("run PHP oracle")
         });
-        fs::remove_dir_all(&dir).expect("remove append fixture");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{mode}: {stderr}");
         assert_eq!(output.stdout, expected.as_bytes(), "{mode}: {stderr}");

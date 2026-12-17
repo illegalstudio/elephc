@@ -44,14 +44,12 @@ echo implode(',', $grow), '|', implode(',', $alias);
         let compile = elephc_cli_command(&dir).args([mode, "--heap-debug"])
             .arg(&php).output().expect("compile scalar array mutation fixture");
         if !compile.status.success() {
-            fs::remove_dir_all(&dir).expect("remove failed scalar array mutation fixture");
             panic!("{mode}: {}", String::from_utf8_lossy(&compile.stderr));
         }
         let output = run_binary(&dir.join("main"), &dir);
         let oracle = std::env::var_os("ELEPHC_PHP_CHECK").map(|_| {
             Command::new("php").arg("-n").arg(&php).output().expect("run PHP oracle")
         });
-        fs::remove_dir_all(&dir).expect("remove scalar array mutation fixture");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{mode}: {stderr}");
         assert_eq!(output.stdout, b"1,9,3|128.75,127.5|11|10.5,20.5|99.5,20.5|1,2|4,8");

@@ -396,7 +396,6 @@ class Renderer {
         } else { None };
         Ok((compiled, output))
     })();
-    std::fs::remove_dir_all(&dir).expect("clean up CLI fixture on both success and failure");
     let (compiled, output) = result.expect("run CLI fixture");
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let output = output.expect("successful compilation must run");

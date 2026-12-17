@@ -70,7 +70,6 @@ fn run_fatal(
     let compile = command.arg(&php_path).output().unwrap();
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     let run = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(&dir).unwrap();
     (
         String::from_utf8_lossy(&run.stdout).into_owned(),
         String::from_utf8_lossy(&run.stderr).into_owned(),

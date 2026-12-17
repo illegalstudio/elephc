@@ -506,5 +506,4 @@ echo "survived\n";
         samples.is_some_and(|count| count > 0),
         "the sampler must keep sampling while the limit is armed:\n{report}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

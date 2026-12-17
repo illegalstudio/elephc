@@ -358,6 +358,4 @@ run();
             || (line.starts_with("mov QWORD PTR [rbp -") && line.ends_with(&format!(", {register}")))
     });
     assert!(saved_before, "the nested-call register must be saved before the call writes it:\n{body}");
-
-    let _ = fs::remove_dir_all(&dir);
 }

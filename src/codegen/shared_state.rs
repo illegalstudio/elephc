@@ -46,6 +46,8 @@ pub(crate) struct SharedCodegenState {
     pub(super) callable_argument_normalizer: bool,
     /// Descriptor invokers' coercive `int`/`float` parameter helpers have been emitted.
     pub(super) invoker_numeric_param_helpers: bool,
+    /// Descriptor invokers' shared scalar-argument refusal routine has been emitted.
+    pub(super) invoker_refuse_argument_helper: bool,
     generated_runtime_features: GeneratedRuntimeFeatures,
     /// Declared parameter contracts cached independently of emitted method bodies.
     pub(super) literal_methods: super::literal_method_index::LiteralMethodIndex,

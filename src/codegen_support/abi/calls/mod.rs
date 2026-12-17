@@ -14,7 +14,7 @@ mod outgoing;
 mod stack;
 
 pub use incoming::emit_store_incoming_param;
-pub use invoke::{emit_call_label, emit_call_reg};
+pub use invoke::{emit_call_label, emit_call_label_checked, emit_call_reg};
 pub use outgoing::{
     build_outgoing_arg_assignments_for_target, materialize_outgoing_args,
     materialize_outgoing_c_abi_args, outgoing_call_stack_pad_bytes,

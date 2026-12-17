@@ -18,17 +18,10 @@
 //!   except for the `autoload.files` stub, which PHP rejects (see its test).
 
 use crate::support::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Owns one Composer fixture until the assertions finish.
-struct AutoloadPreludeProject(PathBuf);
-
-impl Drop for AutoloadPreludeProject {
-    /// Removes only this test's project on success and unwinding.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct AutoloadPreludeProject(crate::support::TestDir);
 
 /// Writes the PSR-4 map and one autoloaded class file.
 fn write_composer_class(dir: &Path, file: &str, source: &str) {

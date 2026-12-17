@@ -11,14 +11,7 @@
 use super::*;
 
 /// Removes this test's generated sources, binaries, cache, and diagnostic log.
-struct JsonFixture(PathBuf);
-
-impl Drop for JsonFixture {
-    /// Deletes only the fixture directory owned by this test.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct JsonFixture(crate::test_dir::TestDir);
 
 /// Exercises minimal and nested JSON output, then checks handler lifecycle health.
 fn assert_isolated_json_output(mode: &str) {
