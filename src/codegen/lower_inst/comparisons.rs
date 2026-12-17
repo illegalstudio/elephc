@@ -552,6 +552,7 @@ fn emit_mixed_numeric_compare(
 }
 
 /// Warns for a borrowed object or Closure, then compares numeric one without boxing.
+/// An enum case answers false without the warning, as PHP enums are not comparable.
 fn emit_mixed_numeric_object_compare(
     ctx: &mut FunctionContext<'_>,
     numeric_ty: &PhpType,
@@ -559,15 +560,28 @@ fn emit_mixed_numeric_object_compare(
     non_object: &str,
 ) {
     let checked = ctx.next_label("mixed_numeric_object_checked");
+    let callable = ctx.next_label("mixed_numeric_object_callable");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #10");                             // ordinary objects already have PHP object identity
-            ctx.emitter.instruction(&format!("b.ne {checked}"));                // only callable descriptors need their object handle checked
+            ctx.emitter.instruction(&format!("b.eq {callable}"));               // only callable descriptors need their object handle checked
+            ctx.emitter.instruction("mov x0, x1");                              // borrow the unboxed object for its class enum kind
+            abi::emit_call_label(ctx.emitter, "__rt_obj_enum_kind");            // x0 = 0 for a plain class, non-zero for an enum
+            ctx.emitter.instruction(&format!("cbnz x0, {non_object}"));         // an enum case is never loosely equal to a number
+            ctx.emitter.instruction("mov x0, #6");                              // restore the object tag (x1 still holds the object)
+            ctx.emitter.instruction(&format!("b {checked}"));                   // ordinary objects keep their numeric conversion
+            ctx.emitter.label(&callable);
             crate::codegen_support::callable_descriptor::emit_require_object_handle(ctx.emitter, "x1", non_object);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("cmp rax, 10");                             // ordinary objects already have PHP object identity
-            ctx.emitter.instruction(&format!("jne {checked}"));                 // only callable descriptors need their object handle checked
+            ctx.emitter.instruction(&format!("je {callable}"));                 // only callable descriptors need their object handle checked
+            abi::emit_call_label(ctx.emitter, "__rt_obj_enum_kind");            // rax = 0 for a plain class, non-zero for an enum (rdi is kept)
+            ctx.emitter.instruction("test rax, rax");                           // is the object an enum case?
+            ctx.emitter.instruction(&format!("jnz {non_object}"));              // an enum case is never loosely equal to a number
+            ctx.emitter.instruction("mov eax, 6");                              // restore the object tag (rdi still holds the object)
+            ctx.emitter.instruction(&format!("jmp {checked}"));                 // ordinary objects keep their numeric conversion
+            ctx.emitter.label(&callable);
             crate::codegen_support::callable_descriptor::emit_require_object_handle(ctx.emitter, "rdi", non_object);
         }
     }
