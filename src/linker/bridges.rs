@@ -976,15 +976,16 @@ fn any_file_newer_than(directory: &Path, instant: std::time::SystemTime) -> bool
 
 /// Returns the directories of the sibling workspace crates `crate_dir` depends on by path.
 ///
-/// Only `path` dependencies declared in the crate's OWN manifest are followed, because a
-/// sibling crate changes every time someone edits it while an ordinary registry dependency is
-/// a fixed download.
+/// Only `path` dependencies are followed, because a sibling crate changes every time someone
+/// edits it while an ordinary registry dependency is a fixed download. A path is declared in
+/// the crate's own manifest, relative to `crate_dir`, or inherited with `{ workspace = true }`
+/// from `inherited` (the `[workspace.dependencies]` of `workspace`), relative to `workspace`.
 ///
 /// Workspace-root registry patches are not resolved here.
 ///
-/// Manifest sections that cannot be read, parsed, or understood contribute nothing — this
+/// Manifest sections that cannot be read, parsed, or understood contribute nothing: this
 /// decides whether to SPAWN CARGO, and an unreadable manifest is not evidence of an edit.
-fn path_dependency_dirs(crate_dir: &Path) -> Vec<PathBuf> {
+fn path_dependency_dirs(crate_dir: &Path, workspace: &Path, inherited: Option<&toml::Table>) -> Vec<PathBuf> {
     let Ok(manifest) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
         return Vec::new();
     };
@@ -992,11 +993,12 @@ fn path_dependency_dirs(crate_dir: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut dirs = Vec::new();
-    collect_path_dependencies(&parsed, crate_dir, &mut dirs);
+    let roots = DependencyRoots { crate_dir, workspace, inherited };
+    collect_path_dependencies(&parsed, &roots, &mut dirs);
     // `[target.'cfg(...)'.dependencies]` nests one level deeper than the three plain kinds.
     if let Some(targets) = parsed.get("target").and_then(toml::Value::as_table) {
         for entry in targets.values().filter_map(toml::Value::as_table) {
-            collect_path_dependencies(entry, crate_dir, &mut dirs);
+            collect_path_dependencies(entry, &roots, &mut dirs);
         }
     }
     // A wrapper target may point to a sibling crate's library source.
@@ -1006,15 +1008,47 @@ fn path_dependency_dirs(crate_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Appends the `path` dependency directories declared by one manifest table.
-fn collect_path_dependencies(table: &toml::Table, crate_dir: &Path, dirs: &mut Vec<PathBuf>) {
+/// The directories a manifest's dependency paths are relative to, and the workspace's
+/// `[workspace.dependencies]` that `{ workspace = true }` entries inherit from.
+struct DependencyRoots<'a> {
+    /// The crate whose manifest is read: its own `path` entries are relative to it.
+    crate_dir: &'a Path,
+    /// The workspace root: inherited `path` entries are relative to it.
+    workspace: &'a Path,
+    /// The workspace root's `[workspace.dependencies]`, when it could be read.
+    inherited: Option<&'a toml::Table>,
+}
+
+/// Reads the `[workspace.dependencies]` table of the workspace manifest at `workspace`, or
+/// `None` when the manifest cannot be read or has no such table.
+fn workspace_dependencies(workspace: &Path) -> Option<toml::Table> {
+    let manifest = std::fs::read_to_string(workspace.join("Cargo.toml")).ok()?;
+    let parsed = manifest.parse::<toml::Table>().ok()?;
+    parsed.get("workspace")?.get("dependencies")?.as_table().cloned()
+}
+
+/// Appends the `path` dependency directories declared by one manifest table, resolving
+/// `{ workspace = true }` entries through the workspace's own declaration.
+fn collect_path_dependencies(table: &toml::Table, roots: &DependencyRoots<'_>, dirs: &mut Vec<PathBuf>) {
     for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
         let Some(dependencies) = table.get(kind).and_then(toml::Value::as_table) else {
             continue;
         };
-        for dependency in dependencies.values().filter_map(toml::Value::as_table) {
+        for (name, dependency) in dependencies {
+            let Some(dependency) = dependency.as_table() else {
+                continue;
+            };
             if let Some(path) = dependency.get("path").and_then(toml::Value::as_str) {
-                dirs.push(crate_dir.join(path));
+                dirs.push(roots.crate_dir.join(path));
+            } else if dependency.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                let path = roots
+                    .inherited
+                    .and_then(|inherited| inherited.get(name))
+                    .and_then(|declared| declared.get("path"))
+                    .and_then(toml::Value::as_str);
+                if let Some(path) = path {
+                    dirs.push(roots.workspace.join(path));
+                }
             }
         }
     }
@@ -1630,6 +1664,7 @@ impl BridgeStaticlib {
         let Ok(built_at) = std::fs::metadata(archive).and_then(|meta| meta.modified()) else {
             return false;
         };
+        let inherited = workspace_dependencies(workspace);
         let mut pending = vec![workspace.join("crates").join(self.crate_name)];
         let mut visited: HashSet<PathBuf> = HashSet::new();
         while let Some(crate_dir) = pending.pop() {
@@ -1640,7 +1675,7 @@ impl BridgeStaticlib {
             if any_file_newer_than(&crate_dir, built_at) {
                 return true;
             }
-            pending.extend(path_dependency_dirs(&crate_dir));
+            pending.extend(path_dependency_dirs(&crate_dir, workspace, inherited.as_ref()));
         }
         false
     }
@@ -2309,7 +2344,7 @@ mod tests {
         )
         .expect("write manifest");
 
-        let mut found: Vec<String> = path_dependency_dirs(&crate_dir)
+        let mut found: Vec<String> = path_dependency_dirs(&crate_dir, &crate_dir, None)
             .iter()
             .filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
             .collect();
@@ -2328,8 +2363,48 @@ mod tests {
             "[package]\nname = \"x\"\n\n[package.metadata.elephc]\ninputs = [\"../../shared/tz\"]\n",
         )
         .expect("write manifest");
-        assert_eq!(path_dependency_dirs(&crate_dir), vec![crate_dir.join("../../shared/tz")]);
+        assert_eq!(path_dependency_dirs(&crate_dir, &crate_dir, None), vec![crate_dir.join("../../shared/tz")]);
         let _ = std::fs::remove_dir_all(&crate_dir);
+    }
+
+    /// A `{ workspace = true }` dependency resolves to the path the workspace root declares,
+    /// relative to that root; an inherited registry dependency, or one the root does not
+    /// declare, contributes nothing.
+    #[test]
+    fn path_dependency_dirs_resolves_workspace_dependencies() {
+        let root = scratch("workspace_deps");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/w\"]\n\n\
+             [workspace.dependencies]\ne = { path = \"crates/e\", version = \"1.0.0\" }\n\
+             serde = \"1\"\n",
+        )
+        .expect("write workspace manifest");
+        let crate_dir = root.join("crates").join("w");
+        std::fs::create_dir_all(&crate_dir).expect("member dir");
+        std::fs::write(
+            crate_dir.join("Cargo.toml"),
+            "[package]\nname = \"w\"\n\n\
+             [dependencies]\ne = { workspace = true }\nserde = { workspace = true }\n\
+             missing = { workspace = true }\n",
+        )
+        .expect("write member manifest");
+        let inherited = workspace_dependencies(&root);
+        assert_eq!(
+            path_dependency_dirs(&crate_dir, &root, inherited.as_ref()),
+            vec![root.join("crates/e")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The pcntl bridge reaches `elephc-process-context` only through `{ workspace = true }`,
+    /// so an edit there must reach the walk that decides whether its archive is stale.
+    #[test]
+    fn bridge_walk_follows_the_repository_workspace_dependencies() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let inherited = workspace_dependencies(workspace);
+        let dirs = path_dependency_dirs(&workspace.join("crates/elephc-pcntl"), workspace, inherited.as_ref());
+        assert!(dirs.contains(&workspace.join("crates/elephc-process-context")), "{dirs:?}");
     }
 
     /// A wrapper crate that compiles another crate's `[lib].path` source is watched too.
@@ -2354,7 +2429,7 @@ mod tests {
         )
         .expect("write wrapper manifest");
 
-        let found: Vec<String> = path_dependency_dirs(&root.join("wrapper"))
+        let found: Vec<String> = path_dependency_dirs(&root.join("wrapper"), &root, None)
             .iter()
             .filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
             .collect();

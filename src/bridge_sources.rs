@@ -2,7 +2,9 @@
 //! Checks bridge archives against their local transitive Cargo source inputs.
 //!
 //! Called from:
-//! - BridgeStaticlib::sources_are_newer_than and the codegen test bridge builder.
+//! - The codegen test bridge builder (`local_inputs_newer_than`), and
+//!   `BridgeStaticlib::sources_are_newer_than`, which walks dependencies itself and takes
+//!   `external_source_crates` and `declared_inputs` from here.
 //!
 //! Key details:
 //! - Separate staticlibs embed shared contracts, so dependency edits invalidate each owner.
