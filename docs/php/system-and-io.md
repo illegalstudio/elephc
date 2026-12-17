@@ -84,9 +84,10 @@ putenv("APP_MODE");             // a bare name REMOVES the variable
 var_dump(getenv("APP_MODE"));   // bool(false)
 ```
 
-Called with no argument it answers the whole environment as a string-keyed array,
-and the optional `$local_only` argument is accepted and has no effect — in the CLI
-SAPI there is no environment separate from the process's, so both forms agree:
+With no name, `getenv()` returns a snapshot of the environment. Elephc infers
+`array<string, string>`, so a function can return it as `array` or `?array`.
+The optional `$local_only` flag has no effect in the CLI SAPI, which reads
+only the process environment.
 
 ```php
 $env = getenv();

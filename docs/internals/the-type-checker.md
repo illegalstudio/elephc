@@ -519,6 +519,8 @@ strlen($str: Str) → Int
 substr($str: Str, $start: Int, $len?: Int) → Str
 strpos($hay: Str, $needle: Str) → Int|False
 array_search($needle, $arr: Array|AssocArray) → Int|Str|False
+getenv() → AssocArray<Str, Str>
+getenv($name: Str, $local_only?: Bool) → Str|False
 file_get_contents($filename: Str) → Str|False
 fopen($filename: Str, $mode: Str) → resource<stream>|Bool
 fileatime($filename: Str) / filectime($filename: Str) → Int|False
