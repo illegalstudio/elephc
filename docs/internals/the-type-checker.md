@@ -358,9 +358,11 @@ boxed `Mixed`: a scalar of another type, `null` into a scalar, array or object
 static, an `unset()`, and an array whose layout or element payload the body
 changes at all. A static only ever written with its initializer's
 representation (`static $n = 0; $n++;`) keeps its native slot, and so does an
-`int` static updated by `+`, `-` or `*` of two integers (`$n = $n + 1`): that is
-checked integer arithmetic, whose overflow path already widens the slot, so it is
-not treated as a foreign store.
+`int` static updated by `+`, `-` or `*` of two integers (`$n = $n + 1`), so
+counters do not pay for boxing. Such a counter's overflow to `float` is not carried
+into the next call (a known gap). A static array passed by reference to a function
+or builtin (`array_push($a, …)`, `ksort($a)`) also keeps its own layout, because the
+by-reference write-back only reaches a plain slot.
 
 ```php
 function cached($k) {

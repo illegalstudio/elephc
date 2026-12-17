@@ -226,6 +226,31 @@ float(9.223372036854776E+18)
 int(2)
 "#,
         },
+        BundleCase {
+            name: "static_array_in_array_contexts_and_union_store",
+            source: r#"<?php
+function reentry_typed_array_return(): array { static $a = []; $a[] = 1; return $a; }
+reentry_typed_array_return(); echo count(reentry_typed_array_return()), "\n";
+function reentry_keyed_nullable_return(string $k): ?array { static $a = []; $a[$k] = 1; return $a; }
+reentry_keyed_nullable_return("x"); echo count(reentry_keyed_nullable_return("y")), "\n";
+function reentry_push_static($x) { static $a = []; array_push($a, $x); return count($a); }
+reentry_push_static(1); echo reentry_push_static(2), "\n";
+function reentry_merge_static() { static $a = []; $a = array_merge($a, [1]); return count($a); }
+reentry_merge_static(); echo reentry_merge_static(), "\n";
+function reentry_shift_static() { static $a = []; $a[] = 5; return array_shift($a); }
+echo reentry_shift_static(), reentry_shift_static(), "\n";
+function reentry_union_into_int(int|float $x) { static $n = 0; var_dump($n); $n = $x; }
+reentry_union_into_int(1.5); reentry_union_into_int(1); reentry_union_into_int(1);"#,
+            expected: r#"2
+2
+2
+2
+55
+int(0)
+float(1.5)
+int(1)
+"#,
+        },
     ];
     assert_bundle(&cases);
     without_ir_opt(|| assert_bundle(&cases));
