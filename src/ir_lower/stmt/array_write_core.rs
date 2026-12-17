@@ -304,6 +304,13 @@ fn lower_array_assign_selected(
         Some(ty) => super::array_write_storage::empty_auto_vivified_container(ctx, array, ty, span),
         None => load_array_local_for_write(ctx, array, span),
     };
+    // An update fetches a boxed receiver for writing before it reads the element, so `false`
+    // converts ahead of the missing-key warning and scalars throw before any read.
+    if key_already_diagnosed
+        && !super::nested_write_guards::guard_reference_write_parent(ctx, array_value, span)
+    {
+        return;
+    }
     if let Some(increment) = incdec {
         if super::native_dimension_incdec::lower(ctx, array_value, index, increment, value_incdec_locals(value), span,
             |ctx, array_value| lower_array_assign_from_value(ctx, array, array_value, index, value, span, key_already_diagnosed, incdec, auto_viv.clone()))
@@ -879,9 +886,7 @@ pub(super) fn lower_boxed_array_set(
         let index = lower_operand(ctx, index);
         (index, lower_operand(ctx, value))
     };
-    string_offset_writes::lower_boxed_set(
-        ctx, array, index, value, span, key_already_diagnosed,
-    );
+    lower_checked_boxed_set(ctx, array, index, value, span, key_already_diagnosed);
     for root in roots.into_iter().rev() {
         crate::ir_lower::expr::retire_owned_call_operand(ctx, root, span);
     }
@@ -909,12 +914,31 @@ pub(super) fn lower_boxed_array_set_values(
     };
     let index = root(ctx, index);
     let value = root(ctx, value);
-    string_offset_writes::lower_boxed_set(
-        ctx, array, index, value, span, key_already_diagnosed,
-    );
+    lower_checked_boxed_set(ctx, array, index, value, span, key_already_diagnosed);
     for root in roots.into_iter().rev() {
         crate::ir_lower::expr::retire_owned_call_operand(ctx, root, span);
     }
+}
+
+/// Stores into a boxed receiver after PHP's write fetch of it: `false` becomes an array after
+/// its deprecation, and int, float, resource and `true` receivers throw instead of dropping
+/// the write.
+fn lower_checked_boxed_set(
+    ctx: &mut LoweringContext<'_, '_>, array: LoweredValue,
+    index: LoweredValue, value: LoweredValue, span: Span, key_already_diagnosed: bool,
+) {
+    let store = |ctx: &mut LoweringContext<'_, '_>| {
+        if super::nested_write_guards::guard_scalar_write_parent(ctx, array, span) {
+            string_offset_writes::lower_boxed_set(
+                ctx, array, index, value, span, key_already_diagnosed,
+            );
+        }
+    };
+    if ctx.builder.value_php_type(array.value).codegen_repr() == PhpType::Mixed {
+        let pending = super::nested_false_errors::capture(ctx, array, span);
+        super::nested_false_errors::handle_pending(ctx, pending, Some(index), span, store);
+    }
+    store(ctx);
 }
 
 /// Routes impossible integer/float stores through the existing boxed PHP error path.

@@ -489,6 +489,9 @@ pub(crate) fn lower_ref_assign_array_elem(
         PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_) => PhpType::Mixed,
         _ => array_access_result_type(ctx, array_value.value, Op::ArrayGet, source),
     };
+    if !crate::ir_lower::stmt::guard_reference_write_parent(ctx, array_value, span) {
+        return;
+    }
     let cell_ptr = ctx.emit_value(
         Op::LoadArrayElemRefCell,
         vec![array_value.value, index_value.value],

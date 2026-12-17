@@ -216,6 +216,15 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     } else {
         Op::RuntimeCall
     };
+    // PHP converts a `false` receiver after its deprecation, and still appends when the
+    // error handler throws.
+    if op == Op::MixedArrayAppend {
+        let pending = super::nested_false_errors::capture(ctx, array_value, span);
+        super::nested_false_errors::handle_pending(ctx, pending, None, span, |ctx| {
+            emit_array_append_operation(ctx, op, array_value, value, span);
+            release_persisted_string_operand(ctx, value, span);
+        });
+    }
     // A hash whose stamped value type cannot hold the appended value widens its storage first,
     // like the indexed path does; PHP's untyped arrays keep the runtime value (#1951).
     let (array_value, hash_storeback) = if op == Op::HashAppend {
