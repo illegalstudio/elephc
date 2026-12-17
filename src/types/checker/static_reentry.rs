@@ -145,15 +145,18 @@ pub(super) fn static_reentry_storage(
             storage = PhpType::Mixed;
         }
     }
+    let mut arithmetic_env = analysis.fixed.clone();
+    arithmetic_env.insert(name.to_string(), init_ty.clone());
     let stores_unrepresentable = evidence.unbind_all
         || (evidence.unbound.contains(name) && !storage_holds(&storage, &PhpType::Void))
         || evidence.values.iter().filter(|(target, _)| *target == name).any(|(_, value)| {
             let stored = match value {
-                // `+`, `-` or `*` of two integers, typed against the declaration's own facts,
+                // `+`, `-` or `*` of two integers (the static as initialized, every other local
+                // at the body's fixed point, so a reassigned operand counts),
                 // keeps an `int` static native as before this analysis: boxing every such
                 // counter measured 27% slower per call. Its overflow to float is not carried
                 // across calls (nor is `$n++`'s), a gap that predates this analysis.
-                AssignedValue::Expr(expr) if is_integer_arithmetic(expr, &snapshot, &mut infer) => {
+                AssignedValue::Expr(expr) if is_integer_arithmetic(expr, &arithmetic_env, &mut infer) => {
                     PhpType::Int
                 }
                 AssignedValue::Expr(expr) => infer(expr, &analysis.fixed).unwrap_or(PhpType::Mixed),
@@ -168,6 +171,12 @@ pub(super) fn static_reentry_storage(
     if stores_unrepresentable {
         storage = PhpType::Mixed;
         array_flow = None;
+    }
+    // A `null` initializer whose contract is a nullable pointer word is left to the existing
+    // `?ptr` null-entry handling (boxed slot, stores read back as PHP `null`): the static
+    // initializer has no `null` to pointer-word conversion.
+    if *init_ty == PhpType::Void && matches!(storage.codegen_repr(), PhpType::Pointer(_)) {
+        storage = PhpType::Void;
     }
 
     let checker = shared.into_inner();

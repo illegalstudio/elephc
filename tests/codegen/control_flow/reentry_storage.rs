@@ -251,6 +251,20 @@ float(1.5)
 int(1)
 "#,
         },
+        BundleCase {
+            name: "static_int_plus_reassigned_float_operand",
+            source: r#"<?php
+function reentry_avg_halves(int $x) { static $n = 0; $x = $x / 2; $n = $n + $x; return $n; }
+reentry_avg_halves(3); var_dump(reentry_avg_halves(3));"#,
+            expected: "float(3)\n",
+        },
+        BundleCase {
+            name: "static_null_then_pointer_reads_back_null",
+            source: r#"<?php
+function reentry_null_pointer() { static $p = null; if ($p === null) { $p = ptr_null(); } return $p; }
+var_dump(reentry_null_pointer() === null); var_dump(reentry_null_pointer() === null);"#,
+            expected: "bool(true)\nbool(true)\n",
+        },
     ];
     assert_bundle(&cases);
     without_ir_opt(|| assert_bundle(&cases));
