@@ -4,6 +4,10 @@ on:
   # Use create instead of push tags so commit-message skip directives do not
   # suppress the release gate before it can verify the tagged commit.
   create:
+  # The dry run: builds, packs, indexes and verifies everything a release would publish, for
+  # the dispatched commit under the version in its Cargo.toml, and publishes nothing. Run it on
+  # the release candidate before tagging: `gh workflow run release.yml --ref main`.
+  workflow_dispatch:
 
 # Least privilege by default. `permissions:` at the workflow level applies to
 # EVERY job, so declaring `contents: write` here handed a write token to the
@@ -138,15 +142,64 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run traffic.yml --ref main
 
+  # The commit, version and asset name the build jobs below use. A tag builds the version-bump
+  # commit `prepare` pushed, under the tag's version and name. A dry run builds the dispatched
+  # commit under the version its Cargo.toml declares, and publishes nothing: `verify-ci`,
+  # `prepare`, `release` and `publish-crates` run only for a tag, and the dry run skips signing
+  # and attestation. Jobs a dry run reaches name assets after `name`, never `GITHUB_REF_NAME`,
+  # which is then a branch.
+  source:
+    name: Resolve the release source
+    permissions:
+      contents: read
+    if: ${{ !cancelled() && (needs.prepare.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    needs:
+      - prepare
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      version: ${{ steps.resolve.outputs.version }}
+      name: ${{ steps.resolve.outputs.name }}
+      dry-run: ${{ steps.resolve.outputs.dry-run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha || github.sha }}
+
+      - name: Resolve the commit, version and asset name
+        id: resolve
+        env:
+          EVENT: ${{ github.event_name }}
+          BUMP_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            version="$(python3 -B scripts/ci/set_workspace_version.py --print)"
+            {
+              echo "sha=$GITHUB_SHA"
+              echo "version=$version"
+              echo "name=v$version"
+              echo "dry-run=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "Dry run of v$version at $GITHUB_SHA: nothing is published."
+          else
+            {
+              echo "sha=$BUMP_SHA"
+              echo "version=${GITHUB_REF_NAME#v}"
+              echo "name=$GITHUB_REF_NAME"
+              echo "dry-run=false"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ matrix.target }}
     permissions:
       contents: read
-    if: github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    if: needs.source.outputs.sha != ''
     runs-on: ${{ matrix.runner }}
     needs:
-      - verify-ci
-      - prepare
+      - source
+    env:
+      RELEASE_NAME: ${{ needs.source.outputs.name }}
     strategy:
       matrix:
         include:
@@ -162,7 +215,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
@@ -173,11 +226,13 @@ jobs:
         uses: ./.github/actions/build-release-artifacts
         with:
           target: ${{ matrix.target }}
-          sha: ${{ needs.prepare.outputs.sha }}
+          sha: ${{ needs.source.outputs.sha }}
 
       - name: Verify release binary version
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
         run: |
-          EXPECTED="elephc ${GITHUB_REF_NAME#v}"
+          EXPECTED="elephc ${VERSION}"
           ACTUAL="$(target/release/elephc --version)"
           if [ "$ACTUAL" != "$EXPECTED" ]; then
             echo "::error::Release version mismatch: expected '${EXPECTED}', got '${ACTUAL}'."
@@ -192,8 +247,9 @@ jobs:
       - name: Strip binary
         run: strip target/release/elephc
 
+      # A dry run publishes no binary, so it neither signs nor notarizes one.
       - name: Sign and notarize macOS binary
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.source.outputs.dry-run != 'true'
         timeout-minutes: 40
         uses: ./.github/actions/notarize-macos
         with:
@@ -217,7 +273,7 @@ jobs:
       - name: Create tarball
         run: |
           cd target/release
-          TARBALL="elephc-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz"
+          TARBALL="elephc-${RELEASE_NAME}-${{ matrix.target }}.tar.gz"
           tar czf "$TARBALL" \
             elephc \
             libelephc_tls.a \
@@ -286,9 +342,9 @@ jobs:
             --out target/release
 
       - name: Verify packaged macOS signature
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.source.outputs.dry-run != 'true'
         env:
-          TARBALL: target/release/elephc-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+          TARBALL: target/release/elephc-${{ needs.source.outputs.name }}-${{ matrix.target }}.tar.gz
         run: |
           VERIFY_DIR="$(mktemp -d "$RUNNER_TEMP/elephc-signature.XXXXXX")"
           trap 'rm -rf "$VERIFY_DIR"' EXIT
@@ -312,13 +368,13 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    if: needs.source.outputs.sha != ''
     needs:
-      - prepare
+      - source
     uses: ./.github/workflows/ci-build-ios.yml
     with:
       profile: release
-      ref: ${{ needs.prepare.outputs.sha }}
+      ref: ${{ needs.source.outputs.sha }}
 
   # The iOS bridge bundles. iOS has no compiler of its own: the released macOS compiler packs
   # the cross-built archives, so the manifest names the same build as the host bundles.
@@ -327,13 +383,15 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    if: needs.source.outputs.sha != ''
     runs-on: macos-15
     timeout-minutes: 20
     needs:
-      - prepare
+      - source
       - build
       - build-ios
+    env:
+      RELEASE_NAME: ${{ needs.source.outputs.name }}
     strategy:
       matrix:
         include:
@@ -344,7 +402,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha }}
 
       - name: Restore the iOS bridge archives
         uses: ./.github/actions/restore-build-artifact
@@ -352,7 +410,7 @@ jobs:
           target: ${{ matrix.target }}
           kind: ios
           profile: release
-          sha: ${{ needs.prepare.outputs.sha }}
+          sha: ${{ needs.source.outputs.sha }}
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.target] }}
           export-bridge-env: 'false'
 
@@ -370,7 +428,7 @@ jobs:
           compiler_dir="$RUNNER_TEMP/elephc-compiler"
           notices="$RUNNER_TEMP/notices"
           mkdir -p "$compiler_dir" "$notices/mbstring" "$notices/fileinfo"
-          tar xzf "$RUNNER_TEMP/release/elephc-${GITHUB_REF_NAME}-aarch64-apple-darwin.tar.gz" -C "$compiler_dir" elephc
+          tar xzf "$RUNNER_TEMP/release/elephc-${RELEASE_NAME}-aarch64-apple-darwin.tar.gz" -C "$compiler_dir" elephc
           cp crates/elephc-fileinfo/NOTICE.md "$notices/fileinfo/"
           cp crates/elephc-mbstring/NOTICE.md "$notices/mbstring/"
           cp crates/elephc-mbstring/src/unicode/data/LICENSE-UNICODE "$notices/mbstring/"
@@ -402,11 +460,14 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    if: github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    if: needs.source.outputs.sha != ''
     runs-on: ubuntu-22.04
     needs:
+      - source
       - build
       - pack-ios-bundles
+    env:
+      RELEASE_NAME: ${{ needs.source.outputs.name }}
     steps:
       - name: Download the bundles and the Linux compiler
         uses: actions/download-artifact@v8
@@ -419,15 +480,18 @@ jobs:
         run: |
           compiler_dir="$RUNNER_TEMP/elephc-compiler"
           mkdir -p "$compiler_dir" bundles
-          tar xzf "dist/elephc-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C "$compiler_dir" elephc
+          tar xzf "dist/elephc-${RELEASE_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C "$compiler_dir" elephc
           "$compiler_dir/elephc" bridges index --out bundles dist/elephc-bridges-*.tar.gz
           cp dist/elephc-bridges-*.tar.gz dist/elephc-bridges-*.tar.gz.sha256 bundles/
           ls -l bundles
-          test "$(ls bundles/elephc-bridges-*.tar.gz | wc -l)" -eq 5
+          shopt -s nullglob
+          packed=(bundles/elephc-bridges-*.tar.gz)
+          test "${#packed[@]}" -eq 5
 
       # Pinned to a full commit SHA (v4.2.2): this step holds an OIDC token that signs
-      # provenance for the published bundles.
+      # provenance for the published bundles. A dry run publishes none, so it attests none.
       - name: Attest the bundles
+        if: needs.source.outputs.dry-run != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
@@ -461,11 +525,13 @@ jobs:
     permissions:
       contents: read
       packages: read
-    if: github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    if: needs.source.outputs.sha != ''
     runs-on: ${{ matrix.runner }}
     needs:
-      - prepare
+      - source
       - build
+    env:
+      RELEASE_NAME: ${{ needs.source.outputs.name }}
     # Cold `elephc native add curl` builds openssl/zlib/nghttp2/libssh2/curl
     # from source (~6 minutes), and `native add libxml2` (the xml bridge's
     # parser) adds about a minute. A warm cache is a no-op. Other packed
@@ -497,7 +563,7 @@ jobs:
           role: smoke22
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha }}
 
       # The probe adds every managed native package the packaged binary names in
       # `--print-capabilities` before force-enabling its packed bridge in an empty
@@ -534,10 +600,10 @@ jobs:
           path: dist
 
       - name: Verify the tarball is complete
-        run: python3 "$RUNNER_TEMP/elephc-image-shell.py" command ./scripts/verify-release-artifact.sh "dist/elephc-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz"
+        run: python3 "$RUNNER_TEMP/elephc-image-shell.py" command ./scripts/verify-release-artifact.sh "dist/elephc-${RELEASE_NAME}-${{ matrix.target }}.tar.gz"
 
       - name: Verify the bridge bundle
-        run: python3 "$RUNNER_TEMP/elephc-image-shell.py" command ./scripts/verify-bridge-bundle.sh "dist/elephc-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" dist
+        run: python3 "$RUNNER_TEMP/elephc-image-shell.py" command ./scripts/verify-bridge-bundle.sh "dist/elephc-${RELEASE_NAME}-${{ matrix.target }}.tar.gz" dist
 
   release:
     name: Publish release

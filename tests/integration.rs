@@ -126,6 +126,8 @@ mod print_r_return_mode_heap_tests;
 mod project_ini_tests;
 #[path = "recursive_return_type_tests.rs"]
 mod recursive_return_type_tests;
+#[path = "release_workflow_tests.rs"]
+mod release_workflow_tests;
 #[path = "resource_id_and_hash_context_tests.rs"]
 mod resource_id_and_hash_context_tests;
 #[path = "runtime_promoted_array_reader_tests.rs"]

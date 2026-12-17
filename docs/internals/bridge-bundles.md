@@ -75,6 +75,15 @@ only when it carries every archive that compiler expects for that target.
    the tarball must be byte-identical to the bundle's copy, and a `--with-crypto` probe
    must link with the compiler alone in an empty directory.
 
+Pull request CI never runs these jobs, so run the same workflow as a dry run on the release
+candidate before tagging it: `gh workflow run release.yml --ref main`. Its `source` job takes
+the dispatched commit and the version its `Cargo.toml` declares; the host builds,
+`build-ios`, `pack-ios-bundles`, `index-bundles` and `verify-artifact` then run as for a tag,
+without signing the macOS binary or attesting the bundles. `verify-ci`, `prepare`, `release`
+and `publish-crates` run only for a tag, so a dry run pushes and publishes nothing: its
+tarballs, bundles and index stay artifacts of its own run. `tests/release_workflow_tests.rs`
+holds the workflow to that split.
+
 The release index:
 
 ```json
