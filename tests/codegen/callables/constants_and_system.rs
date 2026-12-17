@@ -2518,6 +2518,31 @@ echo ":", getenv()["ELEPHC_EQUALS_PROBE"] ?? "missing";
     assert_eq!(out, "array:present:many:a=b=c");
 }
 
+/// Verifies that an environment snapshot can cross array and nullable array boundaries.
+#[test]
+fn test_getenv_typed_environment_returns() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function all(): array { return getenv(); }
+function nativeEnvironment(?string $root): ?array {
+    if ($root === null) { return null; }
+    $env = getenv();
+    $env["ELEPHC_ENV_ROOT"] = $root;
+    return $env;
+}
+function root(?array $env): string {
+    return $env === null ? "none" : ($env["ELEPHC_ENV_ROOT"] ?? "missing");
+}
+putenv("ELEPHC_ENV_ROOT=original");
+echo is_string(all()["ELEPHC_ENV_ROOT"] ?? null) ? "array:" : "other:";
+$edited = nativeEnvironment("/opt/ivory");
+echo root(nativeEnvironment(null)), ",", root($edited), ":", root(all());
+"#,
+    );
+    assert_eq!(out, "array:none,/opt/ivory:original");
+}
+
 /// Verifies a null name, including the named-only `local_only` form, is the whole environment.
 ///
 /// PHP's signature is `getenv(?string $name = null, bool $local_only = false)`. Selecting
@@ -2527,15 +2552,19 @@ echo ":", getenv()["ELEPHC_EQUALS_PROBE"] ?? "missing";
 fn test_getenv_null_name_is_the_whole_environment() {
     let out = compile_and_run(
         r#"<?php
+function nullName(): array { return getenv(null); }
+function localOnly(): array { return getenv(local_only: true); }
 putenv("ELEPHC_NULL_ENV_PROBE=present");
 echo is_array(getenv(null)) ? "n" : "x";
 echo is_array(getenv(null, true)) ? "nt" : "x";
 echo is_array(getenv(local_only: true)) ? "lo" : "x";
 echo ":", getenv(null)["ELEPHC_NULL_ENV_PROBE"] ?? "missing";
+echo ":", nullName()["ELEPHC_NULL_ENV_PROBE"] ?? "missing";
+echo ":", localOnly()["ELEPHC_NULL_ENV_PROBE"] ?? "missing";
 echo ":", getenv("ELEPHC_NULL_ENV_PROBE", true);
 "#,
     );
-    assert_eq!(out, "nntlo:present:present");
+    assert_eq!(out, "nntlo:present:present:present:present");
 }
 
 /// Verifies runtime nullable names survive direct, named, spread, and callable argument lowering.
@@ -2604,6 +2633,20 @@ echo ":", count($_GET) + count($_POST) + count($_COOKIE) + count($_FILES);
         output.stdout,
         "env-filled:server-has-more:not-in-env:not-in-server:seen:argv:argc:root::int-time:0"
     );
+}
+
+/// CLI environment superglobals can be replaced even though their initial snapshot is typed.
+#[test]
+fn test_getenv_seeded_superglobals_allow_reassignment() {
+    let output = compile_and_run_capture_with_ini(
+        r#"<?php
+$_SERVER = 5;
+$_ENV = "replaced";
+echo $_SERVER, ":", $_ENV;
+"#,
+        &[("variables_order".to_string(), "GPCSE".to_string())],
+    );
+    assert_eq!(output.stdout, "5:replaced");
 }
 
 /// Verifies `getenv` releases an owned temporary used as the variable name.

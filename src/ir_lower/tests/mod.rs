@@ -698,6 +698,25 @@ fn builtin_runtime_calls_use_descriptor_result_representations() {
     );
 }
 
+/// A whole environment is a hash of strings at both the checker and backend boundaries.
+#[test]
+fn getenv_without_a_name_returns_a_string_hash_on_all_targets() {
+    let source = "<?php function snapshot(): array<string, string> { return getenv(); }";
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = lower_source_at_for_target(
+            source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
+        );
+        let text = print_module(&module);
+        assert!(
+            text.lines().any(|line| line.contains("runtime.getenv")
+                && line.contains("Heap(Hash) php=array<string, string>")),
+            "{name}: {text}"
+        );
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
 /// Verifies `count` uses its typed runtime operation for concrete and dynamic values.
 #[test]
 fn count_uses_typed_runtime_lowering() {
