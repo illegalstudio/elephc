@@ -69,6 +69,39 @@ fn test_enum_argument_boundaries_weak_integer_range_no_ir_opt() {
     without_ir_opt(test_enum_argument_boundaries_weak_integer_range);
 }
 
+/// Int-backed `from()`/`tryFrom()` refuse numeric strings outside the int range, as PHP's
+/// weak int-parameter rule does, for both a string operand and a mixed string payload.
+#[test]
+fn test_enum_backing_from_refuses_out_of_range_numeric_strings() {
+    let out = compile_and_run(r#"<?php
+enum RangeBacked: int { case A = 0; case B = 1; case M = PHP_INT_MAX; }
+foreach (["1e999", "9223372036854775808", " 1e20 ", "-1e20", "9223372036854775807",
+    "-9223372036854775809", "1.0", " 1 ", "abc"] as $s) {
+    try { var_dump(RangeBacked::tryFrom($s)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+try { RangeBacked::from("1e999"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+function range_mixed(mixed $v): void {
+    try { var_dump(RangeBacked::tryFrom($v)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+range_mixed("1e999");
+range_mixed("9223372036854775808");
+range_mixed("1");
+"#);
+    let refused = "RangeBacked::tryFrom(): Argument #1 ($value) must be of type int, string given\n";
+    assert_eq!(
+        out,
+        format!(
+            "{refused}{refused}{refused}{refused}enum(RangeBacked::M)\nNULL\nenum(RangeBacked::B)\nenum(RangeBacked::B)\n{refused}RangeBacked::from(): Argument #1 ($value) must be of type int, string given\n{refused}{refused}enum(RangeBacked::B)\n"
+        )
+    );
+}
+
+/// Out-of-range backing strings are refused with EIR optimization disabled.
+#[test]
+fn test_enum_backing_from_refuses_out_of_range_numeric_strings_no_ir_opt() {
+    without_ir_opt(test_enum_backing_from_refuses_out_of_range_numeric_strings);
+}
+
 /// Lossy weak integer binding reports the original float or quoted numeric-string value.
 #[test]
 fn test_enum_argument_boundaries_weak_integer_precision() {

@@ -141,7 +141,6 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     emit_string_result_to_int_checked(ctx, &string_invalid);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&string_invalid);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
     // -- refusal: one shared tail names the value as PHP does (`array`, `null`, the object's
     // class, `Closure`, ...) and throws the TypeError --
     ctx.emitter.label(&l_refuse);

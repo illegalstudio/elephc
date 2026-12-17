@@ -130,3 +130,20 @@ echo "end\n";
     assert_eq!(output.stdout, "dtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\ndtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\ndtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\nend\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
+
+/// A mixed numeric string returned through a declared `int` is refused when it is outside the
+/// int range, like PHP's weak return coercion, while an in-range one still binds.
+#[test]
+fn test_declared_int_return_refuses_out_of_range_numeric_string() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function pass(mixed $v): int { return $v; }
+foreach (["1e999", "9223372036854775808", "9223372036854775807", " 7 "] as $s) {
+    try { var_dump(pass(str_repeat($s, 1))); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "pass(): Return value must be of type int, string returned\npass(): Return value must be of type int, string returned\nint(9223372036854775807)\nint(7)\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
