@@ -534,6 +534,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub classes: &'m HashMap<String, ClassInfo>,
     pub enums: &'m HashMap<String, EnumInfo>,
     pub interfaces: &'m HashMap<String, InterfaceInfo>,
+    /// Class-like constants proven not to lead back to themselves.
+    finite_constants: crate::types::checker::constant_cycles::FiniteConstants,
     pub declared_trait_names: &'m [String],
     pub declared_trait_methods:
         &'m HashMap<String, HashMap<String, crate::ir::TraitMethodInfo>>,
@@ -850,6 +852,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             local_slots: HashMap::new(),
             local_kinds: HashMap::new(),
             local_types: env,
+            finite_constants: Default::default(),
             initialized_slots: HashSet::new(),
             assigned_php_local_slots: HashSet::new(),
             functions,
@@ -1358,11 +1361,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns a class or interface constant expression resolved with PHP lookup order.
+    ///
+    /// A constant whose initializer leads back to itself answers the `Error` PHP throws when it
+    /// is read, so no caller follows the cycle.
     pub(crate) fn scoped_constant_value(
         &self,
         class_name: &str,
         const_name: &str,
     ) -> Option<crate::parser::ast::Expr> {
+        let scopes = crate::types::checker::constant_cycles::ConstantScopes {
+            classes: self.classes, interfaces: self.interfaces, enums: self.enums,
+            finite: &self.finite_constants,
+        };
+        if let Some((message, span)) = scopes.self_reference(class_name, const_name) {
+            return Some(crate::types::checker::deferred_default_error(message, span));
+        }
         let mut current = Some(class_name);
         while let Some(name) = current {
             if let Some(info) = self.classes.get(name) {
