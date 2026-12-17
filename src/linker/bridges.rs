@@ -2058,17 +2058,19 @@ mod tests {
     }
 
     /// The source-tree locator searches only the compiler's own Cargo output directories and
-    /// ignores the per-bridge environment override.
+    /// ignores the per-bridge environment override. Those directories follow
+    /// `CARGO_TARGET_DIR`, which may lie outside the tree, so they are compared with the
+    /// locator's own list rather than with the tree's path; only the library's build directory
+    /// is always inside it.
     #[test]
     fn source_tree_locator_searches_only_the_compiler_tree() {
         let _locator = ActiveLocator::install(BridgeLocator::SourceTree);
         let crypto = bridge_for_library("elephc_crypto").expect("crypto bridge");
         assert!(crypto.override_dir().is_none());
         let tree = locator::compiler_source_tree();
-        assert!(crypto
-            .archive_search_dirs()
-            .iter()
-            .all(|directory| directory.starts_with(&tree)));
+        let searched = crypto.archive_search_dirs();
+        assert_eq!(searched, locator::source_tree_output_dirs(&tree));
+        assert!(searched[0].starts_with(locator::library_bridge_target_dir(&tree)));
         assert_eq!(crypto.find_workspace(), Some(tree));
     }
 
