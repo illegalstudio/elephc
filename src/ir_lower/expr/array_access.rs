@@ -551,6 +551,21 @@ fn lower_array_access_from_values_with_receiver_pins(
         crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
         return lower_null(ctx, expr);
     }
+    // `isset($s['a'])` / `$s['a'] ?? $d`: a probe never coerces a non-numeric literal offset
+    // to `0`; PHP answers `false` / the default. Ordinary reads are refused by the checker.
+    if !warn_on_missing
+        && array_value.ir_type == IrType::Str
+        && matches!(&index.kind, ExprKind::StringLiteral(value)
+            if crate::types::parse_php_string_offset_literal(value).is_none())
+    {
+        super::unpin_in_flight_owners(ctx, receiver_pins, expr.span);
+        crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
+        let null = lower_null(ctx, expr);
+        if let Some(owner) = receiver_owner {
+            return super::string_offset_owners::finish_read(ctx, null, owner, expr.span);
+        }
+        return stabilize_borrowed_result_and_release_receiver(ctx, array_value, null, expr.span);
+    }
     let op = match array_value.ir_type {
         IrType::Heap(IrHeapKind::Array) => {
             // Nullable scalar keys carry an inline tag. Preserve null as the empty-string

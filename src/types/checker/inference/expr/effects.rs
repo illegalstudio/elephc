@@ -321,9 +321,13 @@ impl Checker {
                     // `isset($never)` / `unset($never)` are exactly the constructs PHP provides
                     // for probing storage that may never have been declared, so a never-declared
                     // chain root reads as `null` for the operand.
+                    // Only `isset()` reaches through a scalar on the chain spine and answers
+                    // `false`; `unset()` throws `Cannot unset offset in a non-array variable`.
+                    let is_isset = php_symbol_key(builtin_name) == "isset";
                     for arg in &expanded_args {
                         let probe = null_probe::begin_null_probe_root(self, arg, env);
-                        let effects = self.infer_non_reading_arg_assignment_effects(arg, env);
+                        let effects =
+                            self.infer_non_reading_arg_assignment_effects(arg, env, is_isset);
                         null_probe::end_null_probe_root(probe, env);
                         effects?;
                     }
@@ -797,10 +801,14 @@ impl Checker {
     }
 
     /// Infers effects for a language-construct operand without treating properties as reads.
+    ///
+    /// With `probe` set (`isset()`), the inner part of an offset chain is inferred as a null
+    /// probe, so `isset($int['a']['b'])` answers `false` instead of `Cannot index non-array`.
     fn infer_non_reading_arg_assignment_effects(
         &mut self,
         arg: &Expr,
         env: &mut TypeEnv,
+        probe: bool,
     ) -> Result<(), CompileError> {
         match &arg.kind {
             ExprKind::PropertyAccess { object, .. } => {
@@ -813,12 +821,16 @@ impl Checker {
                 Ok(())
             }
             ExprKind::ArrayAccess { array, index } => {
-                self.infer_type_with_assignment_effects(array, env)?;
+                if probe {
+                    self.infer_null_probe_operand_with_effects(array, env)?;
+                } else {
+                    self.infer_type_with_assignment_effects(array, env)?;
+                }
                 self.infer_type_with_assignment_effects(index, env)?;
                 Ok(())
             }
             ExprKind::NamedArg { value, .. } => {
-                self.infer_non_reading_arg_assignment_effects(value, env)
+                self.infer_non_reading_arg_assignment_effects(value, env, probe)
             }
             _ => {
                 self.infer_type_with_assignment_effects(arg, env)?;
