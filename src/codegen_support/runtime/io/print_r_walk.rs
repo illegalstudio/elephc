@@ -278,8 +278,9 @@ fn emit_print_r_str_key_linux_x86_64(emitter: &mut Emitter) {
 }
 
 /// `__rt_print_r_value`: render one PHP value (no type wrapper). Tags 4/5 recurse
-/// into the array walkers, tag 7 unboxes a Mixed cell and redispatches, scalars
-/// render directly, null/object render nothing/Array-header only.
+/// into the array walkers, tag 6 into the object walker, tag 7 unboxes a Mixed cell
+/// and redispatches, tag 9 renders `Resource id #N` (open or closed), scalars render
+/// directly, and null renders nothing.
 /// Input: AArch64 x0=tag x1=lo x2=hi x3=nested_base / x86_64 rdi=tag rsi=lo rdx=hi rcx=nested_base.
 pub fn emit_print_r_value(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
@@ -315,6 +316,8 @@ pub fn emit_print_r_value(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_pr_val_hash");                               // recurse into the hash walker
     emitter.instruction("cmp x0, #6");                                          // tag 6 = object
     emitter.instruction("b.eq __rt_pr_val_obj");                                // recurse into the object walker
+    emitter.instruction("cmp x0, #9");                                          // tag 9 = resource
+    emitter.instruction("b.eq __rt_pr_val_res");                                // render `Resource id #N`
     emitter.instruction("b __rt_pr_val_done");                                  // tag 8 null → render nothing
 
     emitter.label("__rt_pr_val_int");
@@ -368,6 +371,16 @@ pub fn emit_print_r_value(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_print_r_object");                              // recurse into the object walker
     emitter.instruction("b __rt_pr_val_done");                                  // value rendered
 
+    emitter.label("__rt_pr_val_res");
+    abi::emit_symbol_address(emitter, "x1", "_resource_id_prefix");             // load the `Resource id #` prefix
+    emitter.instruction("mov x2, #13");                                         // len("Resource id #") = 13
+    emitter.instruction("bl __rt_pr_write");                                    // write the prefix through the print_r writer
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the native resource payload
+    emitter.instruction("bl __rt_resource_id_of");                              // resolve the payload (open or closed) to its PHP resource id
+    emitter.instruction("bl __rt_itoa");                                        // x1=digits ptr, x2=digits len
+    emitter.instruction("bl __rt_pr_write");                                    // write the resource id digits
+    emitter.instruction("b __rt_pr_val_done");                                  // value rendered
+
     emitter.label("__rt_pr_val_mixed");
     emitter.instruction("ldr x0, [sp, #0]");                                    // boxed Mixed cell pointer
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=inner tag, x1=lo, x2=hi
@@ -411,6 +424,8 @@ fn emit_print_r_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_pr_val_hash_x86");                             // recurse into the hash walker
     emitter.instruction("cmp rax, 6");                                          // tag 6 = object
     emitter.instruction("je __rt_pr_val_obj_x86");                              // recurse into the object walker
+    emitter.instruction("cmp rax, 9");                                          // tag 9 = resource
+    emitter.instruction("je __rt_pr_val_res_x86");                              // render `Resource id #N`
     emitter.instruction("jmp __rt_pr_val_done_x86");                            // tag 8 null → render nothing
 
     emitter.label("__rt_pr_val_int_x86");
@@ -466,6 +481,17 @@ fn emit_print_r_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_pr_val_done_x86");                             // a null instance renders nothing
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // base = the nested paren indent
     emitter.instruction("call __rt_print_r_object");                            // recurse into the object walker
+    emitter.instruction("jmp __rt_pr_val_done_x86");                            // value rendered
+
+    emitter.label("__rt_pr_val_res_x86");
+    abi::emit_symbol_address(emitter, "rsi", "_resource_id_prefix");            // load the `Resource id #` prefix
+    emitter.instruction("mov edx, 13");                                         // len("Resource id #") = 13
+    emitter.instruction("call __rt_pr_write");                                  // write the prefix through the print_r writer
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the native resource payload
+    emitter.instruction("call __rt_resource_id_of");                            // resolve the payload (open or closed) to its PHP resource id
+    emitter.instruction("call __rt_itoa");                                      // rax=digits ptr, rdx=digits len
+    emitter.instruction("mov rsi, rax");                                        // digits ptr → write buffer
+    emitter.instruction("call __rt_pr_write");                                  // write the resource id digits
     emitter.instruction("jmp __rt_pr_val_done_x86");                            // value rendered
 
     emitter.label("__rt_pr_val_mixed_x86");
