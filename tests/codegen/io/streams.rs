@@ -72,6 +72,41 @@ unlink("resource.txt");
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Exclusive read/write creation must refuse a second open without truncating the file.
+#[test]
+fn test_fopen_exclusive_creation_preserves_contents() {
+    let out = compile_and_run(
+        r#"<?php
+$file = fopen("exclusive.txt", "x+");
+fwrite($file, "original");
+rewind($file);
+echo fread($file, 8), "|";
+fclose($file);
+echo @fopen("exclusive.txt", "x") === false ? "refused" : "replaced";
+echo "|", file_get_contents("exclusive.txt");
+unlink("exclusive.txt");
+"#,
+    );
+    assert_eq!(out, "original|refused|original");
+}
+
+/// Check the O_CREAT and O_EXCL bits in the native open flags for each target.
+#[test]
+fn test_fopen_exclusive_creation_target_flags() {
+    for (name, flags) in [
+        ("linux-x86_64", "mov esi, 0xC1"),
+        ("linux-aarch64", "mov x1, #0xC1"),
+        ("macos-aarch64", "mov x1, #0xA01"),
+        ("ios-arm64", "mov x1, #0xA01"),
+        ("ios-sim-arm64", "mov x1, #0xA01"),
+    ] {
+        let runtime = elephc::codegen::generate_runtime(8_388_608, Target::parse(name).unwrap());
+        let (_, exclusive) = runtime.split_once("__rt_fopen_check_x").expect("exclusive mode");
+        let (body, _) = exclusive.split_once("__rt_fopen_do_open").expect("open path");
+        assert!(body.contains(flags), "{name} missing {flags}");
+    }
+}
+
 /// Verifies fopen() returns false with a warning when opening a non-existent file for reading.
 #[test]
 fn test_fopen_missing_returns_false_and_warns() {
@@ -527,6 +562,38 @@ unlink("eof.txt");
 fn test_is_resource_true_for_stream() {
     let out = compile_and_run("<?php var_dump(is_resource(STDIN));");
     assert_eq!(out, "bool(true)\n");
+}
+
+/// A catch can see null, an open stream or false. Only the live stream needs cleanup.
+#[test]
+fn test_is_resource_narrows_fopen_in_catch() {
+    let out = compile_and_run(
+        r#"<?php
+function cleanup(bool $open): void {
+    $file = null;
+    try {
+        if (!$open) {
+            throw new RuntimeException("before open");
+        }
+        $file = @fopen("catch.txt", "x");
+        throw new RuntimeException("after open");
+    } catch (\Throwable $error) {
+        if (is_resource($file)) {
+            echo fclose($file) ? "closed" : "failed";
+        } else {
+            echo $file === null ? "null" : "refused";
+        }
+    }
+}
+cleanup(false);
+echo "|";
+cleanup(true);
+echo "|";
+cleanup(true);
+unlink("catch.txt");
+"#,
+    );
+    assert_eq!(out, "null|closed|refused");
 }
 
 /// Verifies compiled PHP output for is resource false for non resource.
