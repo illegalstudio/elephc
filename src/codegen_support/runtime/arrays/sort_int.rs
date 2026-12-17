@@ -25,25 +25,27 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.blank();
     emitter.comment(&format!("--- runtime: {} ---", label));
     emitter.label_global(label);
-
-    // -- load array metadata and set up outer loop --
-    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x1", "x0"); // x1 = array length from header
-    emitter.instruction("mov x2, x0");                                          // preserve the full indexed-array owner for slot access
-    // -- reverse-sorted fast path: a non-increasing payload becomes sorted by reversal --
-    emitter.instruction("cmp x1, #2");                                          // arrays shorter than two elements are already sorted
-    emitter.instruction(&format!("b.lt {done}"));                               // nothing to do for zero or one element
-    emitter.instruction("mov x3, #1");                                          // start the reverse-order precheck at the second element
-    emitter.label(&precheck);
-    emitter.instruction("cmp x3, x1");                                          // has the whole payload been checked?
-    emitter.instruction(&format!("b.ge {reverse_entry}"));                      // every adjacent pair was in reverse order
-    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x3", "x4", "x7");
-    emitter.instruction("sub x5, x3, #1");                                      // previous-element index
-    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "x2", "x5", "x5", "x7");
-    emitter.instruction("cmp x5, x4");                                          // compare the adjacent pair
-    if reverse {
-        emitter.instruction(&format!("b.gt {start}"));                          // ascending prefix needs the general sort
-    } else {
-        emitter.instruction(&format!("b.lt {start}"));                          // non-descending prefix needs the general sort
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            elephc_memoir::values::packed_slots::emit_packed_sort_range(
+                emitter, "x0", "x1", "x0", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
+            emitter.instruction("mov x2, #8");                                  // element size in bytes
+            abi::emit_symbol_address(emitter, "x3", thunk);
+            emitter.instruction("mov x4, #0");                                  // no user comparator for a plain sort
+            emitter.instruction("mov x5, #0");                                  // no capture environment either
+            emitter.instruction("b __rt_merge_sort");                           // tail-call the shared stable merge sort
+        }
+        Arch::X86_64 => {
+            elephc_memoir::values::packed_slots::emit_packed_sort_range(
+                emitter, "rdi", "rsi", "rdi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
+            emitter.instruction("mov edx, 8");                                  // element size in bytes
+            abi::emit_symbol_address(emitter, "rcx", thunk);
+            emitter.instruction("xor r8d, r8d");                                // no user comparator for a plain sort
+            emitter.instruction("xor r9d, r9d");                                // no capture environment either
+            emitter.instruction("jmp __rt_merge_sort");                         // tail-jump into the shared stable merge sort
+        }
     }
     emitter.instruction("add x3, x3, #1");                                      // inspect the next adjacent pair
     emitter.instruction(&format!("b {precheck}"));                              // continue the reverse-order proof

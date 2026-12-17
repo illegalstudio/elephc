@@ -4280,11 +4280,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("Box::new(ElephcEvalScope::new())",),
     },
     "src/codegen_support/runtime/arrays/usort_str.rs": {
-        "required": (
-            "emit_indexed_pair_address(",
-            "emit_load_slot_pair(",
-            "emit_store_slot_pair(",
-        ),
+        "required": ("emit_packed_sort_range(", "PackedSlotWidth::Pair"),
         "forbidden": (
             "emit_load_packed_byte_offset_word(",
             "emit_load_packed_byte_offset_word_delta(",

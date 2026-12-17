@@ -23,7 +23,7 @@ description: "Compiler internals for printf(): lowering path, type checks, and r
 - **Target strategy**: `runtime_call`
 - **Validation**: `signature`
 - **Result type source**: `declared`
-- **Result ownership**: `non_heap`
+- **Result ownership**: `may_alias_arguments`
 - **Effects**: `static (14 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`

@@ -75,6 +75,11 @@ pub fn emit_store_dynamic_hash(
     );
 }
 
+/// Publishes the new owner at a resolved dynamic-property hash slot.
+pub fn emit_publish_dynamic_hash(emitter: &mut impl crate::TargetAbi, slot: &str, owner: &str) {
+    emitter.emit_store_to_address(owner, slot, 0);
+}
+
 /// Forms the address of a declared property slot selected by its metadata byte offset.
 pub fn emit_slot_address(
     emitter: &mut impl Emitter,

@@ -581,7 +581,7 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_gc_mark_reachable_resource");
     proofs::slot(emitter, "resource", None, -1);
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                         // pass the marked resource cell using the C ABI
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the marked resource cell using the C ABI
     emitter.instruction("xor esi, esi");                                        // marking does not select a single candidate
     emitter.instruction("mov edx, 1");                                          // recursively mark the borrowed children
     crate::abi::emit_call_label(emitter, crate::gc_eval_object_children::RESOURCE_CHILDREN);

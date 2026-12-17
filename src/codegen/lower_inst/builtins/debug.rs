@@ -172,7 +172,7 @@ fn lower_print_r_runtime_flag(
             elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 1");                              // PHP echo mode always returns true
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "edi", elephc_memoir::ValueTag::STRING);                              // PHP echo mode always returns true
             ctx.emitter.instruction("xor esi, esi");                            // bool Mixed payloads do not use a high word
             elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
         }
@@ -276,17 +276,17 @@ fn emit_debug_zval_string(ctx: &mut FunctionContext<'_>) {
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
     let null_label = ctx.next_label("debug_zval_null_string");
     let done_label = ctx.next_label("debug_zval_string_done");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch);
     ctx.emitter
         .instruction(&format!("cmp {}, {}", ptr_reg, scratch));               // is this the in-band missing-string marker?
     abi::emit_branch_if_equal_wide(ctx.emitter, &null_label);                   // missing typed array entries dump as NULL
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #1");                              // runtime value tag 1 = string (x1/x2 already hold ptr/len)
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime value tag 1 = string (x1/x2 already hold ptr/len)
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // string pointer → the renderer's low payload word
-            ctx.emitter.instruction("mov edi, 1");                              // runtime value tag 1 = string
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "edi", elephc_memoir::ValueTag::STRING);                              // runtime value tag 1 = string
         }
     }
     emit_debug_zval_call(ctx);
@@ -317,10 +317,10 @@ fn emit_debug_zval_container(ctx: &mut FunctionContext<'_>, tag: Option<u8>) {
         }
         (Arch::AArch64, None) => {
             ctx.emitter.instruction("mov x1, x0");                              // container pointer → the renderer's low payload word
-            ctx.emitter.instruction("ldrb w9, [x0, #-8]");                      // heap kind: 2 indexed array, 3 hash
-            ctx.emitter.instruction("cmp w9, #3");                              // is the iterable a hash?
-            ctx.emitter.instruction("mov x9, #4");                              // runtime value tag 4 = indexed array
-            ctx.emitter.instruction("mov x10, #5");                             // runtime value tag 5 = hash
+            elephc_memoir::heap_kind::emit_load_kind_byte(ctx.emitter, "x9", "x0");                      // heap kind: 2 indexed array, 3 hash
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                              // is the iterable a hash?
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // runtime value tag 4 = indexed array
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x10", elephc_memoir::ValueTag::ASSOC_ARRAY);                             // runtime value tag 5 = hash
             ctx.emitter.instruction("csel x0, x10, x9, eq");                    // pick the walker the block's layout needs
         }
         (Arch::X86_64, Some(tag)) => {
@@ -329,9 +329,9 @@ fn emit_debug_zval_container(ctx: &mut FunctionContext<'_>, tag: Option<u8>) {
         }
         (Arch::X86_64, None) => {
             ctx.emitter.instruction("mov rsi, rax");                            // container pointer → the renderer's low payload word
-            ctx.emitter.instruction("mov edi, 4");                              // runtime value tag 4 = indexed array
-            ctx.emitter.instruction("mov ecx, 5");                              // runtime value tag 5 = hash
-            ctx.emitter.instruction("cmp BYTE PTR [rax - 8], 3");               // heap kind: 2 indexed array, 3 hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "edi", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // runtime value tag 4 = indexed array
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "ecx", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // runtime value tag 5 = hash
+            elephc_memoir::heap_kind::emit_compare_kind_x86_64(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);               // heap kind: 2 indexed array, 3 hash
             ctx.emitter.instruction("cmove edi, ecx");                          // pick the walker the block's layout needs
         }
     }

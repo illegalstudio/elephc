@@ -38,7 +38,7 @@ use crate::codegen_support::callable_descriptor::{
     CALLABLE_DESC_NAME_LENGTH_OFFSET, CALLABLE_DESC_NAME_OFFSET,
     CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET,
 };
-use crate::codegen_support::platform::Arch;
+use elephc_memoir::callables::layout::{self, DescriptorField};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::runtime::CleanupScope;
 use crate::codegen_support::{abi, emit::Emitter};
@@ -144,7 +144,7 @@ fn emit_register(emitter: &mut Emitter) {
         a.store(argument, slot);
     }
     a.li(ret, NODE_BYTES);
-    a.call("__rt_heap_alloc");
+    elephc_memoir::buffers::owned_bytes::emit_allocate(a.e);
     a.li(t0, 0);
     a.store_word(t0, ret, NODE_NEXT);
     a.store_word(t0, ret, NODE_CALLING);
@@ -224,19 +224,11 @@ fn emit_call(emitter: &mut Emitter) {
 /// Calls the tick function with the inputs the protected boundary retained, then drops the
 /// value it returns.
 fn call_body(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            // -- pass the retained descriptor, arguments and scope to the owned-args call --
-            emitter.instruction("ldr x0, [sp, #224]");                          // reload the descriptor owner the boundary retained
-            emitter.instruction("ldr x1, [sp, #232]");                          // reload the argument container owner
-            emitter.instruction("ldr x2, [sp, #240]");                          // reload the registration site's scope word
-        }
-        Arch::X86_64 => {
-            // -- pass the retained descriptor, arguments and scope to the owned-args call --
-            emitter.instruction("mov rdi, QWORD PTR [rsp + 224]");              // reload the descriptor owner the boundary retained
-            emitter.instruction("mov rsi, QWORD PTR [rsp + 232]");              // reload the argument container owner
-            emitter.instruction("mov rdx, QWORD PTR [rsp + 240]");              // reload the registration site's scope word
-        }
+    for index in 0..3 {
+        let destination = abi::int_arg_reg_name(emitter.target, index);
+        elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(
+            emitter, index, destination,
+        );
     }
     abi::emit_call_label(emitter, "__rt_callable_invoke_owned_descriptor_args");
     abi::emit_call_label(emitter, "__rt_decref_mixed");

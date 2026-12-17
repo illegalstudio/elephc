@@ -35,9 +35,9 @@ pub fn emit_usort(emitter: &mut Emitter) {
         Arch::AArch64 => {
             emitter.instruction("mov x4, x0");                                  // user comparator address for the thunk
             emitter.instruction("mov x5, x2");                                  // optional capture environment for the thunk
-            emitter.instruction("ldr x6, [x1]");                                // x6 = element count from the array header
-            emitter.instruction("lsl x6, x6, #3");                              // x6 = payload size in bytes (8-byte slots)
-            emitter.instruction("add x0, x1, #24");                             // x0 = first payload slot, past the array header
+            elephc_memoir::values::packed_slots::emit_packed_sort_range(
+                emitter, "x0", "x6", "x1", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction("mov x1, x6");                                  // x1 = payload size in bytes
             emitter.instruction("mov x2, #8");                                  // element size in bytes
             abi::emit_symbol_address(emitter, "x3", "__rt_msort_cmp_user");
@@ -47,9 +47,9 @@ pub fn emit_usort(emitter: &mut Emitter) {
             emitter.instruction("mov r8, rdi");                                 // user comparator address for the thunk
             emitter.instruction("mov r9, rdx");                                 // optional capture environment for the thunk
             emitter.instruction("mov rdi, rsi");                                // rdi = array pointer
-            emitter.instruction("mov rsi, QWORD PTR [rdi]");                    // rsi = element count from the array header
-            emitter.instruction("shl rsi, 3");                                  // rsi = payload size in bytes (8-byte slots)
-            emitter.instruction("add rdi, 24");                                 // rdi = first payload slot, past the array header
+            elephc_memoir::values::packed_slots::emit_packed_sort_range(
+                emitter, "rdi", "rsi", "rdi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction("mov edx, 8");                                  // element size in bytes
             abi::emit_symbol_address(emitter, "rcx", "__rt_msort_cmp_user");
             emitter.instruction("jmp __rt_merge_sort");                         // tail-jump into the shared stable merge sort

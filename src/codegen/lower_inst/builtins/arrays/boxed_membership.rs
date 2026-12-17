@@ -120,13 +120,13 @@ pub(super) fn lower_dynamic_array_search(
             ctx.emitter.instruction(&format!("cbz x0, {miss}"));                // zero reports that no element was equal
             ctx.emitter.instruction("cmn x2, #1");                              // a high word of -1 marks an integer key
             ctx.emitter.instruction(&format!("b.ne {string_key}"));             // string keys box with the string tag
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer key
             ctx.emitter.instruction("mov x2, xzr");                             // integer Mixed payloads do not use a high word
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("b {done}"));                      // skip the string and miss boxing paths
             ctx.emitter.label(&string_key);
-            ctx.emitter.instruction("mov x0, #1");                              // runtime tag 1 = string key, x1/x2 = pointer/length
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string key, x1/x2 = pointer/length
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("b {done}"));                      // skip the miss boxing path
         }
         Arch::X86_64 => {
@@ -135,13 +135,13 @@ pub(super) fn lower_dynamic_array_search(
             ctx.emitter.instruction("cmp rdx, -1");                             // a high word of -1 marks an integer key
             ctx.emitter.instruction(&format!("jne {string_key}"));              // string keys box with the string tag
             ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer key, rdi = key
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);                            // runtime tag 0 = integer key, rdi = key
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("jmp {done}"));                    // skip the string and miss boxing paths
             ctx.emitter.label(&string_key);
             ctx.emitter.instruction("mov rsi, rdx");                            // move the string-key length into the Mixed high word
-            ctx.emitter.instruction("mov eax, 1");                              // runtime tag 1 = string key, rdi = pointer
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string key, rdi = pointer
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("jmp {done}"));                    // skip the miss boxing path
         }
     }

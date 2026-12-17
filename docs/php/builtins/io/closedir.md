@@ -1,18 +1,18 @@
 ---
 title: "closedir()"
-description: "Closes a directory handle, defaulting to the last directory opened."
+description: "Closes directory handle."
 ---
 
 ## closedir()
 
 ```php
-function closedir(resource $dir_handle = null): void
+function closedir(resource $dir_handle): void
 ```
 
-Closes a directory handle, defaulting to the last directory opened.
+Closes directory handle.
 
 **Parameters**:
-- `$dir_handle` (`resource`), default `null`, optional
+- `$dir_handle` (`resource`)
 
 **Returns**: `void`
 
