@@ -185,6 +185,8 @@ impl Checker {
         } else {
             (self.narrow_to(&current, &target), self.narrow_complement(&current, &target))
         };
+        let matched = preserve_boxed_resource_view(&current, matched);
+        let complement = preserve_boxed_resource_view(&current, complement);
         // Only publish a resource guard when it selects a subset of the known types.
         // An unchanged view would still mark the local as guarded storage.
         if matches!(target, GuardTarget::AnyResource) && matched == complement {
@@ -712,5 +714,14 @@ fn guard_matches(checker: &Checker, member: &PhpType, target: &GuardTarget) -> b
         }
         GuardTarget::Exact(PhpType::Bool) => matches!(member, PhpType::Bool | PhpType::False),
         GuardTarget::Exact(target) => member == target,
+    }
+}
+
+/// Keeps the resource box and its cleanup ownership when a guard selects its resource value.
+fn preserve_boxed_resource_view(storage: &PhpType, view: PhpType) -> PhpType {
+    if matches!(view, PhpType::Resource(_)) && storage.codegen_repr() == PhpType::Mixed {
+        PhpType::Union(vec![view])
+    } else {
+        view
     }
 }

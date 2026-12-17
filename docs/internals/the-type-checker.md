@@ -882,7 +882,10 @@ Inside an `if` (or ternary) guarded by a type predicate, the checker narrows the
 For example, a `catch` can see `null|resource<stream>|bool` when the `try` assigns
 `fopen()` to a local initialized to `null`. The true branch sees `resource<stream>`
 and can call `fclose($file)`. The false branch keeps the original union because a
-closed handle also fails `is_resource()`.
+closed handle also fails `is_resource()`. When a guard selects a single resource
+from boxed storage, the checker keeps it in a one-member union. This lets a function
+with an inferred return type pass the live handle and its ownership to the caller
+instead of returning the numeric resource ID.
 
 `is_real` is an extension float guard only where extensions are enabled. A physical PHP
 statement under `--strict-php` does not narrow through a user function named `is_real`;
