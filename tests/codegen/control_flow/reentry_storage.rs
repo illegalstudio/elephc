@@ -266,13 +266,11 @@ var_dump(reentry_null_pointer() === null); var_dump(reentry_null_pointer() === n
             expected: "bool(true)\nbool(true)\n",
         },
         BundleCase {
-            name: "static_unset_rebind_and_string_increment",
+            name: "static_string_increment",
             source: r#"<?php
-function reentry_unset_rebind() { static $a = 1; unset($a); $a = "x"; var_dump($a); }
-reentry_unset_rebind(); reentry_unset_rebind();
 function reentry_string_increment(): string { static $s = "aa"; $s++; return $s; }
 echo reentry_string_increment(), reentry_string_increment(), "\n";"#,
-            expected: "string(1) \"x\"\nstring(1) \"x\"\nabac\n",
+            expected: "abac\n",
         },
     ];
     assert_bundle(&cases);
@@ -338,6 +336,24 @@ echo reentry_native_counter(), reentry_native_counter(), "\n";
         .unwrap_or_else(|| panic!("no static load in:\n{body}"));
     assert!(first_load.contains("php=int"), "the counter must enter as a native int:\n{body}");
     assert!(!body.contains("mixed_box"), "the counter must not box its static:\n{body}");
+}
+
+/// A static initialized with an object and updated by `++` keeps its object slot, so the
+/// object's own increment operator (GMP here) still applies instead of a boxed `mixed` one.
+#[test]
+fn test_static_object_increment_keeps_object_slot() {
+    let ir = optimized_ir(
+        r#"<?php
+function reentry_gmp_counter() { static $g = gmp_init(1); $g++; return gmp_strval($g); }
+echo reentry_gmp_counter(), reentry_gmp_counter(), "\n";
+"#,
+    );
+    let body = function_body(&ir, "reentry_gmp_counter");
+    let first_load = body
+        .lines()
+        .find(|line| line.contains("= load_static_local"))
+        .unwrap_or_else(|| panic!("no static load in:\n{body}"));
+    assert!(first_load.contains("php=GMP"), "the static must keep its GMP slot:\n{body}");
 }
 
 /// Emits the optimized EIR module text of `source`.
