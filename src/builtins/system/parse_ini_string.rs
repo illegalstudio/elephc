@@ -15,6 +15,9 @@
 //!   are read at run time.
 //! - `check` refuses an array at the `bool` and `int` parameters, which the registry's own
 //!   pass does not do for scalar types other than `string` (#2884).
+//! - The arguments reach the lowering unconverted (`PreserveValues`): it binds all three by
+//!   PHP's parameter rules, left to right, so a value known only at run time is refused or
+//!   converted as PHP would, and the first refused argument is the one the `TypeError` names.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -23,7 +26,10 @@ use crate::types::PhpType;
 builtin! {
     contract: "parse_ini_string",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ParseIniString),
+    semantics: crate::builtins::semantics::BuiltinSemantics {
+        argument_lowering: crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues,
+        ..crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ParseIniString)
+    },
 }
 
 /// Refuses what php's `string $ini_string`, `bool $process_sections` and `int $scanner_mode`

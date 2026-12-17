@@ -9,10 +9,13 @@
 //! - The lowering of `parse_ini_string()` (`crate::codegen::lower_inst::builtins::parse_ini`).
 //!
 //! Key details:
-//! - Arguments: the input's pointer and length, the scanner mode, whether sections are kept,
-//!   the program's lookup tables (`layout::ENV_*`) and the source name record (a pointer to
+//! - Arguments: the input's pointer and length, the scanner mode, a flags word, the program's
+//!   lookup tables (`layout::ENV_*`) and the source name record (a pointer to
 //!   `[pointer, length]`, null for php-src's `Unknown`). The answer is a boxed `Mixed`: the
 //!   array, or `false`.
+//! - Bit 0 of the flags word keeps sections; bit 1 hands the input over: it is a heap string the
+//!   caller owns no more, freed as soon as it is copied, or before the "Invalid scanner mode"
+//!   warning, so no warning handler that throws can leak it.
 //! - The mode is cast to a C `int` as php-src does; anything but `INI_SCANNER_NORMAL`,
 //!   `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` warns "Invalid scanner mode" and answers false.
 //!   The input ends at its first NUL byte, as php-src's `strlen()` does.
@@ -46,7 +49,7 @@ pub(crate) const CORE: &str = "__rt_parse_ini_core";
 /// The cleanup callback's symbol.
 const UNWIND: &str = "__rt_parse_ini_unwind";
 
-// Frame slots.
+// Frame slots; 8 is the context pointer (`ops::CTX`).
 const INPUT: usize = 16;
 const LEN: usize = 24;
 const MODE: usize = 32;
@@ -68,7 +71,9 @@ const DIGITS: usize = 176;
 /// pointer), two unused words and the GC owner visitor.
 const GUARD: usize = 224;
 const GUARD_BYTES: usize = 48;
-const FRAME: usize = 240;
+/// Whether the input is the caller's heap string to free once copied.
+const OWNED: usize = 232;
+const FRAME: usize = 256;
 
 /// The cleanup callback's frame.
 const UNWIND_FRAME: usize = 32;
@@ -86,9 +91,9 @@ pub(crate) fn emit_parse_ini(emitter: &mut Emitter) {
     memory::emit_ini_memory(emitter);
 }
 
-/// Emits `__rt_parse_ini_core(input, len, mode, sections, env, fname)`.
+/// Emits `__rt_parse_ini_core(input, len, mode, flags, env, fname)`.
 fn emit_core(emitter: &mut Emitter) {
-    assert!(FRAME - 16 >= GUARD && FRAME % 16 == 0);
+    assert!(FRAME - 16 >= OWNED && OWNED > GUARD && FRAME % 16 == 0);
     assert!(GUARD - GUARD_BYTES >= DIGITS && DIGITS - DIGITS_BYTES >= BOX);
     assert!(SYMS - 32 > COUNT);
     emitter.blank();
@@ -100,6 +105,7 @@ fn emit_core(emitter: &mut Emitter) {
         let argument = a.arg(index);
         a.store(argument, slot);
     }
+    split_flags(&mut a);
     check_mode(&mut a);
     truncate_at_nul(&mut a);
     allocate_context(&mut a);
@@ -117,6 +123,32 @@ fn emit_core(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
+/// Splits the flags word: bit 0 stays in `SECTIONS`, bit 1 moves to `OWNED`.
+fn split_flags(a: &mut Asm<'_>) {
+    let [t0, t1, t2, ..] = a.t;
+    a.load(t0, SECTIONS);
+    a.mov(t1, t0);
+    a.li(t2, 2);
+    ops::and(a, t1, t2);
+    a.store(t1, OWNED);
+    a.li(t2, 1);
+    ops::and(a, t0, t2);
+    a.store(t0, SECTIONS);
+}
+
+/// Frees an input handed over by the caller (`OWNED`), once nothing reads it any more.
+fn release_owned_input(a: &mut Asm<'_>, kept: &str) {
+    let [t0, ..] = a.t;
+    let ret = a.ret;
+    a.load(t0, OWNED);
+    a.bri(Cond::Eq, t0, 0, kept);
+    a.load(ret, INPUT);
+    a.call("__rt_heap_free_safe");
+    a.li(t0, 0);
+    a.store(t0, OWNED);
+    a.label(kept);
+}
+
 /// `init_ini_scanner()`: the `(int)` mode must name a scanner mode.
 fn check_mode(a: &mut Asm<'_>) {
     let [t0, t1, t2, ..] = a.t;
@@ -126,6 +158,8 @@ fn check_mode(a: &mut Asm<'_>) {
     a.bri(Cond::Lt, t0, 0, "invalid_mode");
     a.bri(Cond::Le, t0, MODE_TYPED, "mode_checked");
     a.label("invalid_mode");
+    a.note("-- the warning's handler can throw: an input handed over is freed first --");
+    release_owned_input(a, "invalid_mode_input_kept");
     send_text(a, "_rt_warning_prefix", "Warning: ".len());
     a.note("-- the closing newline completes the warning --");
     send_ini_text(a, "_ini_text_scanner_mode");
@@ -197,6 +231,8 @@ fn allocate_context(a: &mut Asm<'_>) {
     a.addi(t1, 1);
     a.addi(t3, 1);
     a.bri(Cond::Lo, t3, PAD as i64, "pad");
+    a.note("-- the copy is made: an input handed over is not needed any more --");
+    release_owned_input(a, "copied_input_kept");
 
     a.note("-- the scanner's state stack: one byte per nested state --");
     a.load(ret, LEN);

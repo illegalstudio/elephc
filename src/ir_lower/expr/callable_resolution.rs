@@ -489,7 +489,11 @@ pub(super) fn lower_static_callable_call(
                     }
                 }
             }
-            let builtin_mismatch = if enforce_signature && statically_positional {
+            // A builtin that binds its arguments at run time refuses them there, left to right
+            // and after the conversions before them ran, as PHP does.
+            let runtime_binding =
+                super::function_calls::builtin_binds_arguments_at_runtime(&function_name);
+            let builtin_mismatch = if enforce_signature && statically_positional && !runtime_binding {
                 sig.as_ref().and_then(|sig| {
                     let regular = crate::types::call_args::regular_param_count(sig);
                     callback_args.iter().enumerate().find_map(|(index, arg)| {
@@ -551,6 +555,9 @@ pub(super) fn lower_static_callable_call(
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
             ctx.call_site_span = previous_call_site;
             box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
+            super::function_calls::box_object_builtin_operands(
+                ctx, &function_name, sig.as_ref(), &mut operands, expr.span,
+            );
             let php_type = static_callable_builtin_result_type(
                 ctx,
                 &function_name,

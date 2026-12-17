@@ -1562,12 +1562,12 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
-            // `parse_ini_string()` boxes its `array|false`, and its wrapper binds
-            // `$process_sections` and `$scanner_mode` itself, by the caller's `strict_types`,
-            // as `set_time_limit()`'s does below.
+            // `parse_ini_string()` boxes its `array|false`, and its wrapper binds its three
+            // arguments itself, left to right and by the caller's `strict_types`, as
+            // `set_time_limit()`'s does below.
             RuntimeFnId::ParseIniString => {
                 sig.return_type = PhpType::Mixed;
-                for index in [1, 2] {
+                for index in [0, 1, 2] {
                     set_callable_param_type(sig, index, PhpType::Mixed);
                     if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
                         *type_expr = None;
@@ -1614,6 +1614,19 @@ impl RuntimeFnId {
     /// coercive, because those runtimes pass a weak scope.
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
         matches!(self, RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString)
+    }
+
+    /// Returns whether this target's lowering binds every argument itself, left to right by
+    /// PHP's parameter rules at run time, from the caller's values
+    /// (`BuiltinArgumentLowering::PreserveValues`).
+    ///
+    /// A static callable's compile-time type guard leaves such a call to that binding, so the
+    /// first argument PHP refuses is the one named, after the conversions before it ran. That
+    /// binding reads an object (its `Stringable` test, `__toString()`, its runtime class name)
+    /// from a boxed value, so an object argument reaches it boxed even when its class is known
+    /// statically.
+    pub const fn binds_arguments_at_runtime(self) -> bool {
+        matches!(self, RuntimeFnId::ParseIniString)
     }
 
     /// Returns the conservative observable effects for this typed backend operation.

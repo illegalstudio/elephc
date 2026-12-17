@@ -713,6 +713,202 @@ parse_ini_string(): Argument #2 ($process_sections) must be of type bool, int gi
     );
 }
 
+/// `$ini_string` binds first, by PHP's coercive rules: scalars convert, `null` deprecates, a
+/// `Stringable` object converts through `__toString()` before a later argument is refused, and
+/// an array, a plain object, a resource or a closure throws naming argument #1, whether the value
+/// is known statically, only at run time, or reaches the builtin through a string callable.
+#[test]
+fn test_parse_ini_string_binds_its_text_like_php() {
+    let output = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $level, string $message) {
+    echo "deprecated: ", $message, "\n";
+    return true;
+});
+class Text {
+    public function __toString(): string {
+        echo "converting\n";
+        return "from = object";
+    }
+}
+class Plain {}
+function parse(mixed $ini, mixed $sections = false, mixed $mode = 0) {
+    try {
+        echo json_encode(parse_ini_string($ini, $sections, $mode)), "\n";
+    } catch (\TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+parse("a = 1");
+parse(42);
+parse(1.5);
+parse(true);
+parse(false);
+parse(null);
+parse(null, null);
+parse([], null);
+parse([], []);
+parse([], false, null);
+parse(new Text());
+parse(new Text(), []);
+parse(new Plain());
+parse(STDIN);
+parse(fn() => 1);
+echo json_encode(parse_ini_string(new Text())), "\n";
+foreach ([new Plain(), fopen("php://memory", "r"), fn() => 1] as $value) {
+    try {
+        echo json_encode(parse_ini_string($value)), "\n";
+    } catch (\TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+$callable = "parse_ini_string";
+echo json_encode($callable(new Text())), "\n";
+try {
+    $callable(new Text(), false, []);
+} catch (\TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+"##,
+    );
+    assert_eq!(
+        output,
+        r##"{"a":"1"}
+[]
+[]
+[]
+[]
+deprecated: parse_ini_string(): Passing null to parameter #1 ($ini_string) of type string is deprecated
+[]
+deprecated: parse_ini_string(): Passing null to parameter #1 ($ini_string) of type string is deprecated
+deprecated: parse_ini_string(): Passing null to parameter #2 ($process_sections) of type bool is deprecated
+[]
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, array given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, array given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, array given
+converting
+{"from":"object"}
+converting
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, array given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Plain given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, resource given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Closure given
+converting
+{"from":"object"}
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Plain given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, resource given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Closure given
+converting
+{"from":"object"}
+converting
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, array given
+"##
+    );
+}
+
+/// Under `strict_types=1` only a string binds `$ini_string`, and its refusal comes before the
+/// flags are looked at.
+#[test]
+fn test_parse_ini_string_binds_its_text_strictly() {
+    let output = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+
+class Text {
+    public function __toString(): string {
+        return "from = object";
+    }
+}
+function parse(mixed $ini, mixed $sections = false, mixed $mode = 0) {
+    try {
+        echo json_encode(parse_ini_string($ini, $sections, $mode)), "\n";
+    } catch (\TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+parse("a = 1");
+parse(1, 1);
+parse(1, false, 1.5);
+parse(true);
+parse(null);
+parse(new Text());
+parse("a = 1", 1);
+try {
+    parse_ini_string(new Text());
+} catch (\TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+$callable = "parse_ini_string";
+try {
+    $callable(new Text(), false, []);
+} catch (\TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+"##,
+    );
+    assert_eq!(
+        output,
+        r##"{"a":"1"}
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, int given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, int given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, true given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, null given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Text given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, int given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Text given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Text given
+"##
+    );
+}
+
+/// The text a `Stringable` argument converts to is released when a later argument throws, when
+/// the invalid-mode warning's handler throws, and after a successful parse; diagnostics raised
+/// after `__toString()` still name the call's line.
+#[test]
+fn test_parse_ini_string_releases_a_converted_text() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+class Text {
+    public function __toString(): string {
+        return str_repeat("k", 3) . " = " . str_repeat("v", 40);
+    }
+}
+function parse(mixed $ini, mixed $sections = false, mixed $mode = 0) {
+    try {
+        echo json_encode(parse_ini_string($ini, $sections, $mode)), "\n";
+    } catch (\Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+}
+parse(new Text());
+parse(new Text(), [], 0);
+parse(new Text(), false, []);
+set_error_handler(function (int $level, string $message, string $file, int $line) {
+    throw new RuntimeException("$message on line $line");
+});
+parse(new Text(), false, 9);
+parse(new Text(), null);
+restore_error_handler();
+$callable = "parse_ini_string";
+echo json_encode($callable(new Text(), true)), "\n";
+echo "done\n";
+"##,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r##"{"kkk":"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"}
+TypeError: parse_ini_string(): Argument #2 ($process_sections) must be of type bool, array given
+TypeError: parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, array given
+RuntimeException: Invalid scanner mode on line 9
+RuntimeException: parse_ini_string(): Passing null to parameter #2 ($process_sections) of type bool is deprecated on line 9
+{"kkk":"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"}
+done
+"##,
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// A chain of adjacent quoted pieces grows one string instead of keeping a copy per piece: 20000
 /// pieces used to retain about 200 MB of intermediate text.
 #[test]

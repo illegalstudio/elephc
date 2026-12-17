@@ -17,10 +17,13 @@
 //!   at run time. A constant whose value cannot be resolved at compile time has no row, so its
 //!   name stays as text.
 //! - The diagnostic site is published before the operands are loaded, as for the other
-//!   helpers that warn, because publishing it clobbers the integer result register.
-//! - `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, in argument order
-//!   and by the caller's `strict_types`: a value only known at run time to be an array, an
-//!   object or (strictly) the wrong scalar throws `TypeError` instead of being cast.
+//!   helpers that warn, because publishing it clobbers the integer result register; once more
+//!   after `$ini_string` binds, since a `Stringable` argument's `__toString()` moves it.
+//! - The three arguments bind by PHP's parameter rules, left to right and by the caller's
+//!   `strict_types`, so the first one PHP refuses is the one the `TypeError` names: a value only
+//!   known at run time to be an array, an object or (strictly) the wrong scalar throws instead of
+//!   being cast. A `Stringable` object's text is a fresh heap string, guarded while the flags
+//!   bind and handed over to the core (bit 1 of its flags word), which frees it once copied.
 
 use crate::codegen::context::FunctionContext;
 use crate::codegen::{abi, CodegenIrError, Result};
@@ -30,12 +33,12 @@ use crate::codegen::const_default_values::{
 use crate::codegen_support::data_section::DataWord;
 use crate::codegen_support::runtime::ini_parse_env::{K_ARRAY, K_BINARY, K_FLOAT, K_STRING};
 use crate::codegen::lower_inst::scalar_param_guard::{
-    emit_builtin_bool_argument, emit_builtin_int_argument, BuiltinScalarParam,
+    emit_builtin_bool_argument, emit_builtin_int_argument, emit_builtin_string_argument,
+    BuiltinScalarParam,
 };
 use crate::ir::{Immediate, Instruction, RuntimeCallTarget};
 use crate::parser::ast::{Expr, ExprKind};
 
-use super::strings::load_value_as_string_to_regs;
 use super::{expect_operand, store_if_result};
 
 /// What a constant reads as inside an ini value.
@@ -52,6 +55,17 @@ enum IniConstant {
 
 /// The longest chain of constants naming constants the table follows.
 const MAX_ALIAS_DEPTH: usize = 16;
+
+// The temporary stack area the arguments bind into, in bytes from its base.
+const ARG_TEXT: usize = 0;
+const ARG_TEXT_LEN: usize = 8;
+const ARG_SECTIONS: usize = 16;
+const ARG_MODE: usize = 24;
+/// An owned `Stringable` text, or 0.
+const ARG_OWNER: usize = 32;
+/// The cleanup record that releases that text if a later argument throws.
+const ARG_RECORD: usize = 48;
+const ARG_AREA: usize = ARG_RECORD + crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
 
 /// Lowers `parse_ini_string($ini_string[, $process_sections[, $scanner_mode]])`.
 pub(crate) fn lower_parse_ini_string(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -72,6 +86,22 @@ pub(crate) fn lower_parse_ini_string(ctx: &mut FunctionContext<'_>, inst: &Instr
         inst.immediate,
         Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
     );
+    assert!(ARG_AREA % 16 == 0 && ARG_OWNER + 8 <= ARG_RECORD);
+    abi::emit_reserve_temporary_stack(ctx.emitter, ARG_AREA);
+    let param = BuiltinScalarParam { function: name, position: 1, name: "ini_string", strict };
+    emit_builtin_string_argument(ctx, inst, expect_operand(inst, 0)?, &param, ARG_OWNER)?;
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
+    abi::emit_store_to_sp(ctx.emitter, pointer, ARG_TEXT);
+    abi::emit_store_to_sp(ctx.emitter, length, ARG_TEXT_LEN);
+    // -- `__toString()` ran user code: later diagnostics name this call's line again --
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
+    // -- a later argument can throw: the record releases an owned text then --
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    for word in (0..crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE).step_by(8) {
+        abi::emit_store_to_sp(ctx.emitter, result, ARG_RECORD + word);
+    }
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
+    abi::emit_guard_owned_at_stack(ctx.emitter, result, "__rt_exception_release_owned", ARG_RECORD);
     match inst.operands.get(1).copied() {
         Some(sections) => {
             let param = BuiltinScalarParam { function: name, position: 2, name: "process_sections", strict };
@@ -79,7 +109,7 @@ pub(crate) fn lower_parse_ini_string(ctx: &mut FunctionContext<'_>, inst: &Instr
         }
         None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
     }
-    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_SECTIONS);
     match inst.operands.get(2).copied() {
         Some(mode) => {
             let param = BuiltinScalarParam { function: name, position: 3, name: "scanner_mode", strict };
@@ -87,13 +117,37 @@ pub(crate) fn lower_parse_ini_string(ctx: &mut FunctionContext<'_>, inst: &Instr
         }
         None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
     }
-    abi::emit_push_reg(ctx.emitter, result);
-    let (pointer, length) = abi::string_result_regs(ctx.emitter);
-    load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
-    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 0), pointer);
-    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 1), length);
-    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 2));
-    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 3));
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_MODE);
+    abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
+    // -- the core takes an owned text over: bit 1 of its flags word --
+    let flags = abi::int_arg_reg_name(target, 3);
+    let owned = abi::int_arg_reg_name(target, 2);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, owned, ARG_OWNER);
+    match target.arch {
+        crate::codegen::platform::Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {owned}, #0"));               // is the text an owned conversion?
+            ctx.emitter.instruction(&format!("cset {owned}, ne"));              // 1 when the core must free it
+            ctx.emitter.instruction(&format!("lsl {owned}, {owned}, #1"));      // move the flag to bit 1
+        }
+        crate::codegen::platform::Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("neg {owned}"));                   // carry set when the text is an owned conversion
+            ctx.emitter.instruction(&format!("sbb {owned}, {owned}"));          // all ones when the core must free it
+            ctx.emitter.instruction(&format!("and {owned}, 2"));                // keep bit 1 only
+        }
+    }
+    abi::emit_load_temporary_stack_slot(ctx.emitter, flags, ARG_SECTIONS);
+    match target.arch {
+        crate::codegen::platform::Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("orr {flags}, {flags}, {owned}")); // combine the sections bit and the hand-over bit
+        }
+        crate::codegen::platform::Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("or {flags}, {owned}"));           // combine the sections bit and the hand-over bit
+        }
+    }
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 2), ARG_MODE);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 0), ARG_TEXT);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 1), ARG_TEXT_LEN);
+    abi::emit_release_temporary_stack(ctx.emitter, ARG_AREA);
     abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 4), &env);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 5), 0);
     abi::emit_call_label(ctx.emitter, crate::codegen_support::runtime::PARSE_INI_CORE);
