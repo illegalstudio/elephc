@@ -13,7 +13,7 @@
 //!   it to the preheader preserves every observable result and warning.
 //! - A mutated or otherwise observed receiver keeps the per-iteration call.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     BlockId, DataPool, Effects, Function, Immediate, InstId, IrType, LocalKind, LocalSlotId, Op,
@@ -51,6 +51,10 @@ impl IrPass for ArrayFilterCountHoist {
             return false;
         }
         let escaping = address_escaping_slots(function);
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
+            return false;
+        }
         let dominance = compute_dominance(function);
         let loops = compute_loops(function, &dominance);
         if loops.is_empty() {
@@ -104,7 +108,7 @@ fn is_filter_count_call(inst: &crate::ir::Instruction) -> bool {
 
 /// Returns the block position of each instruction.
 fn instruction_positions(function: &Function) -> HashMap<InstId, (BlockId, usize)> {
-    let mut positions = HashMap::new();
+    let mut positions = HashMap::default();
     for block in &function.blocks {
         for (position, &id) in block.instructions.iter().enumerate() {
             positions.insert(id, (block.id, position));
@@ -246,7 +250,7 @@ fn apply(function: &mut Function, plan: Plan) -> bool {
     ) else {
         return false;
     };
-    replace_all_uses(function, &HashMap::from([(plan.result, result)]));
+    replace_all_uses(function, &HashMap::from_iter([(plan.result, result)]));
     if let Some(call) = function.instruction_mut(plan.call) {
         call.op = Op::Nop;
         call.operands.clear();

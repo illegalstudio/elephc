@@ -11,7 +11,7 @@
 //!   module tree itself compiled the whole compiler a second time, after the library.
 
 use crate::{
-    cli, linker, monitor, native_deps, opcache, php_ext, pipeline, project_ini, project_monitoring, repl,
+    cli, linker, monitor, native_deps, opcache, php_ext, pipeline, project_build, project_ini, project_monitoring, repl,
     test_command,
 };
 
@@ -31,6 +31,7 @@ use crate::{
 ///   (`emit_ini_override_warnings`) for compile commands.
 /// - May create temporary files during assembly and linking.
 pub fn run() {
+    crate::teardown::mark("start");
     let args: Vec<String> = std::env::args().collect();
     crate::terminal_style::init_from_args(&args);
     if cli::wants_mascotte(&args) {
@@ -42,12 +43,16 @@ pub fn run() {
         cli::Command::Repl(command) => std::process::exit(repl::run(command)),
         cli::Command::Build(mut config) => {
             apply_project_ini(&mut config);
+            apply_project_build(&mut config);
             apply_project_monitoring(&mut config);
             emit_ini_override_warnings(&config);
+            crate::teardown::process_exits_after_compile();
             pipeline::compile(config);
+            crate::teardown::mark("compile returned");
         }
         cli::Command::Run(mut command) => {
             apply_project_ini(&mut command.config);
+            apply_project_build(&mut command.config);
             apply_project_monitoring(&mut command.config);
             emit_ini_override_warnings(&command.config);
             let executable = pipeline::executable_output_path(&command.config);
@@ -66,6 +71,7 @@ pub fn run() {
             std::process::exit(crate::init::run(&command.path, command.force))
         }
     }
+    crate::teardown::mark("compiler thread joined");
 }
 
 /// Runs a built executable with the forwarded program arguments and exits with its status.
@@ -129,6 +135,15 @@ pub(crate) fn apply_project_ini(config: &mut cli::CliConfig) {
             eprintln!("error: {message}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Adds the capabilities the project's `elephc.toml` `[build] with` names (`eval` links the
+/// interpreter, as `--with-eval` does). A manifest that cannot be used stops the compile.
+fn apply_project_build(config: &mut cli::CliConfig) {
+    if let Err(message) = project_build::apply_to_build(config) {
+        eprintln!("error: {message}");
+        std::process::exit(1);
     }
 }
 

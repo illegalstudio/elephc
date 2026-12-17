@@ -15,15 +15,15 @@ use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{ClassMethod, ClassProperty, Expr, Program, StmtKind, TraitUse};
 use crate::types::traits::FlattenedClass;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 /// Retains source-member origins that flattening deliberately removes from its public schema.
 pub(crate) fn collect_trait_default_origins(
     program: &Program,
     classes: &[FlattenedClass],
 ) -> (HashMap<String, HashSet<String>>, HashSet<String>) {
-    let mut properties = HashMap::new();
-    let mut constructors = HashSet::new();
+    let mut properties = HashMap::default();
+    let mut constructors = HashSet::default();
     for statement in program {
         match &statement.kind {
             StmtKind::ClassDecl { name, properties: direct, methods, .. } => {
@@ -64,13 +64,13 @@ pub(crate) struct TraitPropertyOrigins {
 
 /// Collects [`TraitPropertyOrigins`] for every class declaration that uses traits.
 pub(crate) fn collect_trait_property_origins(program: &Program) -> TraitPropertyOrigins {
-    let mut traits = HashMap::new();
+    let mut traits = HashMap::default();
     collect_trait_declarations(program, &mut traits);
     let mut origins = TraitPropertyOrigins::default();
     collect_class_trait_origins(program, &traits, &mut origins);
-    let mut marked = HashSet::new();
+    let mut marked = HashSet::default();
     collect_class_binding_marks(program, &mut marked);
-    collect_runtime_bound(program, true, &marked, &mut HashSet::new(), &mut origins.binding);
+    collect_runtime_bound(program, true, &marked, &mut HashSet::default(), &mut origins.binding);
     origins
 }
 
@@ -80,8 +80,10 @@ pub(crate) fn collect_trait_property_origins(program: &Program) -> TraitProperty
 fn collect_class_binding_marks(program: &[crate::parser::ast::Stmt], out: &mut HashSet<String>) {
     for statement in program {
         match &statement.kind {
-            StmtKind::IncludeOnceMark { label } => {
-                if let Some(name) = crate::parser::ast::class_binding_mark_class(label.as_str()) {
+            StmtKind::IncludeOnceMark { source_path } => {
+                // A class-binding mark carries its label in the path slot (see
+                // `ir_lower::stmt::includes::lower_include_once_mark`).
+                if let Some(name) = source_path.to_str().and_then(crate::parser::ast::class_binding_mark_class) {
                     out.insert(php_symbol_key(name));
                 }
             }
@@ -295,11 +297,11 @@ fn record_collision_defaults(
     let mut held: Vec<(&str, Option<&Expr>, Option<&str>)> =
         direct.iter().map(|property| (property.name.as_str(), property.default.as_ref(), None)).collect();
     let mut collisions = Vec::new();
-    let mut property_origins = HashMap::new();
+    let mut property_origins = HashMap::default();
     for used in uses.iter().flat_map(|trait_use| &trait_use.trait_names) {
         let mut imported = Vec::new();
-        trait_properties(used.as_str(), traits, &mut HashSet::new(), &mut imported);
-        let mut contributed = HashSet::new();
+        trait_properties(used.as_str(), traits, &mut HashSet::default(), &mut imported);
+        let mut contributed = HashSet::default();
         for trait_property in imported {
             if !contributed.insert(trait_property.name.as_str()) {
                 continue;

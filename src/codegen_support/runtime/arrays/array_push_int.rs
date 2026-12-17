@@ -36,6 +36,13 @@ pub fn emit_array_push_int(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_push_int ---");
     emitter.label_global("__rt_array_push_int");
 
+    // -- a destination already promoted to hash storage (an earlier sparse/negative keyed
+    //    write converted it) appends at PHP's next integer key, not the packed length --
+    emitter.instruction("cbz x0, __rt_array_push_int_slow");                    // null receivers stay on the conservative path
+    emitter.instruction("ldr x9, [x0, #-8]");                                   // load the packed heap-kind/value_type word
+    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low byte holding the storage kind
+    emitter.instruction("cmp x9, #3");                                          // kind 3 = an earlier write already promoted this destination to a hash
+    emitter.instruction("b.eq __rt_array_push_int_already_hash");               // delegate to __rt_hash_append instead of walking packed storage
     // -- append into a unique, pre-shaped array with spare capacity without a call --
     emitter.comment("-- append into a unique array that already has scalar shape and capacity --");
     emitter.instruction("cbz x0, __rt_array_push_int_slow");                    // null receivers stay on the conservative path
@@ -109,6 +116,14 @@ pub fn emit_array_push_int(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // deallocate the stack frame
     emitter.instruction("ret");                                                 // return with x0 = new array
+
+    // -- destination already promoted to hash: append at PHP's next integer key --
+    emitter.label("__rt_array_push_int_already_hash");
+    emitter.instruction("ldr x3, [x0, #16]");                                   // runtime tag = the hash header value_type (float, bool and callable arrays keep theirs there)
+    emitter.instruction("cmp x3, #8");                                          // the never placeholder (an empty array promoted before any typed write) means int
+    emitter.instruction("csel x3, xzr, x3, eq");                                // fall back to the plain integer tag for the placeholder
+    emitter.instruction("mov x2, #0");                                          // scalar hash payloads leave the high value word empty
+    emitter.instruction("b __rt_hash_append");                                  // tail-call: insert at max(int keys) + 1, matching PHP's append rule
 }
 
 /// Emits the `__rt_array_push_int` runtime helper for x86_64 (Linux).
@@ -128,6 +143,14 @@ fn emit_array_push_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_push_int ---");
     emitter.label_global("__rt_array_push_int");
 
+    // -- a destination already promoted to hash storage (an earlier sparse/negative keyed
+    //    write converted it) appends at PHP's next integer key, not the packed length --
+    emitter.instruction("test rdi, rdi");                                       // null receivers stay on the conservative path
+    emitter.instruction("jz __rt_array_push_int_x86_slow");                     // preserve the slow path's null handling
+    emitter.instruction("mov r10, QWORD PTR [rdi - 8]");                        // load the packed heap-kind/value_type word
+    emitter.instruction("and r10, 0xff");                                       // isolate the low byte holding the storage kind
+    emitter.instruction("cmp r10, 3");                                          // kind 3 = an earlier write already promoted this destination to a hash
+    emitter.instruction("je __rt_array_push_int_already_hash");                 // delegate to __rt_hash_append instead of walking packed storage
     // -- append into a unique, pre-shaped array with spare capacity without a call --
     emitter.comment("-- append into a unique array that already has scalar shape and capacity --");
     emitter.instruction("test rdi, rdi");                                       // null receivers stay on the conservative path
@@ -190,6 +213,15 @@ fn emit_array_push_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_grow");                                // allocate a larger indexed-array backing store so the append can proceed
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the grown indexed-array pointer before writing the appended scalar slot
     emitter.instruction("jmp __rt_array_push_int_store");                       // append the scalar payload into the grown indexed-array storage
+
+    // -- destination already promoted to hash: append at PHP's next integer key --
+    emitter.label("__rt_array_push_int_already_hash");
+    emitter.instruction("xor edx, edx");                                        // scalar hash payloads leave the high value word empty
+    emitter.instruction("mov rcx, QWORD PTR [rdi + 16]");                       // runtime tag = the hash header value_type (float, bool and callable arrays keep theirs there)
+    emitter.instruction("xor r10d, r10d");                                      // zero source for the placeholder fallback
+    emitter.instruction("cmp rcx, 8");                                          // the never placeholder (an empty array promoted before any typed write) means int
+    emitter.instruction("cmove rcx, r10");                                      // fall back to the plain integer tag for the placeholder
+    emitter.instruction("jmp __rt_hash_append");                                // tail-call: insert at max(int keys) + 1, matching PHP's append rule
 }
 
 #[cfg(test)]

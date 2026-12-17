@@ -37,6 +37,7 @@ catalog_groups! {
     core,
     ctype,
     date,
+    elephc_array,
     elephc_callables,
     elephc_curl,
     elephc_image,

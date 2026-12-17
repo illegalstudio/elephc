@@ -123,9 +123,18 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 
     emitter.label("__rt_file_get_contents_fail");
-    abi::emit_symbol_address(emitter, "x1", "_diag_file_get_contents_failed_msg");
-    emitter.instruction(&format!("mov x2, #{}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length to the diagnostic helper
-    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the file_get_contents() failure warning
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_wrapper_open_fn", 0);
+    emitter.instruction("cbnz x9, __rt_file_get_contents_named");               // file() already named itself
+    emitter.instruction("mov x9, #1");                                          // a plain reader is file_get_contents()
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_wrapper_open_fn", 0);
+    emitter.label("__rt_file_get_contents_named");
+    if plat.needs_cmp_before_error_branch() {
+        emitter.instruction("neg x0, x0");                                      // Linux returns -errno: make it the positive errno
+    }
+    emitter.instruction("ldr x1, [sp, #0]");                                    // the NUL-terminated path stat/open refused
+    emitter.instruction("bl __rt_errno_open_failed");                           // "<fn>(<path>): Failed to open stream: <strerror>" like php
+    emitter.instruction("mov x9, #0");                                          // back to the fopen() wording for the next opener
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_wrapper_open_fn", 0);
     emitter.instruction("mov x1, #0");                                          // return an empty string pointer on read-path failure
     emitter.instruction("mov x2, #0");                                          // return an empty string length on read-path failure
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_offset));      // restore frame pointer and return address on the failure path
@@ -207,9 +216,18 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the owned file contents as an elephc string
 
     emitter.label("__rt_file_get_contents_fail");
-    abi::emit_symbol_address(emitter, "rdi", "_diag_file_get_contents_failed_msg"); // pass the file_get_contents() warning text pointer to the diagnostic helper
-    emitter.instruction(&format!("mov esi, {}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length to the diagnostic helper
-    emitter.instruction("call __rt_diag_warning");                              // emit or suppress the file_get_contents() failure warning
+    emitter.instruction("call __errno_location");                               // libc stat()/open() failed: find its errno cell
+    emitter.instruction("mov r8d, DWORD PTR [rax]");                            // the errno php turns into strerror's text
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_wrapper_open_fn", 0);
+    emitter.instruction("test r9, r9");                                         // did file() already name itself?
+    emitter.instruction("jnz __rt_file_get_contents_named");                    // yes: keep its name
+    emitter.instruction("mov r9, 1");                                           // a plain reader is file_get_contents()
+    abi::emit_store_reg_to_symbol(emitter, "r9", "_wrapper_open_fn", 0);
+    emitter.label("__rt_file_get_contents_named");
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", path_off));   // the NUL-terminated path stat/open refused
+    emitter.instruction("call __rt_errno_open_failed");                         // "<fn>(<path>): Failed to open stream: <strerror>" like php
+    emitter.instruction("xor r9d, r9d");                                        // back to the fopen() wording for the next opener
+    abi::emit_store_reg_to_symbol(emitter, "r9", "_wrapper_open_fn", 0);
     emitter.instruction("xor eax, eax");                                        // return an empty string pointer when the file could not be stated or opened
     emitter.instruction("xor edx, edx");                                        // return an empty string length when the file could not be stated or opened
     emitter.instruction(&format!("add rsp, {}", frame_size));                   // release the temporary Linux stat buffer and local spill slots on the failure path

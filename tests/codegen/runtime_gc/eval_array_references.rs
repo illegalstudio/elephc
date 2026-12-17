@@ -12,6 +12,7 @@ use crate::support::*;
 /// Direct, named and dynamic native calls publish boxed array replacements without losing aliases.
 #[test]
 fn test_core_eval_native_array_references_preserve_layouts_aliases_and_owners() {
+    let _eval = with_eval();
     let out = compile_and_run_with_heap_debug(r#"<?php
 function replaceEvalArray(array &$items, bool $keyed): void {
     if ($keyed) {

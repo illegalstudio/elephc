@@ -320,3 +320,61 @@ fn zero_local_slot_makes_a_slot_ineligible() {
     );
     assert!(validate_function(&function).is_ok());
 }
+
+/// A loop of `blocks` blocks, each storing its own slot and reading the previous block's: the
+/// back edge makes the liveness fixed point sweep the whole function more than once.
+fn slot_chain_loop(blocks: usize) -> Function {
+    let mut function = Function::new("chain".to_string(), IrType::I64, PhpType::Int);
+    {
+        let mut builder = Builder::new(&mut function);
+        let slots: Vec<_> = (0..blocks).map(|index| add_int_local(&mut builder, &format!("s{index}"))).collect();
+        let ids: Vec<_> = (0..blocks).map(|index| builder.create_named_block(&format!("b{index}"), vec![])).collect();
+        let exit = builder.create_named_block("exit", vec![]);
+        builder.set_entry(ids[0]);
+        for index in 0..blocks {
+            builder.position_at_end(ids[index]);
+            let previous = builder.emit_load_local(slots[(index + blocks - 1) % blocks], IrType::I64, PhpType::Int);
+            builder.emit_store_local(slots[index], previous);
+            if index + 1 < blocks {
+                builder.terminate(Terminator::Br { target: ids[index + 1], args: vec![] });
+            } else {
+                let condition = builder.emit_load_local(slots[0], IrType::I64, PhpType::Int);
+                builder.terminate(Terminator::CondBr {
+                    cond: condition,
+                    then_target: ids[0],
+                    then_args: vec![],
+                    else_target: exit,
+                    else_args: vec![],
+                });
+            }
+        }
+        builder.position_at_end(exit);
+        let result = builder.emit_load_local(slots[0], IrType::I64, PhpType::Int);
+        builder.terminate(Terminator::Return { value: Some(result) });
+    }
+    function
+}
+
+/// Instructions the dead-store liveness inspected for one run over `function`.
+fn liveness_visits(function: &mut Function) -> usize {
+    crate::ir_passes::dead_store::LIVENESS_INSTRUCTION_VISITS.with(|visits| visits.set(0));
+    let _ = run_once(function);
+    crate::ir_passes::dead_store::LIVENESS_INSTRUCTION_VISITS.with(|visits| visits.get())
+}
+
+/// The fixed point re-walked every instruction of every block on each sweep, so the liveness cost
+/// grew with sweeps x instructions. Per-block summaries are built once and each instruction is
+/// inspected a constant number of times, whatever the number of sweeps.
+#[test]
+fn liveness_inspects_each_instruction_a_constant_number_of_times() {
+    for blocks in [20usize, 80] {
+        let mut function = slot_chain_loop(blocks);
+        let instructions = function.instructions.len();
+        let visits = liveness_visits(&mut function);
+        assert!(visits > 0, "the pass no longer reaches the bit-set liveness");
+        assert!(
+            visits <= 2 * instructions,
+            "{blocks} blocks: {visits} instruction visits for {instructions} instructions"
+        );
+    }
+}

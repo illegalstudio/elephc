@@ -21,10 +21,10 @@ use super::nullable_method_calls::terminate_method_call_on_null;
 mod local_views;
 
 use super::{
-    branch_to, lower_array_access_from_value, lower_boxed_null,
-    lower_dynamic_property_fetch_from_value, lower_expr, lower_expr_call_from_value,
-    lower_method_call_with_receiver, lower_property_get_from_value,
-    lower_property_probe_from_value, property_can_be_uninitialized,
+    branch_to, callable_receiver_nullability, lower_array_access_from_value, lower_boxed_null,
+    lower_dynamic_property_fetch_from_value, lower_expr,
+    lower_expr_call_from_value, lower_method_call_with_receiver, lower_property_get_from_value,
+    property_can_be_uninitialized,
     property_probe_needs_runtime_name_form_for_type, store_value_into_temp, take_owned_temp,
     try_static_only_method_through_receiver, value_is_definitely_null, value_is_nullable,
     refine_member_receiver,
@@ -352,12 +352,35 @@ fn lower_nullsafe_postfix_segment(
             // A receiver whose class is only known at run time has no compile-time visibility
             // answer, so a probe has to reach the ladder through the runtime-name form to keep
             // php's silence. Every other receiver keeps the ordinary named read.
-            if !warn_on_missing
-                && property_probe_needs_runtime_name_form_for_type(
+            // A class answering undeclared names from its dynamic hash (stdClass, a class allowing
+            // dynamic properties) must not warn `Undefined property` for a name nothing created.
+            let dynamic_hash_receiver = !warn_on_missing
+                && super::property_access::singular_object_class(
                     &ctx.builder.value_php_type(current.value),
                 )
+                .is_some_and(|(class, _)| {
+                    crate::types::checker::builtin_stdclass::is_stdclass(class)
+                        || ctx.classes.get(class).is_some_and(|info| {
+                            info.allow_dynamic_properties
+                                || (info.dynamic_property_hash_is_name_addressable()
+                                    && info.visible_property(property).is_none())
+                        })
+                });
+            if !warn_on_missing
+                && (dynamic_hash_receiver
+                    || property_probe_needs_runtime_name_form_for_type(
+                        &ctx.builder.value_php_type(current.value),
+                    ))
             {
-                return Some(lower_property_probe_from_value(ctx, current, property, expr));
+                // A chain segment's value is read on (the next link) or is the `??` answer, so
+                // the fetch is `??`'s: `__isset` and then `__get`.
+                return Some(super::property_access::lower_property_fetch_mode_from_value(
+                    ctx,
+                    current,
+                    property,
+                    PropertyFetchMode::Coalesce,
+                    expr,
+                ));
             }
             Some(lower_property_get_from_value(
                 ctx,
@@ -379,7 +402,7 @@ fn lower_nullsafe_postfix_segment(
             let mode = if warn_on_missing {
                 PropertyFetchMode::Read
             } else {
-                PropertyFetchMode::Probe
+                PropertyFetchMode::Coalesce
             };
             Some(lower_dynamic_property_fetch_from_value(
                 ctx, current, property, mode, expr,
@@ -401,6 +424,15 @@ fn lower_nullsafe_postfix_segment(
             // An FFI context's `new`/`type`/`cast` must use the instance helper even on the
             // nullsafe chain path; the static-only reroute cannot see the receiver's cdef.
             let method = super::method_calls::ffi_instance_method_name(ctx, current.value, method);
+            // `$this->disabled?->__invoke()` reaches here as a chain segment: the null guard has
+            // already run, so what is left is the closure call itself, which has no instance
+            // dispatch to go through.
+            if method == "__invoke"
+                && callable_receiver_nullability(&ctx.builder.value_php_type(current.value))
+                    .is_some()
+            {
+                return Some(lower_expr_call_from_value(ctx, current, args, expr));
+            }
             if let Some(result) = try_static_only_method_through_receiver(
                 ctx, current, method, args, expr,
             ) {
@@ -415,6 +447,16 @@ fn lower_nullsafe_postfix_segment(
                 )
             {
                 return Some(value);
+            }
+            // The null arm is split off above, so a nullable receiver is non-null here and the
+            // call takes the class-id ladder a plain `->` call on it takes (see
+            // `lower_nullable_regular_method_call`).
+            if let Some(object_ty) =
+                super::override_arity::nullable_receiver_ladder_type(ctx, current, method, args)
+            {
+                return Some(super::lower_call_on_unboxed_receiver(
+                    ctx, current, object_ty, method, args, expr,
+                ));
             }
             Some(lower_method_call_with_receiver(
                 ctx,
@@ -526,8 +568,20 @@ fn guard_nullsafe_chain_receiver(
         branch_to(ctx, null_block);
         return false;
     }
+    // An object or callable is a POINTER, and a pointer holds null whatever the static type says.
+    // `$typed[0] ?? null` over an `array<Foo>` comes out typed `Foo` -- the merge folds the null
+    // default into the object representation -- and trusting that type deleted the very test the
+    // `?->` was written for. MEASURED against php 8.5.10:
+    //     $arr = [new U()]; array_pop($arr); ($arr[0] ?? null)?->foo();
+    //     php NULL     elephc Error: Call to a member function foo() on null
+    // Symfony's console reads every command's `#[AsCommand]` as
+    // `($r->getAttributes(AsCommand::class)[0] ?? null)?->newInstance()`, and every command
+    // without the attribute failed that way. The test costs one comparison, and only on `?->`.
+    let current_repr = ctx.builder.value_php_type(current.value).codegen_repr();
+    let pointer_may_be_null = matches!(current_repr, PhpType::Object(_) | PhpType::Callable);
     if !value_is_nullable(ctx, current.value)
-        && !matches!(ctx.builder.value_php_type(current.value).codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        && !pointer_may_be_null
+        && !matches!(current_repr, PhpType::Mixed | PhpType::Union(_)) {
         return true;
     }
     let is_null = ctx.emit_value(
@@ -566,7 +620,7 @@ fn guard_regular_method_receiver(
     expr: &Expr,
 ) -> bool {
     if value_is_definitely_null(ctx, current.value) {
-        terminate_method_call_on_null(ctx, method);
+        terminate_method_call_on_null(ctx, method, expr.span);
         return false;
     }
     if !value_is_nullable(ctx, current.value)
@@ -592,7 +646,7 @@ fn guard_regular_method_receiver(
     });
 
     ctx.builder.position_at_end(fatal_block);
-    terminate_method_call_on_null(ctx, method);
+    terminate_method_call_on_null(ctx, method, expr.span);
 
     ctx.builder.position_at_end(call_block);
     true

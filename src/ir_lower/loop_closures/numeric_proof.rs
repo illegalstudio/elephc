@@ -14,7 +14,7 @@ use crate::ir::{Function, Immediate, IrType, MixedNumericOp, Op, Terminator};
 use crate::parser::ast::{BinOp, Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
 use crate::types::PhpType;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use super::super::context::{LoweringContext, StaticCallableBinding};
 
@@ -45,17 +45,17 @@ pub(super) fn prove(
     body: &[Stmt],
 ) -> Option<NumericProof> {
     let (function, capture_domains) = numeric_target(ctx, binding)?;
-    let mut state: HashMap<String, Domain> = HashMap::new();
+    let mut state: HashMap<String, Domain> = HashMap::default();
     for _ in 0..64 {
         let mut after = state.clone();
-        let mut spans = HashSet::new();
+        let mut spans = HashSet::default();
         if !transfer(
             ctx, closure_local, function, &capture_domains, condition, update, body, &mut after,
             &mut spans,
         ) {
             return None;
         }
-        let mut next = HashMap::new();
+        let mut next = HashMap::default();
         for (name, domain) in &after {
             next.insert(name.clone(), join(seed(ctx, name), *domain));
         }
@@ -108,6 +108,16 @@ fn seed(ctx: &LoweringContext<'_, '_>, name: &str) -> Domain {
         return Domain::Unknown;
     };
     let logical = ctx.local_type(name);
+    // The loop's storage contract boxed a plain numeric entry (`$value = 10` before a loop that
+    // also stores `1.5`): the box is only the representation, the entry value is still the
+    // scalar it was, and the replay's proof reads it as that scalar.
+    if logical.codegen_repr() == PhpType::Mixed && ctx.loop_scalar_entry_boxed.contains(name) {
+        match ctx.loop_scalar_entry_types.get(name) {
+            Some(PhpType::Int) => return Domain::Int,
+            Some(PhpType::Float) => return Domain::Float,
+            _ => return Domain::Unknown,
+        }
+    }
     let storage = ctx.builder.local_php_type(slot);
     let ir = ctx.builder.function().locals.get(slot.as_raw() as usize).map(|local| local.ir_type);
     if logical == PhpType::Int && storage.codegen_repr() == PhpType::Int && ir == Some(IrType::I64) {
@@ -387,7 +397,7 @@ fn closure_result(
     {
         return None;
     }
-    let mut slots: HashMap<u32, Domain> = HashMap::new();
+    let mut slots: HashMap<u32, Domain> = HashMap::default();
     let mut domains = arg_domains.iter().chain(capture_domains.iter());
     for param in &function.params {
         let domain = if param.name == crate::func_args::HIDDEN_ARGS_PARAM {
@@ -398,7 +408,7 @@ fn closure_result(
         let slot = function.locals.iter().find(|local| local.name.as_deref() == Some(param.name.as_str()))?;
         slots.insert(slot.id.as_raw(), domain);
     }
-    let mut values: HashMap<u32, Domain> = HashMap::new();
+    let mut values: HashMap<u32, Domain> = HashMap::default();
     for inst in &function.instructions {
         let domain = match inst.op {
             Op::ConstI64 => Domain::Int,

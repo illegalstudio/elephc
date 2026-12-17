@@ -86,7 +86,7 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the recursion depth for the fallback cap
     abi::emit_load_int_immediate(emitter, "x9", MAX_LOOSE_EQ_DEPTH);
     emitter.instruction("cmp x2, x9");                                          // has the walk reached the cyclic-structure cap?
-    emitter.instruction("b.ge __rt_mle_false");                                 // stop instead of recursing into a cycle forever
+    emitter.instruction("b.ge __rt_mle_recursive");                             // cyclic pairs raise PHP's nested-dependency Error
     emitter.label("__rt_mle_level_ok");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the left boxed operand for unboxing
 
@@ -372,6 +372,11 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #1");                                          // report loose equality
     emitter.instruction("b __rt_mle_done");                                     // return the true result
 
+    emitter.label("__rt_mle_recursive");
+    emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore the comparison frame before raising
+    emitter.instruction("add sp, sp, #112");                                    // release the frame before raising
+    emitter.instruction("b __rt_array_compare_recursive");                      // raise PHP's nested-dependency Error
+
     emitter.label("__rt_mle_false");
     emitter.instruction("mov x0, #0");                                          // report loose inequality
 
@@ -423,7 +428,7 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mle_depth_cap");
     abi::emit_load_int_immediate(emitter, "r10", MAX_LOOSE_EQ_DEPTH);
     emitter.instruction("cmp rdx, r10");                                        // has the walk reached the cyclic-structure cap?
-    emitter.instruction("jge __rt_mle_false");                                  // stop instead of recursing into a cycle forever
+    emitter.instruction("jge __rt_mle_recursive");                              // cyclic pairs raise PHP's nested-dependency Error
     emitter.label("__rt_mle_level_ok");
 
     // -- unbox both operands into concrete tag/payload triples --
@@ -719,6 +724,11 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mle_true");
     emitter.instruction("mov rax, 1");                                          // report loose equality
     emitter.instruction("jmp __rt_mle_done");                                   // return the true result
+
+    emitter.label("__rt_mle_recursive");
+    emitter.instruction("add rsp, 96");                                         // release the comparison frame before raising
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("jmp __rt_array_compare_recursive");                    // raise PHP's nested-dependency Error
 
     emitter.label("__rt_mle_false");
     emitter.instruction("xor rax, rax");                                        // report loose inequality

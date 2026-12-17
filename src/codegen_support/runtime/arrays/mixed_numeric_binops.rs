@@ -30,6 +30,7 @@ use crate::codegen_support::{
 ///         x86_64 rax=left Mixed*, rdi=right Mixed*
 /// Output: boxed Mixed pointer in the integer result register (x0 / rax)
 pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
+    emit_numeric_site_resolve(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_mixed_numeric_binops_linux_x86_64(emitter);
         return;
@@ -52,9 +53,71 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
 
     // -- classify operands so float payloads force floating-point arithmetic --
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the left boxed payload tag and value words
+    emitter.instruction("cmp x0, #1");                                          // does the left operand hold a numeric string candidate?
+    emitter.instruction("b.eq __rt_mixed_numeric_left_is_string");              // a string operand is scanned below
+    emitter.instruction("cmp x0, #4");                                          // scalar tags (int, float, bool) sit below the array tags
+    emitter.instruction("b.lo __rt_mixed_numeric_left_classified");             // keep scalar runtime tags unchanged
+    emitter.instruction("cmp x0, #6");                                          // tags 4 and 5 are the indexed and associative arrays
+    emitter.instruction("b.hs __rt_mixed_numeric_left_classified");             // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_left_array");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
+    emitter.label("__rt_mixed_numeric_left_is_string");
+    emitter.instruction("bl __rt_cstr");                                        // copy the bounded left string into numeric scratch storage
+    emitter.instruction("bl __rt_php_num_scan");                                // classify integer-like versus decimal/exponent syntax
+    emitter.instruction("cbnz x1, __rt_mixed_numeric_left_warn_skip");          // a fully numeric string never warns
+    emitter.instruction("ldrb w9, [x0]");                                       // first byte of the numeric run
+    emitter.instruction("cbz w9, __rt_mixed_numeric_left_nonnumeric");          // no prefix: php's TypeError
+    emitter.instruction("bl __rt_arith_scan_warn");                             // report php's `A non-numeric value encountered`, keeping x0 and x2
+    emitter.instruction("b __rt_mixed_numeric_left_warn_skip");                 // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_left_nonnumeric");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
+    emitter.label("__rt_mixed_numeric_left_warn_skip");
+    emitter.instruction("cbz x2, __rt_mixed_numeric_left_string_int");           // integer-like strings stay on the checked integer path
+    emitter.instruction("mov x0, #2");                                          // decimal/exponent strings force floating-point arithmetic
+    emitter.instruction("b __rt_mixed_numeric_left_classified");                // publish the effective left numeric tag
+    emitter.label("__rt_mixed_numeric_left_string_int");
+    emitter.instruction("mov x0, #1");                                          // preserve integer-like string classification
+    emitter.label("__rt_mixed_numeric_left_classified");
     emitter.instruction("str x0, [sp, #24]");                                   // save the left runtime value tag for numeric dispatch
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the boxed right operand pointer for unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the right boxed payload tag and value words
+    emitter.instruction("cmp x0, #1");                                          // does the right operand hold a numeric string candidate?
+    emitter.instruction("b.eq __rt_mixed_numeric_right_is_string");             // a string operand is scanned below
+    emitter.instruction("cmp x0, #4");                                          // scalar tags (int, float, bool) sit below the array tags
+    emitter.instruction("b.lo __rt_mixed_numeric_right_classified");            // keep scalar runtime tags unchanged
+    emitter.instruction("cmp x0, #6");                                          // tags 4 and 5 are the indexed and associative arrays
+    emitter.instruction("b.hs __rt_mixed_numeric_right_classified");            // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_right_array");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
+    emitter.label("__rt_mixed_numeric_right_is_string");
+    emitter.instruction("bl __rt_cstr");                                        // copy the bounded right string into numeric scratch storage
+    emitter.instruction("bl __rt_php_num_scan");                                // classify integer-like versus decimal/exponent syntax
+    emitter.instruction("cbnz x1, __rt_mixed_numeric_right_warn_skip");         // a fully numeric string never warns
+    emitter.instruction("ldrb w9, [x0]");                                       // first byte of the numeric run
+    emitter.instruction("cbz w9, __rt_mixed_numeric_right_nonnumeric");         // no prefix: php's TypeError
+    emitter.instruction("bl __rt_arith_scan_warn");                             // report php's `A non-numeric value encountered`, keeping x0 and x2
+    emitter.instruction("b __rt_mixed_numeric_right_warn_skip");                // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_right_nonnumeric");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
+    emitter.label("__rt_mixed_numeric_right_warn_skip");
+    emitter.instruction("cbz x2, __rt_mixed_numeric_right_string_int");          // integer-like strings stay on the checked integer path
+    emitter.instruction("mov x0, #2");                                          // decimal/exponent strings force floating-point arithmetic
+    emitter.instruction("b __rt_mixed_numeric_right_classified");               // publish the effective right numeric tag
+    emitter.label("__rt_mixed_numeric_right_string_int");
+    emitter.instruction("mov x0, #1");                                          // preserve integer-like string classification
+    emitter.label("__rt_mixed_numeric_right_classified");
     emitter.instruction("str x0, [sp, #32]");                                   // save the right runtime value tag for numeric dispatch
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime value tag
     emitter.instruction("cmp x9, #2");                                          // does the left operand hold a double payload?
@@ -164,6 +227,7 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to generated code with boxed Mixed result in x0
 
     emit_str_operand_is_float(emitter);
+    emit_numeric_str_warn(emitter);
 }
 
 /// Emits the ARM64 entry point for one mixed numeric binary operation.
@@ -180,6 +244,119 @@ fn emit_aarch64_entry(emitter: &mut Emitter, label: &str, opcode: i64) {
     emitter.instruction("add x29, sp, #64");                                    // establish a stable helper frame pointer
     abi::emit_load_int_immediate(emitter, "x9", opcode);
     emitter.instruction("b __rt_mixed_numeric_common");                         // enter the shared mixed numeric implementation
+}
+
+/// The assembler directive that opens the call-site table section: one `{return address, record}`
+/// pair of words per compiled call of a mixed numeric helper, found by a warning on its slow path
+/// alone (see [`emit_numeric_site_resolve`]). The fast path carries no instruction for it.
+pub(crate) fn numeric_site_section(target: crate::codegen_support::platform::Target) -> &'static str {
+    use crate::codegen_support::platform::Platform;
+    match target.platform {
+        Platform::MacOS => ".section __DATA,__numsite,regular,live_support",
+        Platform::Linux | Platform::Windows => ".section numsite,\"aw\",@progbits",
+    }
+}
+
+/// The linker-defined bounds of the call-site table section.
+fn numeric_site_bounds(target: crate::codegen_support::platform::Target) -> (&'static str, &'static str) {
+    use crate::codegen_support::platform::Platform;
+    match target.platform {
+        Platform::MacOS => ("section$start$__DATA$__numsite", "section$end$__DATA$__numsite"),
+        Platform::Linux | Platform::Windows => ("__start_numsite", "__stop_numsite"),
+    }
+}
+
+/// Records, right after a compiled call of a mixed numeric helper, the pair `{return address,
+/// {file, line} record}` in the call-site table. `after_call` is the label placed right after the
+/// call instruction. No instruction runs for it: the pair lives in a data section.
+pub(crate) fn emit_numeric_site_entry(emitter: &mut Emitter, after_call: &str, record: &str) {
+    emitter.label(after_call);
+    emitter.raw(&format!(".pushsection {}", &numeric_site_section(emitter.target)[".section ".len()..]));
+    emitter.raw(".p2align 3");
+    emitter.raw(&format!(".quad {after_call}"));
+    emitter.raw(&format!(".quad {record}"));
+    emitter.raw(".popsection");
+}
+
+/// The table's always-present terminator, so the section (and its bounds) exist in every program.
+pub(crate) fn numeric_site_table_seed(target: crate::codegen_support::platform::Target) -> String {
+    format!(
+        ".pushsection {}\n.p2align 3\n    .quad 0\n    .quad 0\n.popsection\n",
+        &numeric_site_section(target)[".section ".len()..]
+    )
+}
+
+/// Emits `__rt_numeric_site_resolve`, which a numeric warning or throw calls on its slow path to
+/// replace the published diagnostic site by the call site the helper was entered from.
+///
+/// It walks the frame-pointer chain from the caller's frame, at most six frames up, comparing each
+/// saved return address with the call-site table; the first hit stores that call's `{file, line}`
+/// record in `php_site`. A miss leaves the site the caller published untouched. Leaf routine:
+/// aarch64 clobbers x9-x14; x86_64 clobbers r8-r11 and preserves rcx/rdx.
+pub(crate) fn emit_numeric_site_resolve(emitter: &mut Emitter) {
+    let (start, end) = numeric_site_bounds(emitter.target);
+    let site = abi::php_site_symbol(&emitter.target);
+    emitter.blank();
+    emitter.comment("--- runtime: __rt_numeric_site_resolve ---");
+    emitter.label_global("__rt_numeric_site_resolve");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rdx");                                        // preserve the callers' scratch register
+        emitter.instruction("mov r8, rbp");                                     // walk the frame chain from the caller's frame
+        emitter.instruction("mov r9d, 6");                                      // at most six frames up
+        emitter.label("__rt_numeric_site_resolve_frame");
+        emitter.instruction("test r8, r8");                                     // end of the chain?
+        emitter.instruction("jz __rt_numeric_site_resolve_done");               // nothing named the site
+        emitter.instruction("mov r10, QWORD PTR [r8 + 8]");                     // this frame's return address
+        emitter.instruction("test r10, r10");                                   // a zero return address ends the chain
+        emitter.instruction("jz __rt_numeric_site_resolve_done");               // and would match the table seed
+        emitter.instruction("mov r8, QWORD PTR [r8]");                          // the next frame up
+        abi::emit_symbol_address(emitter, "r11", start);
+        abi::emit_symbol_address(emitter, "rdx", end);
+        emitter.label("__rt_numeric_site_resolve_scan");
+        emitter.instruction("cmp r11, rdx");                                    // end of the table?
+        emitter.instruction("jae __rt_numeric_site_resolve_next");              // this return address is not a numeric call site
+        emitter.instruction("cmp QWORD PTR [r11], r10");                        // is it this call's return address?
+        emitter.instruction("je __rt_numeric_site_resolve_found");              // the record names the call's line
+        emitter.instruction("add r11, 16");                                     // next table pair
+        emitter.instruction("jmp __rt_numeric_site_resolve_scan");              // keep scanning
+        emitter.label("__rt_numeric_site_resolve_next");
+        emitter.instruction("dec r9d");                                         // one frame less to try
+        emitter.instruction("jnz __rt_numeric_site_resolve_frame");             // try the next frame up
+        emitter.instruction("jmp __rt_numeric_site_resolve_done");              // no frame was a numeric call site
+        emitter.label("__rt_numeric_site_resolve_found");
+        emitter.instruction("mov r11, QWORD PTR [r11 + 8]");                    // the call site's record
+        abi::emit_store_reg_to_symbol(emitter, "r11", &site, 0);
+        emitter.label("__rt_numeric_site_resolve_done");
+        emitter.instruction("pop rdx");                                         // restore the callers' scratch register
+        emitter.instruction("ret");                                             // back to the warning path
+    } else {
+        emitter.instruction("mov x9, x29");                                     // walk the frame chain from the caller's frame
+        emitter.instruction("mov w13, #6");                                     // at most six frames up
+        emitter.label("__rt_numeric_site_resolve_frame");
+        emitter.instruction("cbz x9, __rt_numeric_site_resolve_done");          // end of the chain: nothing named the site
+        emitter.instruction("ldr x10, [x9, #8]");                               // this frame's return address
+        emitter.instruction("cbz x10, __rt_numeric_site_resolve_done");         // a zero return address ends the chain (and would match the table seed)
+        emitter.instruction("ldr x9, [x9]");                                    // the next frame up
+        abi::emit_symbol_address(emitter, "x11", start);
+        abi::emit_symbol_address(emitter, "x12", end);
+        emitter.label("__rt_numeric_site_resolve_scan");
+        emitter.instruction("cmp x11, x12");                                    // end of the table?
+        emitter.instruction("b.hs __rt_numeric_site_resolve_next");             // this return address is not a numeric call site
+        emitter.instruction("ldr x14, [x11]");                                  // the pair's return address
+        emitter.instruction("cmp x14, x10");                                    // is it this call's return address?
+        emitter.instruction("b.eq __rt_numeric_site_resolve_found");            // the record names the call's line
+        emitter.instruction("add x11, x11, #16");                               // next table pair
+        emitter.instruction("b __rt_numeric_site_resolve_scan");                // keep scanning
+        emitter.label("__rt_numeric_site_resolve_next");
+        emitter.instruction("subs w13, w13, #1");                               // one frame less to try
+        emitter.instruction("b.ne __rt_numeric_site_resolve_frame");            // try the next frame up
+        emitter.instruction("ret");                                             // no frame was a numeric call site
+        emitter.label("__rt_numeric_site_resolve_found");
+        emitter.instruction("ldr x11, [x11, #8]");                              // the call site's record
+        abi::emit_store_reg_to_symbol(emitter, "x11", &site, 0);
+        emitter.label("__rt_numeric_site_resolve_done");
+        emitter.instruction("ret");                                             // back to the warning path
+    }
 }
 
 /// Emits the Linux x86_64 ABI helpers for mixed numeric add/sub/mul.
@@ -206,9 +383,79 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
 
     // -- classify operands so float payloads force floating-point arithmetic --
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag and value words
+    emitter.instruction("cmp rax, 1");                                          // does the left operand hold a numeric string candidate?
+    emitter.instruction("je __rt_mixed_numeric_left_is_string_linux_x86_64");   // a string operand is scanned below
+    emitter.instruction("cmp rax, 4");                                          // scalar tags (int, float, bool) sit below the array tags
+    emitter.instruction("jb __rt_mixed_numeric_left_classified_linux_x86_64");  // keep scalar runtime tags unchanged
+    emitter.instruction("cmp rax, 6");                                          // tags 4 and 5 are the indexed and associative arrays
+    emitter.instruction("jae __rt_mixed_numeric_left_classified_linux_x86_64"); // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_left_array_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
+    emitter.label("__rt_mixed_numeric_left_is_string_linux_x86_64");
+    emitter.instruction("mov rax, rdi");                                        // move the left string pointer into the C-string ABI
+    emitter.instruction("call __rt_cstr");                                      // copy the bounded left string into numeric scratch storage
+    emitter.instruction("mov rdi, rax");                                        // pass the scratch pointer to the numeric scanner
+    emitter.instruction("call __rt_php_num_scan");                              // classify integer-like versus decimal/exponent syntax
+    emitter.instruction("test rdx, rdx");                                       // was the string fully numeric?
+    emitter.instruction("jnz __rt_mixed_numeric_left_warn_skip_linux_x86_64");  // a fully numeric string never warns
+    emitter.instruction("cmp BYTE PTR [rax], 0");                               // is there any numeric prefix to coerce?
+    emitter.instruction("je __rt_mixed_numeric_left_nonnumeric_linux_x86_64");  // no prefix: php's TypeError
+    emitter.instruction("call __rt_arith_scan_warn");                           // report php's `A non-numeric value encountered`, keeping rax and rdi
+    emitter.instruction("jmp __rt_mixed_numeric_left_warn_skip_linux_x86_64");  // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_left_nonnumeric_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
+    emitter.label("__rt_mixed_numeric_left_warn_skip_linux_x86_64");
+    emitter.instruction("test rdi, rdi");                                       // did the string use decimal or exponent syntax?
+    emitter.instruction("jz __rt_mixed_numeric_left_string_int_linux_x86_64");   // integer-like strings stay on the checked integer path
+    emitter.instruction("mov rax, 2");                                          // decimal/exponent strings force floating-point arithmetic
+    emitter.instruction("jmp __rt_mixed_numeric_left_classified_linux_x86_64"); // publish the effective left numeric tag
+    emitter.label("__rt_mixed_numeric_left_string_int_linux_x86_64");
+    emitter.instruction("mov rax, 1");                                          // preserve integer-like string classification
+    emitter.label("__rt_mixed_numeric_left_classified_linux_x86_64");
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the left runtime value tag for numeric dispatch
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed right operand pointer for unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the right boxed payload tag and value words
+    emitter.instruction("cmp rax, 1");                                          // does the right operand hold a numeric string candidate?
+    emitter.instruction("je __rt_mixed_numeric_right_is_string_linux_x86_64");  // a string operand is scanned below
+    emitter.instruction("cmp rax, 4");                                          // scalar tags (int, float, bool) sit below the array tags
+    emitter.instruction("jb __rt_mixed_numeric_right_classified_linux_x86_64"); // keep scalar runtime tags unchanged
+    emitter.instruction("cmp rax, 6");                                          // tags 4 and 5 are the indexed and associative arrays
+    emitter.instruction("jae __rt_mixed_numeric_right_classified_linux_x86_64"); // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_right_array_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
+    emitter.label("__rt_mixed_numeric_right_is_string_linux_x86_64");
+    emitter.instruction("mov rax, rdi");                                        // move the right string pointer into the C-string ABI
+    emitter.instruction("call __rt_cstr");                                      // copy the bounded right string into numeric scratch storage
+    emitter.instruction("mov rdi, rax");                                        // pass the scratch pointer to the numeric scanner
+    emitter.instruction("call __rt_php_num_scan");                              // classify integer-like versus decimal/exponent syntax
+    emitter.instruction("test rdx, rdx");                                       // was the string fully numeric?
+    emitter.instruction("jnz __rt_mixed_numeric_right_warn_skip_linux_x86_64"); // a fully numeric string never warns
+    emitter.instruction("cmp BYTE PTR [rax], 0");                               // is there any numeric prefix to coerce?
+    emitter.instruction("je __rt_mixed_numeric_right_nonnumeric_linux_x86_64"); // no prefix: php's TypeError
+    emitter.instruction("call __rt_arith_scan_warn");                           // report php's `A non-numeric value encountered`, keeping rax and rdi
+    emitter.instruction("jmp __rt_mixed_numeric_right_warn_skip_linux_x86_64"); // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_right_nonnumeric_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
+    emitter.label("__rt_mixed_numeric_right_warn_skip_linux_x86_64");
+    emitter.instruction("test rdi, rdi");                                       // did the string use decimal or exponent syntax?
+    emitter.instruction("jz __rt_mixed_numeric_right_string_int_linux_x86_64");  // integer-like strings stay on the checked integer path
+    emitter.instruction("mov rax, 2");                                          // decimal/exponent strings force floating-point arithmetic
+    emitter.instruction("jmp __rt_mixed_numeric_right_classified_linux_x86_64"); // publish the effective right numeric tag
+    emitter.label("__rt_mixed_numeric_right_string_int_linux_x86_64");
+    emitter.instruction("mov rax, 1");                                          // preserve integer-like string classification
+    emitter.label("__rt_mixed_numeric_right_classified_linux_x86_64");
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the right runtime value tag for numeric dispatch
     emitter.instruction("cmp QWORD PTR [rbp - 32], 2");                         // does the left operand hold a double payload?
     emitter.instruction("je __rt_mixed_numeric_float_path_linux_x86_64");       // any double payload makes the whole operation double-valued
@@ -315,6 +562,7 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to generated code with boxed Mixed result in rax
 
     emit_str_operand_is_float(emitter);
+    emit_numeric_str_warn(emitter);
 }
 
 /// Emits the Linux x86_64 entry point for one mixed numeric binary operation.
@@ -457,6 +705,116 @@ fn emit_str_operand_is_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the float-form flag in rax
 }
+
+/// Emits the helpers that report php's `Warning: A non-numeric value encountered` for a
+/// LEADING-numeric string operand (`"9a"`) of an arithmetic operation:
+///
+/// - `__rt_arith_scan_warn`: the slow path itself. Input: the clipped numeric run of a string that
+///   is NOT fully numeric and has a numeric prefix (AArch64 x0, x86_64 rax), plus the scanner's
+///   decimal flag (x2 / rdi). It raises the warning at the published site and returns with the
+///   run and the decimal flag intact. Callers reach it only after the scan said "not fully
+///   numeric" and the run is non-empty, so an int, a float and a numeric string never call it.
+/// - `__rt_str_arith_warn`: the same check for a string held in the string result registers
+///   (x1/x2, rax/rdx), which it preserves; used by the `%` operand conversion.
+/// - `__rt_mixed_numeric_str_warn`: the same check for a boxed Mixed operand (x0 / rax), used by
+///   the helpers that do not scan their operands themselves; the callers gate it on the box tag.
+///
+/// A string with no numeric prefix at all stays silent here: that is php's `TypeError`.
+fn emit_numeric_str_warn(emitter: &mut Emitter) {
+    let message_len = NON_NUMERIC_WARNING.len() as i64;
+    let site = abi::php_site_symbol(&emitter.target);
+    emitter.blank();
+    emitter.comment("--- runtime: arithmetic string warnings ---");
+    emitter.label_global("__rt_arith_scan_warn");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rbp");                                        // keep the stack 16-byte aligned for the nested runtime calls
+        emitter.instruction("mov rbp, rsp");                                    // establish a stable helper frame pointer
+        emitter.instruction("sub rsp, 32");                                     // slots for the run, the decimal flag and the published site
+        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // keep the clipped run for the caller
+        emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                   // keep the decimal flag for the caller
+        abi::emit_load_symbol_to_reg(emitter, "r10", &site, 0);
+        emitter.instruction("mov QWORD PTR [rbp - 24], r10");                   // keep the published source site: a user handler republishes its own
+        emitter.instruction("call __rt_numeric_site_resolve");                  // name the numeric call site the helper was entered from
+        abi::emit_symbol_address(emitter, "rdi", "_aggregate_leading_numeric");
+        abi::emit_load_int_immediate(emitter, "rsi", message_len);
+        emitter.instruction("call __rt_diag_warning");                          // report through the shared diagnostic channel
+        emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                   // the site the warning was raised at
+        abi::emit_store_reg_to_symbol(emitter, "r10", &site, 0);
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // restore the clipped run
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // restore the decimal flag
+        emitter.instruction("leave");                                           // release the helper frame
+        emitter.instruction("ret");                                             // return to the scan caller
+    } else {
+        emitter.instruction("sub sp, sp, #48");                                 // allocate the helper frame
+        emitter.instruction("stp x29, x30, [sp, #32]");                         // save frame pointer and return address
+        emitter.instruction("add x29, sp, #32");                                // establish a stable helper frame pointer
+        emitter.instruction("stp x0, x2, [sp]");                                // keep the clipped run and the decimal flag for the caller
+        abi::emit_load_symbol_to_reg(emitter, "x10", &site, 0);
+        emitter.instruction("str x10, [sp, #16]");                              // keep the published source site: a user handler republishes its own
+        emitter.instruction("bl __rt_numeric_site_resolve");                    // name the numeric call site the helper was entered from
+        abi::emit_symbol_address(emitter, "x1", "_aggregate_leading_numeric");
+        abi::emit_load_int_immediate(emitter, "x2", message_len);
+        emitter.instruction("bl __rt_diag_warning");                            // report through the shared diagnostic channel
+        emitter.instruction("ldr x10, [sp, #16]");                              // the site the warning was raised at
+        abi::emit_store_reg_to_symbol(emitter, "x10", &site, 0);
+        emitter.instruction("ldp x0, x2, [sp]");                                // restore the clipped run and the decimal flag
+        emitter.instruction("ldp x29, x30, [sp, #32]");                         // restore frame pointer and return address
+        emitter.instruction("add sp, sp, #48");                                 // release the helper frame
+        emitter.instruction("ret");                                             // return to the scan caller
+    }
+
+    emitter.blank();
+    emitter.label_global("__rt_str_arith_warn");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rbp");                                        // keep the stack 16-byte aligned for the nested runtime calls
+        emitter.instruction("mov rbp, rsp");                                    // establish a stable helper frame pointer
+        emitter.instruction("sub rsp, 16");                                     // slots for the string pointer and length
+        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // keep the string pointer for the caller
+        emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                   // keep the string length for the caller
+        emitter.instruction("call __rt_cstr");                                  // copy the bounded string into numeric scratch storage
+        emitter.instruction("mov rdi, rax");                                    // pass the scratch pointer to the numeric scanner
+        emitter.instruction("call __rt_php_num_scan");                          // rax=clipped run, rdx=1 when the whole string was numeric
+        emitter.instruction("test rdx, rdx");                                   // was the string fully numeric?
+        emitter.instruction("jnz __rt_str_arith_warn_ok");                      // a fully numeric string coerces silently
+        emitter.instruction("cmp BYTE PTR [rax], 0");                           // is there any numeric prefix to coerce?
+        emitter.instruction("je __rt_str_arith_warn_none");                     // no prefix: not a numeric string at all
+        emitter.instruction("call __rt_arith_scan_warn");                       // report the leading-numeric string
+        emitter.label("__rt_str_arith_warn_ok");
+        emitter.instruction("xor r11d, r11d");                                  // answer: usable as a number
+        emitter.instruction("jmp __rt_str_arith_warn_done");                    // restore and return
+        emitter.label("__rt_str_arith_warn_none");
+        emitter.instruction("mov r11d, 1");                                     // answer: no numeric prefix, php's TypeError
+        emitter.label("__rt_str_arith_warn_done");
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // restore the string pointer
+        emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                   // restore the string length
+        emitter.instruction("leave");                                           // release the helper frame
+        emitter.instruction("ret");                                             // return with the string registers intact
+    } else {
+        emitter.instruction("sub sp, sp, #32");                                 // allocate the helper frame
+        emitter.instruction("stp x29, x30, [sp, #16]");                         // save frame pointer and return address
+        emitter.instruction("add x29, sp, #16");                                // establish a stable helper frame pointer
+        emitter.instruction("stp x1, x2, [sp]");                                // keep the string registers for the caller
+        emitter.instruction("bl __rt_cstr");                                    // copy the bounded string into numeric scratch storage
+        emitter.instruction("bl __rt_php_num_scan");                            // x0=clipped run, x1=1 when the whole string was numeric
+        emitter.instruction("cbnz x1, __rt_str_arith_warn_ok");                 // a fully numeric string coerces silently
+        emitter.instruction("ldrb w9, [x0]");                                   // first byte of the numeric run
+        emitter.instruction("cbz w9, __rt_str_arith_warn_none");                // no prefix: not a numeric string at all
+        emitter.instruction("bl __rt_arith_scan_warn");                         // report the leading-numeric string
+        emitter.label("__rt_str_arith_warn_ok");
+        emitter.instruction("mov x0, #0");                                      // answer: usable as a number
+        emitter.instruction("b __rt_str_arith_warn_done");                      // restore and return
+        emitter.label("__rt_str_arith_warn_none");
+        emitter.instruction("mov x0, #1");                                      // answer: no numeric prefix, php's TypeError
+        emitter.label("__rt_str_arith_warn_done");
+        emitter.instruction("ldp x1, x2, [sp]");                                // restore the string registers
+        emitter.instruction("ldp x29, x30, [sp, #16]");                         // restore frame pointer and return address
+        emitter.instruction("add sp, sp, #32");                                 // release the helper frame
+        emitter.instruction("ret");                                             // return with the string registers intact
+    }
+}
+
+/// The complete diagnostic `_aggregate_leading_numeric` holds (see `ARRAY_AGGREGATE_MESSAGES`).
+const NON_NUMERIC_WARNING: &str = "Warning: A non-numeric value encountered\n";
 
 /// POSIX `ERANGE`, the errno `strtoll` sets when the parsed value leaves the `long` range.
 /// The value is 34 on every platform in the supported target matrix.

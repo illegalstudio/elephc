@@ -39,7 +39,10 @@ fn emit_aarch64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_incref");
     emitter.instruction("b __rt_weak_reference_create_done");                   // transfer the acquired wrapper owner to the caller
     emitter.label("__rt_weak_reference_create_fresh");
-    emitter.instruction("mov x0, #24");                                         // allocate a class id and one integer property slot
+    abi::emit_load_symbol_to_reg(emitter, "x10", "_weak_reference_class_id", 0);
+    abi::emit_symbol_address(emitter, "x9", "_class_object_payload_sizes");
+    emitter.instruction("ldr x0, [x9, x10, lsl #3]");                           // the class layout size: class id, one integer slot, and the property-hash tail when the class carries one
+    emitter.instruction("str x0, [sp, #40]");                                   // keep the layout size to clear the tail after allocation
     abi::emit_call_label(emitter, "__rt_heap_alloc");
     emitter.instruction("mov x9, #4");                                          // classify the wrapper as an ordinary managed object
     emitter.instruction("str x9, [x0, #-8]");                                   // publish the object heap kind before handle binding
@@ -50,6 +53,12 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x9, [x0, #8]");                                    // store an integer pointer excluded from GC ownership edges
     emitter.instruction("ldr x9, [sp, #32]");                                   // recover the referent's boxed object or Closure tag
     emitter.instruction("str x9, [x0, #16]");                                   // retain type metadata without creating an ownership edge
+    emitter.instruction("ldr x9, [sp, #40]");                                   // recover the allocated layout size
+    emitter.instruction("cmp x9, #24");                                         // does the layout reserve a property-hash tail past the integer slot?
+    emitter.instruction("b.ls __rt_weak_reference_create_no_tail");             // a tail-less layout ends with the slot
+    emitter.instruction("sub x9, x9, #8");                                      // the tail occupies the final eight bytes
+    emitter.instruction("str xzr, [x0, x9]");                                   // start with no dynamic-property hash, as every other object allocation does
+    emitter.label("__rt_weak_reference_create_no_tail");
     emitter.instruction("ldr x9, [sp, #24]");                                   // recover this referent's non-owning cache slot
     emitter.instruction("str x0, [x9]");                                        // publish the unique live wrapper
     emitter.label("__rt_weak_reference_create_done");
@@ -122,7 +131,10 @@ fn emit_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_incref");
     emitter.instruction("jmp __rt_weak_reference_create_done");                 // return the acquired existing wrapper owner
     emitter.label("__rt_weak_reference_create_fresh");
-    emitter.instruction("mov rax, 24");                                         // allocate a class id and one integer property slot
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_weak_reference_class_id", 0);
+    abi::emit_symbol_address(emitter, "r11", "_class_object_payload_sizes");
+    emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");                  // the class layout size: class id, one integer slot, and the property-hash tail when the class carries one
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the layout size to clear the tail after allocation
     abi::emit_call_label(emitter, "__rt_heap_alloc");
     emitter.instruction(&format!("mov r10, 0x{:x}", sentinels::x86_64_heap_kind_word(4))); // classify the allocation as a managed object
     emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // publish the object heap kind before binding its handle
@@ -133,6 +145,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store an integer pointer excluded from ownership tracing
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // recover the object or Closure runtime tag
     emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // retain non-owning type metadata for get()
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // recover the allocated layout size
+    emitter.instruction("cmp r10, 24");                                         // does the layout reserve a property-hash tail past the integer slot?
+    emitter.instruction("jbe __rt_weak_reference_create_no_tail");              // a tail-less layout ends with the slot
+    emitter.instruction("mov QWORD PTR [rax + r10 - 8], 0");                    // start with no dynamic-property hash, as every other object allocation does
+    emitter.label("__rt_weak_reference_create_no_tail");
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // recover the referent's cache slot
     emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the unique live wrapper without retaining it
     emitter.label("__rt_weak_reference_create_done");

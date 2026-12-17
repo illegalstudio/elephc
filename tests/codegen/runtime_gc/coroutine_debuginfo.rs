@@ -19,6 +19,15 @@ fn run_fatal(source: &str) -> std::process::Output {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
     let _cleanup = Cleanup(dir.clone());
+    // These fixtures pin php CLI's stdout form of the fatal (`display_errors=1`); the default
+    // harness keeps diagnostics on stderr.
+    struct ResetOverrides;
+    impl Drop for ResetOverrides {
+        /// Restores the harness default display mode for the next fixture.
+        fn drop(&mut self) { elephc::codegen::set_ini_overrides(Vec::new()); }
+    }
+    elephc::codegen::set_ini_overrides(vec![("display_errors".to_string(), "1".to_string())]);
+    let _reset = ResetOverrides;
     let (user, runtime, requirements) =
         compile_source_to_asm_with_options(source, &dir, 8 * 1024 * 1024, false, false);
     let runtime_object = runtime_obj_for_asm(&runtime);

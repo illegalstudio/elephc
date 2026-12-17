@@ -22,10 +22,10 @@ impl ClassInfo {
     /// Walks the parent chain for the nearest ancestor whose method key still owns the slot's
     /// number and returns that ancestor's final method signature. Returns `None` when
     /// `slot_key` is not a retired slot of this class.
-    pub fn narrowed_slot_signature<'a>(
+    pub fn narrowed_slot_signature<'a, S: std::hash::BuildHasher>(
         &'a self,
         slot_key: &str,
-        classes: &'a HashMap<String, ClassInfo>,
+        classes: &'a HashMap<String, ClassInfo, S>,
     ) -> Option<&'a FunctionSig> {
         let narrowed = self.narrowed_vtable_slots.get(slot_key)?;
         let slot = self.vtable_slots.get(slot_key).copied();

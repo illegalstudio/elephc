@@ -8,7 +8,7 @@
 //! - Every supported target emits discard and caught-replacement callbacks for `Emit::Phpext`.
 //! - Ordinary native libraries keep the backend-neutral notification as a no-op.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::codegen::{Emit, Instrumentation, WebIsolation};
 use crate::ir::{Immediate, Op, RuntimeCallTarget};
@@ -44,13 +44,15 @@ function discard_pending(array $value): int {
                 false,
                 false,
                 kind,
-                &HashMap::new(),
+                &HashMap::default(),
                 true,
                 false,
                 WebIsolation::Worker,
+                None,
             )
             .unwrap()
             .asm
+            .into_string()
         };
         let hosted = emit(Emit::Phpext);
         let begin = hosted
@@ -124,13 +126,15 @@ function catch_replacement(array $value): void {
                 false,
                 false,
                 kind,
-                &HashMap::new(),
+                &HashMap::default(),
                 true,
                 false,
                 WebIsolation::Worker,
+                None,
             )
             .unwrap()
             .asm
+            .into_string()
         };
         let hosted = emit(Emit::Phpext);
         let callback = hosted
@@ -194,13 +198,15 @@ function chain_pending(array $value): void {
                 false,
                 false,
                 kind,
-                &HashMap::new(),
+                &HashMap::default(),
                 true,
                 false,
                 WebIsolation::Worker,
+                None,
             )
             .unwrap()
             .asm
+            .into_string()
         };
         let hosted = emit(Emit::Phpext);
         let callback = hosted

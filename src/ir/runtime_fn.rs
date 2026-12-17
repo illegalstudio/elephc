@@ -44,6 +44,9 @@ pub enum ResourceCleanupKind {
     PopenPipe,
     /// Kind 4: an `opendir()` stream released through `__rt_closedir`.
     Directory,
+    /// Kind 10: a `stream_context_create()` context whose payload is a heap record freed
+    /// through `__rt_stream_context_free`.
+    StreamContext,
 }
 
 impl ResourceCleanupKind {
@@ -53,6 +56,7 @@ impl ResourceCleanupKind {
             Self::StreamFd => 1,
             Self::PopenPipe => 3,
             Self::Directory => 4,
+            Self::StreamContext => 10,
         }
     }
 }
@@ -110,6 +114,9 @@ pub enum RuntimeFnId {
     ArrayIntersect,
     ArrayIntersectAssoc,
     ArrayIntersectKey,
+    ArrayHasRefs,
+    ArrayMergePacked,
+    ArrayPadPacked,
     ArrayIsList,
     ArrayKeyExists,
     ArrayKeyFirst,
@@ -148,6 +155,16 @@ pub enum RuntimeFnId {
     ArraySearch,
     ArrayShift,
     ArraySlice,
+    /// INTERNAL, not a PHP builtin: materializes the source of a `...` spread.
+    ///
+    /// Passes an indexed array straight through and rebuilds the two elements of a
+    /// CALLABLE DESCRIPTOR (`[$object, 'method']` written as a `callable`), which the
+    /// plain unbox would read as array metadata.
+    MixedSpreadArray,
+    /// Lowering-owned: checks the two boxed operands of `%`, `<<` or `>>` the way php converts them
+    /// (warns for a leading-numeric string, throws "Unsupported operand types" for an array or a
+    /// string with no numeric prefix); operands: left box, right box, constant operator code.
+    MixedArithOperands,
     ArraySplice,
     ArraySum,
     /// Allocation-free `array_sum()` observed only through an `(int)` cast.
@@ -207,8 +224,10 @@ pub enum RuntimeFnId {
     ClassParents,
     ClassUses,
     EnumExists,
+    GetClassMethods,
     FunctionExists,
     GetClass,
+    GetDebugType,
     GetObjectVars,
     GetDeclaredClasses,
     GetDeclaredInterfaces,
@@ -479,6 +498,8 @@ pub enum RuntimeFnId {
     SqrtSumRange,
     Tan,
     Tanh,
+    ElephcDiagSuppressed,
+    ElephcCloneApplyOne,
     ElephcCloneOverrideReferenceGuard,
     ElephcObjectIsEnum,
     ElephcObjectPropCount,
@@ -604,6 +625,8 @@ pub enum RuntimeFnId {
     CurlVersion,
     /// Raises PHP's warning for a `curl_setopt()` option this build cannot apply.
     CurlSetoptUnsupportedWarning,
+    /// Internal: raises one php-level `E_WARNING` through the diagnostic channel, for preludes.
+    ElephcInternalWarning,
     /// Reads a `long`-typed `CURLINFO_*` field from an easy handle's most recent transfer
     /// (`CURLINFO_HTTP_CODE` only, for `curl_getinfo()`).
     CurlEasyGetinfoLong,
@@ -695,6 +718,10 @@ pub enum RuntimeFnId {
     OpensslDecrypt,
     OpensslEncrypt,
     OpensslGetCipherMethods,
+    /// One libsodium-compatible sealed-box operation behind the sodium prelude.
+    SodiumBox,
+    /// The status the last `SodiumBox` call recorded.
+    SodiumStatus,
     Iconv,
     IconvGetEncoding,
     IconvMimeDecode,
@@ -708,6 +735,8 @@ pub enum RuntimeFnId {
     HtmlEntityDecode,
     Htmlentities,
     Htmlspecialchars,
+    HighlightFile,
+    HighlightString,
     Implode,
     /// Alias of implode with its own PHP diagnostic name.
     Join,
@@ -899,6 +928,7 @@ pub enum RuntimeFnId {
     StrWordCount,
     Strcasecmp,
     Strcmp,
+    Strcspn,
     Strncasecmp,
     Strncmp,
     StripTags,
@@ -917,12 +947,8 @@ pub enum RuntimeFnId {
     StrriposInt,
     Strripos,
     Strrpos,
-    /// `strrchr()`: the haystack from the last occurrence of the needle's first byte.
-    Strrchr,
-    /// `strspn()`: length of the leading segment made only of listed bytes.
+    Strpbrk,
     Strspn,
-    /// `strcspn()`: length of the leading segment made of no listed byte.
-    Strcspn,
     /// `strnatcmp()`: natural-order comparison.
     Strnatcmp,
     /// `strnatcasecmp()`: case-insensitive natural-order comparison.
@@ -943,8 +969,6 @@ pub enum RuntimeFnId {
     Levenshtein,
     /// `convert_uudecode()`: decodes uuencoded data, or warns and returns `false`.
     ConvertUudecode,
-    /// `unpack()`: the array a binary string unpacks to under a format, or `false`.
-    Unpack,
     /// `http_build_query()`: the URL-encoded query string of an array or object.
     HttpBuildQuery,
     /// `get_html_translation_table()`: the characters and entities `htmlentities()` maps.
@@ -964,7 +988,7 @@ pub enum RuntimeFnId {
     Metaphone,
     Strtr,
     Strstr,
-    Strpbrk,
+    Strrchr,
     /// Allocation-free `strlen(strstr(...))` observed only through the string length.
     StrstrLen,
     Substr,
@@ -981,6 +1005,13 @@ pub enum RuntimeFnId {
     ElephcGmmktimeRaw,
     ElephcMktimeRaw,
     ElephcStrtotimeRaw,
+    ElephcDisplayErrorsSet,
+    ElephcLastErrorInt,
+    /// INTERNAL: native descriptor behind a stream resource (`proc_open()` prelude).
+    ElephcStreamFd,
+    /// INTERNAL: wraps an owned native descriptor in a fresh stream resource.
+    ElephcFdToStream,
+    ElephcLastErrorStr,
     ElephcNlLanginfo,
     ElephcSetlocaleQuery,
     ElephcSetlocaleSet,
@@ -991,11 +1022,13 @@ pub enum RuntimeFnId {
     Date,
     DateDefaultTimezoneGet,
     DateDefaultTimezoneSet,
+    Constant,
     Define,
     Defined,
     Dl,
     ErrorClearLast,
     ErrorGetLast,
+    ErrorLog,
     /// `getopt()`: parses the process arguments and boxes the array of options it found.
     Getopt,
     /// The `$rest_index` of the last `getopt()` call; its operand is that call's result, so
@@ -1011,6 +1044,7 @@ pub enum RuntimeFnId {
     Assert,
     AssertOptions,
     Exec,
+    Extract,
     ExtensionLoaded,
     Getdate,
     Getenv,
@@ -1018,6 +1052,9 @@ pub enum RuntimeFnId {
     Gmdate,
     Gmmktime,
     Header,
+    HeaderRemove,
+    HeadersList,
+    HeadersSent,
     Hrtime,
     HttpResponseCode,
     JsonDecode,
@@ -1049,6 +1086,7 @@ pub enum RuntimeFnId {
     PregLastErrorMsg,
     PregMatch,
     PregMatchAll,
+    PregQuote,
     /// Internal `__elephc_preg_compile`: resets the error state and compiles a pattern handle.
     PregCompile,
     /// Internal `__elephc_preg_match_compiled`: matches a subject against a pattern handle.
@@ -1064,6 +1102,7 @@ pub enum RuntimeFnId {
     Strtotime,
     System,
     Time,
+    Unpack,
     Unserialize,
     Usleep,
     ElephcPgLegacyHandle,
@@ -1140,6 +1179,9 @@ impl RuntimeFnId {
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
             RuntimeFnId::ArrayPtrSeek => Some((3, Some(3))),
+            // Lowering-owned: injected by the spread narrowing, never written in PHP.
+            RuntimeFnId::MixedSpreadArray => Some((1, Some(1))),
+            RuntimeFnId::MixedArithOperands => Some((3, Some(3))),
             RuntimeFnId::ArrayPtrKey | RuntimeFnId::ArrayPtrValue => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAdd | RuntimeFnId::ArrayMapSumAddInt | RuntimeFnId::ArrayMapSumProbeInt | RuntimeFnId::ArrayFilterCountMod => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAddIntCached => Some((3, Some(3))),
@@ -1225,6 +1267,7 @@ impl RuntimeFnId {
                 _ => PhpType::Array(Box::new(PhpType::Mixed)),
             },
             RuntimeFnId::ArrayKeys => PhpType::Array(Box::new(PhpType::Mixed)),
+            RuntimeFnId::ArrayColumn => PhpType::Array(Box::new(PhpType::Mixed)),
             RuntimeFnId::GetHtmlTranslationTable => PhpType::AssocArray {
                 key: Box::new(PhpType::Str),
                 value: Box::new(PhpType::Str),
@@ -1255,6 +1298,11 @@ impl RuntimeFnId {
                     key: Box::new(PhpType::Mixed),
                     value: Box::new(PhpType::Mixed),
                 }
+            }
+            RuntimeFnId::ArrayMerge => {
+                let concrete = arg_types.iter().map(PhpType::codegen_repr).collect::<Vec<_>>();
+                crate::builtins::array_merge_indexed_result_type(&concrete)
+                    .unwrap_or_else(|| declared.clone())
             }
             RuntimeFnId::ArrayValues => match arg_types.first().map(PhpType::codegen_repr) {
                 Some(PhpType::Array(element)) => PhpType::Array(element),
@@ -1302,6 +1350,7 @@ impl RuntimeFnId {
             | RuntimeFnId::BcDivmod | RuntimeFnId::BcNumberDivmod
             | RuntimeFnId::Explode
             | RuntimeFnId::Glob
+            | RuntimeFnId::HeadersList
             | RuntimeFnId::Scandir
             | RuntimeFnId::SplClasses
             | RuntimeFnId::StrGetcsv => PhpType::Array(Box::new(PhpType::Str)),
@@ -1356,6 +1405,18 @@ impl RuntimeFnId {
                 checked.codegen_repr(),
                 PhpType::Array(_) | PhpType::AssocArray { .. }
             )),
+            // A boxed row source is walked by the runtime and answers boxed `Mixed` cells; a
+            // concrete `array<int>` the checker derived from a call-site-specialized untyped
+            // parameter describes some other layout.
+            RuntimeFnId::ArrayColumn => match (
+                arg_types.first().map(PhpType::codegen_repr),
+                checked.codegen_repr(),
+            ) {
+                (Some(PhpType::Mixed | PhpType::Union(_)), PhpType::Array(element)) => {
+                    element.codegen_repr() == PhpType::Mixed
+                }
+                _ => true,
+            },
             // An indexed source slices to a list, or to an integer-keyed hash under a literal
             // `preserve_keys`, and a boxed source answers with the boxed PHP array. A checked hash
             // outside those shapes describes some other operand: a call-site-specialized untyped
@@ -1369,6 +1430,17 @@ impl RuntimeFnId {
                     (arg_types.first().map(PhpType::codegen_repr), checked.codegen_repr()),
                     (Some(PhpType::Mixed | PhpType::Union(_)), PhpType::AssocArray { .. })
                 ) =>
+            {
+                false
+            }
+            // The checker answers the bare `array` contract (a boxed cell) when an operand was
+            // dynamic at check time, e.g. `(array) $i` over a counter lowering proves `int`. The
+            // native list merge returns a raw list, so for packed operands the backend derives
+            // that list type itself instead of declaring a cell the helper never builds.
+            RuntimeFnId::ArrayMerge
+                if checked.is_php_array()
+                    && !arg_types.is_empty()
+                    && arg_types.iter().all(|ty| matches!(ty.codegen_repr(), PhpType::Array(_))) =>
             {
                 false
             }
@@ -1410,6 +1482,13 @@ impl RuntimeFnId {
                 let result_element = result_element.codegen_repr();
                 result_element == source_element || result_element == PhpType::Mixed
             }
+            // The split helper always fills boxed-Mixed element slots, so only an `array<mixed>`
+            // or a boxed `array|false` describes what it returns.
+            RuntimeFnId::PregSplit => match checked.codegen_repr() {
+                PhpType::Array(element) => element.codegen_repr() == PhpType::Mixed,
+                PhpType::Mixed => true,
+                _ => false,
+            },
             _ => true,
         }
     }
@@ -1428,6 +1507,12 @@ impl RuntimeFnId {
                 // Preserve null in both direct operands and generated callable wrappers.
                 if let Some((_, name_ty)) = sig.params.get_mut(0) {
                     *name_ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
+                }
+            }
+            RuntimeFnId::MbStrtolower | RuntimeFnId::MbStrtoupper => {
+                // A null `$encoding` selects UTF-8 while `""` is rejected, so keep it nullable.
+                if let Some((_, encoding_ty)) = sig.params.get_mut(1) {
+                    *encoding_ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
                 }
             }
             RuntimeFnId::GetHtmlTranslationTable => {
@@ -1452,6 +1537,18 @@ impl RuntimeFnId {
                     *callback_ty = PhpType::Callable;
                 }
             }
+            RuntimeFnId::ArrayUdiffUassoc | RuntimeFnId::ArrayUintersectUassoc => {
+                // Every invocation route receives the same owned hash-capable Mixed cell.
+                // Do not let an FCC wrapper narrow that ABI to a packed Array<Mixed> pointer.
+                sig.return_type = PhpType::php_array();
+                // The contract is variadic for eval, but compiled code lowers only the
+                // two-array form. These two take BOTH comparators: two arrays, the value
+                // comparator and the key comparator make four operands. Truncating to three
+                // dropped the key callback and the backend refused the call ("array_udiff_uassoc
+                // expected 4 args, got 3").
+                truncate_callable_params(sig, 4);
+                sig.variadic = None;
+            }
             RuntimeFnId::ArrayUdiff | RuntimeFnId::ArrayUintersect
             | RuntimeFnId::ArrayDiffUkey
             | RuntimeFnId::ArrayIntersectUkey
@@ -1459,14 +1556,17 @@ impl RuntimeFnId {
             | RuntimeFnId::ArrayIntersectUassoc
             | RuntimeFnId::ArrayUdiffAssoc
             | RuntimeFnId::ArrayUintersectAssoc
-            | RuntimeFnId::ArrayUdiffUassoc
-            | RuntimeFnId::ArrayUintersectUassoc
             | RuntimeFnId::ArrayChangeKeyCase => {
                 // Every invocation route receives the same owned hash-capable Mixed cell.
                 // Do not let an FCC wrapper narrow that ABI to a packed Array<Mixed> pointer.
                 sig.return_type = PhpType::php_array();
+                // The contract is variadic for eval, but compiled code lowers only the
+                // two-array form: a wrapper operand for the tail would reach the lowering as a
+                // fourth argument ("array_udiff expected 3 args, got 4").
+                truncate_callable_params(sig, 3);
+                sig.variadic = None;
             }
-            RuntimeFnId::ZvalPack | RuntimeFnId::ElephcZvalPack => {
+            RuntimeFnId::ZvalPack| RuntimeFnId::ElephcZvalPack => {
                 if let Some((_, value_ty)) = sig.params.get_mut(0) {
                     *value_ty = PhpType::Mixed;
                 }
@@ -1525,6 +1625,26 @@ impl RuntimeFnId {
                 set_callable_param_type(sig, 0, PhpType::Mixed);
             }
             RuntimeFnId::Count => truncate_callable_params(sig, 1),
+            // A callback receives the array only; `$filter_value`/`$strict`
+            // select the direct call's search form, which the one-argument helper does not take.
+            RuntimeFnId::ArrayKeys => {
+                truncate_callable_params(sig, 1);
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+            }
+            // A type probe by run-time name passes the value only; `$syntax_only` and the
+            // by-reference `$callable_name` belong to the direct call.
+            RuntimeFnId::IsCallable => {
+                truncate_callable_params(sig, 1);
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+            }
+            // The by-reference `$count` is served by `crate::str_replace_count_prelude` for a
+            // DIRECT four-argument call; the native helper behind a callable wrapper takes three.
+            RuntimeFnId::StrReplace | RuntimeFnId::StrIreplace => truncate_callable_params(sig, 3),
+            // The native walkers take the array and the callback; the optional `$arg` is served
+            // by the PHP helpers a direct call is lowered to.
+            RuntimeFnId::ArrayWalk | RuntimeFnId::ArrayWalkRecursive => {
+                truncate_callable_params(sig, 2)
+            }
             RuntimeFnId::CloneWith => {
                 set_callable_param_type(sig, 0, PhpType::Mixed);
                 // Dynamic callable arguments reach the runtime before their PHP parameter type
@@ -1562,6 +1682,23 @@ impl RuntimeFnId {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
             }
+            RuntimeFnId::Fclose
+            | RuntimeFnId::FileGetContents
+            | RuntimeFnId::Fileperms
+            | RuntimeFnId::Rmdir
+            | RuntimeFnId::Unlink => truncate_callable_params(sig, 1),
+            RuntimeFnId::Chgrp
+            | RuntimeFnId::Chmod
+            | RuntimeFnId::Chown
+            | RuntimeFnId::FilePutContents
+            | RuntimeFnId::Fopen
+            | RuntimeFnId::Lchgrp
+            | RuntimeFnId::Lchown
+            | RuntimeFnId::Link
+            | RuntimeFnId::Rename
+            | RuntimeFnId::Symlink
+            | RuntimeFnId::Tempnam => truncate_callable_params(sig, 2),
+            RuntimeFnId::Mkdir | RuntimeFnId::Touch => truncate_callable_params(sig, 3),
             RuntimeFnId::Clamp => {
                 set_callable_param_type(sig, 0, PhpType::Int);
                 set_callable_param_type(sig, 1, PhpType::Int);
@@ -1747,7 +1884,7 @@ impl RuntimeFnId {
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::MAY_THROW.bits(),
             ),
-            RuntimeFnId::ArrayMerge | RuntimeFnId::ArrayReverse | RuntimeFnId::ArrayValues => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::ArrayMerge | RuntimeFnId::ArrayMergePacked | RuntimeFnId::ArrayPadPacked | RuntimeFnId::ArrayReverse | RuntimeFnId::ArrayValues => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_HEAP.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::REFCOUNT_OP.bits()
@@ -1764,25 +1901,29 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
+            // An array parameter that receives a `mixed` or `iterable` value raises php's
+            // `TypeError` for a non-array payload, so a catch around the call must see it.
+            RuntimeFnId::ArrayColumn
+            | RuntimeFnId::ArrayDiff
+            | RuntimeFnId::ArrayDiffAssoc
+            | RuntimeFnId::ArrayDiffKey
+            | RuntimeFnId::ArrayFillKeys
+            | RuntimeFnId::ArrayIntersect
+            | RuntimeFnId::ArrayIntersectAssoc
+            | RuntimeFnId::ArrayIntersectKey
+            | RuntimeFnId::ArrayHasRefs
+            | RuntimeFnId::ArrayIsList
+            | RuntimeFnId::ArrayKeyExists
+            | RuntimeFnId::ArrayKeys
+            | RuntimeFnId::ArrayMergeRecursive
+            | RuntimeFnId::ArrayReplace
+            | RuntimeFnId::ArrayReplaceRecursive
+            | RuntimeFnId::ArraySearch
+            | RuntimeFnId::ArraySlice
+            | RuntimeFnId::ArrayUnique => crate::ir::Effects::MAY_THROW,
             RuntimeFnId::Abs |
             RuntimeFnId::Acos |
             RuntimeFnId::Acosh |
-            RuntimeFnId::ArrayColumn |
-            RuntimeFnId::ArrayDiff |
-            RuntimeFnId::ArrayDiffAssoc |
-            RuntimeFnId::ArrayDiffKey |
-            RuntimeFnId::ArrayFillKeys |
-            RuntimeFnId::ArrayIntersect |
-            RuntimeFnId::ArrayIntersectAssoc |
-            RuntimeFnId::ArrayIntersectKey |
-            RuntimeFnId::ArrayIsList |
-            RuntimeFnId::ArrayKeyExists |
-            RuntimeFnId::ArrayMergeRecursive |
-            RuntimeFnId::ArrayReplace |
-            RuntimeFnId::ArrayReplaceRecursive |
-            RuntimeFnId::ArraySearch |
-            RuntimeFnId::ArraySlice |
-            RuntimeFnId::ArrayUnique |
             RuntimeFnId::Asin |
             RuntimeFnId::Asinh |
             RuntimeFnId::Atan |
@@ -1811,6 +1952,7 @@ impl RuntimeFnId {
             RuntimeFnId::Fpow |
             RuntimeFnId::GetResourceId |
             RuntimeFnId::GetResourceType |
+            RuntimeFnId::GetDebugType |
             RuntimeFnId::Gettype |
             RuntimeFnId::GraphemeStrrev |
             RuntimeFnId::HashAlgos |
@@ -1853,15 +1995,16 @@ impl RuntimeFnId {
             RuntimeFnId::Strcasecmp |
             RuntimeFnId::Strcmp |
             RuntimeFnId::Stristr |
+            RuntimeFnId::PregQuote |
             RuntimeFnId::Levenshtein |
             RuntimeFnId::Hebrev |
             RuntimeFnId::SimilarText |
-            RuntimeFnId::Strrchr |
             RuntimeFnId::Strspn |
             RuntimeFnId::Strcspn |
             RuntimeFnId::Strnatcmp |
             RuntimeFnId::Strnatcasecmp |
             RuntimeFnId::Strstr |
+            RuntimeFnId::Strrchr |
             RuntimeFnId::Substr |
             RuntimeFnId::SubstrReplace |
             RuntimeFnId::Tan |
@@ -1884,8 +2027,8 @@ impl RuntimeFnId {
             | RuntimeFnId::CtypeUpper
             | RuntimeFnId::CtypeXdigit => crate::ir::Effects::MAY_WARN,
             // These raise reference PHP's catchable `ValueError` for out-of-range
-            // arguments (`array_chunk()` non-positive length, `array_combine()` length
-            // mismatch, `clamp()` inverted bounds,
+            // arguments (`array_chunk()` non-positive length, `array_combine()` mismatched
+            // cardinalities, `clamp()` inverted bounds,
             // `array_fill()` negative count, `array_pad()` oversized length, `explode()`
             // empty separator, `str_pad()` empty pad string or bad pad type,
             // `str_repeat()` negative count, `str_split()` non-positive length,
@@ -1893,7 +2036,9 @@ impl RuntimeFnId {
             // `range()` zero/negative/oversized `$step`, `round()` unknown rounding mode,
             // `strncmp()`/`strncasecmp()` negative compare length,
             // `strpos()`/`strrpos()`/`stripos()`/`strripos()` `$offset` outside the haystack,
-            // `strpbrk()` empty character set, `substr_count()` empty needle or out-of-subject offset/length,
+            // `strpbrk()` empty character set, `substr_compare()` `$offset` past the haystack
+            // end or a negative `$length`, `substr_count()` empty needle or out-of-subject
+            // offset/length,
             // `wordwrap()` empty break or zero cutting width, `min()`/`max()` over an
             // empty array, `parse_url()` unknown `$component` identifier), so they must not
             // be treated
@@ -1913,7 +2058,6 @@ impl RuntimeFnId {
             | RuntimeFnId::StrPad
             | RuntimeFnId::StrRepeat
             | RuntimeFnId::StrSplit
-            | RuntimeFnId::Strpbrk
             | RuntimeFnId::StrWordCount
             | RuntimeFnId::Strncasecmp
             | RuntimeFnId::Strncmp
@@ -1921,6 +2065,7 @@ impl RuntimeFnId {
             | RuntimeFnId::Strpos
             | RuntimeFnId::Strripos
             | RuntimeFnId::Strrpos
+            | RuntimeFnId::Strpbrk
             | RuntimeFnId::SubstrCompare
             | RuntimeFnId::VersionCompare
             | RuntimeFnId::StrIncrement
@@ -1931,6 +2076,11 @@ impl RuntimeFnId {
             | RuntimeFnId::ChunkSplit
             | RuntimeFnId::ParseUrl
             | RuntimeFnId::Wordwrap => crate::ir::Effects::MAY_THROW,
+            RuntimeFnId::Constant => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             RuntimeFnId::FunctionExists
             | RuntimeFnId::Defined
             | RuntimeFnId::JsonLastError
@@ -1939,6 +2089,7 @@ impl RuntimeFnId {
             | RuntimeFnId::PregLastErrorMsg
             | RuntimeFnId::DateDefaultTimezoneGet
             | RuntimeFnId::ObGetLevel
+            | RuntimeFnId::ElephcDiagSuppressed => crate::ir::Effects::READS_GLOBAL,
             // `setlocale()` changes what `strcoll()` answers, so it is not a pure function.
             | RuntimeFnId::Strcoll => crate::ir::Effects::READS_GLOBAL,
             // `error_get_last()` reads the error the diagnostic paths recorded and boxes a
@@ -2067,6 +2218,18 @@ impl RuntimeFnId {
             ),
             // The clone override guard only reads one hash entry's reference state, and
             // raises the catchable refusal itself when that entry is still a PHP reference.
+            // One override entry goes through the ordinary property-write lowering of the clone's
+            // class, so it may do anything an assignment may do.
+            RuntimeFnId::ElephcCloneApplyOne => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::REFCOUNT_OP.bits()
+                    | crate::ir::Effects::MAY_THROW.bits()
+                    | crate::ir::Effects::MAY_FATAL.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::OUTPUT.bits(),
+            ),
             RuntimeFnId::ElephcCloneOverrideReferenceGuard => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_HEAP.bits()
@@ -2218,6 +2381,19 @@ impl RuntimeFnId {
             RuntimeFnId::MemoryResetPeakUsage => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
+            // The last-diagnostic record is process state every diagnostic rewrites; field 2
+            // clears it, and the string reader allocates its owned copy.
+            // The display cell is process state every diagnostic reads.
+            RuntimeFnId::ElephcDisplayErrorsSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
+            RuntimeFnId::ElephcLastErrorInt | RuntimeFnId::ElephcLastErrorStr => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_GLOBAL.bits()
+                        | crate::ir::Effects::WRITES_GLOBAL.bits()
+                        | crate::ir::Effects::ALLOC_HEAP.bits(),
+                )
+            }
             // `getmypid()` is not a constant: a `pcntl_fork()` child reads its own id.
             RuntimeFnId::Time | RuntimeFnId::Getmypid => crate::ir::Effects::READS_PROCESS,
             RuntimeFnId::Microtime | RuntimeFnId::Hrtime => {
@@ -2233,6 +2409,7 @@ impl RuntimeFnId {
             RuntimeFnId::Gethostname => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_PROCESS.bits()
+                        | crate::ir::Effects::ALLOC_HEAP.bits()
                         | crate::ir::Effects::ALLOC_CONCAT.bits(),
                 )
             }
@@ -2266,6 +2443,13 @@ impl RuntimeFnId {
                         | crate::ir::Effects::MAY_THROW.bits(),
                 )
             }
+            // `error_log($message, 3, $destination)` appends to a file and a failing destination
+            // raises php's `E_WARNING`, so the call writes the file system and may warn.
+            RuntimeFnId::ErrorLog => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_PROCESS.bits()
+                    | crate::ir::Effects::WRITES_FS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits(),
+            ),
             RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::WRITES_PROCESS,
             // `intval($value, $base)` only inspects the subject's bytes: the string parser
             // allocates nothing, and the boxed-`Mixed` entry point reads the cell before
@@ -2280,6 +2464,7 @@ impl RuntimeFnId {
             // A `%s` conversion can invoke arbitrary userland `__toString()` code. Keep the
             // full externally observable call surface here so AST try/catch pruning retains
             // handlers and propagation never treats state touched by that method as stable.
+            // `implode()` shares this hazard but is classified above with `array_flip()`.
             RuntimeFnId::Fprintf
             | RuntimeFnId::Printf
             | RuntimeFnId::Sprintf
@@ -2301,6 +2486,16 @@ impl RuntimeFnId {
                         | crate::ir::Effects::MAY_THROW.bits()
                         | crate::ir::Effects::MAY_FATAL.bits()
                         | crate::ir::Effects::MAY_WARN.bits(),
+                )
+            }
+            // mbstring's case mapping reads the subject and encoding name, allocates the
+            // result, and throws a `ValueError` for a refused encoding; it touches no process
+            // state and prints nothing, so an unused call may only go once it cannot throw.
+            RuntimeFnId::MbStrtolower | RuntimeFnId::MbStrtoupper => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_HEAP.bits()
+                        | crate::ir::Effects::ALLOC_HEAP.bits()
+                        | crate::ir::Effects::MAY_THROW.bits(),
                 )
             }
             // The iconv family reads string payloads, allocates its results, consults and
@@ -2718,6 +2913,7 @@ impl RuntimeFnId {
             | RuntimeFnId::MbPreferredMimeName
             | RuntimeFnId::Md5
             | RuntimeFnId::Sha1
+            | RuntimeFnId::SodiumBox
             | RuntimeFnId::StreamSocketEnableCrypto => MonitoringPolicy::GenericTiming,
             _ => MonitoringPolicy::Unspecified,
         }
@@ -2835,6 +3031,9 @@ impl RuntimeFnId {
             | RuntimeFnId::OpensslEncrypt
             | RuntimeFnId::OpensslGetCipherMethods => {
                 &[BuiltinRequirement::Bridge("elephc_openssl")]
+            }
+            RuntimeFnId::SodiumBox => {
+                &[BuiltinRequirement::Bridge("elephc_crypto")]
             }
             RuntimeFnId::Iconv
             | RuntimeFnId::IconvGetEncoding
@@ -2995,8 +3194,19 @@ impl RuntimeFnId {
         matches!(
             self,
             RuntimeFnId::Abs
+                | RuntimeFnId::Chgrp
+                | RuntimeFnId::Chmod
+                | RuntimeFnId::Chown
+                | RuntimeFnId::Fclose
+                | RuntimeFnId::FileGetContents
+                | RuntimeFnId::FilePutContents
+                | RuntimeFnId::Fileperms
+                | RuntimeFnId::Fopen
+                | RuntimeFnId::GetClass
+                | RuntimeFnId::SplObjectId
                 | RuntimeFnId::ArraySum
                 | RuntimeFnId::ArrayProduct
+                | RuntimeFnId::ArrayKeys
                 | RuntimeFnId::CloneWith
                 | RuntimeFnId::Count
                 | RuntimeFnId::CtypeAlnum
@@ -3029,8 +3239,56 @@ impl RuntimeFnId {
                 | RuntimeFnId::MemoryGetUsage
                 | RuntimeFnId::MemoryResetPeakUsage
                 | RuntimeFnId::Gettype
+                // A type probe by run-time name: symfony/dependency-injection's
+                // `CheckTypeDeclarationsPass` calls `sprintf('is_%s', $type)($value)`.
+                | RuntimeFnId::IsNumeric
+                | RuntimeFnId::IsCallable
+                | RuntimeFnId::Lchgrp
+                | RuntimeFnId::Lchown
+                | RuntimeFnId::Link
+                | RuntimeFnId::Mkdir
+                | RuntimeFnId::Rename
+                | RuntimeFnId::Rmdir
+                | RuntimeFnId::Symlink
+                | RuntimeFnId::Tempnam
+                | RuntimeFnId::Touch
                 | RuntimeFnId::InArray
                 | RuntimeFnId::Trim
+                | RuntimeFnId::PregQuote
+                | RuntimeFnId::Unlink
+                | RuntimeFnId::Strcspn
+                | RuntimeFnId::Strspn
+                | RuntimeFnId::FileExists
+                | RuntimeFnId::IsDir
+                | RuntimeFnId::IsExecutable
+                | RuntimeFnId::IsFile
+                | RuntimeFnId::IsLink
+                | RuntimeFnId::IsReadable
+                | RuntimeFnId::IsWritable
+                | RuntimeFnId::IsWriteable
+                // Named as STRINGS by handler registrations: Symfony's `DebugHandlersListener`
+                // probes the active handler with `set_exception_handler('var_dump')` on every
+                // request, and the eager normalization of that string found no case for it.
+                | RuntimeFnId::VarDump
+                | RuntimeFnId::PrintR
+                // `array_map('ord', str_split($input))` is how symfony/polyfill-intl-idn decodes
+                // punycode. Without a case the call fataled at run time, and the empty candidate
+                // set fell back to the whole runtime-name table: 1M instructions at that one site.
+                | RuntimeFnId::Ord
+                | RuntimeFnId::Chr
+                // `array_map('realpath', $paths)` is how FrameworkBundle's translation commands
+                // normalize their paths.
+                | RuntimeFnId::Realpath
+                // Symfony's `ByteString::match()` selects `$match = 'preg_match'` or
+                // `'preg_match_all'` at run time and calls `$match($regexp, $string, $matches)`.
+                | RuntimeFnId::PregMatch
+                | RuntimeFnId::PregMatchAll
+                // `$replace = 'preg_replace'` / `'preg_replace_callback'` in the same class.
+                | RuntimeFnId::PregReplace
+                | RuntimeFnId::PregReplaceCallback
+                // Composer's `ClassLoader::getPrefixes()`:
+                // `call_user_func_array('array_merge', array_values($this->prefixesPsr0))`.
+                | RuntimeFnId::ArrayMerge
                 | RuntimeFnId::Addcslashes
                 | RuntimeFnId::EscapeShellArg
                 | RuntimeFnId::EscapeShellCmd
@@ -3077,6 +3335,28 @@ impl RuntimeFnId {
                         | PhpType::Void
                 )
             }),
+            // `spl_object_id` checks a gradual element at run time the same way (`array_map(
+            // 'spl_object_id', $entities)` is how Doctrine's `PersistentCollection` keys a diff).
+            RuntimeFnId::GetClass | RuntimeFnId::SplObjectId => source.is_none_or(|ty| {
+                matches!(ty, PhpType::Mixed | PhpType::Object(_) | PhpType::Union(_))
+            }),
+            // `chr()` takes an int; a gradual element is cast to it at the call like the string
+            // builtins below cast theirs.
+            RuntimeFnId::Chr => source.is_none_or(|ty| {
+                matches!(ty, PhpType::Int | PhpType::Mixed | PhpType::Union(_))
+            }),
+            // `array_map('array_keys', $mappedClasses)` (Symfony's `AttributeMetadataPass`): the
+            // wrapper's direct call converts a gradual element to a hash, raising php's TypeError
+            // for a non-array, as `array_keys($mixed)` does.
+            RuntimeFnId::ArrayKeys => source.is_none_or(|ty| {
+                matches!(
+                    ty,
+                    PhpType::Array(_)
+                        | PhpType::AssocArray { .. }
+                        | PhpType::Mixed
+                        | PhpType::Union(_)
+                )
+            }),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Getmypid
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::GetIncludePath
@@ -3088,9 +3368,58 @@ impl RuntimeFnId {
             | RuntimeFnId::MemoryGetUsage
             | RuntimeFnId::MemoryResetPeakUsage
             => true,
+            // Both take any value, which is what a handler they are registered as receives.
+            RuntimeFnId::VarDump | RuntimeFnId::PrintR => true,
+            // Type probes take any value (`sprintf('is_%s', $type)($value)`).
+            RuntimeFnId::IsNumeric | RuntimeFnId::IsCallable => true,
+            RuntimeFnId::Chgrp
+            | RuntimeFnId::Chmod
+            | RuntimeFnId::Chown
+            | RuntimeFnId::Fclose
+            | RuntimeFnId::FileGetContents
+            | RuntimeFnId::FilePutContents
+            | RuntimeFnId::Fileperms
+            | RuntimeFnId::Fopen
+            | RuntimeFnId::Lchgrp
+            | RuntimeFnId::Lchown
+            | RuntimeFnId::Link
+            | RuntimeFnId::Mkdir
+            | RuntimeFnId::Rename
+            | RuntimeFnId::Rmdir
+            | RuntimeFnId::Symlink
+            | RuntimeFnId::Tempnam
+            | RuntimeFnId::Touch
+            | RuntimeFnId::Unlink
+            | RuntimeFnId::Strcspn
+            | RuntimeFnId::Strspn
+            | RuntimeFnId::PregMatch
+            | RuntimeFnId::PregMatchAll
+            | RuntimeFnId::PregReplace
+            | RuntimeFnId::PregReplaceCallback
+            | RuntimeFnId::ArrayMerge => source.is_none(),
+            // A GRADUAL element is admitted for the same reason the string builtins admit one:
+            // `coerce_gradual_wrapper_operands` casts it to the declared parameter type before the
+            // lowering sees it, which is what php does at the call.
+            // The one-path filesystem predicates are the usual `array_filter($paths, 'is_file')`
+            // callbacks; their path parameter takes a gradual element the same way.
+            // `array_map('preg_quote', explode(':', $name))` is how Symfony's console builds the
+            // pattern for an abbreviated command name; refusing it fataled every unknown command.
             RuntimeFnId::Trim
+            | RuntimeFnId::Ord
+            | RuntimeFnId::PregQuote
             | RuntimeFnId::Addcslashes
-            | RuntimeFnId::EscapeShellArg
+            | RuntimeFnId::FileExists
+            | RuntimeFnId::IsDir
+            | RuntimeFnId::IsExecutable
+            | RuntimeFnId::IsFile
+            | RuntimeFnId::IsLink
+            | RuntimeFnId::IsReadable
+            | RuntimeFnId::IsWritable
+            | RuntimeFnId::IsWriteable
+            | RuntimeFnId::Realpath => source.is_none_or(|ty| {
+                matches!(ty, PhpType::Str | PhpType::Mixed | PhpType::Union(_))
+            }),
+            RuntimeFnId::EscapeShellArg
             | RuntimeFnId::EscapeShellCmd
             | RuntimeFnId::Dl
             | RuntimeFnId::GetCfgVar
@@ -3121,7 +3450,28 @@ impl RuntimeFnId {
 
     /// Accepts a proven callback arity when a builtin's wrapper supports a narrower optional-argument subset.
     pub fn callable_accepts_arity(self, source: Option<&crate::types::PhpType>, arity: Option<usize>) -> bool {
-        if self == Self::Count { return arity == Some(1); }
+        // `count($x, $mode)` takes an optional second argument, so a callback proven to pass two
+        // is refused; an UNKNOWN arity (`array_map("count", ...)`) gets the ordinary answer
+        // instead of a refusal, which fataled every string-named `count` callback at run time.
+        // The one-parameter `array_keys` wrapper cannot serve a caller that passes its search
+        // arguments.
+        if self == Self::ArrayKeys && arity.is_some_and(|n| n != 1) {
+            return false;
+        }
+        if self == Self::Count {
+            if arity.is_some() { return arity == Some(1); }
+            return source.map(crate::types::PhpType::codegen_repr).is_none_or(|ty| {
+                matches!(
+                    ty,
+                    crate::types::PhpType::Array(_)
+                        | crate::types::PhpType::AssocArray { .. }
+                        | crate::types::PhpType::Iterable
+                        | crate::types::PhpType::Mixed
+                        | crate::types::PhpType::Union(_)
+                        | crate::types::PhpType::Object(_)
+                )
+            });
+        }
         self.callable_accepts(source)
     }
 
@@ -3130,6 +3480,8 @@ impl RuntimeFnId {
         matches!(
             self,
             RuntimeFnId::PregMatch
+                | RuntimeFnId::PregLastError
+                | RuntimeFnId::PregLastErrorMsg
                 | RuntimeFnId::PregMatchAll
                 | RuntimeFnId::PregReplace
                 | RuntimeFnId::PregReplaceCallback
@@ -3169,6 +3521,7 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::Popen => Some(ResourceCleanupKind::PopenPipe),
             RuntimeFnId::Opendir => Some(ResourceCleanupKind::Directory),
+            RuntimeFnId::StreamContextCreate => Some(ResourceCleanupKind::StreamContext),
             _ => None,
         }
     }
@@ -3181,9 +3534,13 @@ impl RuntimeFnId {
                 | RuntimeFnId::Fsockopen
                 | RuntimeFnId::Opendir
                 | RuntimeFnId::Popen
+                | RuntimeFnId::ElephcFdToStream
                 | RuntimeFnId::Tmpfile
                 | RuntimeFnId::ElephcFdStream
                 | RuntimeFnId::ElephcProcResource
+                // A user context owns no OS handle but php lists it in `get_resources()`, so its
+                // inventory node is registered like a stream's and reclaimed by the same reset.
+                | RuntimeFnId::StreamContextCreate
         )
     }
 
@@ -3316,6 +3673,81 @@ impl RuntimeFnId {
         // in the default `MayAliasArguments` bucket would keep an owned subject temporary
         // alive for the integer's whole lifetime, which is the leak shape already documented
         // for `Strpos` and `Strtr` below.
+        // `preg_replace()` and `preg_replace_callback()` build their result in concat scratch on
+        // every path, an unchanged subject included, so their arguments -- the callback's subject
+        // is persisted for the call because callbacks reuse that scratch -- can be released once
+        // the call returns.
+        if matches!(self, RuntimeFnId::PregReplace | RuntimeFnId::PregReplaceCallback) {
+            return BuiltinResultOwnership::Independent;
+        }
+        // `str_repeat()` and `str_pad()` always write a new string (concat scratch or heap; the
+        // no-padding case copies via `__rt_strcopy`, a zero count returns the empty string), so
+        // an owned subject -- a `mixed` cast -- is released after the call instead of being kept
+        // alive by a presumed alias: one leaked block per call before.
+        // `wordwrap()` likewise reserves and writes its whole result, and `ucwords()` edits a
+        // `__rt_strcopy` of its subject.
+        if matches!(
+            self,
+            RuntimeFnId::StrRepeat | RuntimeFnId::StrPad | RuntimeFnId::Wordwrap | RuntimeFnId::Ucwords
+        ) {
+            return BuiltinResultOwnership::Independent;
+        }
+        // `date()`/`gmdate()` format into the concat buffer; the persisted format copy the
+        // argument lowering makes was kept alive by a presumed alias.
+        if matches!(self, RuntimeFnId::Date | RuntimeFnId::Gmdate) {
+            return BuiltinResultOwnership::Independent;
+        }
+        // A digest is always new bytes, hex or raw, never a view of its input: `md5($s, false)`
+        // inside a function kept the source-order lease on `$s` alive as a presumed alias, one
+        // leaked block per call (`md5_file()`'s prelude, and every `sha1($x, true)`).
+        if matches!(
+            self,
+            RuntimeFnId::Md5 | RuntimeFnId::Sha1 | RuntimeFnId::Hash | RuntimeFnId::HashHmac
+                | RuntimeFnId::HashFile
+        ) {
+            return BuiltinResultOwnership::Independent;
+        }
+        // `sprintf()`/`vsprintf()` write every result into concat scratch or an owned heap
+        // block, never handing an argument back, so the `(string)` copy cast from a Mixed
+        // format was kept alive by a presumed alias: one leaked block per call, and Symfony's
+        // `resolveEnvPlaceholders()` formats one per configuration value.
+        if matches!(self, RuntimeFnId::Sprintf | RuntimeFnId::Vsprintf) {
+            return BuiltinResultOwnership::Independent;
+        }
+        // `get_class_methods()` builds a fresh array of static names; nothing in it is the argument.
+        if matches!(self, RuntimeFnId::GetClassMethods) {
+            return BuiltinResultOwnership::Independent;
+        }
+        // The filesystem family answers a fresh boolean, integer, resource or (`tempnam()`) new
+        // path string -- boxed whenever the answer can also be `false` -- and never one of its
+        // arguments. Left in the default `MayAliasArguments` bucket, their runtime-string callable
+        // wrappers could not be built, so `$name(...$args)` forwarding `fileperms`, `touch` or
+        // `rename` through a `mixed ...$args` helper died with "Call to undefined function".
+        if matches!(
+            self,
+            RuntimeFnId::Chgrp
+                | RuntimeFnId::Chmod
+                | RuntimeFnId::Chown
+                | RuntimeFnId::Fclose
+                | RuntimeFnId::FilePutContents
+                | RuntimeFnId::Fileperms
+                | RuntimeFnId::Fopen
+                | RuntimeFnId::Lchgrp
+                | RuntimeFnId::Lchown
+                | RuntimeFnId::Link
+                | RuntimeFnId::Mkdir
+                | RuntimeFnId::Rename
+                | RuntimeFnId::Rmdir
+                | RuntimeFnId::Symlink
+                | RuntimeFnId::Tempnam
+                | RuntimeFnId::Touch
+                | RuntimeFnId::Unlink
+                // `__rt_realpath` answers an owned heap copy (or the failure sentinel), never
+                // its argument.
+                | RuntimeFnId::Realpath
+        ) {
+            return BuiltinResultOwnership::Fresh;
+        }
         if matches!(
             self,
             RuntimeFnId::MemoryGetAllocations
@@ -3335,6 +3767,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::StreamBucketPrepend
                 | RuntimeFnId::ElephcPtrWriteString
                 | RuntimeFnId::TokenizerErrorLocation
+                | RuntimeFnId::ElephcStreamFd
+                | RuntimeFnId::PregLastError
                 // A compiled pattern handle and a match status are machine integers that
                 // never borrow the pattern or the subject string.
                 | RuntimeFnId::PregCompile
@@ -3396,6 +3830,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::BufferPtr
                 // The clone override reference guard answers nothing at all: it returns or
                 // throws, so a result temporary would only keep the override array alive.
+                | RuntimeFnId::ElephcCloneApplyOne
                 | RuntimeFnId::ElephcCloneOverrideReferenceGuard
                 // `in_array()` answers a bool, so no result temporary may keep an owned haystack
                 // alive (the default bucket did when `$strict` was written).
@@ -3419,6 +3854,9 @@ impl RuntimeFnId {
                 | RuntimeFnId::IconvStrpos
                 | RuntimeFnId::IconvStrrpos
                 | RuntimeFnId::IconvSubstr
+                // mbstring's case mapping persists a new runtime string for every call.
+                | RuntimeFnId::MbStrtolower
+                | RuntimeFnId::MbStrtoupper
         ) {
             return BuiltinResultOwnership::Fresh;
         }
@@ -3467,6 +3905,7 @@ impl RuntimeFnId {
                 // A pure diagnostic: it returns nothing at all, so there is certainly no
                 // storage for the caller to keep an argument temporary alive for.
                 | RuntimeFnId::CurlSetoptUnsupportedWarning
+                | RuntimeFnId::ElephcInternalWarning
                 | RuntimeFnId::CurlMultiSetoptUnsupportedWarning
                 // Every multi operation below hands back a raw machine integer — a
                 // `CURLMcode`, a ready-descriptor count, a packed (running, code) pair, or
@@ -3537,6 +3976,13 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayIntersectKey
                 | RuntimeFnId::ArrayFill
                 | RuntimeFnId::ArrayFillKeys
+                // A context is a fresh heap record boxed in its own Mixed cell, and its options
+                // are retained into the record, never aliased from the argument: the literal
+                // options array is released after the call instead of being kept as a presumed
+                // alias of the result. `stream_context_get_options()` hands back an owned
+                // reference to the context's hash (retained, or a new empty one).
+                | RuntimeFnId::StreamContextCreate
+                | RuntimeFnId::StreamContextGetOptions
                 // Every `array_flip` lowering allocates its destination table before writing a
                 // single entry — `__rt_hash_flip` calls `__rt_hash_new`, the indexed helpers
                 // call `__rt_array_new` — so the result can never alias the source. The default
@@ -3545,9 +3991,12 @@ impl RuntimeFnId {
                 // the same call through a named local stayed clean. Its Fresh-owning siblings
                 // `ArrayKeys` / `ArrayValues` were already listed here; this was the gap.
                 | RuntimeFnId::ArrayCountValues
+                // Every filter path allocates a destination array/hash and copies or retains
+                // accepted payloads into it. The result never aliases the source container or
+                // callback, so both argument temporaries must be released after the call.
+                | RuntimeFnId::ArrayFilter
                 | RuntimeFnId::ArrayFlip
                 | RuntimeFnId::ArrayFind | RuntimeFnId::ArrayFindKey
-                | RuntimeFnId::ArrayFilter
                 | RuntimeFnId::ArrayIntersect
                 | RuntimeFnId::ArrayKeys
                 | RuntimeFnId::ArrayMap
@@ -3624,6 +4073,7 @@ impl RuntimeFnId {
                 // brand-new tally hash and modes 3-4 hand back a `__rt_str_persist`-owned
                 // byte list, so nothing returned can alias the subject string.
                 | RuntimeFnId::CountChars
+                | RuntimeFnId::Constant
                 | RuntimeFnId::Bindec
                 | RuntimeFnId::Hexdec
                 | RuntimeFnId::Octdec
@@ -3728,10 +4178,11 @@ impl RuntimeFnId {
                 // `http_build_query()` persists the text it streamed into its own buffer.
                 | RuntimeFnId::HttpBuildQuery
                 | RuntimeFnId::GraphemeStrrev
-                // `getenv($name)` boxes `false` or an owned copy made by `__rt_str_persist`
-                // in a fresh Mixed cell. `getenv()` boxes a newly built environment hash.
-                // Neither result can alias an argument, so the default `MayAliasArguments`
-                // bucket would keep an owned name temporary — and skip releasing the hash.
+                // Every form returns independent storage: unnamed lookups allocate a fresh
+                // hash, while named and dynamically nullable lookups box `false` or an owned
+                // copy made by `__rt_str_persist` in a fresh Mixed cell. No returned cell
+                // borrows argument storage, so retaining an owned name temporary would leak
+                // one block per call.
                 | RuntimeFnId::Getenv
                 | RuntimeFnId::GetObjectVars
                 | RuntimeFnId::CloneWith
@@ -3768,6 +4219,12 @@ impl RuntimeFnId {
                 | RuntimeFnId::OpensslDecrypt
                 | RuntimeFnId::OpensslEncrypt
                 | RuntimeFnId::OpensslGetCipherMethods
+                // `file_put_contents()` answers `int|false`, boxed by `__rt_mixed_from_value` from
+                // the helper's byte count: a scalar cell that never aliases the path or the data.
+                | RuntimeFnId::FilePutContents
+                // `__rt_sodium_box` returns the heap buffer it allocated for the bridge output,
+                // on failure too (with length 0), so the string never aliases an argument.
+                | RuntimeFnId::SodiumBox
                 | RuntimeFnId::ParseUrl
                 // `preg_match()` boxes `int|false` through `__rt_mixed_from_value`.
                 // That cell is fresh and does not alias the pattern, subject, or capture array.
@@ -3821,7 +4278,6 @@ impl RuntimeFnId {
                 // `strrchr()` shares that lowering, so its boxed result is a fresh copy too.
                 | RuntimeFnId::Strrchr
                 | RuntimeFnId::ConvertUudecode
-                | RuntimeFnId::Unpack
                 | RuntimeFnId::Strtok
                 | RuntimeFnId::VersionCompare
                 // `tempnam()` persists the path written by `mkstemp()` into its local buffer.
@@ -3832,6 +4288,13 @@ impl RuntimeFnId {
                 // release of an owned `$replacement` argument, so `array_splice($a, 1, 2, [9])`
                 // leaked the literal replacement array on every call.
                 | RuntimeFnId::ArraySplice
+                // `__rt_mixed_spread_array` answers an OWNED cell on every path: the boxed
+                // two-slot array for a `[$object, 'method']` descriptor, or a retained
+                // reference to the input cell, so the lowering releases it like any fresh value.
+                | RuntimeFnId::MixedSpreadArray
+                // A `__rt_str_persist` copy of the record's message or file.
+                | RuntimeFnId::ElephcLastErrorStr
+                | RuntimeFnId::Unpack
                 | RuntimeFnId::ZvalUnpack
                 | RuntimeFnId::ElephcZvalUnpack
                 // Parsed values own their storage independently of the wire input and options.
@@ -3873,6 +4336,11 @@ impl RuntimeFnId {
                 // temporary alive for the result's whole lifetime, leaking one block per
                 // `chunk_split(build())` call.
                 | RuntimeFnId::ChunkSplit
+                // `preg_quote()` writes into a `__rt_concat_reserve` reservation and publishes
+                // it, exactly like `chunk_split()` above, so the escaped text can never alias
+                // the subject or the delimiter. The default `MayAliasArguments` bucket would
+                // keep an owned subject temporary alive for the whole result lifetime.
+                | RuntimeFnId::PregQuote
                 | RuntimeFnId::Decbin
                 | RuntimeFnId::Dechex
                 | RuntimeFnId::Decoct
@@ -3940,6 +4408,9 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayIntersect => "array_intersect",
             RuntimeFnId::ArrayIntersectAssoc => "array_intersect_assoc",
             RuntimeFnId::ArrayIntersectKey => "array_intersect_key",
+            RuntimeFnId::ArrayHasRefs => "__elephc_array_has_refs",
+            RuntimeFnId::ArrayMergePacked => "__elephc_array_merge_packed",
+            RuntimeFnId::ArrayPadPacked => "__elephc_array_pad_packed",
             RuntimeFnId::ArrayIsList => "array_is_list",
             RuntimeFnId::ArrayKeyExists => "array_key_exists",
             RuntimeFnId::ArrayKeyFirst => "array_key_first",
@@ -3971,6 +4442,8 @@ impl RuntimeFnId {
             RuntimeFnId::ArraySearch => "array_search",
             RuntimeFnId::ArrayShift => "array_shift",
             RuntimeFnId::ArraySlice => "array_slice",
+            RuntimeFnId::MixedSpreadArray => "mixed_spread_array",
+            RuntimeFnId::MixedArithOperands => "mixed_arith_operands",
             RuntimeFnId::ArraySplice => "array_splice",
             RuntimeFnId::ArraySum => "array_sum",
             RuntimeFnId::ArraySumInt => "array_sum_int_value",
@@ -4018,8 +4491,10 @@ impl RuntimeFnId {
             RuntimeFnId::ClassParents => "class_parents",
             RuntimeFnId::ClassUses => "class_uses",
             RuntimeFnId::EnumExists => "enum_exists",
+            RuntimeFnId::GetClassMethods => "get_class_methods",
             RuntimeFnId::FunctionExists => "function_exists",
             RuntimeFnId::GetClass => "get_class",
+            RuntimeFnId::GetDebugType => "get_debug_type",
             RuntimeFnId::GetObjectVars => "get_object_vars",
             RuntimeFnId::GetDeclaredClasses => "get_declared_classes",
             RuntimeFnId::GetDeclaredInterfaces => "get_declared_interfaces",
@@ -4282,6 +4757,8 @@ impl RuntimeFnId {
             RuntimeFnId::SqrtSumRange => "sqrt_sum_range",
             RuntimeFnId::Tan => "tan",
             RuntimeFnId::Tanh => "tanh",
+            RuntimeFnId::ElephcDiagSuppressed => "__elephc_diag_suppressed",
+            RuntimeFnId::ElephcCloneApplyOne => "__elephc_clone_apply_one",
             RuntimeFnId::ElephcCloneOverrideReferenceGuard => {
                 "__elephc_clone_override_reference_guard"
             }
@@ -4396,6 +4873,7 @@ impl RuntimeFnId {
             RuntimeFnId::CurlMultiSetoptUnsupportedWarning => {
                 "__elephc_curl_multi_setopt_unsupported_warning"
             }
+            RuntimeFnId::ElephcInternalWarning => "__elephc_internal_warning",
             RuntimeFnId::CurlSetoptUnsupportedWarning => {
                 "__elephc_curl_setopt_unsupported_warning"
             }
@@ -4437,6 +4915,8 @@ impl RuntimeFnId {
             RuntimeFnId::HashInit => "__elephc_hash_ctx_init",
             RuntimeFnId::HashUpdate => "__elephc_hash_ctx_update",
             RuntimeFnId::OpensslCipherIvLength => "openssl_cipher_iv_length",
+            RuntimeFnId::SodiumBox => "__elephc_sodium_box",
+            RuntimeFnId::SodiumStatus => "__elephc_sodium_status",
             RuntimeFnId::OpensslDecrypt => "openssl_decrypt",
             RuntimeFnId::OpensslEncrypt => "openssl_encrypt",
             RuntimeFnId::OpensslGetCipherMethods => "openssl_get_cipher_methods",
@@ -4453,6 +4933,8 @@ impl RuntimeFnId {
             RuntimeFnId::HtmlEntityDecode => "html_entity_decode",
             RuntimeFnId::Htmlentities => "htmlentities",
             RuntimeFnId::Htmlspecialchars => "htmlspecialchars",
+            RuntimeFnId::HighlightFile => "highlight_file",
+            RuntimeFnId::HighlightString => "highlight_string",
             RuntimeFnId::Implode => "implode",
             RuntimeFnId::Join => "join",
             RuntimeFnId::InetNtop => "inet_ntop",
@@ -4586,6 +5068,7 @@ impl RuntimeFnId {
             RuntimeFnId::StrWordCount => "str_word_count",
             RuntimeFnId::Strcasecmp => "strcasecmp",
             RuntimeFnId::Strcmp => "strcmp",
+            RuntimeFnId::Strcspn => "strcspn",
             RuntimeFnId::Strncasecmp => "strncasecmp",
             RuntimeFnId::Strncmp => "strncmp",
             RuntimeFnId::StripTags => "strip_tags",
@@ -4597,16 +5080,14 @@ impl RuntimeFnId {
             RuntimeFnId::StrriposInt => "strripos_int",
             RuntimeFnId::Strripos => "strripos",
             RuntimeFnId::Strrpos => "strrpos",
-            RuntimeFnId::Strrchr => "strrchr",
+            RuntimeFnId::Strpbrk => "strpbrk",
             RuntimeFnId::Strspn => "strspn",
-            RuntimeFnId::Strcspn => "strcspn",
             RuntimeFnId::VersionCompare => "version_compare",
             RuntimeFnId::Levenshtein => "levenshtein",
             RuntimeFnId::Hebrev => "hebrev",
             RuntimeFnId::Metaphone => "metaphone",
             RuntimeFnId::SimilarText => "similar_text",
             RuntimeFnId::ConvertUudecode => "convert_uudecode",
-            RuntimeFnId::Unpack => "unpack",
             RuntimeFnId::HttpBuildQuery => "http_build_query",
             RuntimeFnId::GetHtmlTranslationTable => "get_html_translation_table",
             RuntimeFnId::Strtok => "strtok",
@@ -4622,7 +5103,7 @@ impl RuntimeFnId {
             RuntimeFnId::Strtr => "strtr",
             RuntimeFnId::Strstr => "strstr",
             RuntimeFnId::Stristr => "stristr",
-            RuntimeFnId::Strpbrk => "strpbrk",
+            RuntimeFnId::Strrchr => "strrchr",
             RuntimeFnId::StrstrLen => "strstr_len",
             RuntimeFnId::ChunkSplitLen => "chunk_split_len",
             RuntimeFnId::Bin2HexLen => "bin2hex_len",
@@ -4646,6 +5127,11 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcGmmktimeRaw => "__elephc_gmmktime_raw",
             RuntimeFnId::ElephcMktimeRaw => "__elephc_mktime_raw",
             RuntimeFnId::ElephcStrtotimeRaw => "__elephc_strtotime_raw",
+            RuntimeFnId::ElephcDisplayErrorsSet => "__elephc_display_errors_set",
+            RuntimeFnId::ElephcLastErrorInt => "__elephc_last_error_int",
+            RuntimeFnId::ElephcStreamFd => "__elephc_stream_fd",
+            RuntimeFnId::ElephcFdToStream => "__elephc_fd_to_stream",
+            RuntimeFnId::ElephcLastErrorStr => "__elephc_last_error_str",
             RuntimeFnId::ElephcNlLanginfo => "__elephc_nl_langinfo",
             RuntimeFnId::ElephcSetlocaleQuery => "__elephc_setlocale_query",
             RuntimeFnId::ElephcSetlocaleSet => "__elephc_setlocale_set",
@@ -4656,6 +5142,7 @@ impl RuntimeFnId {
             RuntimeFnId::Date => "date",
             RuntimeFnId::DateDefaultTimezoneGet => "date_default_timezone_get",
             RuntimeFnId::DateDefaultTimezoneSet => "date_default_timezone_set",
+            RuntimeFnId::Constant => "constant",
             RuntimeFnId::Define => "define",
             RuntimeFnId::Defined => "defined",
             RuntimeFnId::Dl => "dl",
@@ -4672,7 +5159,9 @@ impl RuntimeFnId {
             RuntimeFnId::SetTimeLimit => "set_time_limit",
             RuntimeFnId::Assert => "assert",
             RuntimeFnId::AssertOptions => "assert_options",
+            RuntimeFnId::ErrorLog => "error_log",
             RuntimeFnId::Exec => "exec",
+            RuntimeFnId::Extract => "extract",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",
             RuntimeFnId::Getenv => "getenv",
@@ -4680,6 +5169,9 @@ impl RuntimeFnId {
             RuntimeFnId::Gmdate => "gmdate",
             RuntimeFnId::Gmmktime => "gmmktime",
             RuntimeFnId::Header => "header",
+            RuntimeFnId::HeaderRemove => "header_remove",
+            RuntimeFnId::HeadersList => "headers_list",
+            RuntimeFnId::HeadersSent => "headers_sent",
             RuntimeFnId::Hrtime => "hrtime",
             RuntimeFnId::HttpResponseCode => "http_response_code",
             RuntimeFnId::JsonDecode => "json_decode",
@@ -4705,6 +5197,7 @@ impl RuntimeFnId {
             RuntimeFnId::PregMatch => "preg_match",
             RuntimeFnId::PregMatchAll => "preg_match_all",
             RuntimeFnId::PregReplace => "preg_replace",
+            RuntimeFnId::PregQuote => "preg_quote",
             RuntimeFnId::PregSplit => "preg_split",
             RuntimeFnId::PregCompile => "__elephc_preg_compile",
             RuntimeFnId::PregMatchCompiled => "__elephc_preg_match_compiled",
@@ -4716,6 +5209,7 @@ impl RuntimeFnId {
             RuntimeFnId::Strtotime => "strtotime",
             RuntimeFnId::System => "system",
             RuntimeFnId::Time => "time",
+            RuntimeFnId::Unpack => "unpack",
             RuntimeFnId::Unserialize => "unserialize",
             RuntimeFnId::Usleep => "usleep",
             RuntimeFnId::ElephcPgLegacyHandle => "__elephc_pg_legacy_handle",
@@ -4785,7 +5279,9 @@ mod tests {
     /// Pins the contracts used by argument cleanup and synthetic callable wrappers.
     #[test]
     fn runtime_result_ownership_distinguishes_fresh_boxes_from_concat_storage() {
-        assert_eq!(RuntimeFnId::FilePutContents.result_ownership(), BuiltinResultOwnership::NonHeap);
+        // `file_put_contents()` answers `int|false` (Symfony tests `false ===`), a fresh boxed
+        // Mixed, not a bare byte count: the branch's Fresh contract holds over main's NonHeap one.
+        assert_eq!(RuntimeFnId::FilePutContents.result_ownership(), BuiltinResultOwnership::Fresh);
         for target in [
             RuntimeFnId::Getdate,
             RuntimeFnId::Localtime,

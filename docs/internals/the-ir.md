@@ -1832,7 +1832,7 @@ arguments. The eligibility and register-allocation boundaries are described in
 The immutable-local transform (`src/ir_passes/immutable_local_loads.rs`) refines
 the effect of a concrete integer `load_local` from a frame read to `pure` only
 when the slot cannot change for the lifetime of the function. It accepts two
-closed-world cases:
+whole-program cases:
 
 - an unwritten, non-reference, non-variadic integer parameter, or the top-level
   `$argc` slot; and

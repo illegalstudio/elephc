@@ -20,14 +20,60 @@ use super::{ListEntry, ListPattern, ListTarget};
 /// Returns a single `ListUnpack` stmt when the pattern contains only `$var` targets in
 /// positional order; otherwise emits a chain of assignments through synthetic temporaries.
 pub(super) fn lower_list_unpack(pattern: ListPattern, value: Expr, span: Span) -> Stmt {
+    if let Some(destructure) = super::runtime_destructure(&pattern, &value, span) {
+        return Stmt::new(StmtKind::ExprStmt(destructure), span);
+    }
     if let Some(vars) = simple_local_positional_vars(&pattern) {
-        return Stmt::new(StmtKind::ListUnpack { vars, value }, span);
+        // `ListUnpack` reads each element straight out of `value`, so a pattern that ASSIGNS the
+        // variable it is reading from destroys the source mid-way: `[$m, $z] = $m;` stored element
+        // 0 into `$m` and then looked for element 1 in the scalar it had just written, answering
+        // `Warning: Undefined array key 1` and an empty `$z`. PHP evaluates the right-hand side
+        // ONCE and assigns from that value. Symfony's `PhpFilesAdapter` unpacks exactly this way
+        // (`[$expiresAt, $value] = $expiresAt;`). The general path below anchors the source in a
+        // temporary first, which is precisely the missing step.
+        if !list_unpack_target_shadows_source(&vars, &value) {
+            return Stmt::new(StmtKind::ListUnpack { vars, value }, span);
+        }
     }
 
     let mut lowerer = ListLowerer::new(span);
-    let source = lowerer.bind_temp(value);
+    // A by-reference entry aliases an element of the SOURCE, so an addressable source is read in
+    // place rather than through a copy of it.
+    let by_ref = pattern_has_ref_target(&pattern);
+    let source = if by_ref && is_addressable(&value) { value } else { lowerer.bind_temp(value) };
+    lowerer.by_ref = by_ref;
     lowerer.lower_pattern(&pattern, source);
     Stmt::new(StmtKind::Synthetic(lowerer.stmts), span)
+}
+
+/// Whether the pattern, nested ones included, has a `&$var` entry.
+fn pattern_has_ref_target(pattern: &ListPattern) -> bool {
+    pattern.entries.iter().any(|entry| match entry {
+        ListEntry::Target { target: ListTarget::Ref(_), .. } => true,
+        ListEntry::Target { target: ListTarget::Nested(nested), .. } => {
+            pattern_has_ref_target(nested)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `expr` names storage a reference can be taken to (a variable or an element chain).
+fn is_addressable(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Variable(_)
+        | ExprKind::PropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. } => true,
+        ExprKind::ArrayAccess { array, .. } => is_addressable(array),
+        _ => false,
+    }
+}
+
+/// Returns whether one of the unpack targets names the variable the value is read from.
+fn list_unpack_target_shadows_source(vars: &[String], value: &Expr) -> bool {
+    let ExprKind::Variable(source) = &value.kind else {
+        return false;
+    };
+    vars.iter().any(|var| var == source)
 }
 
 /// Returns `Some(vars)` if every entry in the pattern is a bare `$variable` with no key and
@@ -60,6 +106,8 @@ struct ListLowerer {
     next_temp: usize,
     /// Statements emitted during lowering, in order.
     stmts: Vec<Stmt>,
+    /// Whether the pattern has a by-reference entry: nested sources are then read in place.
+    by_ref: bool,
 }
 
 impl ListLowerer {
@@ -70,6 +118,7 @@ impl ListLowerer {
             span,
             next_temp: 0,
             stmts: Vec::new(),
+            by_ref: false,
         }
     }
 
@@ -117,8 +166,15 @@ impl ListLowerer {
     fn lower_target(&mut self, target: &ListTarget, value: Expr) {
         match target {
             ListTarget::Nested(pattern) => {
-                let nested_source = self.bind_temp(value);
+                let nested_source =
+                    if self.by_ref { value } else { self.bind_temp(value) };
                 self.lower_pattern(pattern, nested_source);
+            }
+            ListTarget::Ref(name) => {
+                self.stmts.push(Stmt::new(
+                    StmtKind::RefAssign { target: name.clone(), source: value },
+                    self.span,
+                ));
             }
             ListTarget::Expr(expr) => {
                 if let Some(stmt) = lower_assignment_target(expr.clone(), value, expr.span) {
@@ -156,6 +212,13 @@ impl ListLowerer {
 ///
 /// Returns `None` if the target expression kind is not a supported lvalue form.
 fn lower_assignment_target(target: Expr, value: Expr, span: Span) -> Option<Stmt> {
+    // A deeper element (`$a['k'][$j]`, `$o->p['a']['b']`) is the plain assignment's
+    // `NestedArrayAssign`, exactly as `$a['k'][$j] = $v;` parses.
+    if let ExprKind::ArrayAccess { array, .. } = &target.kind {
+        if matches!(array.kind, ExprKind::ArrayAccess { .. }) {
+            return Some(Stmt::new(StmtKind::NestedArrayAssign { target, value }, span));
+        }
+    }
     let kind = match target.kind {
         ExprKind::Variable(name) => StmtKind::Assign { name, value },
         ExprKind::ArrayAccess { array, index } => match array.kind {
@@ -203,6 +266,10 @@ fn lower_assignment_target(target: Expr, value: Expr, span: Span) -> Option<Stmt
 ///
 /// Returns `None` if the base expression kind does not support append semantics.
 fn lower_append_target(base: Expr, value: Expr, span: Span) -> Option<Stmt> {
+    // `[$a['k'][]] = ...` appends through a nested element, as `$a['k'][] = $v;` does.
+    if matches!(base.kind, ExprKind::ArrayAccess { .. }) {
+        return super::super::postfix::lower_nested_append_assignment(base, value, span).ok();
+    }
     let kind = match base.kind {
         ExprKind::Variable(array) => StmtKind::ArrayPush { array, value },
         ExprKind::PropertyAccess { object, property } => {

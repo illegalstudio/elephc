@@ -12,6 +12,7 @@ use crate::support::*;
 /// Opaque by-name construction contextualizes indexed defaults and keeps separately created hashes independent.
 #[test]
 fn test_core_eval_by_name_array_defaults_use_native_property_layout() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeHashDefaults {
     public array $empty = [];
@@ -36,6 +37,7 @@ eval($source);
 /// Opaque eval allocation initializes private shadows, skips hooks, and preserves typed-only markers.
 #[test]
 fn test_core_eval_by_name_property_initialization_uses_physical_slots() {
+    let _eval = with_eval();
     let source = r#"<?php
 class PhysicalInitRoot {
     private string $secret = "root";
@@ -75,6 +77,7 @@ eval($source);
 /// Mangled inventories include private native ancestors and raw eval slots without invoking hooks.
 #[test]
 fn test_core_eval_mangled_inventory_combines_native_and_dynamic_storage() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeInventoryRoot {
     private int $secret = 3;
@@ -115,6 +118,7 @@ eval($source);
 /// Unset eval overrides invalidate the native slot, and later writes initialize both views again.
 #[test]
 fn test_core_eval_native_typed_property_unset_keeps_both_views_uninitialized() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeTypedUnsetParent {
     public int $value = 3;
@@ -145,6 +149,7 @@ eval($source);
 /// Same-named eval fields never overwrite private native parent fields or expose private access.
 #[test]
 fn test_core_eval_native_private_parent_property_has_distinct_child_storage() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativePrivateParent {
     private int $value = 3;
@@ -176,6 +181,7 @@ eval($source);
 /// Eval overrides initialize and share protected native storage without exposing protected reads.
 #[test]
 fn test_core_eval_native_protected_property_overrides_use_declaring_scope() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeProtectedParent {
     protected int $guard = 3;
@@ -204,6 +210,7 @@ eval($source);
 /// Extra eval fields coexist with native overrides, protected fields, and independent cloned arrays.
 #[test]
 fn test_core_eval_native_subclass_property_storage_and_clone() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeStorageParent {
     public int $shared = 2;
@@ -233,6 +240,7 @@ eval($source);
 /// An eval subclass's extra property hash participates in native cycle collection.
 #[test]
 fn test_core_eval_native_subclass_extra_property_cycle() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeCycleStorageParent { public int $marker = 7; }
 $source = 'class EvalCycleStorageChild extends NativeCycleStorageParent {

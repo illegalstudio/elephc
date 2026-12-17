@@ -361,3 +361,33 @@ run();
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The shutdown destructor walk visits global variables only: a `define()` constant keeps its raw
+/// value in the slot named after it (an int, a string pointer), and walking it as a boxed Mixed
+/// read the int 4242 as a pointer and died with SIGSEGV after the program's last line.
+#[test]
+fn test_shutdown_destructor_order_skips_define_constants_and_scalar_globals() {
+    assert_clean_run(
+        r#"<?php
+final class Holder
+{
+    public function __construct(private string $name) {}
+    public function __destruct() { echo "destruct ", $this->name, "\n"; }
+}
+
+function setup(): void
+{
+    define('SHUTDOWN_INT', 4242);
+    define('SHUTDOWN_BIG', 4294967296 + 4242);
+}
+
+setup();
+define('SHUTDOWN_STR', 'constant-string');
+$count = 4242;
+$label = 'label-' . 'text';
+$holder = new Holder('global object');
+echo SHUTDOWN_INT, ' ', SHUTDOWN_BIG, ' ', SHUTDOWN_STR, ' ', $count, ' ', $label, "\n";
+"#,
+        "4242 4294971538 constant-string 4242 label-text\ndestruct global object\n",
+    );
+}

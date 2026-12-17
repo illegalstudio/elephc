@@ -241,7 +241,7 @@ echo ftruncate($h, 3) ? "trunc" : "bad"; echo ":";
 echo stream_get_contents($h) === "bc" ? "contents" : "bad"; echo ":";
 echo fflush($h) ? "flush" : "bad"; echo ":";
 $lock_ok = flock($h, LOCK_EX, $would);
-echo $lock_ok && $would === false ? "lock" : "bad"; echo ":";
+echo $lock_ok && $would === 0 ? "lock" : "bad"; echo ":";
 echo flock($h, 99) === false ? "lockfalse" : "bad";
 return true;"#,
     )

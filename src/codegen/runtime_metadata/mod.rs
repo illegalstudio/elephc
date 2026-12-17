@@ -19,11 +19,11 @@ use crate::intrinsics::IntrinsicCall;
 use crate::ir::{Function, Immediate, Module, Op, ValueDef};
 use crate::names::{method_symbol, php_symbol_key, static_method_symbol};
 use crate::types::{ClassInfo, FunctionSig, InterfaceInfo, PhpType};
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 pub(super) use callables::*;
 pub(super) use classes::*;
 pub(super) use dynamic_references::*;
 pub(super) use static_members::*;
 
-pub(super) use native_references::emit_native_reference_metadata;
+pub(super) use native_references::{emit_native_reference_metadata, validator_declarations};

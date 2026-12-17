@@ -1018,6 +1018,19 @@ echo $a->format("Y-m-d"), "|", $b->format("Y-m-d H:i:s"), "|", $c->format("H:i")
     assert_eq!(out, "1999-03-05|2001-09-09 01:46:40|12:00|2024-03-15");
 }
 
+/// Verifies weak call sites coerce an integer timestamp into createFromFormat's string parameter.
+#[test]
+fn test_create_from_format_weak_integer_string_coercion() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set('UTC');
+$date = DateTimeImmutable::createFromFormat('U', 0);
+echo $date->format('U');
+"#,
+    );
+    assert_eq!(out, "0");
+}
+
 /// Verifies `createFromFormat` returns `false` when the subject does not match the format, and that
 /// the `=== false` check works on the result.
 #[test]
@@ -1030,6 +1043,24 @@ echo ($bad === false) ? "false" : "??";
 "#,
     );
     assert_eq!(out, "false");
+}
+
+/// Verifies the declared literal-false failure type narrows an assignment-bound parse result.
+#[test]
+fn test_create_from_format_assignment_guard_narrows_success_type() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set("UTC");
+function parseRequired(string $value): DateTimeImmutable {
+    if (false === $date = DateTimeImmutable::createFromFormat("!Y-m-d", $value)) {
+        throw new RuntimeException("invalid date");
+    }
+    return $date;
+}
+echo parseRequired("2024-03-15")->format("Y-m-d");
+"#,
+    );
+    assert_eq!(out, "2024-03-15");
 }
 
 /// Verifies the timezone format specifiers `O` (`+hhmm`), `P` (`+hh:mm`), `Z` (offset in seconds),
@@ -1182,7 +1213,7 @@ echo "|", $iv->f;
     );
     assert_eq!(
         out,
-        "123456|12:00:00.123456|12:00:00.123|12:00:00 u|123456|2025-03-04.000007|654321|0"
+        "123456|12:00:00.123456|12:00:00.123|12:00:00 u|0|2025-03-04.000007|654321|0"
     );
 }
 
@@ -2955,6 +2986,49 @@ echo $d->format("H:i"), " ", $d->getTimezone()->getName(), " ", $d->getTimestamp
     assert_eq!(out, "12:00 Europe/Paris 1718445600|08:00 America/New_York");
 }
 
+/// `date_create()` / `date_create_immutable()` answer `false` for a string they cannot parse,
+/// where the class constructor throws `DateMalformedStringException`. The alias was desugared to
+/// `new DateTime(...)`, so `date_create('bogus')` threw. A parseable string still yields an object
+/// the result of which methods can be called on, and the timezone argument is honoured. php 8.5.
+#[test]
+fn test_date_create_returns_false_for_an_unparseable_string() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set("UTC");
+var_dump(date_create('bogus'));
+var_dump(date_create_immutable('not a date at all'));
+$d = date_create('2020-01-02 03:04:05');
+$p = date_create('2020-01-02', new DateTimeZone('Europe/Paris'));
+$i = date_create_immutable('2021-02-03 04:05:06');
+echo $d->format('c'), "|", $p->format('c'), "|", $i->format('c'), "|", get_class($i), "\n";
+try {
+    new DateTime('bogus');
+} catch (Exception $e) {
+    echo get_class($e), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(false)\n2020-01-02T03:04:05+00:00|2020-01-02T00:00:00+01:00|2021-02-03T04:05:06+00:00|DateTimeImmutable\nDateMalformedStringException\n"
+    );
+}
+
+/// `date_create()` reached through a computed name in interpreted code answers `false` for an
+/// unparseable string exactly like the compiled alias: the eval alias table dispatches to the same
+/// `__elephc_date_create` factory, so the two worlds agree. php 8.5.
+#[test]
+fn test_eval_date_create_returns_false_for_an_unparseable_string() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set("UTC");
+$code = 'var_dump(date_create("bogus")); $d = date_create("2020-01-02 03:04:05"); echo $d->format("c"), "\n";';
+eval($code);
+"#,
+    );
+    assert_eq!(out, "bool(false)\n2020-01-02T03:04:05+00:00\n");
+}
+
 /// `date_time_set($datetime, $hour, $minute, $second, $microsecond)` now accepts the optional fifth
 /// `$microsecond` argument, desugaring to `setTime(hour, minute, second, microsecond)` which already
 /// supported it. The 3- and 4-arg forms remain valid.
@@ -3177,6 +3251,486 @@ echo ($a <=> $b);
     assert_eq!(out, "101-1");
 }
 
+/// `DateTimeImmutable::setTimezone()` clones the receiver like every other immutable setter: a
+/// subclass keeps its class and the sub-second component survives.
+#[test]
+fn test_datetime_immutable_set_timezone_clones_subclass_and_microseconds() {
+    let out = compile_and_run(
+        r#"<?php
+class MyDate extends DateTimeImmutable {}
+$d = new MyDate('2020-01-01 12:00:00.123456');
+$e = $d->setTimezone(new DateTimeZone('UTC'));
+echo get_class($e), $e->format('u');
+"#,
+    );
+    assert_eq!(out, "MyDate123456");
+}
+
+/// The `SUNFUNCS_RET_*` constants are deprecated since PHP 8.4, each read raising php-src's
+/// message at its line, interleaved with `echo`'s left-to-right output.
+#[test]
+fn test_sunfuncs_constants_read_deprecations() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message, string $file, int $line): bool {
+    echo "[", $level, "] ", $message, " @", $line, "\n";
+    return true;
+});
+echo SUNFUNCS_RET_TIMESTAMP, SUNFUNCS_RET_STRING, SUNFUNCS_RET_DOUBLE, "\n";
+"#,
+    );
+    let reason = "is deprecated since 8.4, as date_sunrise() and date_sunset() were deprecated in 8.1 @6";
+    assert_eq!(
+        out,
+        format!(
+            "[8192] Constant SUNFUNCS_RET_TIMESTAMP {reason}\n0[8192] Constant SUNFUNCS_RET_STRING {reason}\n1[8192] Constant SUNFUNCS_RET_DOUBLE {reason}\n2\n"
+        )
+    );
+}
+
+/// A builtin whose omitted argument defaults to a deprecated constant (`date_sunrise()`'s
+/// `$returnFormat = SUNFUNCS_RET_STRING`) does not report that constant: php-src's internal
+/// function never fetches it.
+#[test]
+fn test_builtin_default_deprecated_constant_stays_silent() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message): bool {
+    echo $message, "\n";
+    return true;
+});
+$sunrise = date_sunrise(0);
+echo is_string($sunrise) ? "string" : "other", "\n";
+"#,
+    );
+    assert!(!out.contains("Constant SUNFUNCS_RET_STRING"), "{out}");
+    assert!(out.ends_with("string\n"), "{out}");
+}
+
+/// Class initialization keeps php-src's slot order (a non-private redeclaration evaluates in
+/// its parent's slot, before the parent's later properties), `getDefaultProperties()` replays
+/// only the static defaults visible on the reflected class (not a redeclared one, not an
+/// ancestor's private one), and `getStaticPropertyValue()` / `setStaticPropertyValue()`
+/// initialize the reflected class after their arguments, whether the property exists or not.
+#[test]
+fn test_date_rfc7231_slot_order_and_reflected_static_values() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message): bool {
+    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
+    return true;
+});
+class P { public $a = DATE_RFC7231; public $b = MT_RAND_PHP; public $c = SUNFUNCS_RET_STRING; }
+class C extends P { public $b = E_STRICT; public $d = SUNFUNCS_RET_DOUBLE; }
+echo "new C\n";
+new C;
+class PS { public static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
+class CS extends PS { public static $s = DATE_ATOM; }
+$r = new ReflectionClass(CS::class);
+echo "gdp CS 1\n";
+$r->getDefaultProperties();
+echo "gdp CS 2\n";
+$r->getDefaultProperties();
+class P2 { private static $only = DateTime::RFC7231; }
+class C2 extends P2 { public static $other = MT_RAND_PHP; }
+echo "new C2\n";
+new C2;
+echo "gdp C2\n";
+(new ReflectionClass(C2::class))->getDefaultProperties();
+class A { public static $s = DateTime::RFC7231; public $i = MT_RAND_PHP; }
+echo "get A\n";
+(new ReflectionClass(A::class))->getStaticPropertyValue("s", DATE_RFC7231);
+echo "new A\n";
+new A;
+class P3 { public $i = DateTime::RFC7231; public static $s = "ok"; }
+class C3 extends P3 {}
+echo "set C3\n";
+(new ReflectionClass(C3::class))->setStaticPropertyValue("s", "x");
+echo "new C3\n";
+new C3;
+class P4 { public $i = DateTime::RFC7231; }
+class C4 extends P4 {}
+echo "missing C4\n";
+echo (new ReflectionClass(C4::class))->getStaticPropertyValue("missing", 1), "\n";
+echo "new C4\n";
+new C4;
+echo "end\n";
+"#,
+    );
+    assert_eq!(out, "new C\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant E_STRICT\nConstant SUNFUNCS_RET_STRING\nConstant SUNFUNCS_RET_DOUBLE\ngdp CS 1\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant MT_RAND_PHP\ngdp CS 2\nConstant MT_RAND_PHP\nnew C2\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\ngdp C2\nConstant MT_RAND_PHP\nget A\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nnew A\nset C3\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nnew C3\nmissing C4\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\n1\nnew C4\nend\n");
+}
+
+/// `eval()` matches the same slot order, visible-static replay, and static-property-value
+/// initialization as compiled code.
+#[test]
+fn test_date_rfc7231_eval_slot_order_and_reflected_static_values() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message): bool {
+    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
+    return true;
+});
+eval('
+class P { public $a = DATE_RFC7231; public $b = MT_RAND_PHP; public $c = SUNFUNCS_RET_STRING; }
+class C extends P { public $b = E_STRICT; public $d = SUNFUNCS_RET_DOUBLE; }
+echo "new C\n";
+new C;
+class PS { public static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
+class CS extends PS { public static $s = DATE_ATOM; }
+$r = new ReflectionClass(CS::class);
+echo "gdp CS 1\n";
+$r->getDefaultProperties();
+echo "gdp CS 2\n";
+$r->getDefaultProperties();
+class P2 { private static $only = DateTime::RFC7231; }
+class C2 extends P2 { public static $other = MT_RAND_PHP; }
+echo "new C2\n";
+new C2;
+echo "gdp C2\n";
+(new ReflectionClass(C2::class))->getDefaultProperties();
+class A { public static $s = DateTime::RFC7231; public $i = MT_RAND_PHP; }
+echo "get A\n";
+(new ReflectionClass(A::class))->getStaticPropertyValue("s", DATE_RFC7231);
+echo "new A\n";
+new A;
+class P3 { public $i = DateTime::RFC7231; public static $s = "ok"; }
+class C3 extends P3 {}
+echo "set C3\n";
+(new ReflectionClass(C3::class))->setStaticPropertyValue("s", "x");
+echo "new C3\n";
+new C3;
+class P4 { public $i = DateTime::RFC7231; }
+class C4 extends P4 {}
+echo "missing C4\n";
+echo (new ReflectionClass(C4::class))->getStaticPropertyValue("missing", 1), "\n";
+echo "new C4\n";
+new C4;
+echo "end\n";
+');
+"#,
+    );
+    assert_eq!(out, "new C\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant E_STRICT\nConstant SUNFUNCS_RET_STRING\nConstant SUNFUNCS_RET_DOUBLE\ngdp CS 1\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant MT_RAND_PHP\ngdp CS 2\nConstant MT_RAND_PHP\nnew C2\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\ngdp C2\nConstant MT_RAND_PHP\nget A\nConstant DATE_RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nnew A\nset C3\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nnew C3\nmissing C4\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\n1\nnew C4\nend\n");
+}
+
+/// Untyped property defaults typed by a predefined constant keep that constant's type: a
+/// `DATE_*` string alone or inside an array, and a float constant, are stored and read back.
+#[test]
+fn test_date_format_constants_as_untyped_property_defaults() {
+    let out = compile_and_run(
+        r#"<?php
+class F {
+    public $atom = DATE_ATOM;
+    public $list = [DATE_RSS, DATE_W3C];
+    public $pi = M_PI;
+    public $static = DATE_COOKIE;
+}
+$f = new F;
+echo $f->atom, "|", implode(",", $f->list), "|", round($f->pi, 2), "|", $f->static, "\n";
+"#,
+    );
+    assert_eq!(out, "Y-m-d\\TH:i:sP|D, d M Y H:i:s O,Y-m-d\\TH:i:sP|3.14|l, d-M-Y H:i:s T\n");
+}
+
+/// `getDefaultProperties()` re-evaluates the visible static defaults walking from the
+/// reflected class toward the root, each class's own statics in declaration order; a class
+/// initializes its own declarations before its trait imports; a property default that reads a
+/// user class constant reports that constant's deprecated read once, when php-src first
+/// evaluates the constant; and a shadowed private parent slot keeps its own declarer for
+/// `self::` (its value and its notice).
+#[test]
+fn test_date_rfc7231_reflection_traits_and_class_constant_defaults() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message): bool {
+    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
+    return true;
+});
+class PS { protected static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
+class CS extends PS { public static $u = SUNFUNCS_RET_DOUBLE; }
+$r = new ReflectionClass(CS::class);
+$r->getDefaultProperties();
+echo "2nd CS\n";
+$r->getDefaultProperties();
+class G { public static $g = DateTime::RFC7231; public static $g2 = SUNFUNCS_RET_STRING; }
+class M extends G { public static $m = MT_RAND_PHP; public static $g2 = SUNFUNCS_RET_TIMESTAMP; }
+$r = new ReflectionClass(M::class);
+$r->getDefaultProperties();
+echo "2nd M\n";
+$r->getDefaultProperties();
+trait T { public $t = DATE_RFC7231; public static $ts = MT_RAND_PHP; }
+class U { public $a = SUNFUNCS_RET_STRING; use T; public $b = E_STRICT; public static $us = SUNFUNCS_RET_DOUBLE; }
+echo "new U\n";
+new U;
+$r = new ReflectionClass(U::class);
+$r->getDefaultProperties();
+echo "2nd U\n";
+$r->getDefaultProperties();
+class NC { public const C = DateTime::RFC7231; public $a = self::C; }
+echo "new NC\n";
+new NC;
+echo "new NC2\n";
+new NC;
+echo "read\n";
+echo strlen(NC::C), "\n";
+class ND extends NC { public $b = MT_RAND_PHP; }
+echo "new ND\n";
+new ND;
+class SP extends DateTime { private $a = self::RFC7231; public function pa() { return $this->a; } }
+class SC extends SP { public const string RFC7231 = "Y-m-d"; public $a = MT_RAND_PHP; }
+echo "new SC\n";
+$o = new SC;
+echo $o->pa(), "|", $o->a, "\n";
+echo "end\n";
+"#,
+    );
+    assert_eq!(out, "Constant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\n2nd CS\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nConstant SUNFUNCS_RET_STRING\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\n2nd M\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\nnew U\nConstant SUNFUNCS_RET_STRING\nConstant E_STRICT\nConstant DATE_RFC7231\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\n2nd U\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nnew NC\nConstant DateTimeInterface::RFC7231\nnew NC2\nread\n21\nnew ND\nConstant MT_RAND_PHP\nnew SC\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nD, d M Y H:i:s \\G\\M\\T|1\nend\n");
+}
+
+/// `eval()` matches the same replay order, trait order, class-constant caching, and shadowed
+/// private slot as compiled code. (Eval does not parse typed class constants yet, so its `SC`
+/// keeps no redeclaration, and an eval class extending `DateTime` cannot access a shadowed
+/// private property yet, so `SP` reads `DateTime::RFC7231` directly; its private slot is still
+/// evaluated once per initialized class.)
+#[test]
+fn test_date_rfc7231_eval_reflection_traits_and_class_constant_defaults() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message): bool {
+    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
+    return true;
+});
+eval('
+class PS { protected static $s = DateTime::RFC7231; public static $t = MT_RAND_PHP; }
+class CS extends PS { public static $u = SUNFUNCS_RET_DOUBLE; }
+$r = new ReflectionClass(CS::class);
+$r->getDefaultProperties();
+echo "2nd CS\\n";
+$r->getDefaultProperties();
+class G { public static $g = DateTime::RFC7231; public static $g2 = SUNFUNCS_RET_STRING; }
+class M extends G { public static $m = MT_RAND_PHP; public static $g2 = SUNFUNCS_RET_TIMESTAMP; }
+$r = new ReflectionClass(M::class);
+$r->getDefaultProperties();
+echo "2nd M\\n";
+$r->getDefaultProperties();
+trait T { public $t = DATE_RFC7231; public static $ts = MT_RAND_PHP; }
+class U { public $a = SUNFUNCS_RET_STRING; use T; public $b = E_STRICT; public static $us = SUNFUNCS_RET_DOUBLE; }
+echo "new U\\n";
+new U;
+$r = new ReflectionClass(U::class);
+$r->getDefaultProperties();
+echo "2nd U\\n";
+$r->getDefaultProperties();
+class NC { public const C = DateTime::RFC7231; public $a = self::C; }
+echo "new NC\\n";
+new NC;
+echo "new NC2\\n";
+new NC;
+echo "read\\n";
+echo strlen(NC::C), "\\n";
+class ND extends NC { public $b = MT_RAND_PHP; }
+echo "new ND\\n";
+new ND;
+class SP { private $a = DateTime::RFC7231; }
+class SC extends SP { public $a = MT_RAND_PHP; }
+echo "new SC\\n";
+$o = new SC;
+echo $o->a, "\\n";
+echo "end\\n";
+');
+"#,
+    );
+    assert_eq!(out, "Constant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\n2nd CS\nConstant SUNFUNCS_RET_DOUBLE\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\nConstant DateTimeInterface::RFC7231\nConstant SUNFUNCS_RET_STRING\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\n2nd M\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_TIMESTAMP\nConstant DateTimeInterface::RFC7231\nnew U\nConstant SUNFUNCS_RET_STRING\nConstant E_STRICT\nConstant DATE_RFC7231\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\n2nd U\nConstant SUNFUNCS_RET_DOUBLE\nConstant MT_RAND_PHP\nnew NC\nConstant DateTimeInterface::RFC7231\nnew NC2\nread\n21\nnew ND\nConstant MT_RAND_PHP\nnew SC\nConstant DateTimeInterface::RFC7231\nConstant DateTimeInterface::RFC7231\nConstant MT_RAND_PHP\n1\nend\n");
+}
+
+/// php-src evaluates the defaults of a class property that compatibly redeclares a trait
+/// property when execution reaches the class statement (the class's, then the trait's), and the
+/// winning default again when the class initializes, in the class's source order. A class
+/// constant read while another class member is declared is not evaluated until its first
+/// read. A dynamic call's default that reaches a deprecated read through an interface
+/// constant reports it once, at the calling line.
+#[test]
+fn test_date_rfc7231_trait_collisions_declaration_reads_and_interface_defaults() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message, string $file, int $line): bool {
+    echo substr($message, 0, strpos($message, " is deprecated")), " @", $line, "\n";
+    return true;
+});
+echo "first\n";
+trait T { public $a = DATE_RFC7231; }
+class U { public $b = SUNFUNCS_RET_STRING; public $a = DATE_RFC7231; use T; }
+echo "second\n";
+new U;
+echo "third\n";
+new U;
+trait TS { public static $s = DATE_RFC7231; }
+class US { public static $b = SUNFUNCS_RET_STRING; public static $s = DATE_RFC7231; use TS; }
+echo "fourth\n";
+$r = new ReflectionClass(US::class);
+$r->getDefaultProperties();
+echo "again\n";
+$r->getDefaultProperties();
+class NC { public const C = DateTime::RFC7231; public static $a = self::C; }
+echo strlen(NC::C), "\n";
+echo "new NC\n";
+new NC;
+class NA { public const B = DATE_RFC7231; public const A = self::B; }
+echo strlen(NA::B), "\n";
+echo strlen(NA::A), "\n";
+interface I { public const C = DATE_RFC7231; }
+function f($a = I::C) { return strlen($a); }
+echo ("f")(), "\n";
+echo ("f")(), "\n";
+interface I2 { public const C = MT_RAND_PHP; }
+class K implements I2 {}
+function g($a = K::C) { return $a; }
+echo ("g")(), "\n";
+echo "end\n";
+"#,
+    );
+    assert_eq!(out, "first\nConstant DATE_RFC7231 @8\nConstant DATE_RFC7231 @8\nsecond\nConstant SUNFUNCS_RET_STRING @10\nConstant DATE_RFC7231 @10\nthird\nConstant DATE_RFC7231 @14\nConstant DATE_RFC7231 @14\nfourth\nConstant SUNFUNCS_RET_STRING @17\nConstant DATE_RFC7231 @17\nConstant SUNFUNCS_RET_STRING @17\nConstant DATE_RFC7231 @17\nagain\nConstant SUNFUNCS_RET_STRING @19\nConstant DATE_RFC7231 @19\nConstant DateTimeInterface::RFC7231 @20\n21\nnew NC\nConstant DATE_RFC7231 @25\n21\n21\nConstant DATE_RFC7231 @28\n21\n21\nConstant MT_RAND_PHP @33\n1\nend\n");
+}
+
+/// PHP-serialized DateTime payloads validate their timezone field before hydrating.
+#[test]
+fn test_datetime_unserialize_validates_php_payload_timezone() {
+    let out = compile_and_run(
+        r#"<?php
+$date = "2020-01-01 00:00:00.000000";
+$valid = 'O:8:"DateTime":3:{s:4:"date";s:26:"' . $date . '";s:13:"timezone_type";i:1;s:8:"timezone";s:6:"+00:00";}';
+$bad = 'O:8:"DateTime":3:{s:4:"date";s:26:"' . $date . '";s:13:"timezone_type";i:1;s:8:"timezone";s:7:"+2 days";}';
+try { $d = unserialize($valid); echo $d->format("Y-m-d H:i:s"), '|', $d->getTimestamp(), '|'; }
+catch (Throwable $error) { echo 'valid-EX|'; }
+try { unserialize($bad); echo 'accepted|'; }
+catch (Error $error) { echo $error->getMessage(), '|'; }
+try { unserialize('O:8:"DateTime":0:{}'); echo 'accepted'; }
+catch (Error $error) { echo $error->getMessage(); }
+"#,
+    );
+    assert_eq!(
+        out,
+        "2020-01-01 00:00:00|1577836800|Invalid serialization data for DateTime object|Invalid serialization data for DateTime object"
+    );
+}
+
+/// Inherited DateTime/DateTimeImmutable hydration preserves subclass properties.
+#[test]
+fn test_datetime_unserialize_preserves_subclass_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public string $label = 'default';
+    private string $secret = 'default';
+    protected int $count = 1;
+    public function setSecret(string $value): void { $this->secret = $value; }
+    public function getSecret(): string { return $this->secret; }
+    public function setCount(int $value): void { $this->count = $value; }
+    public function getCount(): int { return $this->count; }
+}
+$d = new D('2020-01-01 00:00:00 UTC');
+$d->label = 'changed';
+$d->setSecret('hidden');
+$d->setCount(42);
+$u = unserialize(serialize($d));
+echo $u->label, '|', $u->getSecret(), '|', $u->getCount(), '|', $u->getTimestamp(), '|';
+class I extends DateTimeImmutable { public string $label = 'default'; }
+$i = new I('2021-02-03 04:05:06 UTC');
+$i->label = 'immutable';
+$v = unserialize(serialize($i));
+echo $v->label, '|', $v->getTimestamp(), '|';
+class T extends DateTime { public int $n = 0; }
+try {
+    unserialize('O:1:"T":4:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";s:1:"n";s:3:"zzz";}');
+    echo 'accepted';
+} catch (TypeError $error) { echo 'typed'; }
+"#,
+    );
+    assert_eq!(out, "changed|hidden|42|1577836800|immutable|1612325106|typed");
+}
+
+/// Mixed receivers from unserialize() reach the lowered DateTime instance surface.
+#[test]
+fn test_datetime_unserialize_mixed_receiver_dispatches_instance_methods() {
+    let out = compile_and_run(
+        r#"<?php
+function hydrate(): mixed {
+    return unserialize('O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";}');
+}
+$x = hydrate();
+echo $x->format('Y-m-d'), '|';
+echo $x->getTimestamp(), '|';
+echo $x->modify('+1 day')->format('Y-m-d'), '|';
+echo $x->setDate(2021, 2, 3)->format('Y-m-d');
+"#,
+    );
+    assert_eq!(out, "2020-01-01|1577836800|2020-01-02|2021-02-03");
+}
+
+/// A hydrated DateTime supports the full instance surface through mixed dispatch.
+#[test]
+fn test_datetime_unserialize_supports_non_interface_methods() {
+    let out = compile_and_run(
+        r#"<?php
+$d = unserialize('O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";}');
+echo $d->modify('+1 day')->format('Y-m-d'), '|';
+$d->setDate(2021, 2, 3);
+echo $d->format('Y-m-d'), '|';
+echo $d->diff(new DateTime('2020-02-03'))->days, '|';
+echo $d->setTimezone(new DateTimeZone('Europe/Paris'))->format('H:i'), '|';
+echo $d->add(new DateInterval('P1D'))->format('Y-m-d');
+"#,
+    );
+    assert_eq!(out, "2020-01-02|2021-02-03|366|01:00|2021-02-04");
+}
+
+/// PHP-shaped timezone abbreviations restore their fixed offsets.
+#[test]
+fn test_datetime_unserialize_restores_timezone_abbreviations() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (['DateTime', 'DateTimeImmutable'] as $class) {
+    foreach (['CEST' => 1577829600, 'EST' => 1577854800, 'UTC' => 1577836800, 'MET' => 1577833200, 'MEST' => 1577829600] as $abbr => $expected) {
+        $wire = 'O:' . strlen($class) . ':"' . $class . '":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:2;s:8:"timezone";s:' . strlen($abbr) . ':"' . $abbr . '";}';
+        $d = unserialize($wire);
+        echo $d->getTimestamp(), '|', $d->format('P'), '|', $d->format('e'), '|', $d->format('T'), '|', $d->getTimezone()->getName(), ';';
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "1577829600|+02:00|CEST|CEST|CEST;1577854800|-05:00|EST|EST|EST;1577836800|+00:00|UTC|UTC|UTC;1577833200|+01:00|MET|MET|MET;1577829600|+02:00|MEST|MEST|MEST;1577829600|+02:00|CEST|CEST|CEST;1577854800|-05:00|EST|EST|EST;1577836800|+00:00|UTC|UTC|UTC;1577833200|+01:00|MET|MET|MET;1577829600|+02:00|MEST|MEST|MEST;"
+    );
+}
+
+/// PHP-shaped hydration validates the timelib zone type and identifier.
+#[test]
+fn test_datetime_unserialize_validates_php_zone_type_and_identifier() {
+    let out = compile_and_run(
+        r#"<?php
+$base = 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:%d;s:8:"timezone";s:%d:"%s";}';
+foreach ([[4, 'UTC'], [0, 'UTC'], [3, 'Nope/Nope'], [1, '+02:00'], [2, 'CEST'], [3, 'UTC']] as [$type, $zone]) {
+    $wire = sprintf($base, $type, strlen($zone), $zone);
+    try {
+        $d = unserialize($wire);
+        echo $d->format('Y-m-d H:i:s'), '|';
+    } catch (Error $error) {
+        echo 'rejected|';
+    }
+}
+try {
+    unserialize('O:17:"DateTimeImmutable":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:4;s:8:"timezone";s:3:"UTC";}');
+} catch (Error $error) {
+    echo $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "rejected|rejected|rejected|2020-01-01 00:00:00|2020-01-01 00:00:00|2020-01-01 00:00:00|Invalid serialization data for DateTimeImmutable object"
+    );
+}
+
 /// Regression: a fixed-offset `DateTimeZone` keeps the offset spelling as its name and reports a
 /// positive east-of-UTC offset instead of falling back to the process default zone.
 #[test]
@@ -3221,5 +3775,475 @@ DateTimeZone::__construct(): Unknown or bad timezone (UTC+3)\n\
 DateTimeZone::__construct(): Unknown or bad timezone (UTC+03:00)\n\
 DateTimeZone::__construct(): Unknown or bad timezone ()\n\
 Etc/GMT+1|EST5EDT|+03:00|+03:00|Europe/Paris|Z|\n"
+    );
+}
+
+/// PHP-shaped hydration ignores integer keys and keeps colliding subclass props.
+#[test]
+fn test_datetime_unserialize_keeps_colliding_subclass_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public string $timestamp = 'default-ts';
+    public string $timezone_name = 'default-tz';
+    public string $microsecond = 'default-us';
+}
+$wire = 'O:1:"D":6:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";s:9:"timestamp";s:6:"got-ts";s:13:"timezone_name";s:6:"got-tz";s:11:"microsecond";s:6:"got-us";}';
+$d = unserialize($wire);
+echo $d->format('Y-m-d H:i:s'), '|', $d->timestamp, '|', $d->timezone_name, '|', $d->microsecond, '|';
+$e = unserialize('O:1:"D":4:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";i:0;s:5:"extra";}');
+echo $e->format('Y-m-d'), '|', $e->timestamp;
+"#,
+    );
+    assert_eq!(
+        out,
+        "2020-01-01 00:00:00|got-ts|got-tz|got-us|2020-01-01|default-ts"
+    );
+}
+
+/// Compat and lower-case identifiers validate against the full tz database.
+#[test]
+fn test_datetime_unserialize_accepts_compat_and_lowercase_identifiers() {
+    let out = compile_and_run(
+        r#"<?php
+function wire(string $zone): string {
+    return 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:' . strlen($zone) . ':"' . $zone . '";}';
+}
+foreach (['Europe/Kiev', 'Europe/Kyiv', 'US/Eastern', 'CET', 'GMT', 'Etc/GMT+1', 'Asia/Calcutta', 'europe/rome'] as $zone) {
+    $d = unserialize(wire($zone));
+    echo $d->getTimestamp(), '|', $d->format('P'), '|', $d->format('e'), '|', $d->format('T'), '|', $d->getTimezone()->getName(), ';';
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "1577829600|+02:00|Europe/Kiev|EET|Europe/Kiev;1577829600|+02:00|Europe/Kyiv|EET|Europe/Kyiv;1577854800|-05:00|US/Eastern|EST|US/Eastern;1577833200|+01:00|CET|CET|CET;1577836800|+00:00|GMT|GMT|GMT;1577840400|-01:00|Etc/GMT+1|-01|Etc/GMT+1;1577817000|+05:30|Asia/Calcutta|IST|Asia/Calcutta;1577833200|+01:00|europe/rome|CET|europe/rome;"
+    );
+}
+
+/// Numeric offsets validate their range, zero sign, and invalid-data class.
+#[test]
+fn test_datetime_unserialize_validates_numeric_offsets() {
+    let out = compile_and_run(
+        r#"<?php
+function wire(string $zone): string {
+    return 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:1;s:8:"timezone";s:' . strlen($zone) . ':"' . $zone . '";}';
+}
+foreach (['+99:99', '+02:99', '+15:00', '+24:00', '+00:00', '-00:00'] as $zone) {
+    try {
+        $d = unserialize(wire($zone));
+        echo $zone, ':', $d->format('P'), '|', $d->format('T'), '|', $d->format('e'), '|', $d->getTimestamp(), ';';
+    } catch (Error $error) {
+        echo $zone, ':rejected;';
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "+99:99:rejected;+02:99:rejected;+15:00:+15:00|GMT+1500|+15:00|1577782800;+24:00:+24:00|GMT+2400|+24:00|1577750400;+00:00:+00:00|GMT+0000|+00:00|1577836800;-00:00:+00:00|GMT+0000|+00:00|1577836800;"
+    );
+}
+
+/// A lower-case abbreviation is stored and displayed in upper case.
+#[test]
+fn test_datetime_unserialize_normalizes_abbreviation_case() {
+    let out = compile_and_run(
+        r#"<?php
+$wire = 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:2;s:8:"timezone";s:4:"cest";}';
+$d = unserialize($wire);
+echo $d->getTimestamp(), '|', $d->format('P'), '|', $d->format('e'), '|', $d->format('T'), '|', $d->getTimezone()->getName();
+"#,
+    );
+    assert_eq!(out, "1577829600|+02:00|CEST|CEST|CEST");
+}
+
+/// Comparisons use the private instant fields, not same-named subclass properties.
+///
+/// The typed helper is deliberate: direct relational comparison of a DateTime
+/// subclass is still rejected by the checker, but a subclass instance reaching the
+/// DateTime-typed comparison path must read DateTime's private slots.
+#[test]
+fn test_datetime_comparison_ignores_same_named_subclass_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class A extends DateTime {
+    public int $timestamp = 1;
+    public int $microsecond = 2;
+}
+function cmp(DateTime $a, DateTime $b): string {
+    return ($a > $b ? 'gt' : ($a < $b ? 'lt' : 'eq')) . '|' . ($a == $b ? 'eq' : 'ne');
+}
+$a = new A('2020-01-02 00:00:00 UTC');
+$b = new DateTime('2020-01-01 00:00:00 UTC');
+echo cmp($a, $b), ';', cmp($b, $a), ';', cmp($a, $a);
+"#,
+    );
+    assert_eq!(out, "gt|ne;lt|ne;eq|eq");
+}
+
+/// A default-zone CET identifier keeps DST; an explicit DateTimeZone('CET') is fixed.
+#[test]
+fn test_datetime_display_zone_distinguishes_identifier_from_abbreviation() {
+    let out = compile_and_run(
+        r#"<?php
+function show(DateTime $d): void {
+    echo $d->format('P|T|e'), '|', $d->getOffset(), ';';
+}
+date_default_timezone_set('CET');
+show(new DateTime('2020-07-01'));
+show(new DateTime('2020-01-01'));
+date_default_timezone_set('WET');
+show(new DateTime('2020-07-01'));
+date_default_timezone_set('UTC');
+show(new DateTime('2020-07-01', new DateTimeZone('CET')));
+show(new DateTime('2020-07-01', new DateTimeZone('cest')));
+show(new DateTime('2020-07-01', new DateTimeZone('Europe/Rome')));
+"#,
+    );
+    assert_eq!(
+        out,
+        "+02:00|CEST|CET|7200;+01:00|CET|CET|3600;+01:00|WEST|WET|3600;+01:00|CET|CET|3600;+02:00|CEST|CEST|7200;+02:00|CEST|Europe/Rome|7200;"
+    );
+}
+
+/// The fixed-zone flag survives elephc's own serialize/unserialize wire shape.
+#[test]
+fn test_datetime_fixed_zone_survives_serialize_round_trip() {
+    let out = compile_and_run(
+        r#"<?php
+$fixed = new DateTime('2020-07-01', new DateTimeZone('CET'));
+date_default_timezone_set('CET');
+$identifier = new DateTime('2020-07-01');
+echo unserialize(serialize($fixed))->format('P|T|e'), ';';
+echo unserialize(serialize($identifier))->format('P|T|e'), ';';
+"#,
+    );
+    assert_eq!(out, "+01:00|CET|CET;+02:00|CEST|CET;");
+}
+
+/// A subclass constructor never runs while __unserialize() restores the date.
+#[test]
+fn test_datetime_unserialize_skips_subclass_constructor() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public function __construct(string $required) {
+        parent::__construct('1999-01-01 00:00:00', new DateTimeZone('UTC'));
+        echo 'ctor-ran|';
+    }
+}
+$d = unserialize('O:1:"D":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";}');
+echo $d->format('Y-m-d H:i:s'), '|', $d->getTimezone()->getName();
+"#,
+    );
+    assert_eq!(out, "2020-01-01 00:00:00|UTC");
+}
+
+/// Same-typed subclass properties must not select the old plain elephc shape.
+#[test]
+fn test_datetime_unserialize_keeps_same_typed_colliding_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public int $timestamp = 1;
+    public string $timezone_name = 'tz';
+    public int $microsecond = 2;
+}
+$d = new D('2020-01-01 00:00:00', new DateTimeZone('UTC'));
+$d->timestamp = 42;
+$d->timezone_name = 'subtz';
+$d->microsecond = 7;
+$u = unserialize(serialize($d));
+echo $u->format('Y-m-d H:i:s'), '|', $u->timestamp, '|', $u->timezone_name, '|', $u->microsecond;
+"#,
+    );
+    assert_eq!(out, "2020-01-01 00:00:00|42|subtz|7");
+}
+
+/// PHP-shaped numeric offsets restore the right instant and wall clock.
+#[test]
+fn test_datetime_unserialize_restores_numeric_timezone_offsets() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (['DateTime', 'DateTimeImmutable'] as $class) {
+    foreach (['+02:00', '-05:00', '+05:30'] as $zone) {
+        $wire = 'O:' . strlen($class) . ':"' . $class . '":3:{s:4:"date";s:26:"2020-01-01 00:00:00.123456";s:13:"timezone_type";i:1;s:8:"timezone";s:' . strlen($zone) . ':"' . $zone . '";}';
+        $d = unserialize($wire);
+        echo $d->format('U'), '|', $d->format('Y-m-d H:i:s'), '|', $d->format('u'), '|', $d->format('P'), '|', $d->getTimestamp(), '|', $d->getTimezone()->getName(), ';';
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "1577829600|2020-01-01 00:00:00|123456|+02:00|1577829600|+02:00;1577854800|2020-01-01 00:00:00|123456|-05:00|1577854800|-05:00;1577817000|2020-01-01 00:00:00|123456|+05:30|1577817000|+05:30;1577829600|2020-01-01 00:00:00|123456|+02:00|1577829600|+02:00;1577854800|2020-01-01 00:00:00|123456|-05:00|1577854800|-05:00;1577817000|2020-01-01 00:00:00|123456|+05:30|1577817000|+05:30;"
+    );
+}
+
+/// Invalid values in elephc's own DateTime wire shape are rejected, not hydrated.
+#[test]
+fn test_datetime_unserialize_rejects_invalid_wire_shape_values() {
+    let out = compile_and_run(
+        r#"<?php
+$payloads = [
+    ['timestamp' => 0, 'timezone_name' => '', 'microsecond' => 0],
+    ['timestamp' => 0, 'timezone_name' => 'Europe/Paris ', 'microsecond' => 0],
+    ['timestamp' => 0, 'timezone_name' => "UTC\n", 'microsecond' => 0],
+    ['timestamp' => 0, 'timezone_name' => 'UTC', 'microsecond' => 1000000],
+    ['timestamp' => 0, 'timezone_name' => 'UTC', 'microsecond' => -1],
+];
+foreach ($payloads as $payload) {
+    $d = new DateTime('2020-01-01 00:00:00 UTC');
+    try {
+        $d->__unserialize($payload);
+        echo 'accepted|';
+    } catch (Error $error) {
+        echo 'rejected|';
+    }
+}
+"#,
+    );
+    assert_eq!(out, "rejected|rejected|rejected|rejected|rejected|");
+}
+
+/// Direct __unserialize() calls release replaced properties without a decoder boundary.
+#[test]
+fn test_datetime_direct_unserialize_releases_replaced_properties() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class D extends DateTime { public mixed $value = null; }
+$d = new D('2020-01-01 00:00:00 UTC');
+for ($i = 0; $i < 32; $i++) {
+    $d->__unserialize([
+        'timestamp' => 0,
+        'timezone_name' => 'UTC',
+        'microsecond' => 0,
+        'value' => new stdClass(),
+    ]);
+}
+unset($d);
+echo 'done';
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "done");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// A throwing destructor in a replaced property cannot run before the replacement is stored.
+#[test]
+fn test_datetime_direct_unserialize_survives_throwing_destructor() {
+    let out = compile_and_run(
+        r#"<?php
+class Bomb {
+    public function __destruct(): void { throw new RuntimeException('boom'); }
+}
+class D extends DateTime { public mixed $value = null; }
+$d = new D('2020-01-01 00:00:00 UTC');
+$d->value = new Bomb();
+try {
+    $d->__unserialize([
+        'timestamp' => 0,
+        'timezone_name' => 'UTC',
+        'microsecond' => 0,
+        'value' => new stdClass(),
+    ]);
+    echo 'no-throw|';
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), '|';
+}
+echo get_class($d->value), '|';
+unset($d);
+echo 'done';
+"#,
+    );
+    assert_eq!(out, "boom|stdClass|done");
+}
+
+/// A typed object property is replaced before its old owner's throwing destructor runs.
+#[test]
+fn test_datetime_direct_unserialize_replaces_typed_object_before_destructor() {
+    let out = compile_and_run(
+        r#"<?php
+class Bomb extends stdClass {
+    public function __destruct(): void { throw new RuntimeException('boom'); }
+}
+class D extends DateTime { public stdClass $value; }
+$d = new D('2020-01-01 00:00:00 UTC');
+$d->value = new Bomb();
+try {
+    $d->__unserialize([
+        'timestamp' => 0,
+        'timezone_name' => 'UTC',
+        'microsecond' => 0,
+        'value' => new stdClass(),
+    ]);
+    echo 'no-throw|';
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), '|';
+}
+echo get_class($d->value), '|';
+unset($d);
+echo 'done';
+"#,
+    );
+    assert_eq!(out, "boom|stdClass|done");
+}
+
+/// php accepts oversized offset suffixes as fixed zones: `+999999` is read as `+99` hours with the
+/// leading year replaced, `+99` stays a +99:00 offset (`php -n` 8.5.10 prints
+/// `9999-01-01T00:00:00+99:00|2020-01-01T00:00:00+99:00|done`).
+#[test]
+fn test_datetime_create_accepts_oversized_offset_suffixes() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["2020-01-01 00:00:00 +999999", "2020-01-01 00:00:00 +99"] as $input) {
+    try {
+        $date = date_create($input);
+        echo $date === false ? "false|" : $date->format("c") . '|';
+    } catch (DateMalformedStringException $error) { echo "rejected|"; }
+}
+echo 'done';
+"#,
+    );
+    assert_eq!(
+        out,
+        "9999-01-01T00:00:00+99:00|2020-01-01T00:00:00+99:00|done"
+    );
+}
+
+/// The zone a date string writes is kept as php keeps it: offsets with seconds, military letters,
+/// the fraction of `@ts.frac`, `first|last day of <date>`, the fields a relative string leaves open
+/// read in the zone argument, php's error position for a malformed offset, and `-1` as a timestamp.
+/// Expected output measured with `php -n` 8.5.10.
+#[test]
+fn test_datetime_constructor_keeps_the_zone_written_in_the_string() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set("Europe/Paris");
+foreach (["2020-01-01 00:00:00 +123456", "2020-01-01 00:00:00 +01:00:30", "2020-01-01 12:00:00 -05:30:15", "2020-01-01 12:00:00 +0530"] as $s) {
+    $d = new DateTime($s);
+    echo $d->format("c T e U"), " ", $d->getOffset(), " ", $d->getTimezone()->getName(), "\n";
+}
+foreach (["A", "M", "Y", "Z", "N"] as $z) {
+    $d = new DateTimeImmutable("2020-01-01 12:00:00 $z", new DateTimeZone("Asia/Tokyo"));
+    echo $d->format("c T e U"), "\n";
+}
+foreach (["@86400.5", "@1.25", "@-1.5", "@-0.25", "@-1", "@86400.123456", "@5"] as $s) {
+    $d = new DateTime($s);
+    echo $s, " => ", $d->format("Y-m-d H:i:s.u U e"), "\n";
+}
+foreach (["last day of february 2021", "last day of february 2021 +0200", "first day of january 2022 UTC", "last day of february"] as $s) {
+    $d = new DateTime($s, new DateTimeZone("Asia/Tokyo"));
+    echo $s, " => ", $d->format("m-d H:i:s e"), "\n";
+}
+// The fields a relative string leaves open come from the zone argument; the result is read in the zone written in the string.
+foreach (["Etc/GMT+12", "Pacific/Kiritimati"] as $name) {
+    $tz = new DateTimeZone($name);
+    $a = new DateTime("tomorrow noon UTC", $tz);
+    $b = new DateTime("now", $tz);
+    $b->modify("+1 day");
+    echo $name, " ", $a->format("H:i e"), " ", $a->format("Y-m-d") === $b->format("Y-m-d") ? "same-day" : "other-day", "\n";
+}
+foreach (["+25:00", "+99:99", "+1:2:3", "+1:2:3:4", "+01:00:00:00", "+01:75", "+01:234", "+123:00", "+2575", "+12345", "+9999999", "+", "j", "Foo/Bar"] as $z) {
+    try {
+        new DateTime("2020-01-01 00:00:00 $z");
+        echo $z, " ok\n";
+    } catch (Exception $e) {
+        echo $z, " ", substr($e->getMessage(), strpos($e->getMessage(), ") at ") + 5), "\n";
+    }
+}
+date_default_timezone_set("UTC");
+echo date("U", -1), " ", gmdate("Y-m-d H:i:s", -1), " ", date("Y-m-d H:i:s", -86400), "\n";
+$d = date_create("@-1");
+echo $d->format("U Y-m-d H:i:s"), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "2020-01-01T00:00:00+12:34 GMT+1234 +12:34:56 1577791504 45296 +12:34:56\n2020-01-01T00:00:00+01:00 GMT+0100 +01:00:30 1577833170 3630 +01:00:30\n2020-01-01T12:00:00-05:30 GMT-0530 -05:30:15 1577899815 -19815 -05:30:15\n2020-01-01T12:00:00+05:30 GMT+0530 +05:30 1577860200 19800 +05:30\n2020-01-01T12:00:00+01:00 A A 1577876400\n2020-01-01T12:00:00+12:00 M M 1577836800\n2020-01-01T12:00:00-12:00 Y Y 1577923200\n2020-01-01T12:00:00+00:00 Z Z 1577880000\n2020-01-01T12:00:00-01:00 N N 1577883600\n@86400.5 => 1970-01-02 00:00:00.500000 86400 +00:00\n@1.25 => 1970-01-01 00:00:01.250000 1 +00:00\n@-1.5 => 1969-12-31 23:59:58.500000 -2 +00:00\n@-0.25 => 1969-12-31 23:59:59.750000 -1 +00:00\n@-1 => 1969-12-31 23:59:59.000000 -1 +00:00\n@86400.123456 => 1970-01-02 00:00:00.123456 86400 +00:00\n@5 => 1970-01-01 00:00:05.000000 5 +00:00\nlast day of february 2021 => 02-28 00:00:00 Asia/Tokyo\nlast day of february 2021 +0200 => 02-28 00:00:00 +02:00\nfirst day of january 2022 UTC => 01-01 00:00:00 UTC\nlast day of february => 02-28 00:00:00 Asia/Tokyo\nEtc/GMT+12 12:00 UTC same-day\nPacific/Kiritimati 12:00 UTC same-day\n+25:00 position 23 (:): Unexpected character\n+99:99 position 23 (:): Unexpected character\n+1:2:3 position 24 (:): Unexpected character\n+1:2:3:4 position 24 (:): Unexpected character\n+01:00:00:00 position 29 (:): Unexpected character\n+01:75 position 25 (5): Unexpected character\n+01:234 position 26 (4): Unexpected character\n+123:00 position 24 (:): Unexpected character\n+2575 position 24 (5): Unexpected character\n+12345 position 25 (5): Unexpected character\n+9999999 position 27 (9): Unexpected character\n+ position 20 (+): Unexpected character\nj position 20 (j): The timezone could not be found in the database\nFoo/Bar position 20 (F): The timezone could not be found in the database\n-1 1969-12-31 23:59:59 1969-12-31 00:00:00\n-1 1969-12-31 23:59:59\n"
+    );
+}
+
+/// `eval()` matches the same trait-collision, class-constant, and interface-default notices as
+/// compiled code.
+#[test]
+fn test_date_rfc7231_eval_trait_collisions_declaration_reads_and_interface_defaults() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message): bool {
+    echo substr($message, 0, strpos($message, " is deprecated")), "\n";
+    return true;
+});
+eval('
+echo "first\\n";
+trait T { public $a = DATE_RFC7231; }
+class U { public $b = SUNFUNCS_RET_STRING; public $a = DATE_RFC7231; use T; }
+echo "second\\n";
+new U;
+echo "third\\n";
+new U;
+trait TS { public static $s = DATE_RFC7231; }
+class US { public static $b = SUNFUNCS_RET_STRING; public static $s = DATE_RFC7231; use TS; }
+echo "fourth\\n";
+$r = new ReflectionClass(US::class);
+$r->getDefaultProperties();
+echo "again\\n";
+$r->getDefaultProperties();
+class NC { public const C = DateTime::RFC7231; public static $a = self::C; }
+echo strlen(NC::C), "\\n";
+echo "new NC\\n";
+new NC;
+class NA { public const B = DATE_RFC7231; public const A = self::B; }
+echo strlen(NA::B), "\\n";
+echo strlen(NA::A), "\\n";
+interface I { public const C = DATE_RFC7231; }
+function f($a = I::C) { return strlen($a); }
+echo ("f")(), "\\n";
+echo ("f")(), "\\n";
+interface I2 { public const C = MT_RAND_PHP; }
+class K implements I2 {}
+function g($a = K::C) { return $a; }
+echo ("g")(), "\\n";
+echo "end\\n";
+');
+"#,
+    );
+    assert_eq!(out, "first\nConstant DATE_RFC7231\nConstant DATE_RFC7231\nsecond\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nthird\nConstant DATE_RFC7231\nConstant DATE_RFC7231\nfourth\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nagain\nConstant SUNFUNCS_RET_STRING\nConstant DATE_RFC7231\nConstant DateTimeInterface::RFC7231\n21\nnew NC\nConstant DATE_RFC7231\n21\n21\nConstant DATE_RFC7231\n21\n21\nConstant MT_RAND_PHP\n1\nend\n");
+}
+
+/// Verifies every `static`-returning DateTime factory builds the CALLED class: a subclass gets
+/// itself back with its own property defaults initialised. Expected output is `php -n`'s.
+#[test]
+fn test_datetime_static_factories_build_the_called_class() {
+    let out = compile_and_run(
+        r#"<?php
+class Sub extends DateTimeImmutable {
+    public string $tag = 'sub-default';
+    public int $n = 7;
+}
+class SubM extends DateTime {
+    public string $tag = 'm-default';
+}
+$src = new DateTimeImmutable('2021-02-03 04:05:06', new DateTimeZone('UTC'));
+$s = Sub::createFromInterface($src);
+echo get_class($s), ' ', $s->format('Y-m-d H:i:s'), ' ', $s->tag, ' ', $s->n, "\n";
+$s2 = Sub::createFromFormat('Y-m-d H:i:s', '2022-03-04 05:06:07', new DateTimeZone('UTC'));
+echo get_class($s2), ' ', $s2->format('Y-m-d H:i:s'), ' ', $s2->tag, "\n";
+$m = SubM::createFromImmutable($src);
+echo get_class($m), ' ', $m->format('Y-m-d H:i:s'), ' ', $m->tag, "\n";
+$s3 = Sub::createFromTimestamp(86400);
+echo get_class($s3), ' ', $s3->format('Y-m-d'), ' ', $s3->tag, "\n";
+echo get_class(DateTimeImmutable::createFromMutable($m)), ' ', get_class(DateTime::createFromInterface($src)), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "Sub 2021-02-03 04:05:06 sub-default 7\nSub 2022-03-04 05:06:07 sub-default\nSubM 2021-02-03 04:05:06 m-default\nSub 1970-01-02 sub-default\nDateTimeImmutable DateTime\n"
     );
 }

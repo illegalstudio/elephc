@@ -24,7 +24,7 @@
 //!   positions, same source identity), which keeps the checked and the lowered body identical.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::magic_constants::walker::{walk_expression, walk_program, Pass};
 use crate::parser::ast::{Expr, ExprKind, MagicConstant, Program, Stmt, StmtKind, TypeExpr};
@@ -35,7 +35,7 @@ const CLONE_MARKER: &str = "#__promotable_";
 
 std::thread_local! {
     /// Source identities handed to clone bodies in this compile, for the warning filter.
-    static CLONE_SOURCE_IDS: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+    static CLONE_SOURCE_IDS: RefCell<HashSet<u32>> = RefCell::new(HashSet::default());
 }
 
 /// One clone a direct call asked for.

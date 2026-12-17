@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - Borrows source rows without changing their internal cursors or storage.
-//! - Presence checks preserve explicit nulls and skip missing keys or non-array rows.
+//! - Presence checks preserve explicit nulls and skip missing keys and scalar rows; an object row
+//!   is read through its array cast (public properties), as php reads them.
 //! - Each result slot adopts one owned read cell; no callbacks or warnings are emitted.
 //! - Stamping result elements preserves the x86_64 heap marker used by boxing and cleanup.
 
@@ -20,6 +21,8 @@ const CURSOR: usize = 24;
 const ROW: usize = 32;
 const OUTPUT: usize = 40;
 const CELL: usize = 48;
+/// The hash `(array) $row` built for an object row, released once the row has been read.
+const OWNED_ROW: usize = 72;
 
 /// Emits one equivalent instruction for the selected native ABI.
 fn ins(emitter: &mut Emitter, arm: &str, x86: &str) {
@@ -84,15 +87,22 @@ pub fn emit_array_column_boxed(emitter: &mut Emitter) {
     }
     abi::emit_temporary_stack_address(emitter, result, CELL);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
+    // An object row answers with its public properties, as php reads them: it is walked through
+    // the array cast, whose hash this iteration owns and releases below.
+    ins(emitter, "cmp x0, #6", "cmp rax, 6");
+    ins(emitter, "b.eq __rt_array_column_boxed_object_row", "je __rt_array_column_boxed_object_row");
     ins(emitter, "sub x9, x0, #4", "lea r10, [rax - 4]");
     ins(emitter, "cmp x9, #1", "cmp r10, 1");
     ins(emitter, "b.hi __rt_array_column_boxed_loop", "ja __rt_array_column_boxed_loop");
     abi::emit_store_to_sp(emitter, low, ROW);
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_store_to_sp(emitter, result, OWNED_ROW);
+    emitter.label("__rt_array_column_boxed_probe");
 
     // A presence probe distinguishes an absent column from a present null value.
     load_row_key(emitter);
     abi::emit_call_label(emitter, "__rt_array_key_exists_mixed_key");
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_column_boxed_loop");
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_column_boxed_next");
     load_row_key(emitter);
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 3), 0);
     abi::emit_call_label(emitter, "__rt_array_get_mixed_key");
@@ -100,7 +110,20 @@ pub fn emit_array_column_boxed(emitter: &mut Emitter) {
     abi::emit_load_temporary_stack_slot(emitter, arg0, OUTPUT);
     abi::emit_call_label(emitter, "__rt_array_push_int");
     abi::emit_store_to_sp(emitter, result, OUTPUT);
+    emitter.label("__rt_array_column_boxed_next");
+    abi::emit_load_temporary_stack_slot(emitter, result, OWNED_ROW);
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_column_boxed_loop");
+    abi::emit_call_label(emitter, "__rt_decref_hash");
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_store_to_sp(emitter, result, OWNED_ROW);
     abi::emit_jump(emitter, "__rt_array_column_boxed_loop");
+
+    emitter.label("__rt_array_column_boxed_object_row");
+    abi::emit_reg_move(emitter, arg0, low);
+    abi::emit_call_label(emitter, "__rt_object_to_array");
+    abi::emit_store_to_sp(emitter, result, ROW);
+    abi::emit_store_to_sp(emitter, result, OWNED_ROW);
+    abi::emit_jump(emitter, "__rt_array_column_boxed_probe");
 
     emitter.label("__rt_array_column_boxed_invalid");
     abi::emit_load_int_immediate(emitter, result, 0);
@@ -143,7 +166,13 @@ mod tests {
                 assert!(!asm.contains("mov r11, 0x80ff"), "do not erase the heap identity marker");
             }
             assert!(!asm.contains("__rt_incref"), "{target}: the read already owns its cell");
-            assert!(!asm.contains("__rt_decref"), "{target}: result slots adopt read owners");
+            // The only release is the hash an object row was cast into.
+            assert_eq!(
+                asm.matches("__rt_decref").count(),
+                asm.matches("__rt_decref_hash").count(),
+                "{target}: result slots adopt read owners"
+            );
+            assert!(asm.contains("__rt_object_to_array"), "{target}: object rows are read as arrays");
         }
     }
 }

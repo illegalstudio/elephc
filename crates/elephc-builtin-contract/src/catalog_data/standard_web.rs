@@ -17,55 +17,6 @@ use crate::{
 /// This group's contracts, sorted by canonical lowercase PHP name.
 pub(crate) static CONTRACTS: &[BuiltinContract] = &[
     BuiltinContract {
-        id: BuiltinId::from_canonical_name("error_log"),
-        name: "error_log",
-        area: Area::Web,
-        module: PhpModule::Standard,
-        since: None,
-        kind: BuiltinKind::PreludeProvided,
-        params: &[
-            ParamSpec {
-                name: "message",
-                ty: TypeSpec::Str,
-                default: None,
-                by_ref: false,
-            },
-            ParamSpec {
-                name: "message_type",
-                ty: TypeSpec::Int,
-                default: Some(DefaultSpec::Int(0)),
-                by_ref: false,
-            },
-            ParamSpec {
-                name: "destination",
-                ty: TypeSpec::Nullable(&TypeSpec::Str),
-                default: Some(DefaultSpec::Null),
-                by_ref: false,
-            },
-            ParamSpec {
-                name: "additional_headers",
-                ty: TypeSpec::Nullable(&TypeSpec::Str),
-                default: Some(DefaultSpec::Null),
-                by_ref: false,
-            },
-        ],
-        variadic: None,
-        variadic_by_ref: false,
-        min_args: None,
-        max_args: None,
-        arity_error: None,
-        returns: TypeSpec::Bool,
-        by_ref_return: false,
-        summary: "Sends an error message to the log, a file, or an email address.",
-        examples: &[
-        ],
-        php_manual: Some("https://www.php.net/manual/en/function.error-log.php"),
-        deprecation: None,
-        extension: false,
-        internal: false,
-        requirements: &[],
-    },
-    BuiltinContract {
         id: BuiltinId::from_canonical_name("get_cfg_var"),
         name: "get_cfg_var",
         area: Area::Web,

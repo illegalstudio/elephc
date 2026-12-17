@@ -122,10 +122,11 @@ fn response_terminal_commit_and_reset() {
     assert_eq!(elephc_mbstring_response_commit_v1(1), 0);
     assert_eq!(info(&mut host), (Some(b"text/html; charset=UTF-8".to_vec()), b"text/html".to_vec(), false, false));
     assert_eq!(header(&mut host, b"Content-Type: image/png", 0), (0, RESULT_BOOL));
-    assert_eq!(host.warnings, [b"header(): Cannot modify header information - headers already sent".to_vec()]);
+    // php words it without a function prefix.
+    assert_eq!(host.warnings, [b"Cannot modify header information - headers already sent".to_vec()]);
     latin1();
     assert_eq!(output(&mut host, "é".as_bytes(), 9), b"\xe9");
-    assert_eq!(host.warnings.last().unwrap(), b"mb_output_handler(): Cannot modify header information - headers already sent");
+    assert_eq!(host.warnings.last().unwrap(), b"Cannot modify header information - headers already sent");
     host.in_handler = 1;
     let warnings = host.warnings.len();
     assert_eq!(output(&mut host, "é".as_bytes(), 9), b"\xe9");

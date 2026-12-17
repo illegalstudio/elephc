@@ -49,7 +49,7 @@ pub(crate) fn lower_array_reduce(ctx: &mut FunctionContext<'_>, inst: &Instructi
             callable_descriptor::emit_retain_current_descriptor(ctx.emitter);
         }
         _ => {
-            ctx.shared.callable_argument_normalizer = true;
+            ctx.shared.require_callable_argument_normalizer();
             abi::emit_temporary_stack_address(ctx.emitter, result, 64);
             abi::emit_call_label(ctx.emitter, callable_argument_normalizer::CALLABLE_ARGUMENT_NORMALIZER);
         }
@@ -120,6 +120,15 @@ fn try_lower_direct_int_reduce(
 
 /// Returns whether a typed reducer cannot mutate state, warn, or throw through user code.
 fn safe_reducer_body(closure: &crate::ir::Function) -> bool {
+    // Answered up front once the closure's body may be gone (see `crate::ir::CalleeFacts`).
+    closure
+        .callee_facts
+        .safe_reducer_body
+        .unwrap_or_else(|| scan_safe_reducer_body(closure))
+}
+
+/// Scans the live body of `closure` for [`safe_reducer_body`].
+pub(in crate::codegen) fn scan_safe_reducer_body(closure: &crate::ir::Function) -> bool {
     closure.instructions.iter().all(|inst| {
         inst.effects
             .intersection(
@@ -159,9 +168,14 @@ fn validate_source(ctx: &mut FunctionContext<'_>) {
     }
     abi::emit_jump(ctx.emitter, &valid);
     ctx.emitter.label(&invalid);
+    // Unbox again while the operand is still on the temporary stack so the message names the
+    // given type as php does.
+    abi::emit_temporary_stack_address(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     abi::emit_release_temporary_stack(ctx.emitter, BORROWED_BYTES);
-    crate::codegen::lower_inst::exceptions::emit_type_error(
-        ctx, "array_reduce(): Argument #1 ($array) must be of type array",
-    );
+    let entry = ctx.next_label("array_reduce_type_error");
+    super::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(ctx, &entry, &|given| {
+        format!("array_reduce(): Argument #1 ($array) must be of type array, {given} given")
+    });
     ctx.emitter.label(&valid);
 }

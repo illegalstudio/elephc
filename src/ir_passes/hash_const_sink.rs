@@ -117,7 +117,7 @@ fn fold(function: &mut Function, data: &mut DataPool, call_id: InstId) -> bool {
     call.operands.clear();
     call.immediate = Some(Immediate::Data(data_id));
     call.result_type = IrType::Str;
-    call.result_php_type = PhpType::Str;
+    call.result_php_type = (PhpType::Str).into();
     call.result_ownership = Ownership::Persistent;
     call.effects = Op::ConstStr.default_effects();
     if let Some(value) = function.value_mut(result) {

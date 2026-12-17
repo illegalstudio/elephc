@@ -1,14 +1,14 @@
 //! Purpose:
-//! Declarative eval registry entry and implementation for `strpbrk`.
+//! Declarative eval registry entry and byte-oriented implementation of `strpbrk`.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::string`.
+//! - `crate::interpreter::builtins::string` through direct and evaluated-value dispatch.
 //!
 //! Key details:
-//! - The search is byte-wise over a 256-entry membership table, so NUL and high bytes are
-//!   ordinary set members, as in php-src.
-//! - An empty `$characters` is php-src's catchable `ValueError`, raised through eval's
-//!   pending-throw state so `catch (ValueError $e)` behaves as it does under the compiler.
+//! - Matches php-src's byte membership semantics, including embedded NUL bytes.
+//! - An empty character list raises a catchable `ValueError` with PHP's exact message.
+
+use super::super::super::*;
 
 eval_builtin! {
     contract: "strpbrk",
@@ -17,43 +17,47 @@ eval_builtin! {
     values: Strpbrk,
 }
 
-use super::super::super::*;
-
-/// Evaluates PHP `strpbrk(...)` over one subject and its character set.
+/// Evaluates `strpbrk()` after evaluating its two arguments in PHP source order.
 pub(in crate::interpreter) fn eval_builtin_strpbrk(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [subject, characters] = args else { return Err(EvalStatus::RuntimeFatal) };
-    let subject = eval_expr(subject, context, scope, values)?;
+    let [string, characters] = args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    let string = eval_expr(string, context, scope, values)?;
     let characters = eval_expr(characters, context, scope, values)?;
-    eval_strpbrk_result(subject, characters, context, values)
+    eval_strpbrk_result(string, characters, context, values)
 }
 
-/// Returns the suffix of `subject` starting at its first byte found in `characters`, or
-/// `false` when none occurs. An empty `characters` schedules PHP's `ValueError`.
+/// Returns the suffix at the first byte present in `$characters`, or PHP `false` on a miss.
 pub(in crate::interpreter) fn eval_strpbrk_result(
-    subject: RuntimeCellHandle,
+    string: RuntimeCellHandle,
     characters: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let subject = values.string_bytes(subject)?;
+    let string = values.string_bytes(string)?;
     let characters = values.string_bytes(characters)?;
     if characters.is_empty() {
-        let exception = values.new_object("ValueError")?;
-        let message = values.string("strpbrk(): Argument #2 ($characters) must be a non-empty string")?;
-        let code = values.int(0)?;
-        values.construct_object(exception, vec![message, code])?;
-        context.set_pending_throw(exception);
-        return Err(EvalStatus::UncaughtThrowable);
+        return eval_strpbrk_empty_characters_error(context, values);
     }
-    let mut set = [false; 256];
-    for &byte in characters.iter() { set[byte as usize] = true; }
-    match subject.iter().position(|byte| set[*byte as usize]) {
-        Some(index) => values.string_bytes_value(&subject[index..]),
-        None => values.bool_value(false),
+    let mut membership = [false; 256];
+    for byte in characters {
+        membership[usize::from(byte)] = true;
     }
+    let Some(position) = string.iter().position(|byte| membership[usize::from(*byte)]) else {
+        return values.bool_value(false);
+    };
+    values.string_bytes_value(&string[position..])
+}
+
+/// Raises php-src's catchable `ValueError` for an empty `$characters` argument.
+fn eval_strpbrk_empty_characters_error<T>(
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    eval_throw_builtin_exception_with_code("ValueError", "strpbrk(): Argument #2 ($characters) must be a non-empty string", 0, context, values)
 }

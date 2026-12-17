@@ -10,11 +10,11 @@
 
 use crate::support::*;
 
-/// Allows only the two persistent native enum singletons, not argument or exception leaks.
+/// Requires a clean heap: the enum case singletons are retired at shutdown, so no argument or exception leak hides behind them.
 fn assert_enum_heap_baseline(stderr: &str) {
     let summary = stderr.lines().next().expect("heap debug summary");
-    assert!(summary.split_whitespace().any(|field| field == "live_blocks=2"), "{stderr}");
-    assert!(summary.split_whitespace().any(|field| field == "live_bytes=80"), "{stderr}");
+    assert!(summary.split_whitespace().any(|field| field == "live_blocks=0"), "{stderr}");
+    assert!(summary.split_whitespace().any(|field| field == "live_bytes=0"), "{stderr}");
 }
 
 /// Checks selected parameter types after positional, named and static-unpack source effects.
@@ -75,6 +75,34 @@ function invokeStrictSelected(StrictSelected $value): void {
 invokeStrictSelected(LooseSelected::A); invokeStrictSelected(TightSelected::A);
 "#);
     assert_eq!(out, "11|TightSelected::f(): Argument #1 ($a) must be of type int, string given|");
+}
+
+/// Under strict types a call binds in the implementation that runs: a class override or an
+/// interface implementer that widens `int` to `mixed` accepts the string, the others raise their
+/// own `TypeError` naming their own class (php -n prints the expected line).
+#[test]
+fn test_strict_call_binds_in_the_running_implementation() {
+    let out = compile_and_run(r#"<?php declare(strict_types=1);
+class Base { public function f(int $a): string { return "base:" . $a; } }
+class Wide extends Base { public function f(mixed $a): string { return "wide:" . gettype($a) . ":" . var_export($a, true); } }
+class Same extends Base { public function f(int $a): string { return "same:" . $a; } }
+function s(): string { return str_repeat('7', 1); }
+function viaBase(Base $b): void {
+    try { echo $b->f(s()), '|'; } catch (TypeError $e) { echo strstr($e->getMessage(), ', called in', true), '|'; }
+}
+viaBase(new Wide()); viaBase(new Base()); viaBase(new Same());
+interface I { public function g(int $a): string; }
+class IWide implements I { public function g(mixed $a): string { return "iwide:" . gettype($a); } }
+class INarrow implements I { public function g(int $a): string { return "inarrow:" . $a; } }
+function viaI(I $i): void {
+    try { echo $i->g(s()), '|'; } catch (TypeError $e) { echo strstr($e->getMessage(), ', called in', true), '|'; }
+}
+viaI(new IWide()); viaI(new INarrow());
+"#);
+    assert_eq!(
+        out,
+        "wide:string:'7'|Base::f(): Argument #1 ($a) must be of type int, string given|Same::f(): Argument #1 ($a) must be of type int, string given|iwide:string|INarrow::g(): Argument #1 ($a) must be of type int, string given|"
+    );
 }
 
 /// Strict selected binding retains its source type without EIR optimization.

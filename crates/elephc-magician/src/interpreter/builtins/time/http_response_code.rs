@@ -5,10 +5,13 @@
 //! - `crate::interpreter::builtins::time` direct and by-value dispatch.
 //!
 //! Key details:
-//! - Response-code state is eval-local and observable by later calls.
+//! - A compiled program answers through `RuntimeBuiltinId::HttpResponseCode`, the same
+//!   `__rt_http_response_code` its own calls reach (set refused after output, like php). Only
+//!   embeddings with no runtime keep the eval-local state, observable by later calls.
 
 use super::super::super::*;
 use super::super::*;
+use elephc_builtin_contract::RuntimeBuiltinId;
 
 eval_builtin! {
     contract: "http_response_code",
@@ -40,6 +43,10 @@ pub(in crate::interpreter) fn eval_http_response_code_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    let forwarded: Vec<RuntimeCellHandle> = response_code.into_iter().collect();
+    if let Some(result) = values.runtime_builtin_call(RuntimeBuiltinId::HttpResponseCode, &forwarded)? {
+        return Ok(result);
+    }
     let result = match response_code {
         Some(response_code) => context.replace_http_response_code(eval_int_value(response_code, values)?),
         None => context.http_response_code(),

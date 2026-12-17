@@ -169,6 +169,35 @@ echo $r, "|", gettype($r);
     assert_eq!(out, "9.2233720368548E+18|double");
 }
 
+/// A DECLARED `int` return receiving a compact NULLABLE int is PHP's run-time check, not a static
+/// one: the program runs, and raises only when the value really is null. Symfony's `KernelEvent`
+/// stores `private ?int $requestType` and returns it from `getRequestType(): int`, which the
+/// compiler used to refuse outright with "return type expects Int, got Union([Int, Void])".
+/// PHP outputs "7|TypeError:Ev::get(): Return value must be of type int, null returned".
+#[test]
+fn test_declared_int_return_accepts_a_nullable_int_and_checks_it_at_run_time() {
+    let out = compile_and_run(
+        r#"<?php
+class Ev {
+    public function __construct(private ?int $t) {}
+
+    public function get(): int { return $this->t; }
+}
+
+echo (new Ev(7))->get(), "|";
+try {
+    echo (new Ev(null))->get();
+} catch (TypeError $e) {
+    echo get_class($e), ":", $e->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "7|TypeError:Ev::get(): Return value must be of type int, null returned"
+    );
+}
+
 /// A DECLARED `int` return receiving an overflow-promoted float throws PHP's TypeError
 /// instead of silently wrapping to PHP_INT_MIN: the declared boundary runs coercive-mode
 /// verification, and a float outside the int range is not coercible.
@@ -426,4 +455,73 @@ var_dump(merge(3));
 "#,
     );
     assert_eq!(out, "bool(true)\nbool(true)\nstring(1) \"L\"\nfloat(1.5)\n");
+}
+
+/// A declared `string|bool`, `int|bool` or `string|int|bool` return keeps a literal `false` as
+/// `false`: the union already has a `bool` member, so php never casts it to the `string` or
+/// `int` arm (curl_exec() returned "" for a failed transfer).
+#[test]
+fn test_declared_bool_union_return_keeps_false_literal() {
+    let out = compile_and_run(
+        r#"<?php
+function a(int $n): string|bool { if ($n == 0) { return false; } if ($n == 1) { return true; } return "s"; }
+function b(int $n): int|bool { if ($n == 0) { return false; } return 3; }
+function c(int $n): string|int|bool { if ($n == 0) { return false; } return 4; }
+var_dump(a(0), a(1), a(2), b(0), b(1), c(0), c(1));
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(true)\nstring(1) \"s\"\nbool(false)\nint(3)\nbool(false)\nint(4)\n"
+    );
+}
+
+/// `false` bound to a union that has a `bool` member stays `false` for a parameter, a return, a
+/// property and a typed reference; a union without `bool` (`?string`) still coerces it to "".
+#[test]
+fn test_bool_member_union_keeps_false_in_every_binding() {
+    let out = compile_and_run(
+        r#"<?php
+function pa(string|bool $v) { var_dump($v); }
+function pb(int|bool $v) { var_dump($v); }
+function pc(string|false $v) { var_dump($v); }
+function pd(?string $v) { var_dump($v); }
+function pe(string|int|bool $v) { var_dump($v); }
+function ra(): string|false { return false; }
+function rb(): ?string { return false; }
+class P { public string|bool $a = "x"; public int|bool $b = 1; public string|false $c = "x"; public ?string $d = "x"; }
+pa(false); pa(true); pb(false); pb(true); pc(false); pd(false); pe(false);
+var_dump(ra(), rb());
+$o = new P;
+$o->a = false; $o->b = false; $o->c = false; $o->d = false;
+var_dump($o->a, $o->b, $o->c, $o->d);
+$r = &$o->a; $r = false; var_dump($o->a);
+$r2 = &$o->b; $r2 = false; var_dump($o->b);
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(true)\nbool(false)\nbool(true)\nbool(false)\nstring(0) \"\"\nbool(false)\nbool(false)\nstring(0) \"\"\nbool(false)\nbool(false)\nbool(false)\nstring(0) \"\"\nbool(false)\nbool(false)\n"
+    );
+}
+
+/// Under `strict_types` a `false` stored into a `?string` or `int` property is php's run-time
+/// TypeError, not a compile refusal, while a `bool` member keeps it.
+#[test]
+fn test_strict_false_property_store_follows_php() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+class P { public ?string $d = "x"; public int|bool $b = 1; public int $i = 1; }
+$o = new P;
+try { $o->d = false; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$o->b = false; var_dump($o->b);
+try { $o->i = false; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump($o->d, $o->i);
+"#,
+    );
+    assert_eq!(
+        out,
+        "Cannot assign false to property P::$d of type ?string\nbool(false)\nCannot assign false to property P::$i of type int\nstring(1) \"x\"\nint(1)\n"
+    );
 }

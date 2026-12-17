@@ -107,6 +107,20 @@ pub(super) fn eval_native_property_get_for_container(
     let initialized = eval_with_native_bridge_scope(declaring_class, context, values, |values| {
         values.property_is_initialized(object, property)
     })?;
+    // A typed slot `unset()` emptied is `__get()`'s, as in compiled code: Symfony's
+    // `Constraint::$groups` is unset by its constructor and filled lazily by `__get()`.
+    if !initialized
+        && eval_with_native_bridge_scope(declaring_class, context, values, |values| {
+            values.property_was_unset(object, property)
+        })?
+    {
+        let class_name = eval_runtime_object_class_name(object, values)?;
+        if let Some(value) = super::instance_property_access::eval_aot_magic_property_get(
+            object, &class_name, property, context, values,
+        )? {
+            return Ok(value);
+        }
+    }
     if !initialized && quiet { return values.null(); }
     if !initialized && context.native_property_type(declaring_class, property).is_some() {
         return eval_throw_uninitialized_property_error(
@@ -140,6 +154,15 @@ pub(in crate::interpreter) fn eval_native_property_set_authorized(
     }
     if native_property_is_virtual(declaring_class, property, values)? {
         return eval_throw_property_hook_readonly_error(declaring_class, property, context, values);
+    }
+    // A typed slot `unset()` emptied is `__set()`'s, as in compiled code.
+    if eval_with_native_bridge_scope(declaring_class, context, values, |values| {
+        values.property_was_unset(object, property)
+    })? {
+        let class_name = eval_runtime_object_class_name(object, values)?;
+        if eval_native_magic_property_set(object, &class_name, property, value, context, values)? {
+            return Ok(());
+        }
     }
     eval_with_native_bridge_scope(declaring_class, context, values, |values| {
         values.property_set(object, property, value)

@@ -83,8 +83,38 @@ pub(super) fn lower_untyped_descriptor_invoker_arg_container_for_callable(
     ctx: &mut LoweringContext<'_, '_>, callback: &mut RootedDescriptorCallback,
     args: &[Expr], span: Span,
 ) -> LoweredValue {
-    let selections = descriptor_native_selections::prepare(ctx, callback, args, span);
-    lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &selections, span)
+    let Some(modes) = descriptor_native_selections::query_modes(ctx, callback, args, span) else {
+        return lower_untyped_descriptor_invoker_arg_container(ctx, args, span);
+    };
+    // The passing modes are tested once per call. The by-value path is the ordinary container
+    // (no selection cell, no per-argument branch); only the by-reference path builds cells.
+    let any_by_reference = descriptor_native_selections::any_by_reference(ctx, &modes, span);
+    let selections = descriptor_native_selections::declare_selections(ctx, callback, args, modes);
+    let initial = ctx.initialized_slots_snapshot();
+    let by_value = ctx.builder.create_named_block("call.byvalue", Vec::new());
+    let by_reference = ctx.builder.create_named_block("call.byref", Vec::new());
+    let merge = ctx.builder.create_named_block("call.container", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr { cond: any_by_reference.value,
+        then_target: by_reference, then_args: Vec::new(), else_target: by_value, else_args: Vec::new() });
+    ctx.builder.position_at_end(by_value);
+    let plain: Vec<_> = (0..args.len()).map(|_| None).collect();
+    let value_container = lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &plain, span);
+    let container_type = ctx.builder.value_php_type(value_container.value);
+    let temp = ctx.declare_move_only_hidden_temp(container_type.clone());
+    store_value_into_temp(ctx, &temp, container_type.clone(), value_container, span);
+    branch_to(ctx, merge);
+    let value_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(by_reference);
+    ctx.restore_initialized_slots(initial.clone());
+    descriptor_native_selections::create_cells(ctx, args, &selections);
+    let reference_container = lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &selections, span);
+    store_value_into_temp(ctx, &temp, container_type, reference_container, span);
+    branch_to(ctx, merge);
+    let reference_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initial,
+        reference_initialized, true, value_initialized, true));
+    take_owned_temp(ctx, &temp, span)
 }
 
 /// Builds the ordinary runtime binder container with optional XML selection contexts.
@@ -183,7 +213,7 @@ fn lower_untyped_descriptor_invoker_hash_container(
             }
             ExprKind::Spread(inner) => {
                 let source = lower_expr(ctx, inner);
-                lower_descriptor_unpack_source(ctx, &state, source, arg.span, None);
+                lower_descriptor_unpack_source(ctx, &state, source, arg.span, None, 0);
             }
             _ => {
                 let value = lower_untyped_descriptor_arg_with_selection(ctx, arg, selections[index].as_ref());
@@ -219,11 +249,23 @@ pub(super) fn lower_untyped_descriptor_invoker_arg_value(
             // the runtime descriptor decides whether the marker binds by value or by reference.
             // Canonicalize eligible caller locals before capturing their address. The runtime
             // invoker adapts this boxed storage when the selected target has a concrete ref type.
-            if ctx.boxed_reference_promotion_is_authorized(name, arg.span)
-                && !ctx.is_ref_bound_local(name)
-                && ctx.local_is_promotable_to_ref_cell(name)
-            {
+            let authorized = ctx.boxed_reference_promotion_is_authorized(name, arg.span);
+            if authorized && !ctx.is_ref_bound_local(name) && ctx.local_is_promotable_to_ref_cell(name) {
                 ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
+            } else if !ctx.is_ref_bound_local(name)
+                && !ctx.local_is_promotable_to_ref_cell(name)
+                && ctx.local_can_own_reference_cell(name)
+            {
+                // A local the call itself brings into existence (`f($out)` with `$out` never
+                // assigned) is boxed whether or not the checker authorized the promotion: the
+                // unknown target writes any type into it, and a marker over the raw null slot
+                // reaches the invoker as a layout it refuses ("caller storage does not match
+                // the selected parameter layout"). PHP creates the variable as null at the call,
+                // so the null is stored first: a Mixed cell then holds a real boxed null the
+                // invoker can adapt to the selected parameter.
+                let null = super::scalar_literals::lower_null(ctx, arg);
+                ctx.store_local(name, null, PhpType::Void, Some(arg.span));
+                return lower_invoker_ref_variadic_arg_marker(ctx, name, arg.span);
             }
             lower_invoker_ref_arg_marker(ctx, name, arg.span)
         }
@@ -246,14 +288,15 @@ pub(super) fn coerce_descriptor_invoker_mixed_value(
 
 /// Returns the result storage type for an indirect callable with no static signature.
 pub(super) fn dynamic_callable_result_type(
-    ctx: &LoweringContext<'_, '_>,
-    callable: ValueId,
-    expr: &Expr,
+    _ctx: &LoweringContext<'_, '_>,
+    _callable: ValueId,
+    _expr: &Expr,
 ) -> PhpType {
-    match ctx.builder.value_php_type(callable).codegen_repr() {
-        PhpType::Callable | PhpType::Str | PhpType::Array(_) | PhpType::Mixed | PhpType::Union(_) => PhpType::Mixed,
-        _ => fallback_expr_type(expr),
-    }
+    // This helper is reached only after static callable resolution has failed. At that point
+    // the runtime descriptor can return any PHP value, even when a coarse array/property type
+    // happened to label the callee storage as scalar. Choosing a scalar fallback would coerce a
+    // valid array/object result before the next expression observes it.
+    PhpType::Mixed
 }
 
 /// Resolves an assignment-expression callee whose assigned value is a static callable.

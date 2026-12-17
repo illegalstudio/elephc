@@ -20,7 +20,7 @@
 //! - Programs without `eval()` keep the native fallback, so they never link the eval bridge.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 /// Program-wide facts consulted by unresolved constant lowering.
 #[derive(Clone, Default)]

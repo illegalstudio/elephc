@@ -13,6 +13,7 @@ use crate::support::*;
 /// Native, native-child, and eval-child receivers execute actual hooks but not similarly named user methods.
 #[test]
 fn test_core_eval_native_property_hooks_dispatch_on_every_receiver_kind() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeHookAccess {
     private int $base = 40;
@@ -42,6 +43,7 @@ eval($source);
 /// Ordinary native ReflectionProperty value calls execute hooks while raw value calls bypass them.
 #[test]
 fn test_core_eval_native_reflection_distinguishes_hooks_from_raw_storage() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeReflectedHook {
     public int $value = 2 {
@@ -64,6 +66,7 @@ eval($source);
 /// Failed native hooks propagate catchable exceptions, restore visibility, and preserve old backing values.
 #[test]
 fn test_core_eval_native_property_hook_failures_restore_caller_scope() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeFailingHook {
     private int $secret = 9;
@@ -127,12 +130,14 @@ fn assert_hook_defaults_eval(native: bool) {
 /// Opaque-eval declarations initialize backing defaults without calling setters.
 #[test]
 fn test_core_hook_defaults_initialize_backing_storage_without_setter_eval_declarations() {
+    let _eval = with_eval();
     assert_hook_defaults_eval(false);
 }
 
 /// Opaque eval observes native class defaults without calling setters.
 #[test]
 fn test_core_hook_defaults_initialize_backing_storage_without_setter_eval_native_metadata() {
+    let _eval = with_eval();
     assert_hook_defaults_eval(true);
 }
 
@@ -179,6 +184,7 @@ fn test_core_hook_introspection_aot_direct_and_callable() {
 /// Opaque eval class inventories match the AOT direct and callable projections.
 #[test]
 fn test_core_hook_introspection_eval_declarations() {
+    let _eval = with_eval();
     let body = format!("{} {}", hook_inventory_declaration(), hook_inventory_probes());
     let quoted = body.replace('\\', "\\\\").replace('\'', "\\'");
     let source = format!("<?php $source = '{quoted}' . ' // ' . $argc; eval($source);");
@@ -188,6 +194,7 @@ fn test_core_hook_introspection_eval_declarations() {
 /// Eval consumers of native metadata see virtual flags and can identify synthetic accessor rows.
 #[test]
 fn test_core_hook_introspection_eval_aot_metadata() {
+    let _eval = with_eval();
     let quoted = hook_inventory_probes().replace('\\', "\\\\").replace('\'', "\\'");
     let source = format!("<?php {} $source = '{quoted}' . ' // ' . $argc; eval($source);",
         hook_inventory_declaration());
@@ -197,6 +204,7 @@ fn test_core_hook_introspection_eval_aot_metadata() {
 /// Trait hooks and inherited backing slots have the same visibility in native and eval inventories.
 #[test]
 fn test_core_hook_introspection_trait_and_inheritance() {
+    let _eval = with_eval();
     let body = r#"
 trait HookTrait {
     public int $virtual { get => 4; }
@@ -237,6 +245,7 @@ echo count(get_class_methods(PlainHookChild::class)), ':', get_class_vars(PlainH
 /// Inherited eval accessors reach backing storage without reentering themselves or becoming readonly.
 #[test]
 fn test_core_hook_inherited_accessors_read_and_write_backing_storage() {
+    let _eval = with_eval();
     let source = r#"<?php
 $source = 'class InheritedHookParent {
     public int $value { get => $this->value; set { $this->value = $value + 1; } }
@@ -260,6 +269,7 @@ eval($source);
 /// Parent-private accessor dispatch cannot select a child's same-named public hook.
 #[test]
 fn test_core_hook_private_parent_accessors_keep_their_owner() {
+    let _eval = with_eval();
     let source = r#"<?php
 $source = 'class PrivateHookOwner {
     private int $value { get => $this->value; set { $this->value = $value; } }

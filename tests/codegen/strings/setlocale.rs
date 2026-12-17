@@ -161,40 +161,90 @@ var_dump(setlocale(LC_CTYPE, "0"));
 /// `array|string|null` contract (issue #2404).
 #[test]
 fn test_setlocale_strict_rejects_scalar_locale_arguments() {
-    for source in [
-        "<?php declare(strict_types=1); setlocale(LC_ALL, 0);",
-        "<?php declare(strict_types=1); setlocale(LC_ALL, 1.5);",
-        "<?php declare(strict_types=1); setlocale(LC_ALL, true);",
-        "<?php declare(strict_types=1); $f = setlocale(...); $f(LC_ALL, 0);",
-        "<?php declare(strict_types=1); $f = setlocale(...); ($f)(LC_ALL, 0);",
-        "<?php declare(strict_types=1); (setlocale(...))(LC_ALL, 0);",
-        "<?php declare(strict_types=1); call_user_func('setlocale', LC_ALL, 0);",
-        "<?php declare(strict_types=1); call_user_func(setlocale(...), LC_ALL, 0);",
-        "<?php declare(strict_types=1); $f = setlocale(...); call_user_func($f, LC_ALL, 0);",
-        "<?php declare(strict_types=1); call_user_func_array('setlocale', [LC_ALL, 0]);",
-        "<?php declare(strict_types=1); call_user_func_array(setlocale(...), [LC_ALL, 0]);",
-        "<?php declare(strict_types=1); $f = setlocale(...); call_user_func_array($f, [LC_ALL, 0]);",
-        "<?php declare(strict_types=1); setlocale(LC_ALL, ...[0]);",
-        "<?php declare(strict_types=1); setlocale(...[LC_ALL, 0]);",
-        "<?php declare(strict_types=1); $f = setlocale(...); $f(LC_ALL, ...[0]);",
-        "<?php declare(strict_types=1); call_user_func('setlocale', LC_ALL, ...[0]);",
-        "<?php declare(strict_types=1); setlocale(LC_ALL, ...[false]);",
-    ] {
-        let error = compile_expect_type_error(source);
-        assert!(error.contains("$locales"), "{source}: {error}");
+    // A directly written call throws php's TypeError at run time (php -n 8.5 prints
+    // `Fatal error: Uncaught TypeError: setlocale(): Argument #2 ($locales) must be of type
+    // array|string|null, <int|float|true> given`), so the program compiles and runs.
+    for (literal, given) in [("0", "int"), ("1.5", "float"), ("true", "true")] {
+        let source = format!("<?php declare(strict_types=1); setlocale(LC_ALL, {literal});");
+        let out = compile_and_run_capture(&source);
+        assert!(!out.success, "{source}");
+        let expected = format!(
+            "setlocale(): Argument #2 ($locales) must be of type array|string|null, {given} given"
+        );
+        assert!(out.stderr.contains(&expected) || out.stdout.contains(&expected), "{source}: {}", out.stderr);
     }
-    for source in [
-        "<?php declare(strict_types=1); setlocale(LC_ALL, \"C\", 0);",
-        "<?php declare(strict_types=1); setlocale(LC_ALL, \"C\", \"C\", false);",
-        "<?php declare(strict_types=1); $f = setlocale(...); $f(LC_ALL, \"C\", 0);",
-        "<?php declare(strict_types=1); call_user_func('setlocale', LC_ALL, \"C\", 0);",
-        "<?php declare(strict_types=1); setlocale(LC_ALL, \"C\", ...[0]);",
-        "<?php declare(strict_types=1); $f = setlocale(...); ($f)(LC_ALL, \"C\", ...[0]);",
-        "<?php declare(strict_types=1); setlocale(LC_ALL, \"C\", ...[false]);",
+    // Every other spelling (captured callable, call_user_func*, unpacks, extra variadic
+    // candidates) throws the same TypeError when the call runs; php -n prints
+    // `Argument #N ($locales)` for the first locale and `Argument #N` (no name) for the rest.
+    let first = "setlocale(): Argument #2 ($locales) must be of type array|string|null, ";
+    for (source, tail) in [
+        ("$f = setlocale(...); $f(LC_ALL, 0);", "int given"),
+        ("$f = setlocale(...); ($f)(LC_ALL, 0);", "int given"),
+        ("(setlocale(...))(LC_ALL, 0);", "int given"),
+        ("call_user_func('setlocale', LC_ALL, 0);", "int given"),
+        ("call_user_func(setlocale(...), LC_ALL, 0);", "int given"),
+        ("$f = setlocale(...); call_user_func($f, LC_ALL, 0);", "int given"),
+        ("call_user_func_array('setlocale', [LC_ALL, 0]);", "int given"),
+        ("call_user_func_array(setlocale(...), [LC_ALL, 0]);", "int given"),
+        ("$f = setlocale(...); call_user_func_array($f, [LC_ALL, 0]);", "int given"),
+        ("setlocale(LC_ALL, ...[0]);", "int given"),
+        ("setlocale(...[LC_ALL, 0]);", "int given"),
+        ("$f = setlocale(...); $f(LC_ALL, ...[0]);", "int given"),
+        ("setlocale(LC_ALL, ...[false]);", "false given"),
     ] {
-        let error = compile_expect_type_error(source);
-        assert!(error.contains("$rest"), "{source}: {error}");
+        let program = format!("<?php declare(strict_types=1); {source}");
+        let out = compile_and_run_capture(&program);
+        let expected = format!("{first}{tail}");
+        assert!(!out.success, "{program}");
+        assert!(
+            out.stderr.contains(&expected) || out.stdout.contains(&expected),
+            "{program}: {}{}",
+            out.stdout,
+            out.stderr
+        );
     }
+    for (source, position, tail) in [
+        ("setlocale(LC_ALL, \"C\", 0);", 3, "int given"),
+        ("setlocale(LC_ALL, \"C\", \"C\", false);", 4, "false given"),
+        ("$f = setlocale(...); $f(LC_ALL, \"C\", 0);", 3, "int given"),
+        ("call_user_func('setlocale', LC_ALL, \"C\", 0);", 3, "int given"),
+        ("setlocale(LC_ALL, \"C\", ...[0]);", 3, "int given"),
+        ("$f = setlocale(...); ($f)(LC_ALL, \"C\", ...[0]);", 3, "int given"),
+        ("setlocale(LC_ALL, \"C\", ...[false]);", 3, "false given"),
+    ] {
+        let program = format!("<?php declare(strict_types=1); {source}");
+        let out = compile_and_run_capture(&program);
+        let expected = format!(
+            "setlocale(): Argument #{position} must be of type array|string|null, {tail}"
+        );
+        assert!(!out.success, "{program}");
+        assert!(
+            out.stderr.contains(&expected) || out.stdout.contains(&expected),
+            "{program}: {}{}",
+            out.stdout,
+            out.stderr
+        );
+    }
+}
+
+/// Verifies a user function declared `array|string|null` rejects an int under strict types the
+/// way php does (`f(): Argument #1 ($x) must be of type array|string|null, int given`) and
+/// still accepts a string, an array and null.
+#[test]
+fn test_strict_array_string_null_union_rejects_scalars_that_are_not_members() {
+    let out = compile_and_run_capture(
+        r#"<?php
+declare(strict_types=1);
+function f(array|string|null $x): string { return gettype($x); }
+echo f("a"), f([1]), f(null), "\n";
+try { echo f(5); } catch (TypeError $e) { echo strstr($e->getMessage(), ", called", true), "\n"; }
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "stringarrayNULL\nf(): Argument #1 ($x) must be of type array|string|null, int given\n"
+    );
 }
 
 /// Verifies a literal unpack keeps the strict check a directly written argument gets for

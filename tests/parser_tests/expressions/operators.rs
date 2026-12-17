@@ -10,16 +10,35 @@
 use super::*;
 
 /// Unary plus binds below exponentiation and above multiplication, including object operands.
+///
+/// `+x` is built as `x * 1`, which is what php-src compiles it to: `0 + x` loses the sign of a
+/// negative zero, and php -n 8.5.10 prints `float(-0)` for `$z = -0.0; var_dump(+$z);`.
 #[test]
 fn test_unary_plus_precedence() {
     let stmts = parse_source("<?php echo +$n ** 2 * 3;");
     let expected = Stmt::echo(Expr::binop(
-        Expr::binop(Expr::int_lit(0), BinOp::Add,
-            Expr::binop(Expr::var("n"), BinOp::Pow, Expr::int_lit(2))),
+        Expr::binop(
+            Expr::binop(Expr::var("n"), BinOp::Pow, Expr::int_lit(2)),
+            BinOp::Mul,
+            Expr::int_lit(1),
+        ),
         BinOp::Mul, Expr::int_lit(3),
     ));
     assert_eq!(stmts, vec![expected]);
     assert!(parse_fails("<?php echo +;"));
+}
+
+/// Verifies that a literal-led short-circuit expression is accepted as a statement.
+#[test]
+fn test_literal_led_short_circuit_assignment_statement() {
+    let stmts = parse_source("<?php 0 > $value && $value += 0x40;");
+    assert!(matches!(
+        &stmts[0].kind,
+        StmtKind::ExprStmt(Expr {
+            kind: ExprKind::BinaryOp { op: BinOp::And, .. },
+            ..
+        })
+    ));
 }
 
 /// Verifies that `<?php echo 2 + 3 * 4;` parses as `2 + (3 * 4)` — multiplication has higher
@@ -58,6 +77,13 @@ fn test_concat_operator() {
         Expr::string_lit("b"),
     ));
     assert_eq!(stmts, vec![expected]);
+}
+
+/// Verifies that an explicit global namespace prefix is accepted on predefined constants.
+#[test]
+fn test_fully_qualified_predefined_constant() {
+    let stmts = parse_source("<?php echo \\DIRECTORY_SEPARATOR;");
+    assert_eq!(stmts, vec![Stmt::echo(Expr::string_lit("/"))]);
 }
 
 /// Verifies that `<?php echo 1 + 2 == 3;` parses as `(1 + 2) == 3` — addition has higher
@@ -296,6 +322,29 @@ fn test_increment_decrement_parses() {
     assert_eq!(echoed_expr(&post_dec), &ExprKind::PostDecrement("i".into()));
 }
 
+/// Verifies value-producing prefix increment accepts a property l-value inside a comparison.
+#[test]
+fn test_prefix_increment_property_expression() {
+    let stmts = parse_source("<?php if (++$counter->value === 1) { echo 'ok'; }");
+    assert_eq!(stmts.len(), 1);
+}
+
+/// Verifies a `$this` property prefix increment remains the right operand of concatenation.
+#[test]
+fn test_prefix_increment_this_property_after_concat() {
+    let stmts = parse_source(
+        "<?php $id = '.autowire_inline.'.$this->currentId.'.'.++$this->counter;",
+    );
+    assert_eq!(stmts.len(), 1);
+}
+
+/// Verifies value-producing prefix increment accepts a static-property l-value in a comparison.
+#[test]
+fn test_prefix_increment_static_property_expression() {
+    let stmts = parse_source("<?php if (100 < ++ErrorHandler::$count) { echo 'ok'; }");
+    assert_eq!(stmts.len(), 1);
+}
+
 /// Verifies the prefix `++`/`--` fast path declines a variable that a place suffix continues.
 ///
 /// `++$o->n` starts with `Token::Variable("o")`. Taking the bare-variable node on that alone
@@ -448,6 +497,42 @@ fn test_bitwise_not_parses() {
     );
 }
 
+/// Verifies that unary plus `+$x` parses as `$x * 1`, which is exactly what php compiles it to.
+#[test]
+fn test_unary_plus_parses_as_multiplication_by_one() {
+    let stmts = parse_source("<?php echo +$x;");
+    assert_eq!(
+        echoed_expr(&stmts),
+        &Expr::binop(Expr::var("x"), BinOp::Mul, Expr::int_lit(1)).kind
+    );
+}
+
+/// Verifies the binding power of unary plus matches unary minus: it binds tighter than `*`,
+/// so `+$a * $b` is `($a * 1) * $b`, and `2 - +$a` keeps the subtraction outermost.
+#[test]
+fn test_unary_plus_binding_power_matches_unary_minus() {
+    let stmts = parse_source("<?php echo +$a * $b;");
+    assert_eq!(
+        echoed_expr(&stmts),
+        &Expr::binop(
+            Expr::binop(Expr::var("a"), BinOp::Mul, Expr::int_lit(1)),
+            BinOp::Mul,
+            Expr::var("b"),
+        )
+        .kind
+    );
+    let stmts = parse_source("<?php echo 2 - +$a;");
+    assert_eq!(
+        echoed_expr(&stmts),
+        &Expr::binop(
+            Expr::int_lit(2),
+            BinOp::Sub,
+            Expr::binop(Expr::var("a"), BinOp::Mul, Expr::int_lit(1)),
+        )
+        .kind
+    );
+}
+
 /// A discarded complement still reaches unary lowering and its runtime TypeError checks.
 #[test]
 fn test_bitwise_not_expression_statement_parses() {
@@ -467,6 +552,19 @@ fn test_expr_call_parses() {
     match echoed_expr(&stmts) {
         ExprKind::ExprCall { callee, args } => {
             assert!(matches!(callee.kind, ExprKind::ArrayAccess { .. }));
+            assert!(args.is_empty());
+        }
+        other => panic!("expected ExprCall, got {:?}", other),
+    }
+}
+
+/// Verifies a literal callable array can be invoked without grouping parentheses.
+#[test]
+fn test_literal_callable_array_expr_call_parses() {
+    let stmts = parse_source("<?php echo [$subscriber, 'getSubscribedEvents']();");
+    match echoed_expr(&stmts) {
+        ExprKind::ExprCall { callee, args } => {
+            assert!(matches!(callee.kind, ExprKind::ArrayLiteral(_)));
             assert!(args.is_empty());
         }
         other => panic!("expected ExprCall, got {:?}", other),

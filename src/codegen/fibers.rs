@@ -154,7 +154,7 @@ fn fiber_wrapper_label(closure_name: &str) -> String {
 
 /// Builds a placeholder signature for the descriptor-invoker Fiber wrapper.
 fn descriptor_invoker_placeholder_sig() -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: Vec::new(),
         param_type_exprs: Vec::new(),
         param_attributes: Vec::new(),

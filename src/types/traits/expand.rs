@@ -8,12 +8,12 @@
 //! Key details:
 //! - Merge and validation rules must report conflicts early because downstream class metadata is treated as canonical.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{
-    ClassConst, ClassProperty, TraitAdaptation, TraitUse, Visibility,
+    ClassConst, ClassMethod, ClassProperty, TraitAdaptation, TraitUse, Visibility,
 };
 use crate::span::Span;
 
@@ -29,7 +29,7 @@ use super::validation::validate_direct_members;
 
 /// Recursively expands a single trait, applying its trait_uses, then merging
 /// all inherited and direct members. Uses `cache` to memoize results and `stack`
-/// to detect circular composition. Returns the fully expanded property/method set
+/// to detect circular composition. Returns the fully expanded property/method/constant set
 /// or a `CompileError` on circular reference, unknown trait, or validation failure.
 fn expand_trait(
     trait_name: &str,
@@ -65,6 +65,7 @@ fn expand_trait(
     stack.push(trait_name.to_string());
     let (imported_props, imported_methods, imported_constants, bound_methods) = resolve_trait_uses(
         &trait_info.trait_uses,
+        &trait_info.methods,
         trait_map,
         cache,
         stack,
@@ -104,6 +105,7 @@ fn expand_trait(
         &trait_info.constants,
         trait_info.span,
         &format!("trait {}", trait_name),
+        true,
     )?;
     let expanded = ExpandedTrait {
         properties,
@@ -117,7 +119,7 @@ fn expand_trait(
 /// For each `TraitUse` in `trait_uses`, expands the referenced traits, applies
 /// insteadof/alias adaptations, resolves visibility overrides, selects the
 /// dominant method from each `HashMap` of candidates, and accumulates all
-/// imported properties, methods, and constants.
+/// imported properties, methods, and constants into their aggregate collections.
 ///
 /// `owner_label` is a human-readable context string (e.g., `"class Foo"` or
 /// `"trait Bar"`) used only in error messages. `owner_span` is the source span
@@ -127,6 +129,7 @@ fn expand_trait(
 #[allow(clippy::type_complexity)]
 pub(super) fn resolve_trait_uses(
     trait_uses: &[TraitUse],
+    own_methods: &[ClassMethod],
     trait_map: &HashMap<String, TraitDeclInfo>,
     cache: &mut HashMap<String, ExpandedTrait>,
     stack: &mut Vec<String>,
@@ -145,10 +148,28 @@ pub(super) fn resolve_trait_uses(
     let mut trait_position = 0usize;
     let mut alias_position = 0usize;
 
+    // php resolves every `use` of one class-like together: `use A { A::m insteadof B; } use B;`
+    // is `use A, B { A::m insteadof B; }` (Symfony's `CachingHttpClient` writes exactly that with
+    // `AsyncDecoratorTrait` and `HttpClientTrait`). Taken one statement at a time, the `insteadof`
+    // named a trait its own statement did not list, and the conflict across statements went
+    // unresolved.
+    let merged;
+    let trait_uses = if trait_uses.len() > 1 {
+        merged = [TraitUse {
+            type_args: Vec::new(),
+            trait_names: trait_uses.iter().flat_map(|u| u.trait_names.iter().cloned()).collect(),
+            adaptations: trait_uses.iter().flat_map(|u| u.adaptations.iter().cloned()).collect(),
+            span: trait_uses[0].span,
+        }];
+        &merged[..]
+    } else {
+        trait_uses
+    };
+
     for trait_use in trait_uses {
         let mut imported_properties = Vec::new();
         let mut imported_constants = Vec::new();
-        let mut candidates: HashMap<String, Vec<ImportedMethod>> = HashMap::new();
+        let mut candidates: HashMap<String, Vec<ImportedMethod>> = HashMap::default();
         let mut method_order = Vec::new();
         let listed_trait_names: HashSet<String> = trait_use
             .trait_names
@@ -208,9 +229,9 @@ pub(super) fn resolve_trait_uses(
             )?;
         }
 
-        let mut suppressed: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut visibility_overrides: HashMap<(String, String), Visibility> = HashMap::new();
-        let mut final_overrides: HashSet<(String, String)> = HashSet::new();
+        let mut suppressed: HashMap<String, HashSet<String>> = HashMap::default();
+        let mut visibility_overrides: HashMap<(String, String), Visibility> = HashMap::default();
+        let mut final_overrides: HashSet<(String, String)> = HashSet::default();
         let mut alias_methods: Vec<ImportedMethod> = Vec::new();
 
         for adaptation in &trait_use.adaptations {
@@ -320,6 +341,7 @@ pub(super) fn resolve_trait_uses(
 
         let (selected_methods, bound) = select_methods(
             candidates,
+            own_methods,
             method_order,
             suppressed,
             visibility_overrides,
@@ -366,6 +388,7 @@ pub(super) fn resolve_trait_uses(
 #[allow(clippy::type_complexity)]
 fn select_methods(
     mut candidates: HashMap<String, Vec<ImportedMethod>>,
+    own_methods: &[ClassMethod],
     method_order: Vec<String>,
     suppressed: HashMap<String, HashSet<String>>,
     visibility_overrides: HashMap<(String, String), Visibility>,
@@ -424,6 +447,11 @@ fn select_methods(
             {
                 concrete.push(candidate);
             }
+        }
+        // A method the owner declares itself replaces every import, so nothing conflicts:
+        // symfony's `DnsResolvingHttpClient` gets `withOptions()` from two traits and writes its own.
+        if own_methods.iter().any(|method| php_symbol_key(&method.name) == method_name) {
+            concrete.truncate(1);
         }
         // Two concrete methods collide before any requirement is compared with them.
         if let [applied, rejected, ..] = concrete.as_slice() {

@@ -14,6 +14,7 @@ use super::super::*;
 
 mod exec;
 mod extension_loaded;
+mod get_cfg_var;
 mod get_loaded_extensions;
 mod getenv;
 mod gethostbyaddr;
@@ -38,11 +39,13 @@ mod php_uname;
 mod phpinfo;
 mod phpversion;
 mod putenv;
+mod set_time_limit;
 mod shell_exec;
 mod system;
 
 pub(in crate::interpreter) use exec::*;
 pub(in crate::interpreter) use extension_loaded::*;
+pub(in crate::interpreter) use get_cfg_var::*;
 pub(in crate::interpreter) use get_loaded_extensions::*;
 pub(in crate::interpreter) use getenv::*;
 pub(in crate::interpreter) use gethostbyaddr::*;
@@ -67,6 +70,7 @@ pub(in crate::interpreter) use php_uname::*;
 pub(in crate::interpreter) use phpinfo::*;
 pub(in crate::interpreter) use phpversion::*;
 pub(in crate::interpreter) use putenv::*;
+pub(in crate::interpreter) use set_time_limit::*;
 pub(in crate::interpreter) use shell_exec::*;
 pub(in crate::interpreter) use system::*;
 
@@ -84,6 +88,7 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
         "system" => eval_builtin_system(args, context, scope, values),
         "passthru" => eval_builtin_passthru(args, context, scope, values),
         "extension_loaded" => eval_builtin_extension_loaded(args, context, scope, values),
+        "get_cfg_var" => eval_builtin_get_cfg_var(args, context, scope, values),
         "get_loaded_extensions" => {
             eval_builtin_get_loaded_extensions(args, context, scope, values)
         }
@@ -104,6 +109,7 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
         "phpversion" => eval_builtin_phpversion(args, context, scope, values),
         "phpinfo" => eval_builtin_phpinfo(args, context, scope, values),
         "putenv" => eval_builtin_putenv(args, context, scope, values),
+        "set_time_limit" => eval_builtin_set_time_limit(args, context, scope, values),
         _ => Err(EvalStatus::RuntimeFatal),
     }
 }
@@ -116,6 +122,13 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match name {
+        "get_cfg_var" => {
+            let [option] = evaluated_args else {
+                return Err(EvalStatus::RuntimeFatal);
+            };
+            eval_get_cfg_var_result(*option, values)
+        }
+        "set_time_limit" => eval_set_time_limit_values(evaluated_args, context, values),
         "php_uname" => match evaluated_args {
             [] => eval_php_uname_result(None, values),
             [mode] => eval_php_uname_result(Some(*mode), values),

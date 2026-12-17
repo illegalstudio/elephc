@@ -43,20 +43,24 @@ pub(crate) fn emit_json_encode_assoc(emitter: &mut Emitter) {
     emitter.label_global("__rt_json_encode_assoc");
 
     // -- set up stack frame --
-    // Frame layout (160 bytes):
+    // Frame layout (176 bytes):
     //   [sp + 0..87]   = existing scratch slots (hash ptr, count, cursor, key, value)
     //   [sp + 88]      = current entry's value tag (existing)
     //   [sp + 96..111] = saved x29/x30
     //   [sp + 112]     = list_possible flag (1 = can compact object form to JSON array form)
     //   [sp + 120]     = saved x19 (active JSON flags cache)
     //   [sp + 128..159] = output-buffer descriptor (start, cursor, end, opening offset)
-    emitter.instruction("sub sp, sp, #160");                                    // allocate 160 bytes including list-shape tracking, saved x19, and the output-buffer descriptor
+    //   [sp + 160..175] = recursion-guard record (identity, previous head)
+    emitter.instruction("sub sp, sp, #176");                                    // allocate 176 bytes including list-shape tracking, saved x19, output buffer, and recursion record
     emitter.instruction("stp x29, x30, [sp, #96]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #96");                                    // set new frame pointer
     emitter.instruction("str x19, [sp, #120]");                                 // preserve caller x19 before caching active JSON flags
 
     // -- save hash table pointer --
     emitter.instruction("str x0, [sp, #0]");                                    // save hash ptr
+    emitter.instruction("add x1, sp, #160");                                    // address of this frame's recursion record
+    emitter.instruction("bl __rt_json_recursion_enter");                        // reject a container already being encoded
+    emitter.instruction("cbnz x2, __rt_json_assoc_recursion_found");            // duplicate identity reports JSON_ERROR_RECURSION
 
     // -- initialize list-shape tracking. Associative arrays are emitted in
     //    object form first; if every key is the sequential integer key
@@ -271,6 +275,10 @@ pub(crate) fn emit_json_encode_assoc(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_json_assoc_value_mixed");                    // encode boxed mixed payloads recursively
     emitter.instruction("cmp x12, #8");                                         // is this value null?
     emitter.instruction("b.eq __rt_json_assoc_value_null");                     // encode null via json_encode_null
+    emitter.instruction("cmp x12, #15");                                        // a boxed buffer handle encodes as null, like a typed buffer
+    emitter.instruction("b.eq __rt_json_assoc_value_null");                     // explicit, not an unsupported-tag fall
+    emitter.instruction("cmp x12, #16");                                        // so does a reference to a packed record
+    emitter.instruction("b.eq __rt_json_assoc_value_null");                     // explicit, not an unsupported-tag fall
     emitter.instruction(&format!("cmp x12, #{}", POINTER_ARRAY_VALUE_TYPE));    // is this value a raw ?ptr<T> word?
     emitter.instruction("b.ne __rt_json_assoc_value_null");                     // unsupported tags currently encode as null
     emitter.instruction("ldr x9, [sp, #64]");                                   // load the raw pointer word from value_lo
@@ -547,10 +555,17 @@ pub(crate) fn emit_json_encode_assoc(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_strbuf_finish");                               // x1/x2 = encoded object or array, _concat_off published
 
     // -- tear down and return --
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_seen_head");
+    emitter.instruction("ldr x10, [sp, #168]");                                 // reload the previously active recursion head
+    emitter.instruction("str x10, [x9]");                                       // pop this container from the active recursion chain
     emitter.instruction("ldr x19, [sp, #120]");                                 // restore caller x19 after using it as the flag cache
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #160");                                    // deallocate stack frame
+    emitter.instruction("add sp, sp, #176");                                    // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
+    emitter.label("__rt_json_assoc_recursion_found");
+    emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address before returning null
+    emitter.instruction("add sp, sp, #176");                                    // deallocate stack frame
+    emitter.instruction("b __rt_json_recursion_found");                         // record recursion and return the JSON null slice
 }
 
 /// x86_64-specific implementation of `__rt_json_encode_assoc`. Mirrors the ARM64 behavior but uses the
@@ -563,9 +578,13 @@ fn emit_json_encode_assoc_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving JSON-assoc scratch space
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for hash iteration state and concat-buffer cursors
-    emitter.instruction("sub rsp, 144");                                        // reserve local slots including list-shape tracking, saved r15, and the output-buffer descriptor at [rbp - 144]
+    emitter.instruction("sub rsp, 160");                                        // reserve local slots including list-shape tracking, saved r15, output buffer, and recursion record
     emitter.instruction("mov QWORD PTR [rbp - 104], r15");                      // preserve caller r15 before caching active JSON flags
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the source associative-array pointer across nested JSON helper calls
+    emitter.instruction("lea rdi, [rbp - 160]");                                // address of this frame's recursion record
+    emitter.instruction("call __rt_json_recursion_enter");                      // reject a container already being encoded
+    emitter.instruction("test rcx, rcx");                                       // did the recursion check find this container active?
+    emitter.instruction("jnz __rt_json_assoc_recursion_found_x");               // duplicate identity reports JSON_ERROR_RECURSION
 
     // Track list-shape while the object form is emitted. If every key is the
     // sequential integer key 0..count-1, the finished buffer is compacted
@@ -748,6 +767,10 @@ fn emit_json_encode_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_json_assoc_value_mixed");                      // encode boxed mixed payloads through the mixed JSON helper
     emitter.instruction("cmp r10, 8");                                          // is the associative-array value explicit null?
     emitter.instruction("je __rt_json_assoc_value_null");                       // encode explicit null payloads through the shared helper
+    emitter.instruction("cmp r10, 15");                                         // a boxed buffer handle encodes as null, like a typed buffer
+    emitter.instruction("je __rt_json_assoc_value_null");                       // explicit, not an unsupported-tag fall
+    emitter.instruction("cmp r10, 16");                                         // so does a reference to a packed record
+    emitter.instruction("je __rt_json_assoc_value_null");                       // explicit, not an unsupported-tag fall
     emitter.instruction(&format!("cmp r10, {}", POINTER_ARRAY_VALUE_TYPE));     // is the value a raw ?ptr<T> word?
     emitter.instruction("jne __rt_json_assoc_value_null");                      // unsupported payload families currently degrade to JSON null
     emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // is the raw pointer word null?
@@ -1013,8 +1036,16 @@ fn emit_json_encode_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_json_assoc_compute_result_x");
     emitter.instruction("lea rdi, [rbp - 144]");                                // address of the output-buffer descriptor
     emitter.instruction("call __rt_strbuf_finish");                             // rax/rdx = encoded object or array, _concat_off published
+    abi::emit_symbol_address(emitter, "r10", "_json_seen_head");
+    emitter.instruction("mov r11, QWORD PTR [rbp - 152]");                      // reload the previously active recursion head
+    emitter.instruction("mov QWORD PTR [r10], r11");                            // pop this container from the active recursion chain
     emitter.instruction("mov r15, QWORD PTR [rbp - 104]");                      // restore caller r15 after using it as the flag cache
-    emitter.instruction("add rsp, 144");                                        // release the local JSON-assoc scratch frame before returning to generated code
+    emitter.instruction("add rsp, 160");                                        // release the local JSON-assoc scratch frame before returning to generated code
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to generated code
     emitter.instruction("ret");                                                 // return the encoded JSON object slice in the x86_64 string result registers
+    emitter.label("__rt_json_assoc_recursion_found_x");
+    emitter.instruction("mov r15, QWORD PTR [rbp - 104]");                      // restore caller r15 before returning the null slice
+    emitter.instruction("add rsp, 160");                                        // release the local JSON-assoc scratch frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("jmp __rt_json_recursion_found");                       // record recursion and return the JSON null slice
 }

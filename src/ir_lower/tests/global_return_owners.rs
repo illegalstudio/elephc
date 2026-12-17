@@ -28,15 +28,21 @@ echo json_encode(aliasGlobal(['updated']));
             crate::codegen::platform::Target::parse(target).unwrap(),
         );
         let function = module.functions.iter().find(|function| function.name == "aliasGlobal").unwrap();
-        let reference = function.instructions.iter().find(|inst| inst.op == Op::LoadGlobalRefCell)
+        // `global $x` binds the global's own ref cell (`GlobalRefCell`, branch commit 7a0f5064d3),
+        // which both the declaration and the `&` alias bind by pointer, so the alias names the
+        // global's storage and never an uninitialized local. A compiled run prints `["updated"]`
+        // as php does.
+        let reference = function.instructions.iter().find(|inst| inst.op == Op::GlobalRefCell)
             .expect("the reference must name global storage");
         let Some(crate::ir::Immediate::GlobalName(name)) = reference.immediate else { panic!("{target}: missing global name"); };
         assert_eq!(module.data.global_names[name.as_raw() as usize], "shared", "{target}");
-        assert_eq!(reference.result_php_type, crate::types::PhpType::Pointer(None), "{target}");
-        assert!(!function.instructions.iter().any(|inst| inst.op == Op::PromoteLocalRefCell),
-            "{target}: the global declaration has no local payload to promote");
+        assert!(function.instructions.iter().filter(|inst| inst.op == Op::BindRefCellPtr
+            && inst.operands == [reference.result.unwrap()]).count() >= 1,
+            "{target}: the declaration binds the global's cell by pointer");
         let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-        assert!(assembly.contains("global_reference_publish"), "{target}: stores must preserve persistent global references");
+        // The persistent global reference is the ref cell itself: it is retained when bound and
+        // written through, instead of being republished after each store.
+        assert!(assembly.contains("global_ref_cell_incref"), "{target}: stores must preserve persistent global references");
     }
 }
 
@@ -57,7 +63,10 @@ $copy = returnGlobalMixed(); $rowCopy = returnGlobalRows();
         );
         for name in ["returnGlobalMixed", "returnGlobalRows"] {
             let function = module.functions.iter().find(|function| function.name == name).unwrap();
-            let global = function.instructions.iter().find(|inst| inst.op == Op::LoadGlobal)
+            // `global $x` binds the global's ref cell (branch commit 7a0f5064d3), so the return
+            // reads it through `LoadRefCell`; the owner invariants below are unchanged.
+            let global = function.instructions.iter()
+                .find(|inst| matches!(inst.op, Op::LoadGlobal | Op::LoadRefCell))
                 .expect("the return must read global storage").result.unwrap();
             if name == "returnGlobalMixed" {
                 assert!(function.instructions.iter().any(|inst| inst.op == Op::MixedClone && inst.operands == [global]),

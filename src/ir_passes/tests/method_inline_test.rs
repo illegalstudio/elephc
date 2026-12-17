@@ -326,7 +326,7 @@ echo (new ChildBuffers())->combined($argc - 1, $argc), "\n";
             .iter()
             .flat_map(|block| block.instructions.iter().copied())
             .filter(|&id| combined.instruction(id).is_some_and(|inst| {
-                inst.op == Op::PropGet && matches!(inst.result_php_type, crate::types::PhpType::Buffer(_))
+                inst.op == Op::PropGet && matches!(*inst.result_php_type, crate::types::PhpType::Buffer(_))
             }))
             .map(|id| combined.inlined_scopes.get(&id).map(String::as_str))
             .collect();

@@ -819,7 +819,7 @@ The natively compiled `opcache_*` functions reach this cache through the
 internal `__elephc_opcache_rt_*` builtins, backed by the FFI symbols above, so
 native code and `eval()` give the same answers. With no eval bridge linked,
 each call folds to `0` at lowering time; `opcache_compile_file()`, whose job is
-to create an entry, links the interpreter by itself.
+to create an entry, needs the interpreter: a build without `--with-eval` fails with that reason.
 
 Configured binaries supply every OPcache declaration for interpreter-capable eval,
 including literal fragments with runtime-selected callable names. The shared AOT

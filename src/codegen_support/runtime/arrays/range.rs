@@ -104,12 +104,7 @@ pub fn emit_range(emitter: &mut Emitter) {
 
     // -- fatal error: the inclusive range does not fit in an array --
     emitter.label("__rt_range_size_fail");
-    emitter.instruction("mov x0, #2");                                          // fd = stderr
-    abi::emit_symbol_address(emitter, "x1", "_range_size_err_msg");
-    emitter.instruction(&format!("mov x2, #{}", RANGE_SIZE_MSG.len()));         // pass the exact range-size diagnostic byte count
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #1");                                          // exit code 1
-    emitter.syscall(1);
+    abi::emit_fatal_write_and_exit(emitter, "_range_size_err_msg", RANGE_SIZE_MSG.len(), 1);
 }
 
 /// Emits the x86_64 Linux implementation of `__rt_range` for both ascending and descending integer ranges.
@@ -182,12 +177,6 @@ fn emit_range_linux_x86_64(emitter: &mut Emitter) {
 
     // -- fatal error: the inclusive range does not fit in an array --
     emitter.label("__rt_range_size_fail");
-    emitter.instruction("mov edi, 2");                                          // fd = stderr for the range-size fatal error message
-    abi::emit_symbol_address(emitter, "rsi", "_range_size_err_msg");
-    emitter.instruction(&format!("mov edx, {}", RANGE_SIZE_MSG.len()));         // pass the exact range-size diagnostic byte count
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // print the fatal range-size message to stderr
-    emitter.instruction("mov edi, 1");                                          // exit code 1 for an unrepresentable range size
-    emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
-    emitter.instruction("syscall");                                             // terminate the process after reporting the range-size failure
+    abi::emit_fatal_write(emitter, "_range_size_err_msg", RANGE_SIZE_MSG.len());
+    abi::emit_exit(emitter, 1);                                                 // exit code 1 for an unrepresentable range size
 }

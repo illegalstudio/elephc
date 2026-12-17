@@ -38,7 +38,13 @@ pub unsafe extern "C" fn elephc_mbstring_response_header_v1(input: *const u8, le
             Ok(None) => Ok(Outcome::boolean(false)),
             Err(warning) => {
                 let caller = if origin == 0 { "header" } else { "mb_output_handler" };
-                let message = format!("{caller}(): {warning}");
+                // php words a header change after output without a function prefix, naming where
+                // the output started.
+                let message = if warning.starts_with("Cannot modify header information") {
+                    REQUEST.with(|state| state.borrow().response.headers_already_sent_message())
+                } else {
+                    format!("{caller}(): {warning}").into_bytes()
+                };
                 match unsafe { diagnostic(host.context, 2, message.as_ptr(), message.len() as u64) } {
                     0 => Ok(Outcome::boolean(false)), 2 => Err(2), _ => Err(1),
                 }
@@ -50,6 +56,18 @@ pub unsafe extern "C" fn elephc_mbstring_response_header_v1(input: *const u8, le
         Ok(Err(2)) => 2,
         _ => 1,
     }
+}
+
+/// Records where the request's first real output byte was produced, for php's late-header
+/// wording ("output started at FILE:LINE"). A zero line means the site is unknown.
+///
+/// # Safety
+/// `file` is readable for `length` bytes, with null allowed only for zero.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_mbstring_response_origin_v1(file: *const u8, length: u64, line: u64) {
+    if length > isize::MAX as u64 || (length != 0 && file.is_null()) { return; }
+    let file = if length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(file, length as usize) } };
+    let _ = catch_unwind(AssertUnwindSafe(|| REQUEST.with(|state| state.borrow_mut().response.note_origin(file, line))));
 }
 
 /// Publishes request MIME/default metadata together with the caller's live output-handler flag.

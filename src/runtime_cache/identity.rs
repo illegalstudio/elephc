@@ -66,16 +66,27 @@ pub(super) fn runtime_cache_key_with_build_identity_and_boundary(
     // owns the layout, and a feature that gates emission but is missing from this key would name
     // two different runtime objects with one key. Relocation and boundary modes
     // ride in the high bits so appending a feature never shifts them.
+    //
+    // The boxed-Throwable-message layout is a per-program fact the checker decides, not a feature,
+    // and it gates the `__rt_throwable_message_box` routine: without it in the key a program that
+    // boxes the message linked the object a program that does not had published
+    // ("Undefined symbols: __rt_throwable_message_box"), whichever compiled first.
     let feature_bits = features.cache_key_bits()
+        | ((crate::codegen_support::throwable_message_boxed() as u64) << 61)
         | ((library_boundary as u64) << 62)
         | ((pic as u64) << 63);
     // `_heap_limit` is emitted into the cached object, so a different memory_limit must
     // select a different runtime object even when the reservation is unchanged.
     let memory_limit = crate::codegen_support::memory_limit_bytes()
         .map_or(heap_size, |limit| limit.min(heap_size));
+    // `__rt_throwable_message_box` is emitted only for a program whose Throwable message slot is
+    // boxed, so that fact names the runtime object like a feature bit does: without it a program
+    // that boxes the slot linked the object another program cached and lost the routine.
+    let message_boxed = crate::codegen_support::throwable_layout::message_slot_is_boxed();
     let mut identity = format!(
-        "{}:{php_version_id}:{heap_size}:{memory_limit}:{feature_bits}:",
-        target.as_str()
+        "{}:{php_version_id}:{heap_size}:{memory_limit}:{feature_bits}:{}:",
+        target.as_str(),
+        message_boxed as u8
     )
     .into_bytes();
     identity.extend_from_slice(build_identity);

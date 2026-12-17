@@ -273,6 +273,23 @@ fn test_pcntl_alarm_returns_previous_remaining_seconds() {
     assert_eq!(out, "0|remaining");
 }
 
+/// A loop that closes only through a catch edge still reaches an async-signal safe point: the
+/// back edge of such a cycle is implicit, so only the catch handler's block start can poll.
+#[test]
+fn test_pcntl_async_signal_runs_in_a_loop_closed_by_a_catch() {
+    let out = compile_and_run(
+        "<?php
+        pcntl_async_signals(true);
+        pcntl_signal(SIGALRM, function () { echo 'handled'; exit(0); });
+        pcntl_alarm(1);
+        $e = new Exception;
+        $i = 0;
+        while ($i < 400000000) { $i++; try { throw $e; } catch (Exception $x) {} }
+        echo 'spun';",
+    );
+    assert_eq!(out, "handled");
+}
+
 /// Creates process groups and sessions through the shared POSIX bridge.
 #[test]
 fn test_pcntl_posix_process_group_and_session_helpers() {
@@ -1425,7 +1442,7 @@ fn test_pcntl_signal_uncatchable_signal_is_fatal() {
 /// Throws PHP's target-aware `ValueError` for an invalid handler-lookup signal.
 #[test]
 fn test_pcntl_signal_get_handler_rejects_invalid_signal() {
-    let out = compile_and_run_capture_raw("<?php pcntl_signal_get_handler(999999);");
+    let out = compile_and_run_capture_php_stdout("<?php pcntl_signal_get_handler(999999);");
     assert!(!out.success, "invalid signal unexpectedly succeeded");
     #[cfg(target_os = "macos")]
     assert!(
@@ -2455,4 +2472,39 @@ var_dump(pcntl_signal(SIGUSR1, ...$u));
 echo "end\n";"#,
     );
     assert_eq!(out, "ArgumentCountError\nArgumentCountError\nbool(true)\nend\n");
+}
+
+/// A signal reaches a loop that makes no call: the back edge is a safe point.
+#[test]
+fn test_pcntl_async_signals_reach_a_tight_loop_without_calls() {
+    let out = compile_and_run(
+        "<?php
+        $done = false;
+        function on_alarm(int $signal, array $info): void { global $done; $done = true; }
+        pcntl_signal(SIGALRM, 'on_alarm');
+        pcntl_async_signals(true);
+        pcntl_alarm(1);
+        $i = 0;
+        while (!$done) { if ($i % 2 == 0) { $i = $i + 1; } else { $i = $i + 3; } }
+        echo 'left-loop';",
+    );
+    assert_eq!(out, "left-loop");
+}
+
+/// A signal reaches a loop inside a nested call, and the calls that return afterwards keep running.
+#[test]
+fn test_pcntl_async_signals_reach_a_loop_inside_nested_calls() {
+    let out = compile_and_run(
+        "<?php
+        $done = false;
+        function on_alarm(int $signal, array $info): void { global $done; $done = true; }
+        function inner() { global $done; $n = 0; for (;;) { if ($done) { return $n >= 0 ? 'inner' : 'neg'; } $n++; } }
+        function middle() { return inner() . '>middle'; }
+        function outer() { return middle() . '>outer'; }
+        pcntl_signal(SIGALRM, 'on_alarm');
+        pcntl_async_signals(true);
+        pcntl_alarm(1);
+        echo outer();",
+    );
+    assert_eq!(out, "inner>middle>outer");
 }

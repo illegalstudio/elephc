@@ -8,12 +8,19 @@
 //!
 //! Key details:
 //! - The replacement is built in a dedicated owned buffer so callback scratch
-//!   cannot clobber it. The epilogue copies that buffer into a Mixed string and
-//!   then releases it.
-//! - The helper returns one Mixed cell. A replacement string is tag 1. An invalid
-//!   pattern is tag 8 null: every pattern `__rt_preg_strip` rejects (bit 30: a
-//!   bad or missing delimiter, an unknown modifier, the removed `/e`) and a
-//!   compile failure. That null path runs before the output buffer is allocated.
+//!   cannot clobber it. The epilogue copies that buffer into a `__rt_concat_reserve`
+//!   result (scratch while it fits, an owned heap block otherwise), publishes it and
+//!   releases the buffer.
+//! - The helper returns the result string pair plus the completed replacement count
+//!   (`x1`/`x2`/`x3`, `rax`/`rdx`/`rcx`); the call site boxes it as `string|null` from the
+//!   shim's last-error code and `__rt_preg_compile_warning` reports compile failures. A
+//!   pattern that is rejected (empty, bad delimiter, no ending delimiter, unknown modifier
+//!   including the removed `/e`, compile failure) returns the subject unchanged: the reason
+//!   was recorded by `__rt_preg_strip` / the compile, which is what makes the call site
+//!   return null and warn. The delimiter and modifier checks live in `__rt_preg_strip` alone.
+//! - The search runs through `__rt_pcre2_exec_at` over the whole subject, so lookbehind, `\b`
+//!   and `^` under `m` see the bytes before the cursor; the replacement limit (`x7` / `r10`,
+//!   negative = unlimited) stops the loop and every completed callback counts one replacement.
 //! - A setjmp boundary covers the replacement loop. On a callback throw the helper
 //!   decrefs the matches array, frees the subject, the current output block, a
 //!   pending callback result, the PCRE2 handle, and the offset-pair vector, then
@@ -28,9 +35,9 @@
 //! - Growth publishes the new output base into its stack slot before returning, so
 //!   the throw path releases that block rather than a register `setjmp` restored.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
-/// Emits the target's in-band null string pair into the given pointer/length registers.
+/// Loads the null-string sentinel pair a rejected pattern returns instead of a result string.
 fn emit_preg_replace_callback_null(emitter: &mut Emitter, ptr_reg: &str, len_reg: &str) {
     crate::codegen_support::abi::emit_load_int_immediate(
         emitter,
@@ -45,8 +52,8 @@ fn emit_preg_replace_callback_null(emitter: &mut Emitter, ptr_reg: &str, len_reg
 
 /// __rt_preg_replace_callback: replace regex matches with a callback result.
 /// Input:  x1=pattern ptr, x2=pattern len, x3=callback ptr, x4=callback env ptr,
-///         x5=subject ptr, x6=subject len
-/// Output: x0=boxed Mixed cell (string, or PHP null when the pattern is invalid)
+///         x5=subject ptr, x6=subject len, x7=replacement limit
+/// Output: x1=result ptr, x2=result len, x3=replacement count
 pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_preg_replace_callback_linux_x86_64(emitter);
@@ -62,7 +69,9 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     let callback_env_off = callback_ptr_off + 8;
     let subject_ptr_off = callback_env_off + 8;
     let subject_len_off = subject_ptr_off + 8;
-    let flags_off = subject_len_off + 8;
+    let limit_off = subject_len_off + 8;
+    let count_off = limit_off + 8;
+    let flags_off = count_off + 8;
     let pattern_cstr_off = flags_off + 8;
     let subject_cstr_off = pattern_cstr_off + 8;
     let output_start_off = subject_cstr_off + 8;
@@ -112,6 +121,10 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x4, [sp, #{}]", callback_env_off));       // save optional callback capture environment
     emitter.instruction(&format!("str x5, [sp, #{}]", subject_ptr_off));        // save subject pointer for fallback and C-string conversion
     emitter.instruction(&format!("str x6, [sp, #{}]", subject_len_off));        // save subject length for fallback and C-string conversion
+    emitter.instruction(&format!("str x7, [sp, #{}]", limit_off));              // save replacement limit across callback calls
+    emitter.instruction(&format!("str xzr, [sp, #{}]", count_off));             // initialize completed replacement count
+    emitter.instruction(&format!("str xzr, [sp, #{}]", output_start_off));      // no output block is owned until it is allocated
+
 
     // -- strip delimiters and compile PCRE regex --
     emitter.instruction("bl __rt_preg_strip");                                  // strip delimiters and expose supported regex flags
@@ -161,8 +174,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction("b __rt_preg_replace_callback_subject_copy");           // continue copying subject bytes
     emitter.label("__rt_preg_replace_callback_subject_copy_done");
     emitter.instruction("strb wzr, [x9, x11]");                                 // terminate the private subject copy
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", subject_cstr_off));       // pass the private subject copy to strlen
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    super::preg_error_state::emit_load_saved_subject_len(emitter, subject_len_off);                 // the subject end is its byte length, never the first NUL
     emitter.instruction(&format!("str x0, [sp, #{}]", subject_end_off));        // save the subject end offset for every exec range
 
     // -- allocate a dedicated output buffer that callback scratch cannot clobber --
@@ -190,6 +202,9 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
 
     // -- replacement loop --
     emitter.label("__rt_preg_replace_callback_loop");
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", current_pos_off));        // load current subject cursor
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", limit_off));              // reload replacement limit
+    emitter.instruction("cbz x9, __rt_preg_replace_callback_tail");             // limit zero copies the remaining subject unchanged
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // pass compiled opaque handle
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass the whole subject so offsets stay absolute
     emitter.instruction(&format!("ldr x2, [sp, #{}]", nmatch_off));             // request one regmatch slot for every compiled capture group
@@ -231,41 +246,17 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_callback_scan_found");
     emitter.instruction(&format!("str x12, [sp, #{}]", max_group_off));         // save highest capture index to materialize
 
-    // -- build callback matches array from capture slots --
+    // -- build the callback's $matches through the shared row builder --
+    // php hands the callback the same row preg_match() builds: a dense list, or an ordered hash
+    // with each group name before its number (and a trailing `MARK`) when the pattern names a
+    // group or passes a `(*MARK)` verb. The offsets index the bytes at the search cursor.
     emitter.label("__rt_preg_replace_callback_matches");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // allocate enough slots for every compiled capture
-    emitter.instruction("mov x1, #16");                                         // string array slots store pointer and length pairs
-    emitter.instruction("bl __rt_array_new");                                   // allocate indexed string matches array
-    emitter.instruction(&format!("str x0, [sp, #{}]", matches_array_off));      // save matches array pointer across pushes
-    emitter.instruction("mov x12, #0");                                         // start with $matches[0]
-    emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save current capture index
-    emitter.label("__rt_preg_replace_callback_group_loop");
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload current capture index
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", max_group_off));         // reload highest capture index
-    emitter.instruction("cmp x12, x13");                                        // have all required captures been materialized?
-    emitter.instruction("b.gt __rt_preg_replace_callback_call");                // invoke callback after the highest populated capture
-    emitter.instruction("lsl x14, x12, #4");                                    // scale capture index by the fixed 16-byte pair stride
-    emitter.instruction(&format!("ldr x17, [sp, #{}]", regmatches_ptr_off));    // load dynamic offset-pair buffer base
-    emitter.instruction("add x14, x17, x14");                                   // compute address of this offset pair
-    emitter.instruction("ldr x15, [x14]");                                      // load signed-64-bit capture start
-    emitter.instruction("ldr x16, [x14, #8]");                                  // load signed-64-bit capture end
-    emitter.instruction("cmp x15, #0");                                         // check whether this capture was populated
-    emitter.instruction("b.lt __rt_preg_replace_callback_empty_capture");       // emit an empty string for interior unmatched captures
-    emitter.instruction("sub x2, x16, x15");                                    // compute capture byte length
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // reload the subject start
-    emitter.instruction("add x1, x1, x15");                                     // capture byte pointer = subject + absolute capture start
-    emitter.instruction("b __rt_preg_replace_callback_push_capture");           // append matched capture text
-    emitter.label("__rt_preg_replace_callback_empty_capture");
-    emitter.instruction("mov x1, #0");                                          // empty unmatched capture has a null pointer
-    emitter.instruction("mov x2, #0");                                          // empty unmatched capture has zero length
-    emitter.label("__rt_preg_replace_callback_push_capture");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", matches_array_off));      // reload matches array pointer
-    emitter.instruction("bl __rt_array_push_str");                              // append owned capture string to matches array
-    emitter.instruction(&format!("str x0, [sp, #{}]", matches_array_off));      // save possibly grown matches array pointer
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload current capture index after helper call
-    emitter.instruction("add x12, x12, #1");                                    // advance to next capture slot
-    emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save next capture index
-    emitter.instruction("b __rt_preg_replace_callback_group_loop");             // continue materializing capture strings
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // the compiled pattern owns the name table and the mark
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", regmatches_ptr_off));     // the offset-pair vector of this match
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", max_group_off));          // the highest populated capture index
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", subject_cstr_off));        // the subject the absolute offsets index into
+    emitter.instruction("bl __rt_preg_match_row");                              // build the list or hash row (x0 = storage, x1 = tag)
+    emitter.instruction(&format!("str x0, [sp, #{}]", matches_array_off));      // keep the owned row for the callback and its release
 
     // -- invoke callback and append its string result --
     emitter.label("__rt_preg_replace_callback_call");
@@ -280,7 +271,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x2, [sp, #{}]", callback_result_len_off)); // save persisted callback result length across prefix copying
     emitter.instruction(&format!("ldr x0, [sp, #{}]", matches_array_off));      // reload the matches array now that the callback has returned
     emitter.instruction(&format!("str xzr, [sp, #{}]", matches_array_off));     // drop the slot before releasing the helper's reference
-    emitter.instruction("bl __rt_decref_array");                                // release the matches array unless the callback retained it
+    emitter.instruction("bl __rt_decref_any");                                // release the matches array unless the callback retained it
 
     // -- copy unmatched prefix into the dedicated output buffer --
     emitter.instruction(&format!("ldr x9, [sp, #{}]", prefix_len_off));         // reload unmatched prefix byte count
@@ -331,6 +322,15 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_heap_free_safe");                              // release the callback result after copying it
     emitter.instruction(&format!("str xzr, [sp, #{}]", callback_result_ptr_off)); // the copied result is no longer owned here
     emitter.instruction(&format!("ldr x11, [sp, #{}]", output_write_off));      // reload the output write pointer after the frees
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", count_off));              // reload completed replacement count
+    emitter.instruction("add x9, x9, #1");                                      // count this completed callback replacement
+    emitter.instruction(&format!("str x9, [sp, #{}]", count_off));              // publish updated replacement count
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", limit_off));              // reload replacement limit
+    emitter.instruction("cmp x9, #0");                                          // negative limits remain unlimited
+    emitter.instruction("b.le __rt_preg_replace_callback_limit_ready");         // keep unlimited limit unchanged
+    emitter.instruction("sub x9, x9, #1");                                      // consume one allowed replacement
+    emitter.instruction(&format!("str x9, [sp, #{}]", limit_off));              // save remaining replacement limit
+    emitter.label("__rt_preg_replace_callback_limit_ready");
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair before advancing cursor
     emitter.instruction("ldr x9, [x14, #8]");                                   // load full-match signed-64-bit end
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_cstr_off));      // load the subject start
@@ -382,37 +382,48 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction("sub x2, x11, x1");                                     // compute output byte length
     emitter.instruction("b __rt_preg_replace_callback_ret");                    // share common epilogue
 
-    // -- failure: PHP null for an invalid pattern or the removed /e modifier --
+    // -- failure: php returns null for a rejected or uncompilable pattern; the call site boxes --
+    // -- the null sentinel as a null Mixed cell and records the error --
     emitter.label("__rt_preg_replace_callback_fail");
     emit_preg_replace_callback_null(emitter, "x1", "x2");
-    emitter.instruction("b __rt_preg_replace_callback_ret");                    // box the null sentinel in the common epilogue
+    emitter.instruction("b __rt_preg_replace_callback_ret_null");               // skip the result copy: the sentinel is not a string
 
     emitter.label("__rt_preg_replace_callback_malloc_fail");
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload opaque handle after capture-buffer allocation failed
     emitter.bl_c("elephc_pcre2_v1_free");                                       // free compiled regex resources before returning null
     emit_preg_replace_callback_null(emitter, "x1", "x2");
+    emitter.label("__rt_preg_replace_callback_ret_null");
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", count_off));              // return the replacement count beside the null sentinel
+    emitter.instruction("b __rt_preg_replace_callback_boxed");                  // restore registers and return through the shared epilogue
 
-    // -- box a string cell, or a real PHP null when the pointer is the null sentinel --
+    // -- the result is a COPY in concat scratch (or an owned block when it is large), like every --
+    // -- other string result: returning the output block itself would alias storage freed below, --
+    // -- and returning the subject would alias an argument the caller must be able to release --
     emitter.label("__rt_preg_replace_callback_ret");
-    abi::emit_load_int_immediate(
-        emitter,
-        "x9",
-        crate::codegen_support::sentinels::NULL_SENTINEL,
-    );
-    emitter.instruction("cmp x1, x9");                                          // did pattern validation fail and produce the null sentinel?
-    emitter.instruction("b.eq __rt_preg_replace_callback_box_null");            // box tag 8 instead of a null-sentinel string
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the replacement string
-    emitter.instruction(&format!("str x0, [sp, #{}]", callback_result_ptr_off)); // keep the boxed cell across the output-buffer release
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", output_start_off));       // reload the owned output block copied into the cell
-    emitter.instruction("bl __rt_heap_free_safe");                              // release the output block now that the cell owns a copy
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", callback_result_ptr_off)); // restore the boxed string cell
-    emitter.instruction("b __rt_preg_replace_callback_boxed");                  // return the boxed string cell
-    emitter.label("__rt_preg_replace_callback_box_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = PHP null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload word
-    emitter.instruction("mov x2, #0");                                          // null has no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box a real null Mixed cell
+    emitter.instruction(&format!("str x1, [sp, #{}]", output_backup_ptr_off));  // keep the source bytes across the reservation
+    emitter.instruction(&format!("str x2, [sp, #{}]", output_backup_len_off));  // keep the result length across the reservation
+    emitter.instruction("mov x0, x2");                                          // reserve exactly the result length
+    emitter.instruction("bl __rt_concat_reserve");                              // scratch or heap storage, bounded by the scratch capacity
+    emitter.instruction(&format!("str x0, [sp, #{}]", callback_result_ptr_off)); // keep the destination across the output-block release
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", output_backup_ptr_off));  // reload the source bytes
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", output_backup_len_off));  // reload the result length
+    emitter.instruction("mov x12, #0");                                         // copy index
+    emitter.label("__rt_preg_replace_callback_ret_copy");
+    emitter.instruction("cmp x12, x2");                                         // every result byte copied?
+    emitter.instruction("b.hs __rt_preg_replace_callback_ret_copied");          // publish the result once it is complete
+    emitter.instruction("ldrb w13, [x1, x12]");                                 // load one result byte
+    emitter.instruction("strb w13, [x0, x12]");                                 // store it into the reservation
+    emitter.instruction("add x12, x12, #1");                                    // advance the copy index
+    emitter.instruction("b __rt_preg_replace_callback_ret_copy");               // copy the next byte
+    emitter.label("__rt_preg_replace_callback_ret_copied");
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", output_start_off));       // the owned output block, or null when none was allocated
+    emitter.instruction("cbz x0, __rt_preg_replace_callback_ret_nofree");       // failure paths own no output block
+    emitter.instruction("bl __rt_heap_free_safe");                              // release the output block now that the result is copied
+    emitter.label("__rt_preg_replace_callback_ret_nofree");
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", callback_result_ptr_off)); // result pointer
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", output_backup_len_off));  // result length
+    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", count_off));              // return completed replacement count beside the string result
     emitter.label("__rt_preg_replace_callback_boxed");
     emitter.instruction(&format!("ldr x19, [sp, #{}]", saved_x19_off));         // restore the caller's output base register
     emitter.instruction(&format!("ldr x20, [sp, #{}]", saved_x20_off));         // restore the caller's output write register
@@ -437,7 +448,8 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
 
 /// Emits the x86_64 implementation of `__rt_preg_replace_callback`.
 ///
-/// Mirrors the AArch64 contract with System V registers. The accumulated result lives in a
+/// Mirrors the AArch64 contract with System V registers: rdi/rsi pattern, rdx callback, rcx
+/// callback env, r8/r9 subject, r10 replacement limit; rax/rdx result string, rcx replacement count. The accumulated result lives in a
 /// dedicated growable heap buffer (`r12` base, `r13` write cursor, `r14` capacity), so a callback
 /// may freely use the shared scratch arena without forcing a copy of the output per match.
 fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
@@ -450,7 +462,9 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     let callback_env_off = callback_ptr_off + 8;
     let subject_ptr_off = callback_env_off + 8;
     let subject_len_off = subject_ptr_off + 8;
-    let flags_off = subject_len_off + 8;
+    let limit_off = subject_len_off + 8;
+    let count_off = limit_off + 8;
+    let flags_off = count_off + 8;
     let pattern_cstr_off = flags_off + 8;
     let subject_cstr_off = pattern_cstr_off + 8;
     let output_start_off = subject_cstr_off + 8;
@@ -497,6 +511,10 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", callback_env_off)); // preserve optional callback capture environment
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r8", subject_ptr_off)); // preserve subject pointer for fallback and C-string conversion
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", subject_len_off)); // preserve subject length for fallback and C-string conversion
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", limit_off));  // preserve caller-provided replacement limit
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", count_off));    // initialize completed replacement count
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", output_start_off)); // no output block is owned until it is allocated
+
 
     // -- strip delimiters and compile PCRE regex --
     emitter.instruction("mov rax, rdi");                                        // move pattern pointer into the delimiter-strip helper input register
@@ -552,8 +570,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_preg_replace_callback_subject_copy_linux_x86_64"); // continue copying subject bytes
     emitter.label("__rt_preg_replace_callback_subject_copy_done_linux_x86_64");
     emitter.instruction("mov BYTE PTR [rdi + rdx], 0");                         // terminate the private subject copy
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass the private subject copy to strlen
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    super::preg_error_state::emit_load_saved_subject_len(emitter, subject_len_off);                 // the subject end is its byte length, never the first NUL
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_end_off)); // save the subject end offset for every exec range
 
     // -- allocate a dedicated output buffer that callback scratch cannot clobber --
@@ -580,6 +597,9 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
 
     // -- replacement loop --
     emitter.label("__rt_preg_replace_callback_loop_linux_x86_64");
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_pos_off)); // reload current subject cursor for regexec
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {}], 0", limit_off));    // check whether the caller allowed another replacement
+    emitter.instruction("je __rt_preg_replace_callback_tail_linux_x86_64");     // limit zero copies the remaining subject unchanged
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // pass compiled opaque handle
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass the whole subject so offsets stay absolute
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", nmatch_off)); // request one regmatch slot for every compiled capture group
@@ -619,41 +639,16 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_callback_scan_found_linux_x86_64");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", max_group_off)); // save highest capture index to materialize
 
-    // -- build callback matches array from capture slots --
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // allocate enough slots for every compiled capture
-    emitter.instruction("mov rsi, 16");                                         // string array slots store pointer and length pairs
-    emitter.instruction("call __rt_array_new");                                 // allocate indexed string matches array
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", matches_array_off)); // save matches array pointer across pushes
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start with $matches[0]
-    emitter.label("__rt_preg_replace_callback_group_loop_linux_x86_64");
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_idx_off)); // reload current capture index
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", max_group_off)); // reload highest capture index
-    emitter.instruction("cmp r10, r9");                                         // have all required captures been materialized?
-    emitter.instruction("jg __rt_preg_replace_callback_call_linux_x86_64");     // invoke callback after highest populated capture
-    emitter.instruction("shl r10, 4");                                          // scale capture index by the fixed 16-byte pair stride
-    emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic offset-pair buffer base
-    emitter.instruction("add r10, r12");                                        // compute address of this offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
-    emitter.instruction("mov rcx, QWORD PTR [r10 + 8]");                        // load signed-64-bit capture end
-    emitter.instruction("cmp r11, 0");                                          // check whether this capture was populated
-    emitter.instruction("jl __rt_preg_replace_callback_empty_capture_linux_x86_64"); // emit an empty string for interior unmatched captures
-    emitter.instruction("sub rcx, r11");                                        // compute capture byte length
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // reload the subject start
-    emitter.instruction("add rsi, r11");                                        // capture byte pointer = subject + absolute capture start
-    emitter.instruction("jmp __rt_preg_replace_callback_push_capture_linux_x86_64"); // append matched capture text
-    emitter.label("__rt_preg_replace_callback_empty_capture_linux_x86_64");
-    emitter.instruction("xor esi, esi");                                        // empty unmatched capture has a null pointer
-    emitter.instruction("xor edx, edx");                                        // empty unmatched capture has zero length
-    emitter.label("__rt_preg_replace_callback_push_capture_linux_x86_64");
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", matches_array_off)); // reload matches array pointer
-    emitter.instruction("test r11, r11");                                       // was the current capture matched?
-    emitter.instruction("cmovge rdx, rcx");                                     // pass capture byte length for matched captures
-    emitter.instruction("call __rt_array_push_str");                            // append owned capture string to matches array
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", matches_array_off)); // save possibly grown matches array pointer
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_idx_off)); // reload current capture index after helper call
-    emitter.instruction("add r10, 1");                                          // advance to next capture slot
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", group_idx_off)); // save next capture index
-    emitter.instruction("jmp __rt_preg_replace_callback_group_loop_linux_x86_64"); // continue materializing capture strings
+    // -- build the callback's $matches through the shared row builder --
+    // php hands the callback the same row preg_match() builds: a dense list, or an ordered hash
+    // with each group name before its number (and a trailing `MARK`) when the pattern names a
+    // group or passes a `(*MARK)` verb. The offsets index the bytes at the search cursor.
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // the compiled pattern owns the name table and the mark
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // the offset-pair vector of this match
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", max_group_off)); // the highest populated capture index
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", subject_cstr_off)); // the subject the absolute offsets index into
+    emitter.instruction("call __rt_preg_match_row");                            // build the list or hash row (rax = storage, rdx = tag)
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", matches_array_off)); // keep the owned row for the callback and its release
 
     // -- invoke callback and append its string result --
     emitter.label("__rt_preg_replace_callback_call_linux_x86_64");
@@ -668,7 +663,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", callback_result_len_off)); // save persisted callback result length across prefix copying
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", matches_array_off)); // reload the matches array now that the callback has returned
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", matches_array_off)); // drop the slot before releasing the helper's reference
-    emitter.instruction("call __rt_decref_array");                              // release the matches array unless the callback retained it
+    emitter.instruction("call __rt_decref_any");                              // release the matches array unless the callback retained it
 
     // -- copy unmatched prefix into the dedicated output buffer --
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", prefix_len_off)); // reload unmatched prefix byte count
@@ -719,6 +714,11 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_heap_free_safe");                            // release the callback result after copying it
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", callback_result_ptr_off)); // the copied result is no longer owned here
     emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", output_write_off)); // reload the output write pointer after the frees
+    emitter.instruction(&format!("add QWORD PTR [rsp + {}], 1", count_off));    // count this completed callback replacement
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {}], 0", limit_off));    // negative replacement limits remain unlimited
+    emitter.instruction("jle __rt_preg_replace_callback_limit_ready_linux_x86_64"); // keep unlimited limit unchanged
+    emitter.instruction(&format!("sub QWORD PTR [rsp + {}], 1", limit_off));    // consume one allowed replacement
+    emitter.label("__rt_preg_replace_callback_limit_ready_linux_x86_64");
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair before advancing cursor
     emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // load full-match signed-64-bit end
     emitter.instruction(&format!("add r9, QWORD PTR [rsp + {}]", subject_cstr_off)); // address of the match end
@@ -769,39 +769,47 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rdx, rax");                                        // compute output byte length
     emitter.instruction("jmp __rt_preg_replace_callback_ret_linux_x86_64");     // share common epilogue
 
-    // -- failure: PHP null for an invalid pattern or the removed /e modifier --
+    // -- failure: php returns null for a rejected or uncompilable pattern; the call site boxes --
+    // -- the null sentinel as a null Mixed cell and records the error --
     emitter.label("__rt_preg_replace_callback_fail_linux_x86_64");
     emit_preg_replace_callback_null(emitter, "rax", "rdx");
-    emitter.instruction("jmp __rt_preg_replace_callback_ret_linux_x86_64");     // box the null sentinel in the common epilogue
+    emitter.instruction("jmp __rt_preg_replace_callback_ret_null_linux_x86_64"); // skip the result copy: the sentinel is not a string
 
     emitter.label("__rt_preg_replace_callback_malloc_fail_linux_x86_64");
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload opaque handle after capture-buffer allocation failed
     emitter.bl_c("elephc_pcre2_v1_free");                                       // free compiled regex resources before returning null
     emit_preg_replace_callback_null(emitter, "rax", "rdx");
+    emitter.label("__rt_preg_replace_callback_ret_null_linux_x86_64");
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", count_off));  // return the replacement count beside the null sentinel
+    emitter.instruction("jmp __rt_preg_replace_callback_boxed_linux_x86_64");   // restore registers and return through the shared epilogue
 
-    // -- box a string cell, or a real PHP null when the pointer is the null sentinel --
+    // -- the result is a COPY in concat scratch (or an owned block when it is large); see the AArch64 variant --
     emitter.label("__rt_preg_replace_callback_ret_linux_x86_64");
-    abi::emit_load_int_immediate(
-        emitter,
-        "r8",
-        crate::codegen_support::sentinels::NULL_SENTINEL,
-    );
-    emitter.instruction("cmp rax, r8");                                         // did pattern validation fail and produce the null sentinel?
-    emitter.instruction("je __rt_preg_replace_callback_box_null_linux_x86_64"); // box tag 8 instead of a null-sentinel string
-    emitter.instruction("mov rdi, rax");                                        // low payload = string pointer
-    emitter.instruction("mov rsi, rdx");                                        // high payload = string length
-    emitter.instruction("mov rax, 1");                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the replacement string
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", callback_result_ptr_off)); // keep the boxed cell across the output-buffer release
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", output_start_off)); // reload the owned output block copied into the cell
-    emitter.instruction("call __rt_heap_free_safe");                            // release the output block now that the cell owns a copy
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", callback_result_ptr_off)); // restore the boxed string cell
-    emitter.instruction("jmp __rt_preg_replace_callback_boxed_linux_x86_64");   // return the boxed string cell
-    emitter.label("__rt_preg_replace_callback_box_null_linux_x86_64");
-    emitter.instruction("xor edi, edi");                                        // null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 = PHP null
-    emitter.instruction("call __rt_mixed_from_value");                          // box a real null Mixed cell
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", output_backup_ptr_off)); // keep the source bytes across the reservation
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", output_backup_len_off)); // keep the result length across the reservation
+    emitter.instruction("mov rax, rdx");                                        // reserve exactly the result length
+    emitter.instruction("call __rt_concat_reserve");                            // scratch or heap storage, bounded by the scratch capacity
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", callback_result_ptr_off)); // keep the destination across the output-block release
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", output_backup_ptr_off)); // reload the source bytes
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", output_backup_len_off)); // reload the result length
+    emitter.instruction("xor r8d, r8d");                                        // copy index
+    emitter.label("__rt_preg_replace_callback_ret_copy_linux_x86_64");
+    emitter.instruction("cmp r8, rcx");                                         // every result byte copied?
+    emitter.instruction("jae __rt_preg_replace_callback_ret_copied_linux_x86_64"); // publish the result once it is complete
+    emitter.instruction("movzx r9d, BYTE PTR [rsi + r8]");                      // load one result byte
+    emitter.instruction("mov BYTE PTR [rax + r8], r9b");                        // store it into the reservation
+    emitter.instruction("add r8, 1");                                           // advance the copy index
+    emitter.instruction("jmp __rt_preg_replace_callback_ret_copy_linux_x86_64"); // copy the next byte
+    emitter.label("__rt_preg_replace_callback_ret_copied_linux_x86_64");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", output_start_off)); // the owned output block, or null when none was allocated
+    emitter.instruction("test rax, rax");                                       // did this call own an output block?
+    emitter.instruction("jz __rt_preg_replace_callback_ret_nofree_linux_x86_64"); // failure paths own no output block
+    emitter.instruction("call __rt_heap_free_safe");                            // release the output block now that the result is copied
+    emitter.label("__rt_preg_replace_callback_ret_nofree_linux_x86_64");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", callback_result_ptr_off)); // result pointer
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", output_backup_len_off)); // result length
+    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", count_off));  // return completed replacement count beside the string result
     emitter.label("__rt_preg_replace_callback_boxed_linux_x86_64");
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", saved_r12_off)); // restore the caller's output base register
     emitter.instruction(&format!("mov r13, QWORD PTR [rsp + {}]", saved_r13_off)); // restore the caller's output write register
@@ -956,7 +964,7 @@ fn emit_preg_replace_callback_unlink_boundary(emitter: &mut Emitter, handler_off
 ///
 /// The output pointer is the stack slot growth updates, not a callee-saved
 /// register `setjmp` restored to its pre-growth value. The matches array is
-/// released with `__rt_decref_array` so a callback that stored it keeps the
+/// released with `__rt_decref_any` so a callback that stored it keeps the
 /// surviving reference. `_exc_value` stays set so `__rt_throw_current`
 /// rethrows the original exception.
 fn emit_preg_replace_callback_rethrow(
@@ -976,7 +984,7 @@ fn emit_preg_replace_callback_rethrow(
         Arch::AArch64 => {
             emitter.instruction(&format!("ldr x0, [sp, #{}]", matches_off));    // reload the matches array the callback may have retained
             emitter.instruction(&format!("str xzr, [sp, #{}]", matches_off));   // drop the slot before releasing the helper's reference
-            emitter.instruction("bl __rt_decref_array");                        // release the matches array unless the callback retained it
+            emitter.instruction("bl __rt_decref_any");                        // release the matches array unless the callback retained it
             for off in [subject_off, output_off, result_off] {
                 emitter.instruction(&format!("ldr x0, [sp, #{}]", off));        // load one helper-owned heap pointer
                 emitter.instruction(&format!("str xzr, [sp, #{}]", off));       // drop the slot before the free
@@ -993,7 +1001,7 @@ fn emit_preg_replace_callback_rethrow(
         Arch::X86_64 => {
             emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", matches_off)); // reload the matches array the callback may have retained
             emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", matches_off)); // drop the slot before releasing the helper's reference
-            emitter.instruction("call __rt_decref_array");                      // release the matches array unless the callback retained it
+            emitter.instruction("call __rt_decref_any");                      // release the matches array unless the callback retained it
             for off in [subject_off, output_off, result_off] {
                 emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", off)); // load one helper-owned heap pointer
                 emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", off)); // drop the slot before the free
@@ -1071,7 +1079,7 @@ mod tests {
             .find("__rt_throw_current")
             .expect("throw path rethrows");
         let body = &region[..rethrow_at];
-        let matches = released_slots(body, arch, "__rt_decref_array");
+        let matches = released_slots(body, arch, "__rt_decref_any");
         let buffers = released_slots(body, arch, "__rt_heap_free_safe");
         assert_eq!(
             matches.len(),

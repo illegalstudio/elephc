@@ -19,10 +19,12 @@ pub(in crate::interpreter) fn eval_persistent_variable_reference(
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     if !values.supports_persistent_references() { return Ok(None); }
     let target = scope.reference_target(local).cloned().unwrap_or_else(|| EvalReferenceTarget::Variable {
-        scope: scope as *mut ElephcEvalScope, name: local.to_string(),
+        scope: crate::scope::EvalScopeRef::new(scope), name: local.to_string(),
     });
     let reference = match persistent_reference_target(target)? {
         EvalReferenceTarget::Variable { scope: target_scope, name } => {
+            let target_scope = unsafe { target_scope.live_mut() }
+                .map_or(std::ptr::null_mut(), |live| live as *mut ElephcEvalScope);
             promote_array_reference_variable(target_scope, &name, context, values)?
         },
         EvalReferenceTarget::Cell { cell } if values.is_reference(cell)? => cell,
@@ -82,8 +84,8 @@ pub(in crate::interpreter) fn persistent_reference_target(mut target: EvalRefere
     loop {
         match target {
             EvalReferenceTarget::Variable { scope, ref name } => {
-                if !seen.insert((scope as usize, name.clone())) { return Err(EvalStatus::RuntimeFatal); }
-                let source = unsafe { scope.as_ref() }.ok_or(EvalStatus::RuntimeFatal)?;
+                if !seen.insert((scope.id(), name.clone())) { return Err(EvalStatus::RuntimeFatal); }
+                let source = unsafe { scope.live_mut() }.ok_or(EvalStatus::RuntimeFatal)?;
                 let Some(parent) = source.reference_target(name).cloned() else { return Ok(target); };
                 target = parent;
             },
@@ -100,22 +102,21 @@ pub(in crate::interpreter) fn persistent_reference_target(mut target: EvalRefere
     }
 }
 
-/// Replaces native index cells of an escaping element target with Rust-owned normalized keys.
+/// Normalizes an escaping element target into a persistent keyed alias.
 ///
-/// The key is read while its cell is live (a borrowed index may be a variable that is rebound
-/// later), then an owned index cell is retired so the alias map never holds a native lease.
+/// The branch already stores normalized `EvalArrayReferenceKey` values in element targets, so
+/// snapshotting only marks the target persistent and recurses into its parent; no native index
+/// cell has to be converted or retired.
 pub(in crate::interpreter) fn snapshot_persistent_array_keys(
-    target: EvalReferenceTarget, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+    target: EvalReferenceTarget, _context: &mut ElephcEvalContext, _values: &mut impl RuntimeValueOps,
 ) -> Result<EvalReferenceTarget, EvalStatus> {
     match target {
         EvalReferenceTarget::NestedArrayElement { array_target, index } => {
-            let key = eval_array_reference_key(index, values)?.ok_or(EvalStatus::RuntimeFatal)?;
-            if !index.is_borrowed() { eval_release_value(context, values, index)?; }
-            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
-            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
+            let array_target = snapshot_persistent_array_keys(*array_target, _context, _values)?;
+            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key: index })
         },
         EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
-            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
+            let array_target = snapshot_persistent_array_keys(*array_target, _context, _values)?;
             Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
         },
         target => Ok(target),

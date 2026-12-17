@@ -36,21 +36,37 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_numeric_pow ---");
     emitter.label_global("__rt_mixed_numeric_pow");
+    emitter.label_shared("__rt_mixed_numeric_pow_body");
 
     emitter.instruction("sub sp, sp, #64");                                     // allocate slots for both boxed operands and the saved left value
     emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address across helper calls
     emitter.instruction("add x29, sp, #48");                                    // establish a stable helper frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed left operand pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed right operand pointer
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_l", "[sp, #0]", "[sp, #0]", "[sp, #8]", 5);  // a non-numeric base throws (leading-numeric: warns) first, as php converts it first
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_r", "[sp, #8]", "[sp, #0]", "[sp, #8]", 5);  // then the exponent
+    emitter.instruction("ldr x0, [sp, #0]");                                    // restore the base box the tag test below unboxes
 
     // -- integer exponentiation only when both payloads are genuine integers --
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the left boxed payload tag
     emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = integer
+    emitter.instruction("b.eq __rt_mixed_numeric_pow_left_int");                // a genuine integer base
+    emitter.instruction("cmp x0, #1");                                          // an integer-form numeric string is php's IS_LONG as well
     emitter.instruction("b.ne __rt_mixed_numeric_pow_float");                   // any other payload uses the double path
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the boxed base string
+    emitter.instruction("bl __rt_mixed_str_operand_is_float");                  // float-form or out-of-range spelling?
+    emitter.instruction("cbnz x0, __rt_mixed_numeric_pow_float");               // a float-form base uses the double path
+    emitter.label("__rt_mixed_numeric_pow_left_int");
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the boxed right operand pointer
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the right boxed payload tag
     emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = integer
+    emitter.instruction("b.eq __rt_mixed_numeric_pow_right_int");               // a genuine integer exponent
+    emitter.instruction("cmp x0, #1");                                          // an integer-form numeric string is php's IS_LONG as well
     emitter.instruction("b.ne __rt_mixed_numeric_pow_float");                   // any other payload uses the double path
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the boxed exponent string
+    emitter.instruction("bl __rt_mixed_str_operand_is_float");                  // float-form or out-of-range spelling?
+    emitter.instruction("cbnz x0, __rt_mixed_numeric_pow_float");               // a float-form exponent uses the double path
+    emitter.label("__rt_mixed_numeric_pow_right_int");
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed left operand before casting to integer
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the base to an integer
@@ -91,20 +107,38 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_numeric_pow ---");
     emitter.label_global("__rt_mixed_numeric_pow");
+    emitter.label_shared("__rt_mixed_numeric_pow_body");
 
     emitter.instruction("push rbp");                                            // save the caller frame pointer before nested runtime calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable helper frame pointer
     emitter.instruction("sub rsp, 64");                                         // allocate aligned slots for both boxed operands and the saved base
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the boxed left operand pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the boxed right operand pointer
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_l_x86", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 16]", 5);  // a non-numeric base throws (leading-numeric: warns) first, as php converts it first
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_r_x86", "QWORD PTR [rbp - 16]", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 16]", 5);  // then the exponent
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the base box the tag test below unboxes
 
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag
     emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = integer
+    emitter.instruction("je __rt_mixed_numeric_pow_left_int_x");                // a genuine integer base
+    emitter.instruction("cmp rax, 1");                                          // an integer-form numeric string is php's IS_LONG as well
     emitter.instruction("jne __rt_mixed_numeric_pow_float_x");                  // any other payload uses the double path
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the boxed base string
+    emitter.instruction("call __rt_mixed_str_operand_is_float");                // float-form or out-of-range spelling?
+    emitter.instruction("test rax, rax");                                       // nonzero marks the double path
+    emitter.instruction("jnz __rt_mixed_numeric_pow_float_x");                  // a float-form base uses the double path
+    emitter.label("__rt_mixed_numeric_pow_left_int_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed right operand pointer
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the right boxed payload tag
     emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = integer
+    emitter.instruction("je __rt_mixed_numeric_pow_right_int_x");               // a genuine integer exponent
+    emitter.instruction("cmp rax, 1");                                          // an integer-form numeric string is php's IS_LONG as well
     emitter.instruction("jne __rt_mixed_numeric_pow_float_x");                  // any other payload uses the double path
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the boxed exponent string
+    emitter.instruction("call __rt_mixed_str_operand_is_float");                // float-form or out-of-range spelling?
+    emitter.instruction("test rax, rax");                                       // nonzero marks the double path
+    emitter.instruction("jnz __rt_mixed_numeric_pow_float_x");                  // a float-form exponent uses the double path
+    emitter.label("__rt_mixed_numeric_pow_right_int_x");
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed left operand before casting to integer
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the base to an integer

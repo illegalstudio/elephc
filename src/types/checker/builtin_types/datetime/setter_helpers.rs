@@ -74,7 +74,12 @@ pub(super) fn result_tail_micro(
     } else {
         let new_var = || Expr::new(ExprKind::Variable("__new".to_string()), dummy());
         vec![
-            Stmt::assign("__new", clone_this()),
+            // php clones the receiver: a subclass (CarbonImmutable) keeps its class and its own
+            // properties, and its `__clone` runs.
+            Stmt::assign(
+                "__new",
+                Expr::new(ExprKind::Clone(Box::new(Expr::new(ExprKind::This, dummy()))), dummy()),
+            ),
             Stmt::new(
                 StmtKind::PropertyAssign {
                     object: Box::new(new_var()),

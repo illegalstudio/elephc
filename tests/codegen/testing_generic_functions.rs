@@ -251,7 +251,7 @@ function identity($value) { return $value; }
     ] {
         fs::write(dir.join(name), source).unwrap();
     }
-    let compiled = elephc_cli_command(&dir).args(["main.php", "--strict-php"]).output().unwrap();
+    let compiled = elephc_cli_command(&dir).args(["main.php", "--strict-php", "--ini", "display_errors=stderr"]).output().unwrap();
     let mut outputs = Vec::new();
     if compiled.status.success() {
         for args in [&[][..], &["include"][..]] {

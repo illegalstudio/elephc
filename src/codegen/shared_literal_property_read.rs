@@ -21,6 +21,16 @@ use crate::types::PhpType;
 
 const PREFIX: &str = "_eir_shared_literal_property_read_";
 
+#[cfg(test)]
+std::thread_local! {
+    /// Bodies the plan walk visited (once each, however many parallel chunks ask).
+    pub(crate) static READ_BODIES_VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Body-level exemption questions, which must stay one per body instead of one per instruction.
+    pub(crate) static READ_EXEMPT_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Property-read instructions examined after the opcode prefilter.
+    pub(crate) static READ_CANDIDATES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// One scope-sensitive property operation, independent of its literal-pool position.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ReadKey {
@@ -35,6 +45,14 @@ pub(super) struct ReadPlan {
     labels: HashMap<ReadKey, String>,
 }
 
+impl ReadPlan {
+    /// What a codegen worker needs: the labels to call. The helper bodies are emitted once, by
+    /// the serial pass, before the workers start and before any body is released.
+    pub(super) fn labels_only(&self) -> Self {
+        Self { helpers: Vec::new(), labels: self.labels.clone() }
+    }
+}
+
 /// Returns the original ordinary-read default when no explicit fetch mode exists.
 fn fetch_mode(inst: &Instruction) -> PropertyFetchMode {
     match inst.immediate {
@@ -43,10 +61,33 @@ fn fetch_mode(inst: &Instruction) -> PropertyFetchMode {
     }
 }
 
+/// Whether the body must keep its literal reads inline: a shared helper body (they would
+/// recurse into each other), a generated property hook, or a body whose class scope is only
+/// known at run time.
+fn keeps_literal_reads_inline(function: &Function) -> bool {
+    #[cfg(test)]
+    READ_EXEMPT_CHECKS.with(|count| count.set(count.get() + 1));
+    // Any shared helper body is exempt, not only this pass's own: the keyed named-property getter
+    // (`_eir_shared_named_prop_get_*`) reads the literal property itself, and routing that read
+    // back through this pass made the two helpers call each other until the stack guard fired.
+    function.name.starts_with(PREFIX)
+        || function.name.starts_with("_eir_shared_")
+        || function.name.contains("::__propget_") || function.name.contains("::__propset_")
+        // A body with a RUNTIME scope (the hidden scope capture) resolves names as the declaring
+        // class would and gates the access on the stamped scope; the helper has neither.
+        || function.locals.iter().any(|local|
+            local.name.as_deref() == Some(crate::names::CLOSURE_SCOPE_LOCAL))
+}
+
 /// Finds only literal value reads with the helper's borrowed-input and owned-result ABI.
 fn literal_site(function: &Function, inst: &Instruction) -> Option<DataId> {
-    if function.name.starts_with(PREFIX)
-        || function.name.contains("::__propget_") || function.name.contains("::__propset_")
+    if keeps_literal_reads_inline(function) { return None; }
+    literal_site_in(function, inst)
+}
+
+/// The instruction-level test of [`literal_site`], for a body whose reads may be shared.
+fn literal_site_in(function: &Function, inst: &Instruction) -> Option<DataId> {
+    if !matches!(inst.op, Op::PropGet | Op::DynamicPropGet)
         || fetch_mode(inst) == PropertyFetchMode::QuietRead
         || inst.result_php_type.codegen_repr() != PhpType::Mixed
         || inst.result_ownership != Ownership::Owned
@@ -72,8 +113,18 @@ fn prepare(module: &Module, shared: &mut SharedCodegenState) {
     if shared.literal_property_read_helpers.is_some() { return; }
     let mut counts: HashMap<ReadKey, (usize, DataId)> = HashMap::new();
     for function in module.functions.iter().chain(&module.class_methods).chain(&module.closures) {
+        #[cfg(test)]
+        READ_BODIES_VISITED.with(|count| count.set(count.get() + 1));
+        // Every body-level question is answered once per body: asking it inside the instruction
+        // walk scanned the body's locals per instruction, which is quadratic in the body size.
+        if keeps_literal_reads_inline(function) { continue; }
         for (index, inst) in function.instructions.iter().enumerate() {
-            let Some(data) = literal_site(function, inst) else { continue; };
+            // Only a property read can be a site; the opcode filter keeps the walk linear in the
+            // reads instead of in every instruction of every body.
+            if !matches!(inst.op, Op::PropGet | Op::DynamicPropGet) { continue; }
+            #[cfg(test)]
+            READ_CANDIDATES.with(|count| count.set(count.get() + 1));
+            let Some(data) = literal_site_in(function, inst) else { continue; };
             let Some(property) = module.data.strings.get(data.as_raw() as usize) else { continue; };
             let scope = function.inlined_scopes.get(&InstId::from_raw(index as u32))
                 .cloned().or_else(|| function.lexical_class.clone());

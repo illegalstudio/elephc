@@ -395,7 +395,7 @@ if ($parsedO !== "" || $parsedP !== "" || $parsedZ !== "" || $parsedT !== "" || 
     date_default_timezone_set($__saved);
     if (!$__ok) { return false; }
 }
-$o = new __CFF_CLASS__();
+$o = new static();
 $o = $o->setTimestamp($ts);
 if ($timezone !== null) {
     // Set the display zone via getName() rather than setTimezone($timezone): the parameter is
@@ -448,7 +448,7 @@ pub(super) fn datetime_create_from_format(class_name: &str) -> ClassMethod {
         variadic_type: None,
         return_type: Some(TypeExpr::Union(vec![
             TypeExpr::Named(Name::unqualified(class_name)),
-            TypeExpr::Bool,
+            TypeExpr::False,
         ])),
         by_ref_return: false,
         body,

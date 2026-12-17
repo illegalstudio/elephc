@@ -37,15 +37,19 @@ elephc-process-context = { path = "../elephc-process-context" }
 elephc-generics = { path = "../elephc-generics" }
 elephc-builtin-contract = { path = "../elephc-builtin-contract" }
 elephc-crypto = { path = "../elephc-crypto" }
+elephc-highlight = { path = "../elephc-highlight" }
+elephc-ini = { path = "../elephc-ini" }
 # `elephc-crypto` charges key-derivation outputs through this crate; its host symbols come
 # from the compiled runtime, or from `test_host!` in this crate's own test binary.
 elephc-memory-contract = { path = "../elephc-memory-contract" }
 elephc-iconv = { path = "../elephc-iconv" }
 elephc-phar = { path = "../elephc-phar" }
 elephc-pcntl = { path = "../elephc-pcntl" }
+elephc-proc = { path = "../elephc-proc" }
 flate2 = "1"
 inventory = "0.3"
 libc = "0.2"
+rustc-hash = "1.1"
 # `rc` is required: a cached script segment holds its bytes and its parsed program
 # behind `Arc`, which serde only (de)serializes with that feature on.
 serde = { version = "1", features = ["derive", "rc"] }

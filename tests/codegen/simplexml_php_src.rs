@@ -161,7 +161,11 @@ fn run_case_with_exit(source: &str, fatal: bool) -> String {
     };
     link_assets(&work.0);
     fs::write(work.0.join("test.php"), source).expect("fixture source");
+    // The expectations are php's own stdout, where `display_errors` prints each diagnostic (php
+    // CLI's default); the harness would otherwise route them to stderr.
+    elephc::codegen::set_ini_overrides(vec![("display_errors".to_string(), "1".to_string())]);
     let (success, actual) = compile_and_capture(source, &work.0);
+    elephc::codegen::set_ini_overrides(Vec::new());
     assert_case_exit(success, fatal, &actual);
     actual
 }

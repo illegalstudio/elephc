@@ -8,7 +8,7 @@
 //! - Values use the compiler's constant resolver and folding semantics.
 //! - Persistent scalar storage is allocated and retired by Zend, never the native heap.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::{errors::CompileError, parser::ast::{Expr, ExprKind, Program, StmtKind, TypeExpr},
     span::Span, types::PhpType, codegen_support::platform::Target};
@@ -30,7 +30,7 @@ pub fn collect(program: &Program, names: &[String], target: Target) -> Result<Ve
         _ => None,
     }).collect::<HashMap<_, _>>();
     let constants = context(program, target);
-    let mut selected = HashSet::new();
+    let mut selected = HashSet::default();
     let mut exports = Vec::new();
     for name in names {
         let name = name.strip_prefix('\\').unwrap_or(name);
@@ -52,7 +52,7 @@ use super::constant_types::coercion_type;
 
 /// Resolves hosted constant values before EIR storage inference and native reads.
 pub fn materialize_native_constants(
-    program: &mut Program, classes: &mut HashMap<String, crate::types::ClassInfo>,
+    program: &mut Program, classes: &mut crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
     interfaces: &mut HashMap<String, crate::types::InterfaceInfo>, target: Target,
 ) {
     let mut constants = context(program, target);
@@ -102,10 +102,13 @@ fn native_schema(
 
 /// Rejects unresolved widening only after unused declarations have been pruned.
 pub fn validate_native_widening(
-    classes: &HashMap<String, crate::types::ClassInfo>, interfaces: &HashMap<String, crate::types::InterfaceInfo>,
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>, interfaces: &HashMap<String, crate::types::InterfaceInfo>,
+    live_interfaces: &HashSet<String>,
 ) -> Result<(), CompileError> {
     let schemas = classes.iter().map(|(owner, info)| (owner, &info.constants, &info.constant_types))
-        .chain(interfaces.iter().map(|(owner, info)| (owner, &info.constants, &info.constant_types)));
+        .chain(interfaces.iter()
+            .filter(|(owner, _)| live_interfaces.contains(&owner.to_ascii_lowercase()))
+            .map(|(owner, info)| (owner, &info.constants, &info.constant_types)));
     for (owner, values, types) in schemas {
         for (name, value) in values {
             if types.get(name).map(coercion_type).is_some_and(|ty| ty.coerces_integer_to_float())
@@ -120,7 +123,7 @@ pub fn validate_native_widening(
 
 /// Keeps supported constant trees identical in native schemas and persistent Zend metadata.
 fn native_value(value: &Expr, class: &str, ty: &PhpType, constants: &HashMap<String, (ExprKind, PhpType)>) -> Option<ExprKind> {
-    let mut resolved = resolve(bind_scope(value.clone(), class), constants, &mut HashSet::new(), 0).ok()?;
+    let mut resolved = resolve(bind_scope(value.clone(), class), constants, &mut HashSet::default(), 0).ok()?;
     super::constant_values::from_expression(&resolved, 0).ok()?;
     if ty.coerces_integer_to_float() {
         if let ExprKind::IntLiteral(integer) = resolved.kind { resolved.kind = ExprKind::FloatLiteral(integer as f64); }
@@ -216,7 +219,7 @@ fn bind_scope(mut expr: Expr, class: &str) -> Expr {
 
 /// Resolves metadata values through shared compiler constant folding.
 pub(super) fn evaluate(source: &Expr, constants: &HashMap<String, (ExprKind, PhpType)>) -> Result<ConstantValue, CompileError> {
-    let expression = resolve(source.clone(), constants, &mut HashSet::new(), 0)?;
+    let expression = resolve(source.clone(), constants, &mut HashSet::default(), 0)?;
     super::constant_values::from_expression(&expression, 0)
 }
 

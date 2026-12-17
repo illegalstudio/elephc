@@ -28,9 +28,13 @@ pub(super) fn lower(
     let object_ty = ctx.builder.value_php_type(object.value);
     // A nullable concrete receiver already has its own argument plan and dispatch target.
     // Unrelated classes with the same method name must not force a global class ladder.
+    // An interface that declares the method settles it the same way: every implementor has it, so
+    // its `__call` cannot answer, and the interface table dispatches the call.
     if singular_object_class(&object_ty).is_some_and(|(class, _)| !class.is_empty()
         && (class_method_signature(ctx, class, &php_symbol_key(method)).is_some()
-            || class_method_signature(ctx, class, "__call").is_some()))
+            || class_method_signature(ctx, class, "__call").is_some()
+            || ctx.interfaces.get(class.trim_start_matches('\\'))
+                .is_some_and(|interface| interface.methods.contains_key(&php_symbol_key(method)))))
     { return None; }
     if !matches!(op, Op::MethodCall | Op::NullsafeMethodCall)
         || !(dynamic_method_receiver_needs_mixed_fallback(&object_ty)
@@ -41,12 +45,13 @@ pub(super) fn lower(
     { return None; }
     let key = php_symbol_key(method);
     let signature = method_signature(ctx, object.value, method);
-    let select_all = key == "__invoke" || ctx.classes.values().any(|info|
-        !info.methods.contains_key(&key) && info.methods.contains_key("__call"))
-        || ctx.classes.values().any(|info| info.methods.get(&key).is_some_and(|sig|
+    let scan = |key: &str| crate::ir_lower::class_scans::classes_with_method(ctx, key);
+    let select_all = key == "__invoke"
+        || scan("__call").iter().any(|name| !ctx.classes[name].methods.contains_key(&key))
+        || scan(&key).iter().any(|name| ctx.classes[name].methods.get(&key).is_some_and(|sig|
             sig.variadic.is_none() && args.len() > sig.params.len()));
     if signature.is_some() && !select_all { return None; }
-    let candidates = candidates(ctx, method, select_all);
+    let candidates = candidates(ctx, &object_ty, method, select_all, args.len());
     if candidates.is_empty() && key != "__invoke" { return None; }
     Some(if op == Op::NullsafeMethodCall {
         lower_guarded_nullsafe_receiver(ctx, object, PhpType::Mixed, expr, |ctx, object|
@@ -54,24 +59,59 @@ pub(super) fn lower(
     } else { dispatch(ctx, object, method, args, &candidates, expr) })
 }
 
+/// Returns whether a receiver of static type `ty` can be an instance of `class` at run time.
+fn receiver_admits(ctx: &LoweringContext<'_, '_>, ty: &PhpType, class: &str) -> bool {
+    match ty {
+        PhpType::Object(bound) if !bound.is_empty() => {
+            let bound = bound.trim_start_matches('\\');
+            class.eq_ignore_ascii_case(bound)
+                || super::call_arg_coercion::nominal_class_implements_or_extends(ctx, class, bound)
+        }
+        PhpType::Union(members) => members.iter().any(|member| receiver_admits(ctx, member, class)),
+        PhpType::Mixed | PhpType::Object(_) => true,
+        _ => false,
+    }
+}
+
 /// Includes accessible native classes while leaving different or eval-only signatures untouched.
-fn candidates(ctx: &LoweringContext<'_, '_>, method: &str, select_all: bool) -> Vec<Candidate> {
+///
+/// Every candidate lowers the whole argument list again, so a class is selected only when its own
+/// argument plan differs from the shared dispatch: a variadic, a call with surplus arguments, or
+/// the program's `__call` classes, which all share ONE arm. A Symfony program declares dozens of
+/// `__call` classes; one arm each made three-line methods take seconds to lower.
+fn candidates(
+    ctx: &LoweringContext<'_, '_>, object_ty: &PhpType, method: &str, select_all: bool,
+    arg_count: usize,
+) -> Vec<Candidate> {
     let key = php_symbol_key(method);
-    let mut names = ctx.classes.keys().cloned().collect::<Vec<_>>();
-    names.sort();
+    // Only a class that has the method, or `__call`, can answer; the calling class may also reach
+    // a private method of its own that no table lists.
+    let mut names = crate::ir_lower::class_scans::classes_with_method(ctx, &key);
+    names.extend(crate::ir_lower::class_scans::classes_with_method(ctx, "__call"));
+    names.extend(ctx.current_class.iter().filter(|class| ctx.classes.contains_key(*class)).cloned());
+    names.sort_unstable();
+    names.dedup();
     let mut groups: Vec<Candidate> = Vec::new();
     for name in names {
         let info = &ctx.classes[&name];
-        let magic = !info.methods.contains_key(&key) && info.methods.contains_key("__call");
+        // php hands a method the caller cannot access to `__call`, exactly like a missing one.
+        let accessible = |key: &str| {
+            let declaring = info.method_declaring_classes.get(key).map(String::as_str).unwrap_or(&name);
+            info.method_visibilities.get(key).is_none_or(|visibility|
+                ir_can_access_member(ctx, declaring, visibility))
+        };
+        // The compiler's own helpers are declared by native classes only: `__call` never sees one.
+        let helper = method.starts_with("__elephc_");
+        let magic = !helper && info.methods.contains_key("__call")
+            && (!info.methods.contains_key(&key) || !accessible(&key));
         let selected_key = if magic { "__call" } else { key.as_str() };
         let Some(signature) = class_method_signature(ctx, &name, selected_key) else { continue; };
-        if !select_all && (signature.variadic.is_none()
-            || crate::func_args::sig_collects_surplus_args(signature)) {
-            continue;
-        }
-        let declaring = info.method_declaring_classes.get(selected_key).map(String::as_str).unwrap_or(&name);
-        if info.method_visibilities.get(selected_key).is_some_and(|visibility|
-            !ir_can_access_member(ctx, declaring, visibility)) { continue; }
+        let own_plan = (signature.variadic.is_some()
+            && !crate::func_args::sig_collects_surplus_args(signature))
+            || (select_all && (magic || helper || key == "__invoke"
+                || (signature.variadic.is_none() && arg_count > signature.params.len())));
+        if !own_plan || !receiver_admits(ctx, object_ty, &name) { continue; }
+        if !accessible(selected_key) { continue; }
         let implementation = info.method_impl_classes.get(selected_key)
             .filter(|implementation| ctx.classes.contains_key(*implementation))
             .cloned().unwrap_or_else(|| name.clone());
@@ -102,6 +142,7 @@ fn dispatch(
     args: &[Expr], candidates: &[Candidate], expr: &Expr,
 ) -> LoweredValue {
     let span = expr.span;
+    crate::mem_stats::site("method.selected", &ctx.owner_name(), span.line, ctx.is_speculating());
     let result = published_slot(ctx, PhpType::Mixed, span);
     let (object, owner) = root_method_receiver(ctx, object, span);
     emit_native_factory_method_lookup(ctx, object, method, span);
@@ -135,37 +176,97 @@ fn dispatch(
     ctx.builder.terminate(Terminator::CondBr { cond: is_object.value,
         then_target: select, then_args: vec![], else_target: fallback, else_args: vec![] });
     ctx.builder.position_at_end(select);
-    let target = RuntimeFnId::GetClass;
-    let name = ctx.emit_value(Op::RuntimeCall, vec![object.value],
-        Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(target))),
-        PhpType::Str, target.effects(), Some(span));
-    store_value_into_temp(ctx, &class_name, PhpType::Str, name, span);
+    // A program that loads no code at run time knows every class id, so the receiver's class is
+    // selected by ONE switch on its id; otherwise the class name is compared arm by arm.
+    let by_id = !ctx.program_loads_code_at_run_time();
+    let class_id = if by_id {
+        let generic = PhpType::Object(String::new());
+        let unboxed = if matches!(ctx.builder.value_php_type(object.value).codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_)) {
+            ctx.emit_value(Op::MixedUnbox, vec![object.value], None, generic.clone(),
+                Op::mixed_unbox_effects(&generic), Some(span))
+        } else {
+            ctx.emit_value(Op::Borrow, vec![object.value], None, generic,
+                Op::Borrow.default_effects(), Some(span))
+        };
+        ctx.builder.set_value_ownership(unboxed.value, Ownership::Borrowed);
+        Some(ctx.emit_value(Op::ObjectClassId, vec![unboxed.value], None, PhpType::Int,
+            Op::ObjectClassId.default_effects(), Some(span)))
+    } else {
+        let target = RuntimeFnId::GetClass;
+        let name = ctx.emit_value(Op::RuntimeCall, vec![object.value],
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(target))),
+            PhpType::Str, target.effects(), Some(span));
+        store_value_into_temp(ctx, &class_name, PhpType::Str, name, span);
+        None
+    };
     let mut merged: Option<HashSet<LocalSlotId>> = closure_branch.then(|| initial.clone());
-    for candidate in candidates {
-        let selected = ctx.builder.create_named_block("method.selected.selected", vec![]);
-        let next_group = ctx.builder.create_named_block("method.selected.next_group", vec![]);
-        for (index, class) in candidate.classes.iter().enumerate() {
-            let next = if index + 1 == candidate.classes.len() { next_group }
-                else { ctx.builder.create_named_block("method.selected.next", vec![]) };
-            let name = ctx.load_local(&class_name, Some(span));
-            ctx.builder.set_value_ownership(name.value, Ownership::Borrowed);
-            let data = ctx.intern_string(class.trim_start_matches('\\'));
-            let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
-                Op::ConstStr.default_effects(), Some(span));
-            let condition = ctx.emit_value(Op::StrictEq, vec![name.value, expected.value], None,
-                PhpType::Bool, Op::StrictEq.default_effects(), Some(span));
-            ctx.builder.terminate(Terminator::CondBr { cond: condition.value,
-                then_target: selected, then_args: vec![], else_target: next, else_args: vec![] });
-            ctx.builder.position_at_end(next);
+    let (magic, direct): (Vec<&Candidate>, Vec<&Candidate>) =
+        candidates.iter().partition(|candidate| candidate.magic);
+    // Named and unpacked arguments keep their own arm: `__call` receives their keys.
+    let share_magic = !magic.is_empty() && !args.iter().any(|arg|
+        matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)));
+    let shared = share_magic.then(|| Candidate {
+        implementation: String::new(),
+        classes: magic.iter().flat_map(|candidate| candidate.classes.iter().cloned()).collect(),
+        signature: magic[0].signature.clone(),
+        magic: true,
+    });
+    let arms = direct.into_iter()
+        .chain(magic.iter().copied().filter(|_| !share_magic))
+        .chain(shared.as_ref());
+    let arms: Vec<&Candidate> = arms.collect();
+    let select_state = ctx.initialized_slots_snapshot();
+    // One block per arm and one switch case per class id: the blocks of a call site no longer
+    // grow with the number of classes that share an arm.
+    let arm_blocks: Vec<crate::ir::BlockId> = if let Some(class_id) = class_id {
+        let blocks: Vec<_> = arms.iter()
+            .map(|_| ctx.builder.create_named_block("method.selected.selected", vec![])).collect();
+        let cases: Vec<crate::ir::SwitchCase> = arms.iter().zip(&blocks)
+            .flat_map(|(candidate, block)| candidate.classes.iter().map(move |class| (class, *block)))
+            .map(|(class, block)| crate::ir::SwitchCase {
+                value: ctx.classes[class].class_id as i64, target: block, args: vec![] })
+            .collect();
+        if cases.is_empty() {
+            ctx.builder.terminate(Terminator::Br { target: fallback, args: vec![] });
+        } else {
+            ctx.builder.terminate(Terminator::Switch { scrutinee: class_id.value, cases,
+                default: fallback, default_args: vec![] });
         }
-        let next = next_group;
+        blocks
+    } else { Vec::new() };
+    for (arm_index, candidate) in arms.into_iter().enumerate() {
+        let (selected, next_group) = if by_id {
+            (arm_blocks[arm_index], None)
+        } else {
+            let selected = ctx.builder.create_named_block("method.selected.selected", vec![]);
+            let next_group = ctx.builder.create_named_block("method.selected.next_group", vec![]);
+            for (index, class) in candidate.classes.iter().enumerate() {
+                let next = if index + 1 == candidate.classes.len() { next_group }
+                    else { ctx.builder.create_named_block("method.selected.next", vec![]) };
+                let name = ctx.load_local(&class_name, Some(span));
+                ctx.builder.set_value_ownership(name.value, Ownership::Borrowed);
+                let data = ctx.intern_string(class.trim_start_matches('\\'));
+                let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
+                    Op::ConstStr.default_effects(), Some(span));
+                let condition = ctx.emit_value(Op::StrictEq, vec![name.value, expected.value], None,
+                    PhpType::Bool, Op::StrictEq.default_effects(), Some(span));
+                ctx.builder.terminate(Terminator::CondBr { cond: condition.value,
+                    then_target: selected, then_args: vec![], else_target: next, else_args: vec![] });
+                ctx.builder.position_at_end(next);
+            }
+            (selected, Some(next_group))
+        };
         let before = ctx.initialized_slots_snapshot();
         ctx.builder.position_at_end(selected);
+        if by_id { ctx.restore_initialized_slots(select_state.clone()); }
         if candidate.magic || !super::selected_method_arguments::reject_invalid(
             ctx, &candidate.implementation, method, &candidate.signature, args, span,
         ) {
             let ty = PhpType::Object(candidate.implementation.clone());
-            let receiver = if matches!(ctx.builder.value_php_type(object.value).codegen_repr(), PhpType::Object(_)) {
+            let shared_magic = candidate.implementation.is_empty();
+            let receiver = if shared_magic || matches!(ctx.builder.value_php_type(object.value).codegen_repr(), PhpType::Object(_)) {
+                let ty = if shared_magic { ctx.builder.value_php_type(object.value) } else { ty };
                 let receiver = ctx.emit_value(Op::Borrow, vec![object.value], None, ty,
                     Op::Borrow.default_effects(), Some(span));
                 ctx.builder.set_value_ownership(receiver.value, Ownership::Borrowed);
@@ -174,9 +275,14 @@ fn dispatch(
                 ctx.emit_owned_value(Op::MixedUnbox, vec![object.value], None, ty.clone(),
                     Op::mixed_unbox_effects(&ty), Some(span))
             };
-            let call = super::nullable_method_calls::lower_method_call_with_receiver_direct(
-                ctx, receiver, method, args, Op::MethodCall, expr,
-            );
+            let call = if shared_magic {
+                super::magic_method_calls::lower_shared(
+                    ctx, receiver, method, args, &candidate.signature, expr)
+            } else {
+                super::nullable_method_calls::lower_method_call_with_receiver_direct(
+                    ctx, receiver, method, args, Op::MethodCall, expr,
+                )
+            };
             store_value_into_temp(ctx, &result, PhpType::Mixed, call, span);
             branch_to(ctx, done);
             let slots = ctx.initialized_slots_snapshot();
@@ -184,10 +290,12 @@ fn dispatch(
                 Some(previous) => previous.intersection(&slots).copied().collect(), None => slots,
             });
         }
-        ctx.builder.position_at_end(next);
-        ctx.restore_initialized_slots(before);
+        if let Some(next) = next_group {
+            ctx.builder.position_at_end(next);
+            ctx.restore_initialized_slots(before);
+        }
     }
-    branch_to(ctx, fallback);
+    if !by_id { branch_to(ctx, fallback); }
     ctx.builder.position_at_end(fallback);
     ctx.restore_initialized_slots(initial);
     let receiver = ctx.emit_value(Op::Borrow, vec![object.value], None,

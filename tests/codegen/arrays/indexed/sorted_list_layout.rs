@@ -321,6 +321,23 @@ echo json_encode($a), "\n";
     assert_eq!(out, "0=3 1=1 2=2 \n1=1 2=2 0=3 \n1,2,3,\n{\"1\":1,\"2\":2,\"0\":3}\n");
 }
 
+/// A by-reference walk leaves reference cells in the hash entries; a slice of that hash takes its
+/// own share of each cell, so releasing the slice leaves the source readable.
+#[test]
+fn test_array_slice_of_a_walked_list_keeps_the_source_cells() {
+    let out = compile_and_run(
+        r#"<?php
+function u(...$v) { return count($v); }
+$a = [3, 1, 2];
+array_walk($a, function ($value, $key) { });
+$s = array_slice($a, 0);
+unset($s);
+echo json_encode($a), "\n";
+echo u(...$a), json_encode($a), "\n";
+"#,
+    );
+    assert_eq!(out, "[3,1,2]\n3[3,1,2]\n");
+}
 
 /// Verifies `array_map` over an int-keyed hash keeps the callback's result type.
 #[test]

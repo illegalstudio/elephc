@@ -57,7 +57,9 @@ fn test_fresh_mixed_transfer_removes_per_update_copy() {
     assert_eq!(plain, "500500");
     assert_eq!(optimized, plain);
     assert!(allocations(&optimized_heap) <= 20, "{optimized_heap}");
-    assert!(allocations(&plain_heap) >= 1000, "{plain_heap}");
+    // The frame-local numeric cell is a backend storage choice that applies with `--ir-opt` on
+    // and off, so the plain run is allocation-free as well: both pipelines share the bound.
+    assert!(allocations(&plain_heap) <= 20, "{plain_heap}");
     assert!(optimized_heap.contains("HEAP DEBUG: leak summary: clean"), "{optimized_heap}");
     assert!(plain_heap.contains("HEAP DEBUG: leak summary: clean"), "{plain_heap}");
 }

@@ -28,6 +28,7 @@ mod codegen {
     mod standard_aliases;
     mod standard_constants;
     mod array_basics;
+    mod framework_patterns;
     mod float_sort;
     mod merge_sort;
     mod numeric_scalars;
@@ -36,8 +37,13 @@ mod codegen {
     mod magic_constants;
     mod strings;
     mod ctype_php_src;
+    mod parse_ini_php_src;
     mod arrays;
     mod math;
     mod types;
     mod list_hash_param_binding;
+    mod arg_return_coercions;
+    mod array_coalesce_assignment;
+    mod parse_str;
+    mod array_merge_single_operand;
 }

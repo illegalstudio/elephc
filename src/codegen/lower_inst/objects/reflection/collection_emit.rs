@@ -117,8 +117,7 @@ pub(super) fn emit_reflection_class_array(ctx: &mut FunctionContext<'_>, names: 
     );
     for name in names {
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        let metadata = reflection_class_metadata_for_name(ctx, name)?;
-        emit_reflection_owner_object(ctx, "ReflectionClass", &metadata)?;
+        emit_full_reflection_class_object(ctx, name)?;
         emit_reflection_class_hash_insert(ctx, name);
     }
     Ok(())

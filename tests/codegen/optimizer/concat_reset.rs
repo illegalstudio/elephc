@@ -29,6 +29,8 @@ impl Fixture {
     /// Compiles the fixture with an explicit optimizer mode and extra CLI flags.
     fn compile(&self, optimized: bool, options: &[&str]) -> std::process::Output {
         let mut command = elephc_cli_command(&self.0);
+        // Diagnostics go to stderr so `run` compares program output alone.
+        command.args(["--ini", "display_errors=stderr"]);
         command.args(options);
         command.arg(if optimized {
             "--ir-opt=on"
@@ -83,6 +85,7 @@ impl Fixture {
         self.compile(true, &[]);
         let optimized = self.run(args);
         assert_eq!(optimized, plain, "optimizer changed observable output");
+        // `%s` stands for the fixture directory, which `run` masks in php's diagnostics.
         assert_eq!(optimized, expected, "output did not match expected PHP output");
     }
 }

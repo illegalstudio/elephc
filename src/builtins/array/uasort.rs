@@ -38,6 +38,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     let cmp_ty = crate::types::checker::builtins::array_element_type(&arr_ty);
     let label = format!("{}() callback", cx.name);
+    let cmp_ty = super::usort::comparator_operand_type(&cx.args[1], cmp_ty);
     let callback_arg_types = [cmp_ty.clone(), cmp_ty];
     crate::types::checker::builtins::check_array_callback_builtin_call(
         cx.checker,

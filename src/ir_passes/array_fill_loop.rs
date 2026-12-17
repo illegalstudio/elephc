@@ -52,6 +52,10 @@ impl IrPass for ArrayFillLoop {
         {
             return false;
         }
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
+            return false;
+        }
         let dominance = compute_dominance(function);
         let loops = compute_loops(function, &dominance);
         if loops.is_empty() {
@@ -336,7 +340,7 @@ fn reserve_array_new(function: &mut Function, array_new: InstId, capacity: i64) 
         return false;
     };
     inst.immediate = Some(Immediate::Capacity(capacity as u32));
-    inst.result_php_type = PhpType::Array(Box::new(PhpType::Int));
+    inst.result_php_type = (PhpType::Array(Box::new(PhpType::Int))).into();
     if let Some(value) = function.value_mut(result) {
         value.php_type = PhpType::Array(Box::new(PhpType::Int));
     }

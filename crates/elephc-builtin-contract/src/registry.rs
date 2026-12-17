@@ -40,6 +40,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
                     + crate::catalog_ftp::CONTRACTS.len()
                     + crate::catalog_gmp::CONTRACTS.len()
                     + crate::catalog_intl::CONTRACTS.len()
+                    + crate::catalog_data_additional::CONTRACTS.len()
                     + crate::catalog_locale::CONTRACTS.len()
                     + crate::catalog_sodium::CONTRACTS.len()
                     + crate::catalog_password::CONTRACTS.len()
@@ -62,6 +63,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
             contracts.extend_from_slice(crate::catalog_ftp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_gmp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_intl::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_data_additional::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_locale::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_sodium::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_password::CONTRACTS);
@@ -271,5 +273,16 @@ mod tests {
             .expect("strlen contract")
             .requirements
             .is_empty());
+    }
+
+    /// The case-mapping pair is compiled through the iconv bridge, so its contract must say so
+    /// (an earlier `mb_*` list answered first and left the iconv entry unreachable).
+    #[test]
+    fn mb_case_mapping_names_the_iconv_bridge() {
+        for name in ["mb_strtoupper", "mb_strtolower"] {
+            let requirements = lookup(name).expect("mb case contract").requirements;
+            assert!(requirements.contains(&crate::BuiltinRequirement::Bridge("elephc_iconv")));
+            assert!(requirements.contains(&crate::BuiltinRequirement::Bridge("elephc_mbstring")));
+        }
     }
 }

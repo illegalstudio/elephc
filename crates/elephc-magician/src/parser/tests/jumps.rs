@@ -15,7 +15,7 @@ use super::support::*;
 /// Verifies `goto name;` and `name:` parse into their own statements in source order.
 #[test]
 fn parse_fragment_accepts_goto_and_label_source() {
-    let program = parse_fragment(br#"goto done; echo 1; done: echo 2;"#).expect("fragment should parse");
+    let program = parse_fragment_error(br#"goto done; echo 1; done: echo 2;"#).expect("fragment should parse");
     let statements = program.statements();
     assert_eq!(statements.len(), 4);
     assert_eq!(statements[0], EvalStmt::Goto("done".to_string()));
@@ -25,13 +25,13 @@ fn parse_fragment_accepts_goto_and_label_source() {
 /// Verifies the keyword is case-insensitive while a label keeps its spelling.
 #[test]
 fn parse_fragment_goto_keyword_is_case_insensitive() {
-    let program = parse_fragment(br#"GOTO Done; Done:"#).expect("fragment should parse");
+    let program = parse_fragment_error(br#"GOTO Done; Done:"#).expect("fragment should parse");
     assert_eq!(
         program.statements(),
         &[EvalStmt::Goto("Done".to_string()), EvalStmt::Label("Done".to_string())]
     );
     assert_eq!(
-        parse_fragment(br#"goto Done; done: echo 1;"#),
+        parse_fragment_error(br#"goto Done; done: echo 1;"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -45,7 +45,7 @@ fn parse_fragment_does_not_confuse_labels_with_other_colons() {
         br#"if ($flag): echo 1; else: echo 2; endif;"#,
         br#"echo Foo::BAR;"#,
     ] {
-        let program = parse_fragment(source).expect("fragment should parse");
+        let program = parse_fragment_error(source).expect("fragment should parse");
         assert!(
             !format!("{:?}", program.statements()).contains("Label("),
             "{}",
@@ -63,30 +63,30 @@ fn parse_fragment_accepts_type_names_as_labels_and_rejects_keywords() {
         "parent", "iterable", "object", "never", "enum",
     ] {
         let source = format!("goto {name}; {name}: echo 1;");
-        let program = parse_fragment(source.as_bytes()).expect("fragment should parse");
+        let program = parse_fragment_error(source.as_bytes()).expect("fragment should parse");
         assert_eq!(program.statements()[0], EvalStmt::Goto(name.to_string()), "{source}");
         assert_eq!(program.statements()[1], EvalStmt::Label(name.to_string()), "{source}");
     }
     for name in ["static", "match", "fn", "class", "else", "array"] {
         let source = format!("goto {name}; {name}: echo 1;");
-        assert!(parse_fragment(source.as_bytes()).is_err(), "{source}");
+        assert!(parse_fragment_error(source.as_bytes()).is_err(), "{source}");
     }
 }
 
 /// Verifies `goto` takes a plain label name and a semicolon, never an expression.
 #[test]
 fn parse_fragment_rejects_malformed_goto_source() {
-    assert!(parse_fragment(br#"goto;"#).is_err());
-    assert!(parse_fragment(br#"goto $label;"#).is_err());
-    assert!(parse_fragment(br#"goto 1;"#).is_err());
-    assert!(parse_fragment(br#"goto done"#).is_err());
+    assert!(parse_fragment_error(br#"goto;"#).is_err());
+    assert!(parse_fragment_error(br#"goto $label;"#).is_err());
+    assert!(parse_fragment_error(br#"goto 1;"#).is_err());
+    assert!(parse_fragment_error(br#"goto done"#).is_err());
 }
 
 /// Verifies a jump to a label that does not exist refuses the fragment.
 #[test]
 fn parse_fragment_rejects_goto_undefined_label() {
     assert_eq!(
-        parse_fragment(br#"goto nope;"#),
+        parse_fragment_error(br#"goto nope;"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -95,7 +95,7 @@ fn parse_fragment_rejects_goto_undefined_label() {
 #[test]
 fn parse_fragment_rejects_goto_label_in_another_function() {
     assert_eq!(
-        parse_fragment(br#"function f() { goto outside; } outside: echo 1;"#),
+        parse_fragment_error(br#"function f() { goto outside; } outside: echo 1;"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -104,7 +104,7 @@ fn parse_fragment_rejects_goto_label_in_another_function() {
 #[test]
 fn parse_fragment_rejects_goto_label_outside_closure() {
     assert_eq!(
-        parse_fragment(br#"$f = function () { goto outside; }; outside: echo 1;"#),
+        parse_fragment_error(br#"$f = function () { goto outside; }; outside: echo 1;"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -113,7 +113,7 @@ fn parse_fragment_rejects_goto_label_outside_closure() {
 #[test]
 fn parse_fragment_rejects_goto_duplicate_label() {
     assert_eq!(
-        parse_fragment(br#"a: echo 1; a: goto a;"#),
+        parse_fragment_error(br#"a: echo 1; a: goto a;"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -122,7 +122,7 @@ fn parse_fragment_rejects_goto_duplicate_label() {
 #[test]
 fn parse_fragment_rejects_goto_into_while() {
     assert_eq!(
-        parse_fragment(br#"goto in; while (true) { in: break; }"#),
+        parse_fragment_error(br#"goto in; while (true) { in: break; }"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -131,7 +131,7 @@ fn parse_fragment_rejects_goto_into_while() {
 #[test]
 fn parse_fragment_rejects_goto_into_foreach() {
     assert_eq!(
-        parse_fragment(br#"goto in; foreach ([1] as $v) { in: echo $v; }"#),
+        parse_fragment_error(br#"goto in; foreach ([1] as $v) { in: echo $v; }"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -140,7 +140,7 @@ fn parse_fragment_rejects_goto_into_foreach() {
 #[test]
 fn parse_fragment_rejects_goto_into_switch() {
     assert_eq!(
-        parse_fragment(br#"goto in; switch (1) { case 1: in: echo 1; }"#),
+        parse_fragment_error(br#"goto in; switch (1) { case 1: in: echo 1; }"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -149,7 +149,7 @@ fn parse_fragment_rejects_goto_into_switch() {
 #[test]
 fn parse_fragment_rejects_goto_into_finally() {
     assert_eq!(
-        parse_fragment(br#"goto f; try { echo 1; } finally { f: echo 2; }"#),
+        parse_fragment_error(br#"goto f; try { echo 1; } finally { f: echo 2; }"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -158,7 +158,7 @@ fn parse_fragment_rejects_goto_into_finally() {
 #[test]
 fn parse_fragment_rejects_goto_out_of_finally() {
     assert_eq!(
-        parse_fragment(br#"try { echo 1; } finally { goto o; } o: echo 3;"#),
+        parse_fragment_error(br#"try { echo 1; } finally { goto o; } o: echo 3;"#),
         Err(EvalParseError::InvalidJump)
     );
 }
@@ -175,6 +175,6 @@ fn parse_fragment_accepts_valid_jump_shapes() {
         br#"try { echo 1; } finally { again: $i = $i + 1; if ($i < 3) { goto again; } }"#,
         br#"switch ($x) { case 1: again: $i = $i + 1; if ($i < 3) { goto again; } }"#,
     ] {
-        assert!(parse_fragment(source).is_ok(), "{}", String::from_utf8_lossy(source));
+        assert!(parse_fragment_error(source).is_ok(), "{}", String::from_utf8_lossy(source));
     }
 }

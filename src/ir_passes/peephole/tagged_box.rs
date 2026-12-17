@@ -14,7 +14,7 @@
 //!   owner, and it is the box's operand, so it dominates every redirected use.
 //! - A box flowing into a terminator (branch argument, return) is never touched.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::ir::{Function, InstId, IrType, Op, Ownership, ValueId};
 
@@ -22,13 +22,13 @@ use super::Rewrites;
 
 /// Collects dead scalar boxes and tagged-scalar boxes that feed only ordering comparisons.
 pub(super) fn collect(function: &Function, rewrites: &mut Rewrites) {
-    let mut terminator_uses = HashSet::new();
+    let mut terminator_uses = HashSet::default();
     for block in &function.blocks {
         if let Some(term) = &block.terminator {
             terminator_uses.extend(term.used_values());
         }
     }
-    let mut users: std::collections::HashMap<ValueId, Vec<usize>> = std::collections::HashMap::new();
+    let mut users: crate::fast_hash::FastMap<ValueId, Vec<usize>> = crate::fast_hash::FastMap::default();
     for (index, inst) in function.instructions.iter().enumerate() {
         for &operand in &inst.operands {
             users.entry(operand).or_default().push(index);

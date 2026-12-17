@@ -30,11 +30,17 @@
 //!   `zend_hash_update`, so building a new array never mutates the array it was copied from.
 //! - `__rt_hash_set_shared` is restricted to a pending append selected before a diagnostic
 //!   callback. It preserves the exact payload retained by a surviving child copy.
+//! - An element reference made by `$a[$k] = &$v` or a literal `[&$v]` is a boxed marker
+//!   `{12|13, cell, source_tag}` in a tag-7 entry. A plain write goes through it
+//!   (`__rt_ref_marker_store`), an incoming reference rebinds it, and the bucket keeps its marker.
 //! - `__rt_hash_set_owned_refusal` keeps ordinary COW and retires only the separate helper
 //!   owner when a mixed-key storeback refuses a nullable-reference assignment.
 
 use crate::codegen_support::abi;
-use crate::codegen_support::callable_invoker_args::{INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE};
+use crate::codegen_support::callable_invoker_args::{
+    ARRAY_GLOBAL_REF_CELL_TAG, ARRAY_LOCAL_REF_CELL_TAG, INVOKER_ARG_REF_CELL_TAG,
+    INVOKER_ARG_TAGGED_SCALAR_SOURCE,
+};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use super::hash_layout;
@@ -291,6 +297,10 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("ldr x15, [x14]");                                      // inspect the boxed Mixed runtime tag
     emitter.instruction(&format!("cmp x15, #{}", INVOKER_ARG_REF_CELL_TAG));    // does this box alias caller storage for a ref argument?
     emitter.instruction("b.eq __rt_hash_set_invoker_reference_write");          // preserve the marker and write through to its caller local
+    emitter.instruction(&format!("cmp x15, #{}", ARRAY_GLOBAL_REF_CELL_TAG));   // does this marker own global-variable reference storage?
+    emitter.instruction("b.eq __rt_hash_set_update_owned_ref");                 // a plain write goes through the reference it owns
+    emitter.instruction(&format!("cmp x15, #{}", ARRAY_LOCAL_REF_CELL_TAG));    // does this marker own promoted local reference storage?
+    emitter.instruction("b.eq __rt_hash_set_update_owned_ref");                 // a plain write goes through the reference it owns
     persistent_references::emit_probe(emitter);
     emitter.label("__rt_hash_set_check_reference");
     emitter.instruction(&format!("cmp x13, #{}", INVOKER_ARG_REF_CELL_TAG));    // does the existing entry belong to a PHP reference set?
@@ -304,6 +314,51 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("cmp x13, #4");                                         // is the overwritten value a heap-backed payload?
     emitter.instruction("b.hs __rt_hash_set_release_any");                      // tags 4-7 all release through the uniform dispatcher
     emitter.instruction("b __rt_hash_set_write_value");                         // scalars/bools/floats do not need release before overwrite
+
+    // -- an element reference marker `{12|13, cell, source_tag}`: `=&` rebinds it, any other write goes through --
+    emitter.label("__rt_hash_set_update_owned_ref");
+    emitter.instruction("ldr x10, [sp, #40]");                                  // load the incoming hash value tag
+    emitter.instruction("cmp x10, #7");                                         // only a boxed incoming value can itself be a reference
+    emitter.instruction("b.ne __rt_hash_set_update_store_through");             // a plain value is written through the reference
+    emitter.instruction("ldr x10, [sp, #24]");                                  // load the incoming box
+    emitter.instruction("cbz x10, __rt_hash_set_update_store_through");         // a null box is a plain value
+    emitter.instruction("ldr x11, [x10]");                                      // inspect the incoming box's tag
+    emitter.instruction(&format!("cmp x11, #{}", INVOKER_ARG_REF_CELL_TAG));    // is the incoming value a reference too?
+    emitter.instruction("b.eq __rt_hash_set_release_any");                      // `=&` rebinds: release this bucket's share, store the new one
+    emitter.instruction(&format!("cmp x11, #{}", ARRAY_GLOBAL_REF_CELL_TAG));   // is the incoming value a global reference?
+    emitter.instruction("b.eq __rt_hash_set_release_any");                      // `=&` rebinds: release this bucket's share, store the new one
+    emitter.instruction(&format!("cmp x11, #{}", ARRAY_LOCAL_REF_CELL_TAG));    // is the incoming value a local reference?
+    emitter.instruction("b.eq __rt_hash_set_release_any");                      // `=&` rebinds: release this bucket's share, store the new one
+    emitter.label("__rt_hash_set_update_store_through");
+    emitter.instruction("mov x0, x14");                                         // the bucket's marker box
+    emitter.instruction("ldr x1, [sp, #24]");                                   // the incoming low payload word
+    emitter.instruction("ldr x2, [sp, #32]");                                   // the incoming high payload word
+    emitter.instruction("ldr x3, [sp, #40]");                                   // the incoming value tag
+    emitter.instruction("bl __rt_ref_marker_store");                            // write the value into the shared reference cell
+    emitter.instruction("cbnz x0, __rt_hash_set_done");                         // the bucket keeps its marker; nothing else to store
+    emitter.instruction("ldr x5, [sp, #0]");                                    // a typed cell: reload the hash table pointer
+    emitter.instruction("ldr x9, [sp, #48]");                                   // reload the probe index
+    hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
+    emitter.instruction("ldr x9, [x12, #24]");                                  // reload the bucket's marker box
+    emitter.instruction("ldr x10, [sp, #40]");                                  // load the incoming hash value tag
+    emitter.instruction("cmp x10, #7");                                         // typed-marker writes arrive as fresh boxed Mixed values
+    emitter.instruction("b.ne __rt_hash_set_release_any");                      // keep the conservative replacement path for non-boxed callers
+    emitter.instruction("ldr x10, [x9, #8]");                                   // load the original variable storage address
+    emitter.instruction("ldr x11, [x9, #16]");                                  // load the original variable's runtime storage tag
+    emitter.instruction("cmp x11, #7");                                         // does the original variable store a boxed Mixed handle?
+    emitter.instruction("b.eq __rt_hash_set_update_typed_marker_mixed");        // transfer the replacement box directly for Mixed storage
+    emitter.instruction("ldr x9, [sp, #24]");                                   // load the fresh replacement Mixed wrapper
+    emitter.instruction("ldr x11, [x9, #8]");                                   // extract its low payload word
+    emitter.instruction("str x11, [x10]");                                      // write the low payload through to the original variable
+    emitter.instruction("ldr x11, [x9, #16]");                                  // extract its high payload word
+    emitter.instruction("str x11, [x10, #8]");                                  // write the high payload through to the original variable
+    emitter.instruction("mov x0, x9");                                          // pass only the consumed wrapper to the raw heap free helper
+    emitter.instruction("bl __rt_heap_free");                                   // keep the transferred payload alive while releasing its wrapper
+    emitter.instruction("b __rt_hash_set_done");                                // leave the boxed marker installed in the hash bucket
+    emitter.label("__rt_hash_set_update_typed_marker_mixed");
+    emitter.instruction("ldr x9, [sp, #24]");                                   // load the fresh boxed Mixed handle
+    emitter.instruction("str x9, [x10]");                                       // transfer the handle into the original Mixed variable slot
+    emitter.instruction("b __rt_hash_set_done");                                // leave the boxed marker installed in the hash bucket
 
     // -- publish the replacement, then release the overwritten payload last --
     // The release can run a destructor that reads, grows or replaces this very table, so the
@@ -530,7 +585,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving hash-insert spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved table/key/value tuple
-    emitter.instruction("sub rsp, 96");                                         // reserve local storage plus callee-saved register spills while keeping nested calls 16-byte aligned
+    emitter.instruction("sub rsp, 112");                                        // reserve local storage plus callee-saved register spills while keeping nested calls 16-byte aligned
     emitter.instruction("mov QWORD PTR [rbp - 72], r12");                       // preserve r12 because SysV requires callees to restore it before returning
     emitter.instruction("mov QWORD PTR [rbp - 80], r13");                       // preserve r13 because the hash probe logic reuses it as a long-lived scratch register
     emitter.instruction("mov QWORD PTR [rbp - 88], r14");                       // preserve r14 because the insertion-order linker uses it as a callee-saved scratch register
@@ -728,7 +783,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r14, QWORD PTR [rbp - 88]");                       // restore the caller's r14 before leaving the hash-set helper
     emitter.instruction("mov r13, QWORD PTR [rbp - 80]");                       // restore the caller's r13 before leaving the hash-set helper
     emitter.instruction("mov r12, QWORD PTR [rbp - 72]");                       // restore the caller's r12 before leaving the hash-set helper
-    emitter.instruction("add rsp, 96");                                         // release the local spill area that held the saved table/key/value tuple
+    emitter.instruction("add rsp, 112");                                        // release the local spill area that held the saved table/key/value tuple
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to the insertion caller
     emitter.instruction("ret");                                                 // return to the caller with the hash-table pointer in rax
 
@@ -748,6 +803,10 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     let boxed_marker_compare = format!("cmp QWORD PTR [r14], {}", INVOKER_ARG_REF_CELL_TAG);
     emitter.instruction(&boxed_marker_compare);                                 // does this box alias caller storage for a ref argument?
     emitter.instruction("je __rt_hash_set_invoker_reference_write_x");          // preserve the marker and write through to its caller local
+    emitter.instruction(&format!("cmp QWORD PTR [r14], {}", ARRAY_GLOBAL_REF_CELL_TAG)); // does this marker own global-variable reference storage?
+    emitter.instruction("je __rt_hash_set_update_owned_ref_x");                 // a plain write goes through the reference it owns
+    emitter.instruction(&format!("cmp QWORD PTR [r14], {}", ARRAY_LOCAL_REF_CELL_TAG)); // does this marker own promoted local reference storage?
+    emitter.instruction("je __rt_hash_set_update_owned_ref_x");                 // a plain write goes through the reference it owns
     persistent_references::emit_probe(emitter);
     emitter.label("__rt_hash_set_check_reference_x");
     emitter.instruction(&format!("cmp r13, {}", INVOKER_ARG_REF_CELL_TAG));     // does the existing entry belong to a PHP reference set?
@@ -761,6 +820,50 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r13, 4");                                          // check whether the overwritten value is heap backed
     emitter.instruction("jae __rt_hash_set_release_any_x");                     // arrays, hashes, objects, and boxed mixed values need release
     emitter.instruction("jmp __rt_hash_set_write_value_x");                     // scalar values own no heap payload
+
+    // -- an element reference marker `{12|13, cell, source_tag}`: `=&` rebinds it, any other write goes through --
+    emitter.label("__rt_hash_set_update_owned_ref_x");
+    emitter.instruction("cmp QWORD PTR [rbp - 48], 7");                         // only a boxed incoming value can itself be a reference
+    emitter.instruction("jne __rt_hash_set_update_store_through_x");            // a plain value is written through the reference
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // load the incoming box
+    emitter.instruction("test r10, r10");                                       // a null box is a plain value
+    emitter.instruction("jz __rt_hash_set_update_store_through_x");             // write it through the reference
+    emitter.instruction("mov r11, QWORD PTR [r10]");                            // inspect the incoming box's tag
+    emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG));     // is the incoming value a reference too?
+    emitter.instruction("je __rt_hash_set_release_any_x");                      // `=&` rebinds: release this bucket's share, store the new one
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_GLOBAL_REF_CELL_TAG));    // is the incoming value a global reference?
+    emitter.instruction("je __rt_hash_set_release_any_x");                      // `=&` rebinds: release this bucket's share, store the new one
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_LOCAL_REF_CELL_TAG));     // is the incoming value a local reference?
+    emitter.instruction("je __rt_hash_set_release_any_x");                      // `=&` rebinds: release this bucket's share, store the new one
+    emitter.label("__rt_hash_set_update_store_through_x");
+    emitter.instruction("mov rdi, r14");                                        // the bucket's marker box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // the incoming low payload word
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the incoming high payload word
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // the incoming value tag
+    emitter.instruction("call __rt_ref_marker_store");                          // write the value into the shared reference cell
+    emitter.instruction("test rax, rax");                                       // was the value written through?
+    emitter.instruction("jnz __rt_hash_set_reference_done_x");                  // the bucket keeps its marker; nothing else to store
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // a typed cell: reload the hash-table pointer
+    emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the probe index
+    hash_layout::emit_entry_address(emitter, "r12", "r10", "r11");
+    emitter.instruction("mov r14, QWORD PTR [r12 + 24]");                       // reload the bucket's marker box
+    emitter.instruction("cmp QWORD PTR [rbp - 48], 7");                         // typed-marker writes arrive as fresh boxed Mixed values
+    emitter.instruction("jne __rt_hash_set_release_any_x");                     // keep the conservative replacement path for non-boxed callers
+    emitter.instruction("mov r10, QWORD PTR [r14 + 8]");                        // load the original variable storage address
+    emitter.instruction("mov r11, QWORD PTR [r14 + 16]");                       // load the original variable's runtime storage tag
+    emitter.instruction("cmp r11, 7");                                          // does the original variable store a boxed Mixed handle?
+    emitter.instruction("je __rt_hash_set_update_typed_marker_mixed_x");        // transfer the replacement box directly for Mixed storage
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the fresh replacement Mixed wrapper
+    emitter.instruction("mov r11, QWORD PTR [rax + 8]");                        // extract its low payload word
+    emitter.instruction("mov QWORD PTR [r10], r11");                            // write the low payload through to the original variable
+    emitter.instruction("mov r11, QWORD PTR [rax + 16]");                       // extract its high payload word
+    emitter.instruction("mov QWORD PTR [r10 + 8], r11");                        // write the high payload through to the original variable
+    emitter.instruction("call __rt_heap_free");                                 // keep the transferred payload alive while releasing its wrapper
+    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // leave the boxed marker installed in the hash bucket
+    emitter.label("__rt_hash_set_update_typed_marker_mixed_x");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the fresh boxed Mixed handle
+    emitter.instruction("mov QWORD PTR [r10], rax");                            // transfer the handle into the original Mixed variable slot
+    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // leave the boxed marker installed in the hash bucket
 
     // -- publish the replacement, then release the overwritten payload last --
     // The release can run a destructor that reads, grows or replaces this very table, so the
@@ -894,7 +997,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r14, QWORD PTR [rbp - 88]");                       // restore the caller's r14 before leaving the write-through path
     emitter.instruction("mov r13, QWORD PTR [rbp - 80]");                       // restore the caller's r13 before leaving the write-through path
     emitter.instruction("mov r12, QWORD PTR [rbp - 72]");                       // restore the caller's r12 before leaving the write-through path
-    emitter.instruction("add rsp, 96");                                         // release the local spill area before leaving the write-through path
+    emitter.instruction("add rsp, 112");                                        // release the local spill area before leaving the write-through path
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to the caller
     emitter.instruction("ret");                                                 // value_lo, value_hi and value_tag keep describing the cell
 
@@ -904,7 +1007,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r14, QWORD PTR [rbp - 88]");                       // restore the caller's r14 before leaving the update path
     emitter.instruction("mov r13, QWORD PTR [rbp - 80]");                       // restore the caller's r13 before leaving the update path
     emitter.instruction("mov r12, QWORD PTR [rbp - 72]");                       // restore the caller's r12 before leaving the update path
-    emitter.instruction("add rsp, 96");                                         // release the local spill area before leaving the update path
+    emitter.instruction("add rsp, 112");                                        // release the local spill area before leaving the update path
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to the insertion caller
     emitter.instruction("ret");                                                 // return to the caller with the existing hash-table pointer in rax
 

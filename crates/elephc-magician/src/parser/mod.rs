@@ -33,6 +33,7 @@ use state::FragmentInput;
 
 pub(crate) use names::is_reserved_class_like_name as is_reserved_word;
 pub(crate) use names::is_reserved_keyword;
+pub(crate) use state::{EVAL_YIELD_FROM_INTRINSIC, EVAL_YIELD_INTRINSIC};
 pub(crate) use default_validation::method_parameter_default_is_supported;
 
 /// Parser frames must fit independently of the caller's native Fiber or host-thread stack.
@@ -85,9 +86,12 @@ impl SharedParseFailure {
 /// `<?php` met in code lexes as `<` then `?`, which the grammar refuses as PHP does
 /// (`eval('<?php echo 1;')` is a parse error there too).
 pub fn parse_fragment(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
+    if crate::lexer::contains_php_open_tag(code) {
+        return Err(EvalParseError::PhpOpenTag);
+    }
     with_parser_stack(|| {
-        let source = std::str::from_utf8(code).map_err(|_| EvalParseError::InvalidUtf8)?;
-        parse_runtime_tokens(tokenize(source)?, code.len())
+        let source = crate::lexer::normalize_binary_source(code);
+        parse_runtime_tokens(tokenize(&source)?, code.len(), false).map_err(|diagnostic| diagnostic.error())
     })
 }
 
@@ -95,7 +99,7 @@ pub fn parse_fragment(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
 fn lower_shared_program(parser: &FragmentInput) -> Result<EvalProgram, SharedParseFailure> {
     let (statements, strict_types, native_generics) = crate::lower::lower_fragment_in_scope(
         &parser.tokens, &parser.token_lines, &parser.token_phpdoc,
-        &parser.namespace, &parser.imports, parser.strict_types,
+        &parser.namespace, &parser.imports, parser.strict_types, parser.track_lines,
     )?;
     if parser.tokens.iter().any(|token| {
         matches!(token, TokenKind::Colon)
@@ -111,24 +115,85 @@ fn lower_shared_program(parser: &FragmentInput) -> Result<EvalProgram, SharedPar
 /// An included file's stream is built from several blocks and the inline HTML between them
 /// (`crate::script_cache::segments::parse_script`), and has to reach the grammar as one
 /// program so that a block may span the tags. `source_len` is the whole file's length.
+#[cfg(test)]
 pub(crate) fn parse_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,
 ) -> Result<EvalProgram, EvalParseError> {
-    with_parser_stack(|| parse_runtime_tokens(tokens, source_len))
+    with_parser_stack(|| parse_runtime_tokens(tokens, source_len, true)).map_err(|diagnostic| diagnostic.error())
+}
+
+/// Like `parse_tokens`, with source-line markers and a positioned diagnostic.
+pub(crate) fn parse_tokens_tracked(
+    tokens: Vec<crate::lexer::Token>,
+    source_len: usize,
+) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
+    with_parser_stack(|| parse_runtime_tokens(tokens, source_len, true))
 }
 
 /// Uses the shared AST pipeline for both fragments and tokenized script segments.
 fn parse_runtime_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,
-) -> Result<EvalProgram, EvalParseError> {
-    let parser = FragmentInput::new(tokens, source_len);
-    lower_shared_program(&parser).map_err(|failure| failure.eval_error(&parser.tokens))
+    track_lines: bool,
+) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
+    let mut parser = FragmentInput::new(tokens, source_len);
+    if track_lines {
+        parser = parser.tracking_source_lines();
+    }
+    lower_shared_program(&parser).map_err(|failure| {
+        // php refuses the value while compiling the fragment: a fatal, not a syntax error.
+        if let SharedParseFailure::Syntax(error) = &failure {
+            if error.message == "strict_types declaration must have 0 or 1 as its value" {
+                return crate::errors::EvalParseDiagnostic::new(
+                    crate::errors::EvalParseError::CompileFatal,
+                    i64::from(error.span.line),
+                    &error.message,
+                );
+            }
+        }
+        let ordinal = match &failure {
+            // php's grammar has no rule for `1 = 2`, so it stops on the `=` after the literal,
+            // not on the literal the parser rejected as a target.
+            SharedParseFailure::Syntax(error) if error.message == "Invalid assignment target" => {
+                let start = usize::try_from(error.span.col).ok().map_or(0, |col| col.saturating_sub(1));
+                const ASSIGNMENTS: [&str; 14] = [
+                    "=", "+=", "-=", "*=", "**=", "/=", ".=", "%=", "&=", "|=", "^=", "<<=", ">>=", "??=",
+                ];
+                parser.tokens.iter().enumerate().skip(start).find_map(|(index, token)| {
+                    let text = token.php_description();
+                    ASSIGNMENTS.iter().any(|op| text == format!("token \"{op}\"")).then_some(index + 1)
+                }).or_else(|| usize::try_from(error.span.col).ok())
+            }
+            SharedParseFailure::Syntax(error) => usize::try_from(error.span.col).ok(),
+            _ => None,
+        };
+        parser.diagnostic(failure.eval_error(&parser.tokens), ordinal)
+    })
 }
 
 /// Uses an explicit stack because native coroutine switches do not update OS-thread stack bounds.
 /// Parsing invokes no PHP callbacks; the temporary stack ends before interpreter execution begins.
 fn with_parser_stack<R>(parse: impl FnOnce() -> R) -> R {
     stacker::grow(PARSER_STACK_BYTES, parse)
+}
+
+/// Parses an eval fragment the interpreter will run: statements carry their source lines and a
+/// refusal names the line and token it stopped on.
+pub fn parse_eval_fragment(code: &[u8]) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
+    if crate::lexer::contains_php_open_tag(code) {
+        return Err(crate::errors::EvalParseDiagnostic::at_source_end(
+            EvalParseError::PhpOpenTag, code, "token \"<\"",
+        ));
+    }
+    let source = crate::lexer::normalize_binary_source(code);
+    let tokens = tokenize(&source).map_err(|error| crate::errors::EvalParseDiagnostic::new(error, 1, ""))?;
+    parse_tokens_tracked(tokens, code.len())
+}
+
+/// Parses a whole PHP source file, inline HTML and every `<?php … ?>` block, into one program.
+pub fn parse_source_file(code: &[u8]) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
+    let tokens = crate::lexer::tokenize_script(code)
+        .map_err(|error| crate::errors::EvalParseDiagnostic::new(error, 1, ""))?;
+    parse_tokens_tracked(tokens, code.len())
 }

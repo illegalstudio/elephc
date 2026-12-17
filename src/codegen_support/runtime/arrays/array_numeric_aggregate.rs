@@ -41,6 +41,24 @@ pub const ARRAY_AGGREGATE_MESSAGES: &[(&str, &str)] = &[
     ("_aggregate_closure", "Closure"),
     ("_aggregate_object", "object"),
     ("_aggregate_newline", "\n"),
+    // Pieces of php's `Unsupported operand types: <left> <op> <right>` (see `arith_operand_error`).
+    ("_unsupported_operands_prefix", "Unsupported operand types: "),
+    ("_unsupported_space", " "),
+    ("_unsupported_int", "int"),
+    ("_unsupported_float", "float"),
+    ("_unsupported_bool", "bool"),
+    ("_unsupported_null", "null"),
+    ("_unsupported_op_add", "+"),
+    ("_unsupported_op_sub", "-"),
+    ("_unsupported_op_mul", "*"),
+    ("_unsupported_op_div", "/"),
+    ("_unsupported_op_mod", "%"),
+    ("_unsupported_op_pow", "**"),
+    ("_unsupported_op_and", "&"),
+    ("_unsupported_op_or", "|"),
+    ("_unsupported_op_xor", "^"),
+    ("_unsupported_op_shl", "<<"),
+    ("_unsupported_op_shr", ">>"),
 ];
 
 /// Emits numeric aggregation entries taking a borrowed C ABI source cell and a warning-profile flag.

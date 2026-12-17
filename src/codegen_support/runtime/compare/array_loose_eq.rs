@@ -76,6 +76,9 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_unbox");                                 // right cell -> x0=tag, x1=payload pointer
     emitter.instruction("str x0, [sp, #32]");                                   // save the right container tag
     emitter.instruction("str x1, [sp, #40]");                                   // save the right container payload pointer
+    emitter.instruction("ldr x9, [sp, #64]");                                   // reload the left container payload pointer
+    emitter.instruction("cmp x9, x1");                                          // identical array pointers are loosely equal
+    emitter.instruction("b.eq __rt_male_true");                                 // PHP $a == $a is true even for a recursive array
     emitter.instruction("mov x11, #0");                                         // the index/cursor starts at the first entry
     emitter.instruction("str x11, [sp, #48]");                                  // save the initial index/cursor
     emitter.instruction("ldr x9, [sp, #56]");                                   // reload the left container tag
@@ -264,6 +267,9 @@ fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox"); // right cell -> rax=tag, rdi=payload pointer
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the right container tag
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // save the right container payload pointer
+    emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the left container payload pointer
+    emitter.instruction("cmp r10, rdi");                                        // identical array pointers are loosely equal
+    emitter.instruction("je __rt_male_true");                                   // PHP $a == $a is true even for a recursive array
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // the index/cursor starts at the first entry
     emitter.instruction("cmp QWORD PTR [rbp - 64], 4");                         // is the left container an indexed array?
     emitter.instruction("jne __rt_male_hash_loop");                             // hashes enumerate through the iterator protocol

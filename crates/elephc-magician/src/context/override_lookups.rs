@@ -35,6 +35,11 @@ impl ElephcEvalContext {
         *self.override_lookups.borrow_mut() = Some(EvalOverrideLookups::default());
     }
 
+    /// Returns whether a class is being bound early, so no lookup may autoload.
+    pub(crate) fn override_lookups_open(&self) -> bool {
+        self.override_lookups.borrow().is_some()
+    }
+
     /// Closes the lookup record and returns what the checks looked up.
     pub(crate) fn end_override_lookups(&mut self) -> EvalOverrideLookups {
         self.override_lookups.borrow_mut().take().unwrap_or_default()

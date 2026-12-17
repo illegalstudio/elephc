@@ -175,3 +175,100 @@ fn test_strict_types_zero_after_bare_declare_keeps_coercive_binding() {
 fn test_strict_types_empty_statements_after_directive_are_noops() {
     assert_eq!(compile_and_run("<?php declare(strict_types=1); ; if (false); while (false); echo 1;"), "1");
 }
+
+/// `strict_types=1` still widens an `int` to a nullable `?float` parameter, positionally, by name,
+/// from a variable, from a boxed `mixed` value, while null stays null and a string is refused.
+#[test]
+fn test_strict_types_widens_int_to_nullable_float_positional_named_and_mixed() {
+    let out = compile_and_run(r#"<?php
+declare(strict_types=1);
+class Threshold {
+    public function min(?float $min): string {
+        return gettype($min) . ':' . ($min === null ? 'null' : (string) $min);
+    }
+}
+function box(mixed $value): mixed { return $value; }
+$threshold = new Threshold();
+echo $threshold->min(0), "\n";
+echo $threshold->min(min: 1), "\n";
+$n = 2;
+echo $threshold->min($n), "\n";
+echo $threshold->min(box(3)), "\n";
+echo $threshold->min(null), "\n";
+try {
+    $threshold->min(box("4"));
+} catch (TypeError $error) {
+    echo str_contains($error->getMessage(), "must be of type ?float, string given") ? "TypeError" : $error->getMessage(), "\n";
+}
+"#);
+    assert_eq!(out, "double:0\ndouble:1\ndouble:2\ndouble:3\nNULL:null\nTypeError\n");
+}
+
+/// `strict_types=1` binds named boxed `mixed` values into `?float` and `?int` parameters by
+/// widening only int to float, while nullable mismatches raise the declared `TypeError`.
+#[test]
+fn test_strict_types_binds_named_boxed_nullable_scalar_parameters_like_php() {
+    let out = compile_and_run(r#"<?php
+declare(strict_types=1);
+class StrictNullableThreshold {
+    public function min(?float $min): string {
+        return gettype($min) . ':' . ($min === null ? 'null' : (string) $min);
+    }
+    public function limit(?int $limit): string {
+        return gettype($limit) . ':' . ($limit === null ? 'null' : (string) $limit);
+    }
+}
+function strictBoxedValue(mixed $value): mixed { return $value; }
+$threshold = new StrictNullableThreshold();
+echo $threshold->min(min: strictBoxedValue(3)), "\n";
+echo $threshold->min(min: strictBoxedValue(4.5)), "\n";
+echo $threshold->min(min: null), "\n";
+echo $threshold->limit(limit: strictBoxedValue(5)), "\n";
+try { echo $threshold->min(min: strictBoxedValue('4')), "\n"; }
+catch (TypeError $error) { echo 'min-string:', str_contains($error->getMessage(), 'must be of type ?float, string given') ? 'TypeError' : $error->getMessage(), "\n"; }
+try { echo $threshold->limit(limit: strictBoxedValue(2.0)), "\n"; }
+catch (TypeError $error) { echo 'limit-float:', str_contains($error->getMessage(), 'must be of type ?int, float given') ? 'TypeError' : $error->getMessage(), "\n"; }
+try { echo $threshold->limit(limit: strictBoxedValue('5')), "\n"; }
+catch (TypeError $error) { echo 'limit-string:', str_contains($error->getMessage(), 'must be of type ?int, string given') ? 'TypeError' : $error->getMessage(), "\n"; }
+"#);
+    assert_eq!(out, concat!(
+        "double:3\ndouble:4.5\nNULL:null\ninteger:5\n",
+        "min-string:TypeError\nlimit-float:TypeError\nlimit-string:TypeError\n",
+    ));
+}
+
+/// `strict_types=1` widens an int to a nullable `?float` parameter through dynamic method names,
+/// `call_user_func()` and a dynamic method call from inside a method, while a string is refused
+/// with PHP's declared `TypeError`.
+#[test]
+fn test_strict_types_dynamic_calls_widen_int_to_nullable_scalar_parameters() {
+    let out = compile_and_run(r#"<?php
+declare(strict_types=1);
+class DynamicThreshold {
+    public function min(?float $min): string {
+        return gettype($min) . ':' . ($min === null ? 'null' : (string) $min);
+    }
+    public function call(string $method, mixed $value): string {
+        return $this->$method($value);
+    }
+}
+$threshold = new DynamicThreshold();
+$method = 'min';
+echo $threshold->$method(1), "\n";
+echo $threshold->$method(1.5), "\n";
+echo $threshold->call('min', 2), "\n";
+echo call_user_func([$threshold, 'min'], 3), "\n";
+echo $threshold->$method(null), "\n";
+try {
+    $threshold->$method('4');
+} catch (TypeError $error) {
+    echo str_contains($error->getMessage(), 'must be of type ?float, string given') ? "TypeError" : $error->getMessage(), "\n";
+}
+try {
+    call_user_func([$threshold, 'min'], '5');
+} catch (TypeError $error) {
+    echo str_contains($error->getMessage(), 'must be of type ?float, string given') ? "TypeError" : $error->getMessage(), "\n";
+}
+"#);
+    assert_eq!(out, "double:1\ndouble:1.5\ndouble:2\ndouble:3\nNULL:null\nTypeError\nTypeError\n");
+}

@@ -22,10 +22,15 @@ builtin! {
     ),
 }
 
-/// Returns `stream_resource()` as the precise return type for `stream_context_create`.
+/// Returns the boxed `stream_resource()|bool` type of `stream_context_create`.
 ///
-/// Arguments are pre-inferred by the registry; this hook only refines the return type
-/// beyond what the scalar `returns: Mixed` field can express.
-fn check(_cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    Ok(PhpType::stream_resource())
+/// Every context is a heap record of its own (see `__rt_stream_context_new`), so the result is a
+/// refcounted Mixed resource cell whose last drop frees the record, exactly like an `fopen()`
+/// result. php never answers `false` here; the union only says the value is boxed. The default
+/// context (`stream_context_get_default()`) stays an unboxed resource payload.
+fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+    Ok(cx.checker.normalize_union_type(vec![
+        PhpType::stream_resource(),
+        PhpType::Bool,
+    ]))
 }

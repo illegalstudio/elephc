@@ -77,6 +77,13 @@ pub(super) fn reflection_method_constructor_target(
     if php_symbol_key(class_name.as_str().trim_start_matches('\\')) != "reflectionmethod" {
         return None;
     }
+    // The one-argument form raises php 8.4's deprecation when it is constructed; folding the
+    // construction away would skip it.
+    if args.len() == 1
+        && crate::codegen_support::compile_php_version() >= crate::web_prelude::PhpVersion::Php84
+    {
+        return None;
+    }
     let (class_arg, method_arg) = reflection_method_constructor_regular_args(ctx, args)?;
     let raw_class_name = match &class_arg.kind {
         ExprKind::StringLiteral(value) => value.clone(),

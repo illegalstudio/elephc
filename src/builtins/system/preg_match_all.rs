@@ -15,7 +15,6 @@
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
-use crate::parser::ast::ExprKind;
 use crate::types::PhpType;
 
 builtin! {
@@ -37,14 +36,22 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     super::preg_match::check_capture_output_storage(cx)?;
     cx.checker.infer_type(&cx.args[0], cx.env)?;
     cx.checker.infer_type(&cx.args[1], cx.env)?;
-    if let Some(matches) = cx.args.get(2) {
-        if !cx.argument_was_omitted(2) && !matches!(matches.kind, ExprKind::Variable(_)) {
-            return Err(CompileError::new(matches.span,
-                "preg_match_all(): non-local $matches destinations are not supported"));
-        }
+    if cx.args.len() >= 3
+        && !cx.argument_was_omitted(2)
+        && !cx
+            .checker
+            .is_by_ref_argument_lvalue(&cx.args[2], cx.env)?
+    {
+        return Err(CompileError::new(
+            cx.args[2].span,
+            "preg_match_all() parameter $matches must be passed a variable",
+        ));
     }
     for index in 3..cx.args.len().min(5) {
         cx.checker.infer_type(&cx.args[index], cx.env)?;
     }
-    Ok(PhpType::Mixed)
+    if crate::builtins::system::preg_match::preg_pattern_can_fail(&cx.args[0]) {
+        return Ok(PhpType::Union(vec![PhpType::Int, PhpType::False]));
+    }
+    Ok(PhpType::Int)
 }

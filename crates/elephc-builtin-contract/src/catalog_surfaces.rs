@@ -33,6 +33,22 @@ macro_rules! param {
             by_ref: false,
         }
     };
+    (ref $name:literal, $ty:ident) => {
+        ParamSpec {
+            name: $name,
+            ty: TypeSpec::$ty,
+            default: None,
+            by_ref: true,
+        }
+    };
+    (ref $name:literal, $ty:ident = $default:expr) => {
+        ParamSpec {
+            name: $name,
+            ty: TypeSpec::$ty,
+            default: Some($default),
+            by_ref: true,
+        }
+    };
 }
 
 macro_rules! surface {
@@ -386,6 +402,9 @@ pub(crate) static SURFACE_CONTRACTS: &[BuiltinContract] = &[
         Array,
         "Returns visible PHP method names, excluding generated property-hook accessors. AOT supports direct calls, literal call_user_func calls, first-class callables, and argument unpacking, with an object, a class-name string, or a boxed value whose runtime tag is an object or a string; any other tag throws TypeError. Runtime-selected callable targets are unsupported."
     ),
+    // `PreludeProvided` like `parse_str` below: the AOT side builds it per program from the
+    // compiled class declarations (`src/class_vars_prelude.rs`), and the lowering passes the
+    // calling scope. The INTERPRETER keeps its own implementation for interpreted code.
     surface!(
         "get_class_vars",
         Callables,
@@ -617,6 +636,62 @@ pub(crate) static SURFACE_CONTRACTS: &[BuiltinContract] = &[
         Some("vars"),
         Bool,
         "Determines whether variables are set and are not null."
+    ),
+    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side BUILDS both as
+    // prelude declarations over the native one-pattern calls (`src/preg_array_prelude.rs`), and
+    // the INTERPRETER has its own implementations (`interpreter::builtins::regex::preg_filter`,
+    // `::preg_replace_callback_array`).
+    surface!(
+        "preg_filter",
+        System,
+        Pcre,
+        PreludeProvided,
+        [
+            param!("pattern", Mixed),
+            param!("replacement", Mixed),
+            param!("subject", Mixed),
+            param!("limit", Int = DefaultSpec::Int(-1)),
+            param!(ref "count", Mixed = DefaultSpec::Null),
+        ],
+        None,
+        Mixed,
+        "Performs a regular expression search and replace, keeping only the subjects that matched."
+    ),
+    surface!(
+        "preg_replace_callback_array",
+        Callables,
+        Pcre,
+        PreludeProvided,
+        [
+            // php: `array $pattern`, which is what `preg_array_prelude` declares.
+            param!("pattern", Array),
+            param!("subject", Mixed),
+            param!("limit", Int = DefaultSpec::Int(-1)),
+            param!(ref "count", Mixed = DefaultSpec::Null),
+            param!("flags", Int = DefaultSpec::Int(0)),
+        ],
+        None,
+        Mixed,
+        "Performs a regular expression search and replace using one callback per pattern."
+    ),
+    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side serves
+    // `var_export` as a conditionally injected PHP-source prelude (`src/var_export_prelude.rs`),
+    // not a `builtin!` registry binding, so a `Function` contract would wrongly demand one. The
+    // INTERPRETER has a real implementation
+    // (`interpreter::builtins::core::var_export`) because interpreted code cannot reach that
+    // prelude at all -- Symfony's routing dumper is interpreted and called it.
+    surface!(
+        "var_export",
+        Io,
+        Standard,
+        PreludeProvided,
+        [
+            param!("value", Mixed),
+            param!("return", Bool = DefaultSpec::Bool(false)),
+        ],
+        None,
+        Mixed,
+        "Renders a parsable string representation of a variable."
     ),
     surface!(
         "restore_error_handler",

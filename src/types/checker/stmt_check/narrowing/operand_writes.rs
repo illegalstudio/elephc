@@ -16,18 +16,37 @@
 //! - A call through a value (`$f(...)`, `(expr)(...)`, `call_user_func` with a callback that is
 //!   not a literal name) is an unknown shape: a callable string the compiler resolves can name
 //!   `eval`, which rebinds any local of the calling scope.
-//! - A method or constructor call is resolved by NAME across every known class and interface,
-//!   since the receiver's class is not known here: an argument counts as written when any method
-//!   of that name takes it by reference.
+//! - A method call with a dynamic receiver is resolved by NAME across every known class and
+//!   interface: an argument counts as written when any method of that name takes it by
+//!   reference. A constructor or static call NAMES its class, so it resolves on that class and
+//!   its parents instead of scanning the program.
 //! - Guards on property places are never kept through this path: any user code may write them.
 
 use std::collections::HashSet;
 
 use crate::names::php_symbol_key;
-use crate::parser::ast::{ArrayEntry, Expr, ExprKind, InstanceOfTarget};
+use crate::parser::ast::{ArrayEntry, Expr, ExprKind, InstanceOfTarget, StaticReceiver};
 use crate::types::FunctionSig;
 
 use super::Checker;
+
+#[cfg(test)]
+thread_local! {
+    /// Classes and interfaces visited while resolving by-reference flags in this test thread.
+    static CLASS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resets the by-ref resolution scan counter for one test.
+#[cfg(test)]
+pub(in crate::types::checker) fn reset_class_scans() {
+    CLASS_SCANS.with(|scans| scans.set(0));
+}
+
+/// Returns the number of classes/interfaces the by-ref resolution visited since the reset.
+#[cfg(test)]
+pub(in crate::types::checker) fn class_scans() -> usize {
+    CLASS_SCANS.with(|scans| scans.get())
+}
 
 /// Builtins that write the calling scope's locals without naming them as arguments.
 const SCOPE_WRITING_BUILTINS: &[&str] = &["eval", "extract", "parse_str"];
@@ -129,12 +148,24 @@ impl Checker {
                 self.collect_operand_local_writes(object, written)
                     && self.collect_call_argument_writes(args, ref_params.as_deref(), written)
             }
-            ExprKind::StaticMethodCall { method, args, .. } => {
-                let ref_params = self.method_call_ref_params(method, args);
+            ExprKind::StaticMethodCall { receiver, method, args } => {
+                let ref_params = self
+                    .static_receiver_class(receiver)
+                    .and_then(|class| self.named_class_ref_params(class, method, args.len()))
+                    .or_else(|| self.method_call_ref_params(method, args));
                 self.collect_call_argument_writes(args, ref_params.as_deref(), written)
             }
-            ExprKind::NewObject { args, .. } | ExprKind::NewScopedObject { args, .. } => {
-                let ref_params = self.method_call_ref_params("__construct", args);
+            ExprKind::NewObject { class_name, args } => {
+                let ref_params = self
+                    .named_class_ref_params(class_name.as_str(), "__construct", args.len())
+                    .or_else(|| self.method_call_ref_params("__construct", args));
+                self.collect_call_argument_writes(args, ref_params.as_deref(), written)
+            }
+            ExprKind::NewScopedObject { receiver, args } => {
+                let ref_params = self
+                    .static_receiver_class(receiver)
+                    .and_then(|class| self.named_class_ref_params(class, "__construct", args.len()))
+                    .or_else(|| self.method_call_ref_params("__construct", args));
                 self.collect_call_argument_writes(args, ref_params.as_deref(), written)
             }
             // `$f(...)` and `(expr)(...)` fall through: the callee is named by a value, and a
@@ -188,6 +219,60 @@ impl Checker {
     /// The receiver's class is not consulted, so a guard that narrowed the receiver earlier in
     /// the same chain cannot change the answer. A name no class or interface declares is left
     /// unknown, and so is `__invoke`, which forwards to a closure this lookup cannot see.
+    /// Returns the by-ref flags of `method` on one KNOWN class, walking its parents.
+    ///
+    /// `None` keeps the caller on the conservative name-wide union when the class, or one of its
+    /// parents, is outside the checked table (extern, builtin gap, dynamic receiver).
+    fn named_class_ref_params(&self, class_name: &str, method: &str, args_len: usize) -> Option<Vec<bool>> {
+        let key = php_symbol_key(method);
+        if key == "__invoke" {
+            return None;
+        }
+        let root = class_name.trim_start_matches('\\');
+        if let Some(interface) = self.interfaces.get(root) {
+            #[cfg(test)]
+            CLASS_SCANS.with(|scans| scans.set(scans.get() + 1));
+            if let Some(sig) = interface.methods.get(&key).or_else(|| interface.static_methods.get(&key)) {
+                return Some(Self::by_ref_flags(sig, args_len));
+            }
+            return Some(vec![false; args_len]);
+        }
+        if !self.classes.contains_key(root) {
+            return None;
+        }
+        let mut current = Some(root.to_string());
+        while let Some(name) = current {
+            let Some(class) = self.classes.get(&name) else {
+                return None;
+            };
+            #[cfg(test)]
+            CLASS_SCANS.with(|scans| scans.set(scans.get() + 1));
+            if let Some(sig) = class.methods.get(&key).or_else(|| class.static_methods.get(&key)) {
+                return Some(Self::by_ref_flags(sig, args_len));
+            }
+            current = class.parent.clone();
+        }
+        Some(vec![false; args_len])
+    }
+
+    /// Returns the class a static receiver names, when it is statically known here.
+    fn static_receiver_class<'a>(&'a self, receiver: &'a StaticReceiver) -> Option<&'a str> {
+        match receiver {
+            StaticReceiver::Named(name) => Some(name.as_str()),
+            StaticReceiver::Self_ | StaticReceiver::Static => self.current_class.as_deref(),
+            StaticReceiver::Parent => {
+                let current = self.current_class.as_deref()?;
+                self.classes.get(current)?.parent.as_deref()
+            }
+            StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
+        }
+    }
+
+    /// Builds the per-argument by-ref flags a signature declares.
+    fn by_ref_flags(sig: &FunctionSig, args_len: usize) -> Vec<bool> {
+        (0..args_len).map(|index| argument_binds_by_reference(sig, index)).collect()
+    }
+
     fn method_call_ref_params(&self, method: &str, args: &[Expr]) -> Option<Vec<bool>> {
         if args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_))) {
             return None;
@@ -196,18 +281,38 @@ impl Checker {
         if key == "__invoke" {
             return None;
         }
+        let cache_key = (key.clone(), args.len());
+        if let Some(cached) = self
+            .named_ref_params
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.get(&cache_key))
+        {
+            return cached.clone();
+        }
         let class_sigs = self.classes.values()
             .flat_map(|class| [class.methods.get(&key), class.static_methods.get(&key)]);
         let interface_sigs = self.interfaces.values()
             .flat_map(|interface| [interface.methods.get(&key), interface.static_methods.get(&key)]);
         let mut flags: Option<Vec<bool>> = None;
         for sig in class_sigs.chain(interface_sigs).flatten() {
+            #[cfg(test)]
+            CLASS_SCANS.with(|scans| scans.set(scans.get() + 1));
             let flags = flags.get_or_insert_with(|| vec![false; args.len()]);
             for (index, flag) in flags.iter_mut().enumerate() {
                 *flag |= argument_binds_by_reference(sig, index);
             }
         }
+        self.named_ref_params
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .insert(cache_key, flags.clone());
         flags
+    }
+
+    /// Drops the dynamic-receiver by-ref cache after a schema patch changes a signature.
+    pub(crate) fn invalidate_named_ref_params(&self) {
+        *self.named_ref_params.borrow_mut() = None;
     }
 
     /// Walks call arguments, recording the places passed to by-reference parameters.
@@ -267,4 +372,63 @@ fn is_place_shape(expr: &Expr) -> bool {
         ExprKind::Variable(_) | ExprKind::ArrayAccess { .. } | ExprKind::PropertyAccess { .. }
             | ExprKind::StaticPropertyAccess { .. }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// Repeated dynamic-receiver calls of one method name reuse the name-wide by-ref union.
+    ///
+    /// Symfony's web build resolves thousands of `$object->method()` calls by name, and each
+    /// resolution used to walk every class and interface. The cache is keyed by `(name, arity)`
+    /// and dropped at every checking round, so growing the operand chain must not multiply the
+    /// lookup walk.
+    #[test]
+    fn repeated_dynamic_method_calls_resolve_the_name_once() {
+        fn scans_for(calls: usize) -> usize {
+            let mut source = String::from("<?php\n");
+            for index in 0..50 {
+                source.push_str(&format!(
+                    "class R{index} {{ public function touch(int &$x) {{ $x = {index}; }} }}\n"
+                ));
+            }
+            source.push_str("function run($object) { $x = 0; $ok = true");
+            for _ in 0..calls {
+                source.push_str(" && $object->touch($x)");
+            }
+            source.push_str("; return $ok; }\n$o = new R0(); run($o);\n");
+            let tokens = crate::lexer::tokenize(&source).expect("tokenize the fixture");
+            let program = crate::parser::parse(&tokens).expect("parse the fixture");
+            super::reset_class_scans();
+            crate::types::check(&program).expect("check the fixture");
+            super::class_scans()
+        }
+        let one = scans_for(1);
+        let four = scans_for(4);
+        assert!(
+            four < one * 2,
+            "four dynamic calls scanned {four} classes versus {one} for one call"
+        );
+    }
+
+    /// A constructor call names its class: resolving its by-reference parameters must visit
+    /// that class and its parents, not every class in the program.
+    #[test]
+    fn a_known_constructor_does_not_scan_every_class() {
+        let mut source = String::from("<?php\n");
+        for index in 0..50 {
+            source.push_str(&format!(
+                "class C{index} {{ public function __construct(int &$x) {{ $x = {index}; }} }}\n"
+            ));
+        }
+        source.push_str(
+            "class Target { public function __construct(int &$x) { $x = 7; } }\n\
+             $x = 0; $object = new Target($x); echo $x;\n",
+        );
+        let tokens = crate::lexer::tokenize(&source).expect("tokenize the fixture");
+        let program = crate::parser::parse(&tokens).expect("parse the fixture");
+        super::reset_class_scans();
+        crate::types::check(&program).expect("check the fixture");
+        let scans = super::class_scans();
+        assert!(scans <= 8, "a known constructor scanned {scans} classes");
+    }
 }

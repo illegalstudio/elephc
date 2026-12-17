@@ -37,10 +37,33 @@ elephc chooses the narrowest execution path it can prove safe:
 | Eligible string literal with known scope writes | Lowered as an internal scope-aware EIR function using `EvalScopeGet` / `EvalScopeSet` | Core eval scope only; no interpreter bridge |
 | Dynamic source or a literal that requires runtime evaluation, for example to declare a class or resolve an include at runtime | Magician lowers the fragment to EvalIR and runs it through the bytecode engine or the tree walker | Persistent eval context, synchronized scopes, and `elephc_magician` |
 
-The compiler makes this decision per literal call. A program that needs
-runtime evaluation links Magician directly into the standalone binary. Use
-`--with-eval` to force-link Magician. Ordinary `eval()` calls select their
-execution path automatically.
+The compiler makes this decision per literal call. A program may therefore use
+`eval()` without linking Magician when every call is fully handled by the AOT
+paths. A program that needs interpreter fallback links the optional static
+bridge into the standalone binary; programs without that requirement do not.
+
+A default build never links the interpreter, wherever the `eval()` is written. A literal
+fragment the compiler lowers natively stays native. An `eval()` of a computed string, or
+of a literal the compiler cannot lower (one that declares a class, for instance), in the
+project or in a dependency (any file under a `vendor` directory), fails the build:
+
+```text
+error: the program still needs the interpreter (1 reason):
+  - eval() of a computed string (1 site: src/Calc.php:4)
+hint: rebuild with --with-eval, or enable eval in elephc.toml ([build] with = ["eval"])
+```
+
+Pass `--with-eval`, or put `with = ["eval"]` under `[build]` in the project's
+`elephc.toml`, to link the interpreter from the start of the same build; nothing is
+detected and relinked, and the choice covers the project's code and its dependencies alike.
+
+An `include` or `require` of a computed path (`require $file;`) is answered from the
+files the build compiled, without the interpreter.
+
+Every other construct only the interpreter can answer, such as a
+`ReflectionParameter` built from a name known at run time, fails the build the same
+way, listing each reason. A program that needs nothing dynamic, a Symfony
+application included, is compiled without the interpreter.
 
 CI runs dedicated eval suites covering native and interpreted execution on the
 three executable targets (macOS ARM64, Linux ARM64, and Linux x86_64).
@@ -229,7 +252,7 @@ nonempty native call-site path retained as the main entry. A query inside a
 nested include does not promote that included file ahead of main.
 `get_required_files()` is an alias and reports the same inventory, not a
 separate require history. Standalone contexts without a file path start empty.
-The AOT inventory remains a closed-world resolved-file manifest rather than a
+The AOT inventory remains a resolved-file manifest rather than a
 runtime include-execution history.
 
 ## Supported expressions

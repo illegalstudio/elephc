@@ -121,6 +121,14 @@ pub(super) fn prepare_boxed_array_receiver(
 ) -> Result<()> {
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable(name)?;
+    if matches!(receiver, ReceiverPlace::RefCell(_)) {
+        // A property aliased through a reference cell (`array_push($this->untyped, ..)`) holds
+        // a persistent reference wrapper around the array cell; the split and the mutation
+        // address the wrapped cell, and the store back publishes through the wrapper.
+        ctx.load_value_to_result(array)?;
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_deref_for_write");
+        ctx.store_result_value(array)?;
+    }
     receiver.prepare_consuming_storeback(ctx, array)?;
     ctx.load_value_to_reg(array, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
     abi::emit_call_label(ctx.emitter, "__rt_array_cell_ensure_unique");
@@ -306,6 +314,29 @@ pub(super) fn lower_boxed_array_key_sort(
         KeySortOrder::Ascending => "__rt_hash_ksort",
         KeySortOrder::Descending => "__rt_hash_krsort",
     };
+    abi::emit_call_label(ctx.emitter, helper);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
+    store_if_result(ctx, inst)
+}
+
+/// Sorts a boxed PHP array by value in place, keeping its keys (`asort()`, `arsort()`).
+///
+/// The same shape as [`lower_boxed_array_key_sort`]: the cell is promoted to a unique hash, whose
+/// entries the value sorter relinks. A declared `array` is boxed, so Twig's
+/// `$ops = array_combine(...); arsort($ops);` reaches this arm.
+pub(super) fn lower_boxed_array_value_sort(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    array: ValueId,
+    name: &str,
+    helper: &str,
+) -> Result<()> {
+    prepare_boxed_array_receiver(ctx, array, name)?;
+    let arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    ctx.load_value_to_reg(array, arg)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_cell_promote_to_hash");
+    require_valid_array_result(ctx, name);
+    abi::emit_reg_move(ctx.emitter, arg, abi::int_result_reg(ctx.emitter));
     abi::emit_call_label(ctx.emitter, helper);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
     store_if_result(ctx, inst)

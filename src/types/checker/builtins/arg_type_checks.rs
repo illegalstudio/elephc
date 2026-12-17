@@ -30,7 +30,10 @@ pub(crate) fn reject_hooked_array_args_at_string_params(
     for arg in cx.args {
         arg_types.push(cx.checker.infer_type(arg, cx.env)?);
     }
-    super::reject_array_at_string_param(cx.name, &def.params, def.variadic.is_some(), cx.args, &arg_types)
+    match super::reject_array_at_string_param(cx.name, &def.params, def.variadic.is_some(), cx.args, &arg_types) {
+        Some((span, message)) => Err(CompileError::new(span, &message)),
+        None => Ok(()),
+    }
 }
 
 /// Refuses an argument that php's declared parameter type rejects, for a hooked builtin whose

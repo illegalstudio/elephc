@@ -283,7 +283,9 @@ class mysqli {
         if ($this->optConnectTimeout > 0) {
             $_dsn = $_dsn . ";connect_timeout=" . $this->optConnectTimeout;
         }
-        // TLS: MYSQLI_CLIENT_SSL or any ssl_set() value enables it. Peer
+        // TLS: MYSQLI_CLIENT_SSL or any ssl_set() value enables it. The paths are
+        // percent-escaped ('%', ';', '=') so a ';' inside one survives the bridge's
+        // split on ';' (it decodes each value). Peer
         // verification follows mysqlnd: an explicit VERIFY / DONT_VERIFY client
         // flag wins, then MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, then the default —
         // verify when ssl_set() named any key/cert/CA/cipher, otherwise not.
@@ -291,11 +293,6 @@ class mysqli {
         $_sslFiles = $this->sslKey !== "" || $this->sslCert !== "" || $this->sslCa !== ""
             || $this->sslCapath !== "" || $this->sslCipher !== "";
         if (($flags & 2048) != 0 || ($flags & 1073741824) != 0 || $this->sslRequested) {
-            // The packed TLS config is split on ';' bridge-side without decoding,
-            // so a path containing ';' could smuggle a second key; reject it.
-            if (strpos($this->sslKey . $this->sslCert . $this->sslCa, ";") !== false) {
-                return $this->connectFailure(2026, "elephc mysqli: ssl_set() paths must not contain ';'", "HY000");
-            }
             $_verify = $_sslFiles ? 1 : 0;
             if ($this->optSslVerify >= 0) {
                 $_verify = $this->optSslVerify;
@@ -307,13 +304,13 @@ class mysqli {
                 $_verify = 0;
             }
             if ($this->sslCa !== "") {
-                $_sslConfig = $_sslConfig . "ca=" . $this->sslCa . ";";
+                $_sslConfig = $_sslConfig . "ca=" . $this->encodeDriverOption($this->sslCa) . ";";
             }
             if ($this->sslCert !== "") {
-                $_sslConfig = $_sslConfig . "cert=" . $this->sslCert . ";";
+                $_sslConfig = $_sslConfig . "cert=" . $this->encodeDriverOption($this->sslCert) . ";";
             }
             if ($this->sslKey !== "") {
-                $_sslConfig = $_sslConfig . "key=" . $this->sslKey . ";";
+                $_sslConfig = $_sslConfig . "key=" . $this->encodeDriverOption($this->sslKey) . ";";
             }
             $_sslConfig = $_sslConfig . "verify=" . $_verify . ";";
         }
@@ -364,7 +361,7 @@ class mysqli {
         if (count($this->optInitCommands) > 0) {
             $_initCommand = (string) $this->optInitCommands[0];
         }
-        $_conn = elephc_pdo_open_persistent($_dsn, $_persistent, 0, $_initCommand, $_sslConfig, $_foundRows, "", $_driverConfig);
+        $_conn = elephc_pdo_open_persistent($_dsn, $_persistent, 0, $_initCommand, $_sslConfig, $_foundRows, $_sslConfig . "|" . $_driverConfig, $_driverConfig);
         if ($_conn < 0) {
             $_raw = elephc_pdo_last_open_error();
             $_message = mysqli::__elephcServerMessage($_raw);

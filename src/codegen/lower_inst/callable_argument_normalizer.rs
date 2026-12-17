@@ -55,7 +55,7 @@ pub(in crate::codegen) fn emit_callable_argument_normalizer(
         let offset = ctx.local_offset(slot)?;
         abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
     }
-    super::callables::emit_runtime_mixed_callable_descriptor_value_with_type_error(
+    super::callables::emit_runtime_normalizer_descriptor_value(
         &mut ctx, helper_value(), "callable argument",
         "Argument must be a valid callback",
     )?;
@@ -69,14 +69,16 @@ pub(in crate::codegen) fn emit_callable_argument_normalizer(
 mod tests {
     use crate::codegen_support::platform::Target;
 
-    /// Multiple unrestricted boxed invocation sites reuse one complete candidate resolver.
+    /// Multiple unrestricted boxed invocation sites reuse one complete candidate resolver in a
+    /// program that links the eval bridge (the scope-aware open dispatcher serves the others).
     #[test]
     fn boxed_descriptor_invocations_share_candidate_tables_on_every_target() {
         let source = "<?php function sharedBoxedFirst(mixed $callback, array $args): mixed { \
             return call_user_func_array($callback, $args); } \
             function sharedBoxedSecond(mixed $callback, array $args): mixed { \
             return call_user_func_array($callback, $args); } \
-            function sharedBoxedTarget(string $value): string { return $value; }";
+            function sharedBoxedTarget(string $value): string { return $value; } \
+            $code = $argc > 0 ? 'return 1;' : ''; eval($code);";
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let module = crate::ir_lower::tests::lower_source_at_for_target(
                 source, std::path::Path::new("main.php"), std::path::Path::new("."),
@@ -122,8 +124,50 @@ mod tests {
             let string_miss = helper.lines().skip_while(|line|
                 !(line.contains("_mixed_string_descriptor_missing_") && line.ends_with(':')))
                 .skip(1).take_while(|line| !line.ends_with(':')).collect::<Vec<_>>().join("\n");
-            assert!(string_miss.contains("mixed_callable_value_not_callable"),
+            // The miss reaches the eval probe through the closure fallback's fatal label or, when
+            // the bridge can also declare plain functions, through the by-name eval adapter label.
+            assert!(string_miss.contains("mixed_callable_value_not_callable")
+                || string_miss.contains("mixed_callable_value_string_eval"),
                 "{name}: an unknown native name must reach the eval callback probe: {string_miss}");
+    }
+
+    /// A closed-world module that links the bridge for another reason (a dependency's
+    /// `spl_autoload_register`) must not route callable normalization through the eval scope ABI:
+    /// that hybrid state made the Symfony demo spin in `__elephc_eval_object_is_a`.
+    #[test]
+    fn a_no_interpreter_module_keeps_the_normalizer_off_the_eval_abi() {
+        let source = "<?php \
+            function sharedNoInterpreterFirst(mixed $callback, array $args): mixed { \
+                return call_user_func_array($callback, $args); } \
+            function sharedNoInterpreterSecond(mixed $callback, array $args): mixed { \
+                return call_user_func_array($callback, $args); }";
+        let target = Target::parse("macos-aarch64").unwrap();
+        let mut module = crate::ir_lower::tests::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            target,
+        );
+        module.no_interpreter = true;
+        module.required_runtime_features.eval_bridge = true;
+        let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        let body = assembly
+            .split_once(&format!("{}:\n", super::CALLABLE_ARGUMENT_NORMALIZER))
+            .expect("the shared normalizer is emitted")
+            .1;
+        // The next helper starts on an unindented label; instructions are indented.
+        let body = body
+            .split_inclusive('\n')
+            .take_while(|line| line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty())
+            .collect::<String>();
+        assert!(
+            body.contains("ret") || body.contains("bl "),
+            "the normalizer body was found: {body}"
+        );
+        assert!(
+            !body.contains("__elephc_eval_"),
+            "the closed-world normalizer must not call the eval scope ABI: {body}"
+        );
     }
 
     /// Verifies eval owner discovery on macOS ARM64.

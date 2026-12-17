@@ -8,7 +8,6 @@
 //! Key details:
 //! - Phase order controls diagnostics, available declarations, required libraries, and function-local environments.
 
-use std::collections::HashMap;
 
 use crate::errors::CompileError;
 use crate::parser::ast::Program;
@@ -32,13 +31,26 @@ impl Checker {
         &mut self,
         program: &Program,
     ) -> (TypeEnv, Vec<Vec<CompileError>>) {
-        loop {
+        // A store into a shared reference cell that the cell's first-store type cannot hold asks
+        // for the cell to be boxed (`cell_widening`), which takes another walk of the same body.
+        let mut cell_walk = self.begin_cell_walk(
+            super::super::cell_widening::body_has_cell_shapes(program),
+        );
+        crate::optimize::begin_body_probes();
+        let result = loop {
             let denials = self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE);
             let result = self.check_top_level_program_walk(program);
-            if self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
-                return result;
+            if self.cell_walk_repeats(&mut cell_walk) {
+                continue;
             }
-        }
+            if self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
+                break result;
+            }
+        };
+        self.end_cell_walk(cell_walk);
+        let probes = crate::optimize::end_body_probes();
+        self.top_level_probes.merge(probes);
+        result
     }
 
     /// Walks the top-level program once for `check_top_level_program`.
@@ -47,6 +59,15 @@ impl Checker {
         program: &Program,
     ) -> (TypeEnv, Vec<Vec<CompileError>>) {
         self.begin_promotable_walk(crate::types::TOP_LEVEL_SCOPE);
+        // This walk re-decides every generic call at top level. The first pass runs before the
+        // method bodies settle, so an argument typed `int` there (`identity((new C(7))->get())`
+        // over an untyped promoted property) can read `mixed` once they have: the later answer
+        // replaces the earlier one. Keeping the stale entries made the SAME call site resolve
+        // twice and trip the "two different generic instantiations" refusal, which is reserved
+        // for two calls the span cannot tell apart.
+        self.generic_call_sites.retain(|(scope, _), _| {
+            !crate::types::loop_storage_scope_is_within(scope, crate::types::TOP_LEVEL_SCOPE)
+        });
         let saved_eval_barrier_active = self.eval_barrier_active;
         self.eval_barrier_active = false;
         let saved_null_probe_scope = self.null_probe_scope_is_top_level;
@@ -64,10 +85,12 @@ impl Checker {
         // pass runs TWICE, so an inherited or leftover entry would also make the same name markable
         // in one pass and not the other.
         let saved_ref_params = std::mem::take(&mut self.active_ref_params);
+        let saved_element_reference_sources = std::mem::take(&mut self.element_reference_sources);
         let saved_external_ref_bindings =
             std::mem::take(&mut self.active_external_ref_bindings);
         let mut global_env = self.seed_global_env();
         self.definitely_bound_locals.extend(global_env.keys().cloned());
+        Self::seed_vivified_array_locals(&mut global_env, program);
         // The pre-scan has to decide before the first statement is checked: a marked local binds
         // boxed `Mixed` at its FIRST store. Top level has no parameters, so the by-reference and
         // declared-type exclusion sets the scan consults are empty — `enter_local_binding_scope`
@@ -75,7 +98,7 @@ impl Checker {
         // pre-bound storage OF ITS OWN either: `$argc`, `$argv`, the superglobals and the extern C
         // globals all live in program storage, and `name_is_seeded_program_storage` keeps the
         // marking off them outright.
-        self.run_mixed_storage_scan(program, &std::collections::HashMap::new());
+        self.run_mixed_storage_scan(program, &crate::fast_hash::FastMap::default());
         // A top-level local named by a `global` statement anywhere in the program is program
         // storage another scope reaches, so it cannot carry a per-body promotion decision.
         let mut candidates = super::super::promotable_arrays::find_candidates(self, program);
@@ -84,7 +107,7 @@ impl Checker {
         self.install_key_sort_alias_sites(program);
         self.converting_typed_locals = super::super::integer_locals::converting_typed_locals(program);
         self.integer_valued_locals = super::super::integer_locals::find(
-            self, program, &std::collections::HashMap::new(), &std::collections::HashSet::new(),
+            self, program, &Default::default(), &Default::default(),
         );
         let mut all_errors = Vec::with_capacity(program.len());
         // `(statement index, name, span)` for every null probe this pass tolerated, so the
@@ -109,6 +132,7 @@ impl Checker {
         self.eval_barrier_active = saved_eval_barrier_active;
         self.null_probe_scope_is_top_level = saved_null_probe_scope;
         self.active_ref_params = saved_ref_params;
+        self.element_reference_sources = saved_element_reference_sources;
         self.active_external_ref_bindings = saved_external_ref_bindings;
         self.exit_local_binding_scope(saved_local_binding_scope);
         self.end_promotable_walk(crate::types::TOP_LEVEL_SCOPE);
@@ -130,8 +154,8 @@ impl Checker {
         global_env: &mut TypeEnv,
         all_errors: &mut [Vec<CompileError>],
     ) {
-        let mut reported: std::collections::HashSet<(String, u32, u32)> =
-            std::collections::HashSet::new();
+        let mut reported: crate::fast_hash::FastSet<(String, u32, u32)> =
+            crate::fast_hash::FastSet::default();
         for (index, name, span) in probe_roots {
             match global_env.get(&name) {
                 // Never assigned at top level: seed the `null` binding lowering needs. The same
@@ -226,6 +250,30 @@ impl Checker {
             // and the provisional error it was written to discard reached the user instead.
             || (message.contains(" parameter $")
                 && message.ends_with(" expects callable, got null"))
+            || Self::is_stale_array_argument_error(message)
+            // Same placeholder-`int` cause as above: `function_exists($o->getCallable())` on an
+            // untyped getter is refused in the first pass only.
+            || message == "function_exists() first argument must be a string in AOT mode"
+            // `$n =& $o->getNode(); $n = new Node();` over an untyped `function &getNode()`: the
+            // first pass binds `$n` to the method's placeholder `int`, and a reference-bound local
+            // cannot be re-bound, so the store was refused although the real return type
+            // (`Node|null`) accepts it. Only a placeholder-`int` source is stale; any other
+            // source type is the binding's real type and stays an error.
+            || (message.starts_with("Type error: cannot reassign $")
+                && message.contains(" from int to "))
+    }
+
+    /// Returns true for a builtin's array-argument refusal, which the first pass raises against an
+    /// untyped method's PLACEHOLDER return type.
+    ///
+    /// Until `type_check_methods_until_stable` has walked a method's body, a `return $this->x;` is
+    /// typed `int` (`infer_return_type_syntactic`). The first top-level pass therefore refused
+    /// `count($o->get())`, `array_keys($o->get())`, `in_array($v, $o->get())`, ... even for a
+    /// property DECLARED `array`, although the final pass, with the real return type, accepts them.
+    fn is_stale_array_argument_error(message: &str) -> bool {
+        message.contains("() ")
+            && (message.ends_with("must be array")
+                || message == "count() argument must be array or Countable object")
     }
 
     /// Builds the initial `TypeEnv` with built-in globals `$argc`, `$argv`, and external globals.
@@ -234,7 +282,7 @@ impl Checker {
     /// `self.extern_globals` are inserted verbatim. The returned environment serves as the
     /// starting point for top-level type checking.
     fn seed_global_env(&self) -> TypeEnv {
-        let mut global_env: TypeEnv = HashMap::new();
+        let mut global_env: TypeEnv = TypeEnv::default();
         global_env.insert("argc".to_string(), PhpType::Int);
         global_env.insert("argv".to_string(), PhpType::Array(Box::new(PhpType::Str)));
         for name in crate::superglobals::SUPERGLOBALS {

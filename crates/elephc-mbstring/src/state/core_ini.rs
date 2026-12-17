@@ -44,7 +44,7 @@ impl CoreIni {
             let Some((_, value)) = overrides.iter().rev().find(|(name, _)| name == directive.name.as_bytes()) else { continue; };
             let accepted = match key {
                 Key::Separators => !value.is_empty(),
-                Key::FilterDefault | Key::FilterFlags => true,
+                Key::FilterDefault | Key::FilterFlags | Key::OutputBuffering => true,
                 Key::DisplayErrors => { state.display_errors = numeric::display_errors(value); true },
                 // `open_basedir`: any string is a legal value (php validates the paths only
                 // against real file access); empty means "no restriction" and stays valid.

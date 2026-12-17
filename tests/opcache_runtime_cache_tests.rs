@@ -93,6 +93,12 @@ fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
     compile_with_flags(dir, ini, &[])
 }
 
+/// [`compile`] with the interpreter linked (`--with-eval`), for the fixtures whose program needs
+/// it: a build without it fails with the reasons instead of linking it.
+fn compile_runtime_tier_default(dir: &Path, ini: &[&str]) -> PathBuf {
+    compile_runtime_tier(dir, ini, &[])
+}
+
 /// The same, with extra CLI flags ahead of the `--ini` assignments.
 ///
 /// `--php-version` is the one that matters here. A program whose behaviour depends on the
@@ -108,8 +114,25 @@ fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
 /// detector staying silent and the program getting a wrong value — but it is a real cost of
 /// the conservative rule and worth seeing stated next to the tests that pay it.
 fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
+    compile_with_world(dir, ini, flags, false)
+}
+
+/// The same, linking the interpreter (`--with-eval`) so the RUNTIME script cache
+/// exists. A default build of a program whose only dynamic code is a literal `eval()` or a
+/// `opcache_compile_file()` stays no-interpreter: it links no interpreter, answers a readable
+/// file's compile with `true` without caching it, and so has no runtime tier to pin. The tests
+/// that pin that tier link it explicitly.
+fn compile_runtime_tier(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
+    compile_with_world(dir, ini, flags, true)
+}
+
+/// Shared body of [`compile_with_flags`] and [`compile_runtime_tier`].
+fn compile_with_world(dir: &Path, ini: &[&str], flags: &[&str], interpreter: bool) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
     cmd.arg("build");
+    if interpreter {
+        cmd.arg("--with-eval");
+    }
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
@@ -117,6 +140,9 @@ fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
     for flag in flags {
         cmd.arg(flag);
     }
+    // The suite tells a program's output from its warnings by stream; php's default stdout
+    // display is pinned by `tests/display_errors_tests.rs`.
+    cmd.arg("--ini").arg("display_errors=stderr");
     for assignment in ini {
         cmd.arg("--ini").arg(assignment);
     }
@@ -280,9 +306,10 @@ echo 'cached=', (opcache_is_script_cached($p) ? '1' : '0'), "\n";
     );
     fs::write(dir.join("main.php"), source).unwrap();
 
-    let bin = compile(
+    let bin = compile_runtime_tier(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
+        &[],
     );
     let out = run_binary(&bin);
 
@@ -332,7 +359,7 @@ echo 'broken_cached=', (opcache_is_script_cached(__DIR__ . '/broken.php') ? '1' 
     )
     .unwrap();
 
-    let bin = compile(
+    let bin = compile_runtime_tier_default(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
     );
@@ -435,7 +462,7 @@ echo 'after_compile=', (opcache_is_script_cached($c) ? '1' : '0'), "\n";
     )
     .unwrap();
 
-    let bin = compile(
+    let bin = compile_runtime_tier_default(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
     );
@@ -496,7 +523,7 @@ echo 'absent_eval=', (eval('return opcache_is_script_cached($q);') ? '1' : '0'),
     )
     .unwrap();
 
-    let bin = compile(
+    let bin = compile_runtime_tier_default(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
     );
@@ -526,7 +553,7 @@ fn a_dynamically_included_file_reaches_the_status_array() {
     let dir = make_test_dir("opcache_rt_status");
     write_dynamic_fixture(&dir, STATUS_PROBE);
 
-    let output = run_binary(&compile(&dir, &["opcache.enable_cli=1"]));
+    let output = run_binary(&compile_runtime_tier_default(&dir, &["opcache.enable_cli=1"]));
 
     assert_eq!(field(&output, "status"), "array");
     // The entry file is the manifest's single member; the dynamic include adds one more.
@@ -559,7 +586,7 @@ echo 'rate=', $s['opcache_statistics']['opcache_hit_rate'], "\n";
 "#,
     );
 
-    let output = run_binary(&compile(&dir, &["opcache.enable_cli=1"]));
+    let output = run_binary(&compile_runtime_tier_default(&dir, &["opcache.enable_cli=1"]));
 
     // One cold fill, then one warm serve.
     assert_eq!(field(&output, "misses"), "1");
@@ -635,7 +662,7 @@ fn a_default_cli_binary_still_reports_no_status() {
     let dir = make_test_dir("opcache_rt_default");
     write_dynamic_fixture(&dir, STATUS_PROBE);
 
-    let output = run_binary(&compile(&dir, &[]));
+    let output = run_binary(&compile_runtime_tier_default(&dir, &[]));
 
     assert_eq!(field(&output, "status"), "false");
 }
@@ -667,7 +694,7 @@ echo 'num=', $s['opcache_statistics']['num_cached_scripts'], "\n";
 "#,
     );
 
-    let output = run_binary(&compile(&dir, &["opcache.enable_cli=1"]));
+    let output = run_binary(&compile_runtime_tier_default(&dir, &["opcache.enable_cli=1"]));
 
     assert_eq!(field(&output, "pending"), "1", "the latch is the only thing that moves");
     assert_eq!(field(&output, "restarts"), "0", "counted at the restart, not the schedule");
@@ -711,7 +738,7 @@ echo "inside_keys=", implode(",", array_keys($inside)), "\n";
 "#,
     );
 
-    let output = run_binary(&compile(&dir, &["opcache.enable_cli=1"]));
+    let output = run_binary(&compile_runtime_tier_default(&dir, &["opcache.enable_cli=1"]));
 
     for key in ["type", "num", "misses", "scripts", "keys"] {
         assert_eq!(
@@ -764,7 +791,7 @@ echo 'num=', eval('$s = opcache_get_status(); return $s["opcache_statistics"]["n
 "#,
     );
 
-    let output = run_binary(&compile(
+    let output = run_binary(&compile_runtime_tier_default(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
     ));
@@ -819,7 +846,7 @@ echo 'after=', (opcache_is_script_cached($p) ? '1' : '0'), "\n";
         ),
     );
 
-    let binary = compile_with_flags(
+    let binary = compile_runtime_tier(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
         &["--php-version", "8.5"],
@@ -894,7 +921,7 @@ echo 'r=', (is_array(eval('return \opcache_get_status();')) ? 'array' : 'false')
 "#,
     );
 
-    let output = run_binary(&compile_with_flags(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &["opcache.enable_cli=1"],
         &["--php-version", "8.5"],
@@ -962,7 +989,7 @@ echo 'from_env=', is_array($from_env) ? 'array' : 'false', "\n";
 fn assert_literal_eval_runtime_callable_names(mode: &str, ini: &[&str], expected: &str) {
     let dir = make_test_dir("opcache_rt_literal_callable");
     write_dynamic_fixture(&dir, LITERAL_EVAL_RUNTIME_CALLABLE_PROBE);
-    let binary = compile_with_flags(&dir, ini, &["--php-version", "8.5", mode]);
+    let binary = compile_runtime_tier(&dir, ini, &["--php-version", "8.5", mode]);
     let (output, stderr) = run_binary_with_env(&binary, "REVIEW_FUNCTION", "opcache_get_status");
     assert_eq!(field(&output, "computed"), expected, "{mode}: {output}\n{stderr}");
     assert_eq!(field(&output, "from_env"), expected, "{mode}: {output}\n{stderr}");
@@ -1118,7 +1145,7 @@ echo 'still=', (opcache_is_script_cached($p) ? '1' : '0'), "\n";
 "#,
     );
 
-    let output = run_binary(&compile(
+    let output = run_binary(&compile_runtime_tier_default(
         &dir,
         &[
             "opcache.enable_cli=1",
@@ -1159,7 +1186,7 @@ echo 'second=', var_export(opcache_compile_file($p), true), "\n";
 "#,
     );
 
-    let output = run_binary(&compile_with_flags(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
@@ -1408,7 +1435,7 @@ echo "keys=", $s["opcache_statistics"]["max_cached_keys"], "\n";
     )
     .unwrap();
 
-    let out = run_binary(&compile_with_flags(
+    let out = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
@@ -1488,7 +1515,7 @@ echo 'r=', (opcache_is_script_cached($p) ? 'true' : 'false'), "\n";
 "#,
     );
 
-    let output = run_binary(&compile_with_flags(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
@@ -1526,7 +1553,7 @@ echo 'cufa=', var_export(eval('$f = "opcache_" . "is_script_cached"; return call
 "#,
     );
 
-    let output = run_binary(&compile_with_flags(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
         &["--php-version", "8.5"],
@@ -1612,7 +1639,7 @@ echo 'still_cached=', (opcache_is_script_cached($p) ? '1' : '0'), "\n";
 "#,
         );
 
-        let output = run_binary(&compile(
+        let output = run_binary(&compile_runtime_tier_default(
             &dir,
             &[
                 "opcache.enable_cli=1",
@@ -1659,7 +1686,7 @@ echo 'misses=', $s['opcache_statistics']['misses'], "\n";
 fn a_freshly_written_file_is_run_but_not_cached() {
     let dir = make_test_dir("opcache_fup_fresh");
     write_dynamic_fixture(&dir, FRESH_FILE_PROBE);
-    let binary = compile(
+    let binary = compile_runtime_tier_default(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=100000"],
     );
@@ -1689,7 +1716,7 @@ fn a_freshly_written_file_is_run_but_not_cached() {
 fn zero_file_update_protection_caches_a_fresh_file() {
     let dir = make_test_dir("opcache_fup_off");
     write_dynamic_fixture(&dir, FRESH_FILE_PROBE);
-    let binary = compile(
+    let binary = compile_runtime_tier_default(
         &dir,
         &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
     );
@@ -1734,13 +1761,14 @@ echo "full=", $status["cache_full"] ? "1" : "0", "\n";
     )
     .unwrap();
 
-    let output = run_binary(&compile(
+    let output = run_binary(&compile_runtime_tier(
         &dir,
         &[
             "opcache.enable_cli=1",
             "opcache.file_update_protection=0",
             "opcache.max_accelerated_files=200",
         ],
+        &[],
     ));
     assert_eq!(field(&output, "cached"), "210", "output:\n{output}");
     assert_eq!(field(&output, "num"), "211", "output:\n{output}");

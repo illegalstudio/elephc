@@ -21,12 +21,18 @@ mod dsl;
 mod functions;
 mod validators;
 
-pub(crate) use detect::program_uses_gmp;
 
 use crate::parser::ast::{CType, Program, Stmt};
 #[cfg(test)]
 use crate::parser::ast::{StmtKind, TypeExpr};
 use crate::synthetic_class::{e_int, e_str, extern_fn, s_const};
+
+/// Whether `program` references the GMP surface: the autoload prelude probe's detector, so a
+/// vendor class the entry never names (league/uri's `IPv4\GMPCalculator`) still gets the helpers
+/// its `gmp_*` calls lower to.
+pub(crate) fn program_uses_surface(program: &[Stmt]) -> bool {
+    detect::program_uses_gmp(program)
+}
 
 /// Injects the GMP surface when the program references it or `force` is set.
 ///
@@ -191,7 +197,7 @@ mod tests {
     #[test]
     fn synthetic_surface_declares_every_function() {
         let program = declarations();
-        let mut names = std::collections::HashSet::new();
+        let mut names = crate::fast_hash::FastSet::default();
         for statement in &program {
             if let StmtKind::FunctionDecl { name, .. } = &statement.kind {
                 names.insert(name.as_str());

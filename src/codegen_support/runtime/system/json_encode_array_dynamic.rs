@@ -56,11 +56,14 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
         "__rt_json_arr_dyn_integer_tree",
     );
 
-    emitter.instruction("sub sp, sp, #112");                                    // allocate stack space for array metadata and element scratch values
+    emitter.instruction("sub sp, sp, #128");                                    // allocate stack space for array metadata, element scratch values, and recursion record
     emitter.instruction("stp x29, x30, [sp, #96]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #96");                                    // establish the helper stack frame
     emitter.instruction("str x19, [sp, #88]");                                  // preserve caller x19 before caching active JSON flags
     emitter.instruction("str x0, [sp, #0]");                                    // save the source array pointer
+    emitter.instruction("add x1, sp, #112");                                    // address of this frame's recursion record
+    emitter.instruction("bl __rt_json_recursion_enter");                        // reject a container already being encoded
+    emitter.instruction("cbnz x2, __rt_json_arr_dyn_recursion_found");          // duplicate identity reports JSON_ERROR_RECURSION
 
     // -- enter the recursion-depth check so JSON_ERROR_DEPTH fires when
     //    the user-supplied $depth limit is exceeded --
@@ -220,19 +223,22 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_json_encode_bool");                            // encode the bool element as true/false
     emitter.instruction("b __rt_json_arr_dyn_copy");                            // copy the encoded element into concat_buf
 
+    // A nested array's encoder follows its HEAP KIND, not the element tag: an `Array(Mixed)`
+    // value promoted to a hash by a mixed-key write keeps the list tag it was stored under.
     emitter.label("__rt_json_arr_dyn_value_array");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source array pointer
-    emitter.instruction("ldr x4, [sp, #40]");                                   // reload the loop index
-    emitter.instruction("add x4, x4, #3");                                      // skip the 24-byte array header
-    emitter.instruction("ldr x0, [x0, x4, lsl #3]");                            // load the nested array pointer from the 8-byte array slot
-    emitter.instruction("bl __rt_json_encode_array_dynamic");                   // encode the nested indexed array recursively
-    emitter.instruction("b __rt_json_arr_dyn_copy");                            // copy the encoded nested array into concat_buf
-
     emitter.label("__rt_json_arr_dyn_value_assoc");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source array pointer
     emitter.instruction("ldr x4, [sp, #40]");                                   // reload the loop index
     emitter.instruction("add x4, x4, #3");                                      // skip the 24-byte array header
-    emitter.instruction("ldr x0, [x0, x4, lsl #3]");                            // load the nested associative-array pointer from the 8-byte array slot
+    emitter.instruction("ldr x0, [x0, x4, lsl #3]");                            // load the nested container pointer from the 8-byte array slot
+    emitter.instruction("mov x11, x0");                                         // keep the container across the heap-kind probe (it clobbers x0, x9, x10)
+    emitter.instruction("bl __rt_heap_kind");                                   // x0 = 3 for a hash, 2 for an indexed array
+    emitter.instruction("cmp x0, #3");                                          // is the nested container a hash?
+    emitter.instruction("mov x0, x11");                                         // restore the nested container pointer
+    emitter.instruction("b.eq __rt_json_arr_dyn_value_hash");                   // hashes encode through the assoc helper
+    emitter.instruction("bl __rt_json_encode_array_dynamic");                   // encode the nested indexed array recursively
+    emitter.instruction("b __rt_json_arr_dyn_copy");                            // copy the encoded nested array into concat_buf
+    emitter.label("__rt_json_arr_dyn_value_hash");
     emitter.instruction("bl __rt_json_encode_assoc");                           // encode the nested associative array recursively
     emitter.instruction("b __rt_json_arr_dyn_copy");                            // copy the encoded nested hash into concat_buf
 
@@ -265,6 +271,11 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
     emitter.instruction("str x4, [sp, #40]");                                   // persist the updated loop index
     emitter.instruction("b __rt_json_arr_dyn_loop");                            // continue encoding the remaining elements
 
+    emitter.label("__rt_json_arr_dyn_recursion_found");
+    emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address before returning null
+    emitter.instruction("add sp, sp, #128");                                    // release the helper stack frame
+    emitter.instruction("b __rt_json_recursion_found");                         // record recursion and return the JSON null slice
+
     emitter.label("__rt_json_arr_dyn_close");
     emitter.instruction("add x0, sp, #48");                                     // address of the output-buffer descriptor
     emitter.instruction("mov x1, #1");                                          // room for the closing byte
@@ -285,9 +296,12 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_json_depth_exit");                             // decrement _json_active_depth so a sibling encoder can re-enter cleanly
     emitter.instruction("add x0, sp, #48");                                     // address of the output-buffer descriptor
     emitter.instruction("bl __rt_strbuf_finish");                               // x1/x2 = encoded array, _concat_off published
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_seen_head");
+    emitter.instruction("ldr x10, [sp, #120]");                                 // reload the previously active recursion head
+    emitter.instruction("str x10, [x9]");                                       // pop this array from the active recursion chain
     emitter.instruction("ldr x19, [sp, #88]");                                  // restore caller x19 after using it as the flag cache
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #112");                                    // release the helper stack frame
+    emitter.instruction("add sp, sp, #128");                                    // release the helper stack frame
     emitter.instruction("ret");                                                 // return the encoded JSON slice in x1/x2
 }
 
@@ -319,9 +333,13 @@ fn emit_json_encode_array_dynamic_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving JSON-array scratch space
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for array metadata and concat-buffer cursors
-    emitter.instruction("sub rsp, 96");                                         // reserve local slots plus the output-buffer descriptor at [rbp - 96] (a 16-byte multiple keeps every call SysV-aligned)
+    emitter.instruction("sub rsp, 112");                                        // reserve local slots, output buffer, and recursion record (a 16-byte multiple keeps every call SysV-aligned)
     emitter.instruction("mov QWORD PTR [rbp - 64], r15");                       // preserve caller r15 before caching active JSON flags
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the source array pointer across nested JSON helper calls
+    emitter.instruction("lea rdi, [rbp - 112]");                                // address of this frame's recursion record
+    emitter.instruction("call __rt_json_recursion_enter");                      // reject a container already being encoded
+    emitter.instruction("test rcx, rcx");                                       // did the recursion check find this array active?
+    emitter.instruction("jnz __rt_json_arr_dyn_recursion_found_x");             // duplicate identity reports JSON_ERROR_RECURSION
 
     // Enter the recursion-depth check before any output is produced.
     emitter.instruction("call __rt_json_depth_enter");                          // increment _json_active_depth and throw on overflow when requested
@@ -469,19 +487,21 @@ fn emit_json_encode_array_dynamic_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_json_encode_bool");                          // encode the bool element as the JSON literals true/false
     emitter.instruction("jmp __rt_json_arr_dyn_copy");                          // copy the encoded JSON element into concat_buf
 
+    // A nested array's encoder follows its heap kind, not the element tag: see the ARM64 twin.
     emitter.label("__rt_json_arr_dyn_value_array");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer before loading the nested indexed-array payload
-    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the current indexed-array element index before computing the nested-array slot address
+    emitter.label("__rt_json_arr_dyn_value_assoc");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer before loading the nested container
+    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the current indexed-array element index before computing the nested slot address
     emitter.instruction("add r10, 3");                                          // skip the 24-byte indexed-array header to land on the first payload slot
-    emitter.instruction("mov rax, QWORD PTR [rax + r10 * 8]");                  // load the nested indexed-array pointer from the indexed-array storage slot
+    emitter.instruction("mov rax, QWORD PTR [rax + r10 * 8]");                  // load the nested container pointer from the indexed-array storage slot
+    emitter.instruction("mov r11, rax");                                        // keep the container across the heap-kind probe (it clobbers rax, rcx, rdx)
+    emitter.instruction("call __rt_heap_kind");                                 // eax = 3 for a hash, 2 for an indexed array
+    emitter.instruction("cmp rax, 3");                                          // is the nested container a hash?
+    emitter.instruction("mov rax, r11");                                        // restore the nested container pointer
+    emitter.instruction("je __rt_json_arr_dyn_value_hash_linux_x86_64");        // hashes encode through the assoc helper
     emitter.instruction("call __rt_json_encode_array_dynamic");                 // encode the nested indexed-array recursively into a JSON slice
     emitter.instruction("jmp __rt_json_arr_dyn_copy");                          // copy the encoded nested JSON element into concat_buf
-
-    emitter.label("__rt_json_arr_dyn_value_assoc");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer before loading the nested associative-array payload
-    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the current indexed-array element index before computing the nested-hash slot address
-    emitter.instruction("add r10, 3");                                          // skip the 24-byte indexed-array header to land on the first payload slot
-    emitter.instruction("mov rax, QWORD PTR [rax + r10 * 8]");                  // load the nested associative-array pointer from the indexed-array storage slot
+    emitter.label("__rt_json_arr_dyn_value_hash_linux_x86_64");
     emitter.instruction("call __rt_json_encode_assoc");                         // encode the nested associative array recursively into a JSON slice
     emitter.instruction("jmp __rt_json_arr_dyn_copy");                          // copy the encoded nested JSON element into concat_buf
 
@@ -513,6 +533,11 @@ fn emit_json_encode_array_dynamic_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add QWORD PTR [rbp - 48], 1");                         // advance the indexed-array element loop counter to the next payload slot
     emitter.instruction("jmp __rt_json_arr_dyn_loop");                          // continue encoding the remaining indexed-array elements
 
+    emitter.label("__rt_json_arr_dyn_recursion_found_x");
+    emitter.instruction("add rsp, 112");                                        // release the local JSON-array scratch frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("jmp __rt_json_recursion_found");                       // record recursion and return the JSON null slice
+
     emitter.label("__rt_json_arr_dyn_close");
     emitter.instruction("lea rdi, [rbp - 96]");                                 // address of the output-buffer descriptor
     emitter.instruction("mov esi, 1");                                          // room for the closing byte
@@ -535,8 +560,11 @@ fn emit_json_encode_array_dynamic_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_json_depth_exit");                           // decrement _json_active_depth so a sibling encoder can re-enter cleanly
     emitter.instruction("lea rdi, [rbp - 96]");                                 // address of the output-buffer descriptor
     emitter.instruction("call __rt_strbuf_finish");                             // rax/rdx = encoded array, _concat_off published
+    abi::emit_symbol_address(emitter, "r10", "_json_seen_head");
+    emitter.instruction("mov r11, QWORD PTR [rbp - 104]");                      // reload the previously active recursion head
+    emitter.instruction("mov QWORD PTR [r10], r11");                            // pop this array from the active recursion chain
     emitter.instruction("mov r15, QWORD PTR [rbp - 64]");                       // restore caller r15 after using it as the flag cache
-    emitter.instruction("add rsp, 96");                                         // release the local JSON-array scratch frame before returning to generated code
+    emitter.instruction("add rsp, 112");                                        // release the local JSON-array scratch frame before returning to generated code
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to generated code
     emitter.instruction("ret");                                                 // return the encoded JSON array slice in the x86_64 string result registers
 }

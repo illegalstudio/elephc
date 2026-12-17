@@ -1,11 +1,13 @@
 //! Purpose:
-//! Covers typed scalar, object, and interface continuations in native empty lowering.
+//! Covers typed scalar, object, and interface continuations in native empty lowering, quiet
+//! property isset chains through missing elements, and boxed Mixed property array appends.
 //!
 //! Called from:
 //! - Codegen CI with managed libxml2.
 //!
 //! Key details:
 //! - Ordinary scalar receivers must never produce a native XML method call.
+//! - Every fixture checks a clean heap and that quiet probes emit no warnings.
 
 use crate::support::*;
 
@@ -23,15 +25,111 @@ erasedPresenceProbe($xml);
 erasedPresenceProbe(['id' => 1, 0 => null]);
 erasedPresenceProbe('ab');
 erasedPresenceProbe(null);
-unset($xml);
+class ErasedPresenceMapping { public ?string $declared = null; }
+class ErasedPresenceMeta { public array $map = []; }
+$meta = new ErasedPresenceMeta();
+$key = 'missing';
+var_dump(isset($meta->map[$key]->declared));
+var_dump(isset($meta->map[$key]->declared) && $meta->map[$key]->declared === 'X');
+function erasedBoxRef(mixed $object, string $name): void { $alias = &$object->{$name}; }
+class ErasedPresenceBox { public array $items = []; }
+class ErasedPresenceHolder {
+    public ErasedPresenceBox $box;
+    public function __construct() { $this->box = new ErasedPresenceBox(); }
+}
+$holder = new ErasedPresenceHolder();
+erasedBoxRef(new stdClass(), 'x');
+$holder->box->items[] = 'added';
+echo 'items=', implode(',', $holder->box->items), '|';
+unset($xml, $meta, $holder);
 "#);
     assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
     assert_eq!(out.stdout, concat!(
         "bool(true)\nbool(true)\nbool(false)\nbool(false)\n",
         "bool(true)\nbool(false)\nbool(false)\nbool(false)\n",
         "bool(false)\nbool(true)\nbool(false)\nbool(true)\n",
-        "bool(false)\nbool(false)\nbool(false)\nbool(false)\nD|",
+        "bool(false)\nbool(false)\nbool(false)\nbool(false)\n",
+        "bool(false)\nbool(false)\nitems=added|D|",
     ));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
+}
+
+/// Property isset probes through missing map elements stay quiet in a reflection-style driver,
+/// including dynamic names, nested chains and nullsafe receivers, while direct probes match PHP.
+#[test]
+fn test_simplexml_isset_property_chain_through_missing_elements_is_quiet() {
+    if skip_without_xml_native("test_simplexml_isset_property_chain_through_missing_elements_is_quiet") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class XmlIssetDriverMarker extends SimpleXMLElement {}
+class XmlIssetMeta { public array $map = []; }
+class XmlIssetReflectionDriver {
+    public function __construct(private XmlIssetMeta $meta) {}
+    public function inspect(object $target, array $names): array {
+        $found = [];
+        foreach ($names as $name) {
+            if (isset($target->{$name}) || isset($this->meta->map[$name]->{$name})) {
+                $found[] = $name;
+            }
+        }
+        return $found;
+    }
+}
+$meta = new XmlIssetMeta();
+$key = 'missing';
+$name = 'declared';
+$driver = new XmlIssetReflectionDriver($meta);
+$object = new stdClass();
+$object->present = 'yes';
+echo json_encode($driver->inspect($object, ['present', 'absent'])), '|';
+var_dump(isset($meta->map[$key]->declared));
+var_dump(isset($meta->map[$key]->{$name}));
+var_dump(isset($meta->map[$key]->child->declared));
+var_dump(isset($meta->map[$key]?->declared));
+var_dump(isset($meta->map[$key]['nested']->declared));
+echo (new XmlIssetDriverMarker('<r><present/></r>'))->present->getName(), '|';
+unset($meta, $driver, $object);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, concat!(
+        "[\"present\"]|bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n",
+        "present|",
+    ));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Undefined array key"), "{}", out.stderr);
+}
+
+/// A boxed Mixed property array append keeps the array attached to its shared receiver/owner,
+/// for typed Mixed and untyped properties, aliases, reference aliases and mixed-receiver writes.
+#[test]
+fn test_simplexml_boxed_mixed_property_append_preserves_shared_owner() {
+    if skip_without_xml_native("test_simplexml_boxed_mixed_property_append_preserves_shared_owner") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class XmlVariantMarker extends SimpleXMLElement {}
+class XmlVariantInner { public array $items = []; }
+class XmlVariantMixed { public mixed $box; }
+class XmlVariantUntyped { public $box; }
+function xmlVariantAppend(mixed $holder, string $value): void { $holder->box->items[] = $value; }
+$mixed = new XmlVariantMixed();
+$mixed->box = new XmlVariantInner();
+$mixed->box->items = ['seed'];
+$alias = $mixed->box;
+$mixed->box->items[] = 'one';
+xmlVariantAppend($mixed, 'two');
+echo implode(',', $alias->items), '|';
+$untyped = new XmlVariantUntyped();
+$untyped->box = new XmlVariantInner();
+$untyped->box->items[] = 'three';
+echo implode(',', $untyped->box->items), '|';
+$ref = &$mixed->box;
+$ref->items[] = 'four';
+echo implode(',', $mixed->box->items), '|';
+echo (new XmlVariantMarker('<r/>'))->getName(), '|';
+unset($mixed, $alias, $untyped, $ref);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "seed,one,two|three|seed,one,two,four|r|");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
     assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
 }
@@ -353,11 +451,20 @@ for ($i = 0; $i < 4; $i++) {
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// XML capability must not turn unsupported erased storage unsets into discarded-copy mutations.
+/// XML capability must not turn an erased static unset into a discarded-copy mutation: the
+/// key leaves the static property itself (main lowers an untyped static hash directly, so this
+/// shape is supported rather than refused; php -n prints `r|0`).
 #[test]
 fn test_simplexml_erased_unset_storage_is_rejected() {
-    assert_erased_unset_storage_is_rejected("test_simplexml_erased_unset_storage_is_rejected",
-        "class ErasedStaticUnset { public static mixed $data = ['a' => 1]; } unset(ErasedStaticUnset::$data['a']);");
+    if skip_without_xml_native("test_simplexml_erased_unset_storage_is_rejected") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$xml = simplexml_load_string('<r/>'); echo $xml->getName();
+class ErasedStaticUnset { public static mixed $data = ['a' => 1]; }
+unset(ErasedStaticUnset::$data['a']);
+echo '|', count(ErasedStaticUnset::$data);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "r|0");
 }
 
 /// Runtime-named erased properties keep the explicit unsupported-storage diagnostic.
@@ -396,20 +503,21 @@ fn assert_erased_unset_storage_is_rejected(test: &str, body: &str) {
     assert!(error.contains("unset target shape"), "{error}");
 }
 
-/// An erased array element is refused at runtime while the original parent remains unchanged.
+/// An erased array element is shortened in place, like php: the element is read, shortened and
+/// written back. Oracle: `php -n` prints `{"a":{"c":2}}` (the refusal this test used to pin is
+/// php-incompatible).
 #[test]
 fn test_simplexml_erased_nested_array_unset_preserves_unsupported_storage() {
     if skip_without_xml_native("test_simplexml_erased_nested_array_unset_preserves_unsupported_storage") { return; }
     let out = compile_and_run_with_heap_debug(r#"<?php
 $xml = new SimpleXMLElement('<r/>');
 $data = json_decode('{"a":{"b":1,"c":2}}', true);
-try { unset($data['a']['b']); }
-catch (Error $error) { echo $error->getMessage(), '|'; }
+unset($data['a']['b']);
 echo json_encode($data);
-unset($xml, $data, $error);
+unset($xml, $data);
 "#);
     assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "Unsupported unset(): erased array storage has no attached removal path|{\"a\":{\"b\":1,\"c\":2}}");
+    assert_eq!(out.stdout, "{\"a\":{\"c\":2}}");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 

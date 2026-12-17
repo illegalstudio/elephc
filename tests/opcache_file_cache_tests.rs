@@ -79,6 +79,7 @@ fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
 fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
     cmd.arg("build");
+    cmd.arg("--with-eval");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
@@ -87,7 +88,7 @@ fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
         cmd.arg("--ini").arg(assignment);
     }
     cmd.args(flags);
-    let output = cmd.output().expect("failed to spawn elephc");
+    let output = crate::output_with_requested_eval(&mut cmd).expect("failed to spawn elephc");
     assert!(
         output.status.success(),
         "compilation failed:\nstdout: {}\nstderr: {}",
@@ -382,12 +383,14 @@ fn the_bad_directory_fatal_precedes_the_program() {
 /// that never reaches the bridge at run time", which is a strictly wider set.
 #[test]
 fn a_const_folded_eval_never_reaches_the_validation() {
+    let _eval = crate::with_eval();
     assert_native_literal_eval_skips_validation("--ir-opt=on");
 }
 
 /// Native literal eval keeps the dynamic cache dormant with EIR optimization disabled too.
 #[test]
 fn a_const_folded_eval_never_reaches_the_validation_without_ir_optimization() {
+    let _eval = crate::with_eval();
     assert_native_literal_eval_skips_validation("--ir-opt=off");
 }
 
@@ -767,10 +770,12 @@ fn file_cache_operations_link_the_bridge_only_under_a_file_cache() {
         cmd.arg(dir.join("main.php")).arg("--emit-asm");
         cmd.arg("--ini").arg("opcache.enable_cli=1");
         if with_file_cache {
+            // The file-cache operations are answered by the interpreter: asked for explicitly.
+            cmd.arg("--with-eval");
             cmd.arg("--ini")
                 .arg(format!("opcache.file_cache={}", cache.display()));
         }
-        let output = cmd.output().expect("failed to spawn elephc");
+        let output = crate::output_with_requested_eval(&mut cmd).expect("failed to spawn elephc");
         assert!(
             output.status.success(),
             "compilation failed:\n{}",
@@ -798,6 +803,7 @@ fn file_cache_operations_link_the_bridge_only_under_a_file_cache() {
 /// connection.
 #[test]
 fn a_web_worker_survives_its_file_cache_directory_being_removed() {
+    let _eval = crate::with_eval();
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
@@ -824,7 +830,7 @@ fn a_web_worker_survives_its_file_cache_directory_being_removed() {
     ] {
         cmd.arg("--ini").arg(assignment);
     }
-    let output = cmd.output().expect("failed to spawn elephc");
+    let output = crate::output_with_requested_eval(&mut cmd).expect("failed to spawn elephc");
     assert!(
         output.status.success(),
         "compilation failed:\n{}",

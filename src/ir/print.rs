@@ -18,9 +18,27 @@ use crate::ir::value::{Ownership, ValueId};
 
 /// Prints a complete module in deterministic textual EIR format.
 pub fn print_module(module: &Module) -> String {
+    let mut bytes = Vec::new();
+    write_module(module, &mut bytes).expect("writing to a Vec cannot fail");
+    String::from_utf8(bytes).expect("EIR text is UTF-8")
+}
+
+/// Writes a complete module in the textual EIR format of [`print_module`], one function at a time.
+///
+/// Only one function's text is alive at once, so printing a framework-scale module does not
+/// build its whole (multi-gigabyte) text in memory before the first byte is written.
+pub fn write_module(module: &Module, sink: &mut dyn std::io::Write) -> std::io::Result<()> {
     let mut out = String::new();
     let _ = writeln!(out, "module target={} {{", module.target);
+    if let Some(catalog) = module.source_catalog() {
+        out.push_str("  sources {\n");
+        for (id, source) in catalog.iter() {
+            let _ = writeln!(out, "    source[{}] = {:?}", id.as_raw(), source.canonical_path);
+        }
+        out.push_str("  }\n");
+    }
     print_data_pool(&mut out, &module.data);
+    sink.write_all(out.as_bytes())?;
     for function in module
         .functions
         .iter()
@@ -31,10 +49,11 @@ pub fn print_module(module: &Module) -> String {
         .chain(module.extern_callback_trampolines.iter())
         .chain(module.runtime_callable_invokers.iter())
     {
+        out.clear();
         print_function_into(&mut out, function, &module.data);
+        sink.write_all(out.as_bytes())?;
     }
-    out.push_str("}\n");
-    out
+    sink.write_all(b"}\n")
 }
 
 /// Prints one function with an empty data pool context.
@@ -180,8 +199,26 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::StringOffsetCast => {
             let _ = write!(out, " string_offset_cast");
         }
+        Immediate::PropNotUnset(data) => {
+            let _ = write!(out, " prop_not_unset data[{}]", data.as_raw());
+        }
+        Immediate::MagicSetUnsetSlot => {
+            let _ = write!(out, " magic_set_unset_slot");
+        }
+        Immediate::ArithmeticOperandChecked(data) => {
+            let _ = write!(out, " arithmetic_operand_checked data[{}]", data.as_raw());
+        }
+        Immediate::ArithmeticOperand => {
+            let _ = write!(out, " arithmetic_operand");
+        }
         Immediate::ImplicitIntCast => {
             let _ = write!(out, " implicit_int_cast");
+        }
+        Immediate::WeakFloatToInt => {
+            let _ = write!(out, " weak_float_to_int");
+        }
+        Immediate::InPlacePropertyWrite => {
+            let _ = write!(out, " in_place_property_write");
         }
         Immediate::PromotableArray => {
             let _ = write!(out, " promotable_array");
@@ -197,6 +234,35 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         }
         Immediate::Data(id) => {
             let _ = write!(out, " data[{}]", id.as_raw());
+        }
+        Immediate::Source(id) => {
+            let _ = write!(out, " source[{}]", id.as_raw());
+        }
+        Immediate::IncludeFrame(frame) => {
+            let _ = write!(
+                out,
+                " include_frame[{}:{}:slot{}]",
+                frame.source.as_raw(),
+                if frame.required { "require_once" } else { "include_once" },
+                frame.slot
+            );
+        }
+        Immediate::ClassLikeActivation(activation) => {
+            let _ = write!(out, " declaration[{}:{}:{}:{:?}:data[{}]]",
+                activation.source.as_raw(), activation.site.line, activation.site.col,
+                activation.kind, activation.name.as_raw());
+            if activation.starts_inactive { out.push_str(" inactive"); }
+        }
+        Immediate::UnresolvedSource(path) => {
+            let _ = write!(out, " unresolved_source[{:?}]", path);
+        }
+        Immediate::NominalObject { target, boundary } => {
+            let _ = write!(
+                out,
+                " nominal_object[{}:{:?}]",
+                target.as_raw(),
+                boundary
+            );
         }
         Immediate::LocalSlot(id) => {
             let _ = write!(out, " slot[{}]", id.as_raw());
@@ -323,6 +389,14 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         }
         Immediate::TypeName(id) => {
             let _ = write!(out, " type_name[{}]", id.as_raw());
+        }
+        Immediate::ParameterType { name, strict_types } => {
+            let _ = write!(
+                out,
+                " parameter_type[{}] strict_types={}",
+                name.as_raw(),
+                strict_types
+            );
         }
         Immediate::Capacity(capacity) => {
             let _ = write!(out, " capacity={}", capacity);

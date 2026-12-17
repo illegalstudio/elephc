@@ -66,13 +66,22 @@ pub(super) fn lower_echo(ctx: &mut LoweringContext<'_, '_>, expr: &Expr, span: S
     if ctx.builder.insertion_block_is_terminated() {
         return;
     }
-    ctx.emit_void(
-        Op::EchoValue,
-        vec![value.value],
-        None,
-        Op::EchoValue.default_effects(),
-        Some(span),
-    );
+    // An array echoes as "Array" after php's "Array to string conversion" warning, which names
+    // the echo's own file and line: the instruction publishes its site like any warning raiser.
+    // A boxed value decides at run time, and may hold that array or a NAN float (php 8.5 warns
+    // "unexpected NAN value was coerced to string"), so it names its own site too.
+    let mut effects = Op::EchoValue.default_effects();
+    if matches!(
+        ctx.builder.value_php_type(value.value).codegen_repr(),
+        PhpType::Array(_)
+            | PhpType::AssocArray { .. }
+            | PhpType::Iterable
+            | PhpType::Mixed
+            | PhpType::Union(_)
+    ) {
+        effects |= crate::ir::Effects::MAY_WARN;
+    }
+    ctx.emit_void(Op::EchoValue, vec![value.value], None, effects, Some(span));
     if ctx.value_needs_release_after_use(value) {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }

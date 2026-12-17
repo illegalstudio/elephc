@@ -101,7 +101,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "group",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::Int]),
                 default: None,
                 by_ref: false,
             },
@@ -175,7 +175,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "user",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::Int]),
                 default: None,
                 by_ref: false,
             },
@@ -282,6 +282,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 name: "to",
                 ty: TypeSpec::Str,
                 default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -686,6 +692,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "length",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -721,6 +733,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 name: "flags",
                 ty: TypeSpec::Int,
                 default: Some(DefaultSpec::Int(0)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -842,7 +860,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "data",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Mixed,
                 default: None,
                 by_ref: false,
             },
@@ -850,6 +868,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 name: "flags",
                 ty: TypeSpec::Int,
                 default: Some(DefaultSpec::Int(0)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -1192,6 +1216,31 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         requirements: &[],
     },
     BuiltinContract {
+        id: BuiltinId::from_canonical_name("flush"),
+        name: "flush",
+        area: Area::Io,
+        module: PhpModule::Standard,
+        since: None,
+        kind: BuiltinKind::Function,
+        params: &[
+        ],
+        variadic: None,
+        variadic_by_ref: false,
+        min_args: None,
+        max_args: None,
+        arity_error: None,
+        returns: TypeSpec::Void,
+        by_ref_return: false,
+        summary: "Flushes the SAPI write buffer, which elephc does not have.",
+        examples: &[
+        ],
+        php_manual: Some("function.flush"),
+        deprecation: None,
+        extension: false,
+        internal: false,
+        requirements: &[],
+    },
+    BuiltinContract {
         id: BuiltinId::from_canonical_name("fnmatch"),
         name: "fnmatch",
         area: Area::Io,
@@ -1430,6 +1479,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 name: "data",
                 ty: TypeSpec::Str,
                 default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "length",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -1771,6 +1826,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "length",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -2050,6 +2111,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "flags",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Int(0)),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -2300,7 +2367,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "group",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::Int]),
                 default: None,
                 by_ref: false,
             },
@@ -2337,7 +2404,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "user",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::Int]),
                 default: None,
                 by_ref: false,
             },
@@ -2481,6 +2548,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 name: "recursive",
                 ty: TypeSpec::Bool,
                 default: Some(DefaultSpec::Bool(false)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -2869,6 +2942,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -3128,6 +3207,18 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "use_include_path",
+                ty: TypeSpec::Bool,
+                default: Some(DefaultSpec::Bool(false)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -3277,6 +3368,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -3370,6 +3467,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -3399,6 +3502,18 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 name: "directory",
                 ty: TypeSpec::Str,
                 default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "sorting_order",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Int(0)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],
@@ -4832,6 +4947,46 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            // `$error_code` and `$error_message` are php's out-parameters, and php writes BOTH
+            // on every outcome -- `0` and `''` when the connection succeeds, the OS error and
+            // its text when it does not -- so a caller may read them unconditionally. They are
+            // `Mixed` rather than `Int`/`Str` for the same reason `fsockopen`'s are: an omitted
+            // by-reference parameter needs a boxed cell the callee can fill with anything.
+            ParamSpec {
+                name: "error_code",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: true,
+            },
+            ParamSpec {
+                name: "error_message",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: true,
+            },
+            ParamSpec {
+                name: "timeout",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
+            // `STREAM_CLIENT_CONNECT`, spelled as its value. A `DefaultSpec::Constant` here
+            // PANICS the interpreter the first time eval materializes the default -- only
+            // prelude-provided contracts may name a constant (`eval_default_value` in
+            // `crates/elephc-magician/src/interpreter/builtins/spec.rs`) -- and nothing refuses
+            // it at build time, so the failure surfaces as a fatal in a running program.
+            ParamSpec {
+                name: "flags",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Int(4)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
@@ -5090,8 +5245,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
-            // php's stub declares both error outputs untyped and nullable. elephc accepts them
-            // so the call arity matches PHP; the runtime lowering does not write them back yet.
+            // php's out-parameters, as for `stream_socket_client`.
             ParamSpec {
                 name: "error_code",
                 ty: TypeSpec::Mixed,
@@ -5103,6 +5257,19 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 ty: TypeSpec::Mixed,
                 default: Some(DefaultSpec::Null),
                 by_ref: true,
+            },
+            // `STREAM_SERVER_BIND | STREAM_SERVER_LISTEN`, spelled as its value.
+            ParamSpec {
+                name: "flags",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Int(12)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
             },
         ],
         variadic: None,
@@ -5434,13 +5601,13 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "mtime",
-                ty: TypeSpec::Nullable(&TypeSpec::Int),
+                ty: TypeSpec::NullableInt,
                 default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
             ParamSpec {
                 name: "atime",
-                ty: TypeSpec::Nullable(&TypeSpec::Int),
+                ty: TypeSpec::NullableInt,
                 default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
@@ -5504,6 +5671,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 name: "filename",
                 ty: TypeSpec::Str,
                 default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
                 by_ref: false,
             },
         ],

@@ -436,18 +436,18 @@ class Child extends C {}
 function run(mixed $c, mixed $x): void {
     $callable = [$c, "__construct"];
     try { $callable($x); echo "accepted\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    catch (TypeError $e) { echo preg_replace("~(, called in ).* (on line \\d+)~", "\$1FILE \$2", $e->getMessage()), "\n"; }
     echo $c->calls, "\n"; var_dump($c->v);
 }
 $c = new Child(null);
 run($c, null); run($c, false); run($c, true); run($c, 0); run($c, ""); run($c, new stdClass());
 "#), concat!(
         "accepted\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, false given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, true given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, int given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, string given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, stdClass given\n2\nNULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, false given, called in FILE on line 6\n2\nNULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, true given, called in FILE on line 6\n2\nNULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, int given, called in FILE on line 6\n2\nNULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, string given, called in FILE on line 6\n2\nNULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, stdClass given, called in FILE on line 6\n2\nNULL\n",
     ));
 }
 
@@ -459,16 +459,16 @@ class C { public int $calls = 0; public function __construct(public false $v) { 
 function run(mixed $c, mixed $x): void {
     $callable = [$c, "__construct"];
     try { $callable($x); echo "accepted\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    catch (TypeError $e) { echo preg_replace("~(, called in ).* (on line \\d+)~", "\$1FILE \$2", $e->getMessage()), "\n"; }
     echo $c->calls, "\n"; var_dump($c->v);
 }
 $c = new C(false);
 run($c, false); run($c, true); run($c, 0); run($c, new stdClass());
 "#), concat!(
         "accepted\n2\nbool(false)\n",
-        "C::__construct(): Argument #1 ($v) must be of type false, true given\n2\nbool(false)\n",
-        "C::__construct(): Argument #1 ($v) must be of type false, int given\n2\nbool(false)\n",
-        "C::__construct(): Argument #1 ($v) must be of type false, stdClass given\n2\nbool(false)\n",
+        "C::__construct(): Argument #1 ($v) must be of type false, true given, called in FILE on line 5\n2\nbool(false)\n",
+        "C::__construct(): Argument #1 ($v) must be of type false, int given, called in FILE on line 5\n2\nbool(false)\n",
+        "C::__construct(): Argument #1 ($v) must be of type false, stdClass given, called in FILE on line 5\n2\nbool(false)\n",
     ));
 }
 
@@ -481,13 +481,13 @@ class Wide extends C { public function m(bool $v): void { var_dump($v); } }
 function run(mixed $c, mixed $x): void {
     $callable = [$c, "m"];
     try { $callable($x); echo "accepted\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    catch (TypeError $e) { echo preg_replace("~(, called in ).* (on line \\d+)~", "\$1FILE \$2", $e->getMessage()), "\n"; }
 }
 $c = new C(); run($c, false); run($c, true); run($c, 0); run(new Wide(), true);
 "#), concat!(
         "accepted\n",
-        "C::m(): Argument #1 ($v) must be of type false, true given\n",
-        "C::m(): Argument #1 ($v) must be of type false, int given\n",
+        "C::m(): Argument #1 ($v) must be of type false, true given, called in FILE on line 6\n",
+        "C::m(): Argument #1 ($v) must be of type false, int given, called in FILE on line 6\n",
         "bool(true)\naccepted\n",
     ));
 }
@@ -500,12 +500,12 @@ class C { public int $calls = 0; public function __construct(public null $v) { $
 class Child extends C {}
 function run(mixed $callable, mixed $x): void {
     try { $callable($x); echo "accepted\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    catch (TypeError $e) { echo preg_replace("~(, called in ).* (on line \\d+)~", "\$1FILE \$2", $e->getMessage()), "\n"; }
 }
 $c = new Child(null); $callback = $c->__construct(...);
 run($callback, 0); echo $c->calls, "\n";
 run($callback, null); echo $c->calls, "\n"; var_dump($c->v);
-"#), "C::__construct(): Argument #1 ($v) must be of type null, int given\n1\naccepted\n2\nNULL\n");
+"#), "C::__construct(): Argument #1 ($v) must be of type null, int given, called in FILE on line 5\n1\naccepted\n2\nNULL\n");
 }
 
 /// Named null arguments reject before construction and release earlier coerced string owners.
@@ -519,13 +519,13 @@ class C {
 function run(mixed $c, mixed $x): void {
     $callable = [$c, "__construct"];
     try { call_user_func_array($callable, ["v" => $x, "prefix" => 123]); echo "accepted\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    catch (TypeError $e) { echo preg_replace("~(, called in ).* (on line \\d+)~", "\$1FILE \$2", $e->getMessage()), "\n"; }
 }
 $c = new C("seed", null);
 run($c, new stdClass()); echo $c->calls, "|", $c->prefix, "\n"; var_dump($c->v);
 run($c, null); echo $c->calls, "|", $c->prefix, "\n"; var_dump($c->v);
 "#), concat!(
-        "C::__construct(): Argument #2 ($v) must be of type null, stdClass given\n",
+        "C::__construct(): Argument #2 ($v) must be of type null, stdClass given, called in FILE on line 8\n",
         "1|seed\nNULL\naccepted\n2|123\nNULL\n",
     ));
 }
@@ -540,14 +540,14 @@ class Child extends C {}
 class Wide extends C { public static function m(bool $v): void { echo "wide\n"; } }
 function run(mixed $callable, mixed $x): void {
     try { $callable($x); echo "accepted\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    catch (TypeError $e) { echo preg_replace("~(, called in ).* (on line \\d+)~", "\$1FILE \$2", $e->getMessage()), "\n"; }
 }
 run("accept_false", true);
 run([Child::class, "m"], true);
 run([Wide::class, "m"], true);
 "#), concat!(
-        "accept_false(): Argument #1 ($v) must be of type false, true given\n",
-        "C::m(): Argument #1 ($v) must be of type false, true given\n",
+        "accept_false(): Argument #1 ($v) must be of type false, true given, called in FILE on line 7\n",
+        "C::m(): Argument #1 ($v) must be of type false, true given, called in FILE on line 7\n",
         "wide\naccepted\n",
     ));
 }
@@ -560,9 +560,9 @@ class C { public int $calls = 0; public function __construct(public null $v) { $
 function run(mixed $c): void {
     $callable = [$c, "__construct"];
     try { $callable(42); echo "accepted\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    catch (TypeError $e) { echo preg_replace("~(, called in ).* (on line \\d+)~", "\$1FILE \$2", $e->getMessage()), "\n"; }
     echo $c->calls, "\n"; var_dump($c->v);
 }
 $c = new C(null); run($c);
-"#), "C::__construct(): Argument #1 ($v) must be of type null, int given\n1\nNULL\n");
+"#), "C::__construct(): Argument #1 ($v) must be of type null, int given, called in FILE on line 5\n1\nNULL\n");
 }

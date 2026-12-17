@@ -96,7 +96,7 @@ pub(super) fn lower_requested(module: &mut Module) {
             BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => PhpType::Bool,
             _ => PhpType::Mixed,
         };
-        let signature = FunctionSig {
+        let signature = FunctionSig { decl_line: 0,
             params: vec![("left".into(), PhpType::Mixed), ("right".into(), PhpType::Mixed)],
             param_type_exprs: vec![Some(t_mixed()); 2], param_attributes: vec![Vec::new(); 2],
             defaults: vec![None; 2], return_type: result_type, declared_return: true,

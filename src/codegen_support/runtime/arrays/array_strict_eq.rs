@@ -20,7 +20,12 @@
 //! - Homogeneous packed scalar arrays store int/float/bool inline under one array-wide value_type
 //!   (0), so their elements compare by raw payload bits; heterogeneous arrays box each element
 //!   (value_type 7) and keep full per-element type precision.
+//! - Each active comparison links its two array pointers into `__rt_array_compare_chain`. Meeting
+//!   either operand again throws PHP's catchable `Nesting level too deep - recursive dependency?`
+//!   Error instead of recursing until the native stack overflows; the chain is popped on every
+//!   return and cleared before the unwinder abandons the native compare frames.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -44,11 +49,56 @@ use crate::codegen_support::platform::Arch;
 pub fn emit_array_strict_eq(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_array_strict_eq_linux_x86_64(emitter);
-        return;
+    } else {
+        emit_array_strict_eq_aarch64(emitter);
+        emit_array_iter_next_aarch64(emitter);
     }
+    emit_array_compare_recursive(emitter);
+}
 
-    emit_array_strict_eq_aarch64(emitter);
-    emit_array_iter_next_aarch64(emitter);
+/// Emits `__rt_array_compare_recursive`, which raises PHP's catchable
+/// `Error("Nesting level too deep - recursive dependency?")` and enters the runtime unwinder.
+///
+/// The compare frames that detected the cycle have already restored their own registers and
+/// stack, so the helper runs with the same linkage it would have had as a normal call.
+fn emit_array_compare_recursive(emitter: &mut Emitter) {
+    let arm = emitter.target.arch == Arch::AArch64;
+    emitter.blank();
+    emitter.comment("--- runtime: array_compare_recursive ---");
+    emitter.label_global("__rt_array_compare_recursive");
+    emitter.instruction(if arm { "stp x29, x30, [sp, #-16]!" } else { "sub rsp, 8" }); // preserve linkage and align exception allocation
+    crate::codegen_support::throwable_layout::emit_allocate(emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
+    if arm {
+        emitter.instruction("mov x9, #6");                                      // stamp a runtime object owner
+        emitter.instruction("str x9, [x0, #-8]");                               // publish the heap kind before acquiring an object handle
+    } else {
+        abi::emit_load_int_immediate(emitter, "r10", crate::codegen_support::sentinels::x86_64_heap_kind_word(6) as i64);
+        emitter.instruction("mov QWORD PTR [rax - 8], r10");                    // publish the canonical object heap kind
+    }
+    abi::emit_call_label(emitter, "__rt_object_handle_acquire");
+    abi::emit_load_symbol_to_reg(emitter, if arm { "x9" } else { "r10" }, "_spl_error_class_id", 0);
+    emitter.instruction(if arm { "str x9, [x0]" } else { "mov QWORD PTR [rax], r10" }); // identify the catchable PHP Error class
+    abi::emit_symbol_address(emitter, if arm { "x9" } else { "r10" }, "_array_strict_eq_recursive_msg");
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(
+        emitter,
+        if arm { "x0" } else { "rax" },
+        if arm { "x9" } else { "r10" },
+    ); // borrow the immutable diagnostic bytes
+    let len = crate::codegen_support::runtime::data::ARRAY_STRICT_EQ_RECURSIVE_MSG.len();
+    if arm {
+        emitter.instruction(&format!("mov x9, #{len}"));                        // preserve the exact PHP diagnostic length
+        crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9");                               // publish message length beside its pointer
+        emitter.instruction("str xzr, [x0, #24]");                              // default the exception code to zero
+        emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                              // initialize the previous exception to null
+    } else {
+        crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", &len.to_string());       // publish the exact PHP diagnostic length
+        emitter.instruction("mov QWORD PTR [rax + 24], 0");                     // default the exception code to zero
+        emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                     // initialize the previous exception to null
+    }
+    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, if arm { "x0" } else { "rax" });
+    abi::emit_store_reg_to_symbol(emitter, if arm { "x0" } else { "rax" }, "_exc_value", 0);
+    emitter.instruction(if arm { "ldp x29, x30, [sp], #16" } else { "add rsp, 8" }); // retire local linkage before entering the unwinder
+    emitter.instruction(if arm { "b __rt_throw_current" } else { "jmp __rt_throw_current" }); // propagate Error to the nearest PHP handler
 }
 
 /// Emits the AArch64 `__rt_array_strict_eq` deep-equality driver.
@@ -59,7 +109,7 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
 
     // -- frame: 128 bytes; slots for both Mixed value cells, the left key/cursor spills, and the
     //    callee-saved loop state preserved across the iterator/compare calls --
-    emitter.instruction("sub sp, sp, #128");                                    // allocate the deep-compare stack frame
+    emitter.instruction("sub sp, sp, #160");                                    // allocate the deep-compare stack frame and the recursion node
     emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
     emitter.instruction("add x29, sp, #112");                                   // establish the helper stack frame
     emitter.instruction("stp x19, x20, [sp, #80]");                             // preserve callee-saved registers for the array pointers
@@ -71,7 +121,29 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x19, x0");                                         // x19 = left array/hash pointer
     emitter.instruction("mov x20, x1");                                         // x20 = right array/hash pointer
     emitter.instruction("cmp x0, x1");                                          // identical heap pointers are trivially strictly equal
-    emitter.instruction("b.eq __rt_array_strict_eq_true");                      // short-circuit copy-on-write shared arrays
+    emitter.instruction("b.eq __rt_array_strict_eq_true_unmarked");             // short-circuit copy-on-write shared arrays without marking
+    // -- recursion guard: PHP throws instead of comparing an array already on this path --
+    abi::emit_load_symbol_to_reg(emitter, "x9", "__rt_array_compare_chain", 0); // x9 = innermost active comparison node
+    emitter.instruction("str x9, [sp, #128]");                                  // node.previous = the chain this frame extends
+    emitter.instruction("str x19, [sp, #136]");                                 // node.left = this comparison's left array
+    emitter.instruction("str x20, [sp, #144]");                                 // node.right = this comparison's right array
+    emitter.label("__rt_array_strict_eq_recursion_check");
+    emitter.instruction("cbz x9, __rt_array_strict_eq_recursion_push");         // the chain end: no operand is active
+    emitter.instruction("ldr x10, [x9, #8]");                                   // the active node's left array
+    emitter.instruction("cmp x10, x19");                                        // is the left operand already being compared?
+    emitter.instruction("b.eq __rt_array_strict_eq_recursive");                 // PHP raises its nested-dependency Error
+    emitter.instruction("cmp x10, x20");                                        // is the right operand already being compared?
+    emitter.instruction("b.eq __rt_array_strict_eq_recursive");                 // PHP raises its nested-dependency Error
+    emitter.instruction("ldr x10, [x9, #16]");                                  // the active node's right array
+    emitter.instruction("cmp x10, x19");                                        // is the left operand already being compared?
+    emitter.instruction("b.eq __rt_array_strict_eq_recursive");                 // PHP raises its nested-dependency Error
+    emitter.instruction("cmp x10, x20");                                        // is the right operand already being compared?
+    emitter.instruction("b.eq __rt_array_strict_eq_recursive");                 // PHP raises its nested-dependency Error
+    emitter.instruction("ldr x9, [x9]");                                        // walk to the enclosing comparison node
+    emitter.instruction("b __rt_array_strict_eq_recursion_check");              // keep looking for either operand
+    emitter.label("__rt_array_strict_eq_recursion_push");
+    emitter.instruction("add x9, sp, #128");                                    // publish this frame's node as the chain head
+    abi::emit_store_reg_to_symbol(emitter, "x9", "__rt_array_compare_chain", 0);
     emitter.instruction("ldr x9, [x0]");                                        // x9 = left element count (header word 0)
     emitter.instruction("ldr x10, [x1]");                                       // x10 = right element count (header word 0)
     emitter.instruction("cmp x9, x10");                                         // arrays of different length are never strictly equal
@@ -118,6 +190,10 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_array_strict_eq_true");                      // both exhausted together -> strictly equal
     emitter.instruction("b __rt_array_strict_eq_false");                        // right still has entries -> unequal
 
+    emitter.label("__rt_array_strict_eq_true_unmarked");
+    emitter.instruction("mov x0, #1");                                          // identical pointers are strictly equal
+    emitter.instruction("b __rt_array_strict_eq_epilogue");                     // leave without popping a recursion node
+
     emitter.label("__rt_array_strict_eq_true");
     emitter.instruction("mov x0, #1");                                          // report strict structural equality
     emitter.instruction("b __rt_array_strict_eq_done");                         // fall through to the shared epilogue
@@ -126,11 +202,25 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // report that the arrays are not strictly equal
 
     emitter.label("__rt_array_strict_eq_done");
+    emitter.instruction("ldr x9, [sp, #128]");                                  // recover the enclosing comparison node
+    abi::emit_store_reg_to_symbol(emitter, "x9", "__rt_array_compare_chain", 0); // pop this frame from the recursion chain
+
+    emitter.label("__rt_array_strict_eq_epilogue");
     emitter.instruction("ldp x21, x22, [sp, #96]");                             // restore the cursor callee-saved registers
     emitter.instruction("ldp x19, x20, [sp, #80]");                             // restore the array-pointer callee-saved registers
     emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #128");                                    // release the deep-compare stack frame
+    emitter.instruction("add sp, sp, #160");                                    // release the deep-compare stack frame
     emitter.instruction("ret");                                                 // return the strict-equality boolean in x0
+
+    emitter.label("__rt_array_strict_eq_recursive");
+    // Every native comparison frame is abandoned by the unwind, so the chain restarts empty.
+    abi::emit_load_int_immediate(emitter, "x9", 0);
+    abi::emit_store_reg_to_symbol(emitter, "x9", "__rt_array_compare_chain", 0);
+    emitter.instruction("ldp x21, x22, [sp, #96]");                             // restore the cursor callee-saved registers
+    emitter.instruction("ldp x19, x20, [sp, #80]");                             // restore the array-pointer callee-saved registers
+    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #160");                                    // release the deep-compare stack frame
+    emitter.instruction("b __rt_array_compare_recursive");                      // raise PHP's nested-dependency Error
 }
 
 /// Emits the AArch64 `__rt_array_iter_next` uniform logical iterator.
@@ -224,7 +314,7 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r13");                                            // preserve callee-saved r13 (right array pointer)
     emitter.instruction("push r14");                                            // preserve callee-saved r14 (left cursor)
     emitter.instruction("push r15");                                            // preserve callee-saved r15 (right cursor)
-    emitter.instruction("sub rsp, 96");                                         // reserve the Mixed value cells and key/cursor spill slots
+    emitter.instruction("sub rsp, 128");                                        // reserve the Mixed value cells, spill slots, and the recursion node
     // -- every nested array re-enters here: below the stack floor, raise PHP's comparison Error --
     crate::codegen_support::runtime::compare::stack_error::emit_stack_check(emitter, "__rt_array_strict_eq_level_ok", None);
     emitter.label("__rt_array_strict_eq_level_ok");
@@ -232,7 +322,30 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rdi");                                        // r12 = left array/hash pointer
     emitter.instruction("mov r13, rsi");                                        // r13 = right array/hash pointer
     emitter.instruction("cmp rdi, rsi");                                        // identical heap pointers are trivially strictly equal
-    emitter.instruction("je __rt_array_strict_eq_true");                        // short-circuit copy-on-write shared arrays
+    emitter.instruction("je __rt_array_strict_eq_true_unmarked");               // short-circuit copy-on-write shared arrays without marking
+    // -- recursion guard: PHP throws instead of comparing an array already on this path --
+    abi::emit_load_symbol_to_reg(emitter, "r11", "__rt_array_compare_chain", 0); // r11 = innermost active comparison node
+    emitter.instruction("mov QWORD PTR [rsp + 80], r11");                       // node.previous = the chain this frame extends
+    emitter.instruction("mov QWORD PTR [rsp + 88], r12");                       // node.left = this comparison's left array
+    emitter.instruction("mov QWORD PTR [rsp + 96], r13");                       // node.right = this comparison's right array
+    emitter.label("__rt_array_strict_eq_recursion_check");
+    emitter.instruction("test r11, r11");                                       // does an enclosing comparison exist?
+    emitter.instruction("je __rt_array_strict_eq_recursion_push");              // the chain end: no operand is active
+    emitter.instruction("mov rax, QWORD PTR [r11 + 8]");                        // the active node's left array
+    emitter.instruction("cmp rax, r12");                                        // is the left operand already being compared?
+    emitter.instruction("je __rt_array_strict_eq_recursive");                   // PHP raises its nested-dependency Error
+    emitter.instruction("cmp rax, r13");                                        // is the right operand already being compared?
+    emitter.instruction("je __rt_array_strict_eq_recursive");                   // PHP raises its nested-dependency Error
+    emitter.instruction("mov rax, QWORD PTR [r11 + 16]");                       // the active node's right array
+    emitter.instruction("cmp rax, r12");                                        // is the left operand already being compared?
+    emitter.instruction("je __rt_array_strict_eq_recursive");                   // PHP raises its nested-dependency Error
+    emitter.instruction("cmp rax, r13");                                        // is the right operand already being compared?
+    emitter.instruction("je __rt_array_strict_eq_recursive");                   // PHP raises its nested-dependency Error
+    emitter.instruction("mov r11, QWORD PTR [r11]");                            // walk to the enclosing comparison node
+    emitter.instruction("jmp __rt_array_strict_eq_recursion_check");            // keep looking for either operand
+    emitter.label("__rt_array_strict_eq_recursion_push");
+    emitter.instruction("lea rax, [rsp + 80]");                                 // publish this frame's node as the chain head
+    abi::emit_store_reg_to_symbol(emitter, "rax", "__rt_array_compare_chain", 0);
     emitter.instruction("mov rax, QWORD PTR [rdi]");                            // rax = left element count (header word 0)
     emitter.instruction("cmp rax, QWORD PTR [rsi]");                            // arrays of different length are never strictly equal
     emitter.instruction("jne __rt_array_strict_eq_false");                      // reject on count mismatch
@@ -285,6 +398,10 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_strict_eq_true");                        // both exhausted together -> strictly equal
     emitter.instruction("jmp __rt_array_strict_eq_false");                      // right still has entries -> unequal
 
+    emitter.label("__rt_array_strict_eq_true_unmarked");
+    emitter.instruction("mov eax, 1");                                          // identical pointers are strictly equal
+    emitter.instruction("jmp __rt_array_strict_eq_epilogue");                   // leave without popping a recursion node
+
     emitter.label("__rt_array_strict_eq_true");
     emitter.instruction("mov eax, 1");                                          // report strict structural equality
     emitter.instruction("jmp __rt_array_strict_eq_done");                       // fall through to the shared epilogue
@@ -293,13 +410,29 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // report that the arrays are not strictly equal
 
     emitter.label("__rt_array_strict_eq_done");
-    emitter.instruction("add rsp, 96");                                         // release the Mixed value cells and spill slots
+    emitter.instruction("mov r11, QWORD PTR [rsp + 80]");                       // recover the enclosing comparison node
+    abi::emit_store_reg_to_symbol(emitter, "r11", "__rt_array_compare_chain", 0); // pop this frame from the recursion chain
+
+    emitter.label("__rt_array_strict_eq_epilogue");
+    emitter.instruction("add rsp, 128");                                        // release the Mixed value cells, spill slots, and recursion node
     emitter.instruction("pop r15");                                             // restore callee-saved r15
     emitter.instruction("pop r14");                                             // restore callee-saved r14
     emitter.instruction("pop r13");                                             // restore callee-saved r13
     emitter.instruction("pop r12");                                             // restore callee-saved r12
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the strict-equality boolean in rax
+
+    emitter.label("__rt_array_strict_eq_recursive");
+    // Every native comparison frame is abandoned by the unwind, so the chain restarts empty.
+    emitter.instruction("xor r11d, r11d");                                      // clear the active comparison chain
+    abi::emit_store_reg_to_symbol(emitter, "r11", "__rt_array_compare_chain", 0);
+    emitter.instruction("add rsp, 128");                                        // release the deep-compare stack frame
+    emitter.instruction("pop r15");                                             // restore callee-saved r15
+    emitter.instruction("pop r14");                                             // restore callee-saved r14
+    emitter.instruction("pop r13");                                             // restore callee-saved r13
+    emitter.instruction("pop r12");                                             // restore callee-saved r12
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("jmp __rt_array_compare_recursive");                    // raise PHP's nested-dependency Error
 
     // -- uniform logical iterator --
     emitter.blank();
@@ -369,4 +502,45 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, rdi");                                        // key low word = the entry key pointer / int value
     crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "r8", "r9", "r11", "__rt_array_iter_next_hash_tag_ready");
     emitter.instruction("ret");                                                 // rax=next cursor, rdx already holds the key high word
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit_array_strict_eq;
+    use crate::codegen_support::emit::Emitter;
+    use crate::codegen_support::platform::Target;
+
+    /// The recursive-dependency guard is emitted on every supported target: the compare links
+    /// its operands into `__rt_array_compare_chain`, pointer identity bypasses the chain, and
+    /// the guard raises PHP's Error through the shared non-returning helper.
+    #[test]
+    fn test_array_strict_eq_guards_recursion_on_every_target() {
+        for target in [
+            "macos-aarch64",
+            "linux-aarch64",
+            "ios-arm64",
+            "ios-sim-arm64",
+            "linux-x86_64",
+        ] {
+            let mut emitter = Emitter::new(Target::parse(target).unwrap());
+            emit_array_strict_eq(&mut emitter);
+            let assembly = emitter.output();
+            assert!(
+                assembly.contains("__rt_array_compare_chain"),
+                "{target}: the compare links the recursion chain"
+            );
+            assert!(
+                assembly.contains("__rt_array_compare_recursive"),
+                "{target}: the guard enters the shared Error helper"
+            );
+            assert!(
+                assembly.contains("_array_strict_eq_recursive_msg"),
+                "{target}: the helper references PHP's message symbol"
+            );
+            assert!(
+                assembly.contains("true_unmarked"),
+                "{target}: pointer identity bypasses the recursion chain"
+            );
+        }
+    }
 }

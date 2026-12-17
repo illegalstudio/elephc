@@ -478,7 +478,7 @@ pub(super) fn lower_single_path_wrapper_op(
     runtime_label: &str,
     vtable_slot: usize,
 ) -> Result<()> {
-    super::super::ensure_arg_count(inst, name, 1)?;
+    super::super::ensure_arg_count_between(inst, name, 1, 2)?; // the optional $context is applied by the call lowering
     let path = expect_operand(inst, 0)?;
     load_string_to_result(ctx, path, name)?;
     emit_single_path_wrapper_dispatch(ctx, runtime_label, vtable_slot);
@@ -762,7 +762,7 @@ pub(super) fn emit_unlink_maybe_phar_dispatch(ctx: &mut FunctionContext<'_>) {
 
 /// Lowers `rename()` through userspace wrapper rename dispatch before libc rename.
 pub(super) fn lower_rename_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "rename", 2)?;
+    super::super::ensure_arg_count_between(inst, "rename", 2, 3)?; // the optional $context is applied by the call lowering
     let from = expect_operand(inst, 0)?;
     let to = expect_operand(inst, 1)?;
     let wrapper = ctx.next_label("rename_wrapper");

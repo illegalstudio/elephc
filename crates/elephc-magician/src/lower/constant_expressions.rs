@@ -40,7 +40,7 @@ pub(super) fn is_constant_expression(expr: &EvalExpr) -> bool {
         EvalExpr::Array(elements) => elements.iter().all(|element| match element {
             EvalArrayElement::Value(value) => is_constant_expression(value),
             EvalArrayElement::KeyValue { key, value } => is_constant_expression(key) && is_constant_expression(value),
-            EvalArrayElement::Reference(_) | EvalArrayElement::KeyReference { .. } => false,
+            EvalArrayElement::Reference(_) | EvalArrayElement::KeyReference { .. } | EvalArrayElement::Spread(_) => false,
         }),
         EvalExpr::ArrayGet { array, index } => is_constant_expression(array) && is_constant_expression(index),
         EvalExpr::NewObject { class_name, args } => !is_static_receiver(class_name) && constant_arguments(args),

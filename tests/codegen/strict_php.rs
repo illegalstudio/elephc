@@ -325,6 +325,7 @@ fn compile_strict_cli_and_run_expect_failure(source: &str) -> String {
 /// strict mode: the call behaves like any unknown function in eval'd code.
 #[test]
 fn test_strict_php_dynamic_eval_hides_extension_builtins() {
+    let _eval = with_eval();
     let out = compile_strict_cli_and_run_expect_failure(
         r#"<?php
 $code = '$b = buffer_new(' . $argc . '); return buffer_len($b);';
@@ -377,6 +378,7 @@ fn test_strict_php_literal_eval_uses_user_declared_is_real() {
 /// under strict mode: extension builtins report as missing, PHP builtins stay.
 #[test]
 fn test_strict_php_eval_introspection_matches_aot_surface() {
+    let _eval = with_eval();
     let out = compile_strict_cli_and_run(
         r#"<?php
 $code = '$n = ' . $argc . ';
@@ -394,6 +396,7 @@ echo eval($code);
 /// flag, so the eval gating is strictly opt-in.
 #[test]
 fn test_default_mode_eval_introspection_keeps_extensions() {
+    let _eval = with_eval();
     let out = compile_cli_file_and_run(
         r#"<?php
 $code = '$n = ' . $argc . ';
@@ -412,6 +415,7 @@ echo eval($code);
 /// through to the AOT native-function table, matching the PHP interpreter.
 #[test]
 fn test_strict_php_eval_calls_user_shadowed_extension_name() {
+    let _eval = with_eval();
     let out = compile_strict_cli_and_run(
         r#"<?php
 function ptr_get(int $x): int { return $x + 1; }

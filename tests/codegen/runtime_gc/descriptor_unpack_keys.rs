@@ -169,7 +169,7 @@ echo ':', positionalAfterName($callback), ':', invalidSource($callback);
     let out = compile_and_run_with_heap_debug(source);
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
     let ordered = "Cannot use positional argument after named argument during unpacking";
-    let rejected = "Only arrays and Traversables can be unpacked";
+    let rejected = "Only arrays and Traversables can be unpacked, int given";
     assert_eq!(
         out.stdout,
         format!("{ordered}:{rejected}:{ordered}:{rejected}"),
@@ -300,7 +300,7 @@ echo rejectObjectSource(neverUnpack(...)), ':', rejectObjectSource(neverUnpack(.
 "#;
     let out = compile_and_run_with_heap_debug(source);
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
-    let caught = "released|Only arrays and Traversables can be unpacked";
+    let caught = "released|Only arrays and Traversables can be unpacked, NotUnpackable given";
     assert_eq!(out.stdout, format!("{caught}:{caught}"), "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

@@ -101,7 +101,7 @@ impl ElephcEvalContext {
 
     /// Marks `holder::name` visited by a fetch inside a constant expression; `false` when it
     /// already is (a self-referencing constant).
-    pub(crate) fn begin_class_constant_evaluation(&mut self, holder: &str, name: &str) -> bool {
+    pub(crate) fn begin_constant_expression_fetch(&mut self, holder: &str, name: &str) -> bool {
         self.deprecation_notices
             .constants_in_evaluation
             .insert((notice_class_key(holder), name.to_string()))
@@ -124,8 +124,8 @@ impl ElephcEvalContext {
         self.deprecation_notices.constant_expression_depth > 0
     }
 
-    /// Ends the evaluation started by [`Self::begin_class_constant_evaluation`].
-    pub(crate) fn end_class_constant_evaluation(&mut self, holder: &str, name: &str) {
+    /// Ends the evaluation started by [`Self::begin_constant_expression_fetch`].
+    pub(crate) fn end_constant_expression_fetch(&mut self, holder: &str, name: &str) {
         self.deprecation_notices
             .constants_in_evaluation
             .remove(&(notice_class_key(holder), name.to_string()));

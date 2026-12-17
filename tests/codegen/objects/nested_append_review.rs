@@ -203,3 +203,31 @@ restore_error_handler(); echo '|', json_encode($object->nested); unset($object);
 fn test_nested_append_review_property_float_key_no_ir_opt() {
     without_ir_opt(test_nested_append_review_property_float_key);
 }
+
+/// A declared `Inner|array` property resolves its object arm for a nested array append and
+/// raises PHP's non-object error when the runtime value is the array arm.
+#[test]
+fn test_nested_append_review_union_object_property_chain() {
+    assert_nested_write(r#"<?php
+class UnionAppendInner { public array $items = []; }
+class UnionAppendHolder {
+    public UnionAppendInner|array $box;
+    public function __construct() { $this->box = new UnionAppendInner(); }
+}
+$holder = new UnionAppendHolder();
+$holder->box->items[] = 'x';
+$holder->box->items[] = 'y';
+echo implode(',', $holder->box->items), '|';
+$holder->box = [];
+try { $holder->box->items[] = 'z'; }
+catch (Error $error) { echo $error->getMessage(), '|'; }
+echo json_encode($holder->box), '|';
+unset($holder, $error);
+"#, "x,y|Attempt to modify property \"items\" on array|[]|");
+}
+
+/// The union-object append behavior does not depend on EIR optimization.
+#[test]
+fn test_nested_append_review_union_object_property_chain_no_ir_opt() {
+    without_ir_opt(test_nested_append_review_union_object_property_chain);
+}

@@ -11,7 +11,7 @@
 //! - A node budget widens recursive type growth before another fixed-point round clones it.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 use crate::parser::ast::{Expr, Stmt};
 use crate::span::Span;
 use crate::types::{PhpType, TypeEnv};
@@ -27,11 +27,11 @@ pub(super) fn backedge_writes<'a>(
         return super::super::loop_backedges::backedge_writes(body, update, condition,
             &|expr| checker.expr_is_declared_never_call(expr), &|_, _| Vec::new());
     }
-    let mut reachable_bindings = HashSet::new();
+    let mut reachable_bindings = HashSet::default();
     loop {
         let retirement = retirement_types(checker, entry, evidence, &reachable_bindings);
         let query = checker.exception_analysis.as_ref().map(|analysis| analysis.catch_query(retirement));
-        let discovered = RefCell::new(HashSet::new());
+        let discovered = RefCell::new(HashSet::default());
         let writes = super::super::loop_backedges::backedge_writes(body, update, condition,
             &|expr| checker.expr_is_declared_never_call(expr),
             &|body, catches| {

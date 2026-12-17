@@ -51,7 +51,16 @@ fn ordinary_compound(
     ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
     let expression = Expr::new(ExprKind::StringLiteral(property.into()), span);
     let array = crate::ir_lower::expr::lower_property_get_from_value(ctx, borrowed, property, Op::PropGet, &expression);
+    // A natively typed integer array cannot hold the float an overflowing sum promotes to.
+    let overflow_message = match ctx.builder.value_php_type(object.value).codegen_repr() {
+        PhpType::Object(class) => crate::ir_lower::expr::integer_element_message_for(ctx, &class, property, None),
+        _ => None,
+    };
     with_compound_value(ctx, array, index, value, op, key, span, |ctx, stored| {
+        let stored = match overflow_message.as_deref() {
+            Some(message) => crate::ir_lower::expr::reject_float_element_result(ctx, stored, message, span),
+            None => stored,
+        };
         lower_property_array_assign_value_without_magic(ctx, object, property, index, stored, span, diagnosed);
     });
 }

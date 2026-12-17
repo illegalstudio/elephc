@@ -8,20 +8,49 @@
 //! - Reference cells and main-scope globals are the only invalidation candidates.
 //! - Synthetic temporaries grow the generation map without growing the candidate set.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 /// Intersects tracked generations with escaped names, returning each name exactly once.
+///
+/// Each intersection is walked from its smaller side: the generation map only grows (every
+/// cleared local keeps an entry), so filtering all of it on every opaque instruction cost 1,585
+/// samples of a Symfony demo build's lowering. `ESCAPED_LOCAL_PROBES` counts the names walked in
+/// tests, which is what pins that bound.
 pub(super) fn names(
     epochs: &HashMap<String, u64>, references: &HashSet<String>,
     globals: &HashSet<String>, in_main: bool,
 ) -> Vec<String> {
-    let mut escaped: Vec<_> = references.iter()
-        .filter(|name| epochs.contains_key(*name)).cloned().collect();
-    if in_main {
-        escaped.extend(globals.iter().filter(|name| {
-            !references.contains(*name) && epochs.contains_key(*name)
-        }).cloned());
+    if epochs.is_empty() {
+        return Vec::new();
     }
+    let mut escaped: Vec<String> = Vec::new();
+    // Names visited, for the regression test's counter.
+    let visited = std::cell::Cell::new(0usize);
+    let visit = |_: &&String| visited.set(visited.get() + 1);
+    if references.len() < epochs.len() {
+        escaped.extend(references.iter().inspect(visit).filter(|name| epochs.contains_key(*name)).cloned());
+    } else {
+        escaped.extend(epochs.keys().inspect(visit).filter(|name| references.contains(*name)).cloned());
+    }
+    if in_main {
+        let fresh = |name: &&String| !references.contains(*name);
+        if globals.len() < epochs.len() {
+            escaped.extend(
+                globals.iter().inspect(visit).filter(|name| epochs.contains_key(*name)).filter(fresh).cloned(),
+            );
+        } else {
+            escaped.extend(
+                epochs.keys().inspect(visit).filter(|name| globals.contains(*name)).filter(fresh).cloned(),
+            );
+        }
+    }
+    #[cfg(test)]
+    super::ESCAPED_LOCAL_PROBES.with(|probes| {
+        let (walked, full_scan) = probes.get();
+        probes.set((walked + visited.get(), full_scan + epochs.len()));
+    });
+    #[cfg(not(test))]
+    let _ = visited;
     escaped
 }
 

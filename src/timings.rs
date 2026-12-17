@@ -10,6 +10,12 @@
 //! - Phase durations are always measured for interactive completed-step lines.
 //! - Disabled timing skips only table storage/reporting, so pipeline code does
 //!   not branch around every measurement.
+//! - Each retained phase also records the process's peak physical footprint at its end, so the
+//!   table names the phase that set the build's memory high-water mark (macOS keeps freed heap
+//!   in the footprint, so the peak is what matters, not the current value).
+//! - Each retained phase also records the process CPU time (user + system) spent since the
+//!   previous record. Wall time swings with machine load; CPU time is what an optimization moves,
+//!   and a parallel phase shows its fan-out as CPU above wall.
 
 use std::time::{Duration, Instant};
 
@@ -18,8 +24,12 @@ pub(crate) struct CompileTimings {
     enabled: bool,
     started_at: Instant,
     notes: Vec<String>,
-    phases: Vec<(&'static str, Duration)>,
+    phases: Vec<PhaseSample>,
+    cpu_at_last_record: Option<Duration>,
 }
+
+/// One retained phase: its name, wall time, CPU time and the peak footprint at its end.
+type PhaseSample = (&'static str, Duration, Option<Duration>, Option<u64>);
 
 /// Box-drawing characters used by the interactive and plain timing tables.
 struct TableChars {
@@ -76,6 +86,7 @@ impl CompileTimings {
             started_at: Instant::now(),
             notes: Vec::new(),
             phases: Vec::new(),
+            cpu_at_last_record: process_cpu_time(),
         }
     }
 
@@ -87,8 +98,15 @@ impl CompileTimings {
     pub(crate) fn record_since(&mut self, phase: &'static str, started_at: Instant) {
         let elapsed = started_at.elapsed();
         crate::progress::finish_phase(phase, elapsed);
+        crate::mem_stats::mark(phase);
         if self.enabled {
-            self.phases.push((phase, elapsed));
+            let cpu_now = process_cpu_time();
+            let cpu = match (cpu_now, self.cpu_at_last_record) {
+                (Some(now), Some(before)) => Some(now.saturating_sub(before)),
+                _ => None,
+            };
+            self.cpu_at_last_record = cpu_now;
+            self.phases.push((phase, elapsed, cpu, peak_footprint_bytes()));
         }
     }
 
@@ -137,6 +155,75 @@ impl CompileTimings {
     }
 }
 
+/// The process's CPU time so far (user plus system, all threads).
+fn process_cpu_time() -> Option<Duration> {
+    #[cfg(unix)]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        if status != 0 {
+            return None;
+        }
+        let usage = unsafe { usage.assume_init() };
+        let to_duration = |time: libc::timeval| {
+            Duration::from_secs(time.tv_sec as u64) + Duration::from_micros(time.tv_usec as u64)
+        };
+        Some(to_duration(usage.ru_utime) + to_duration(usage.ru_stime))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// The process's peak physical footprint so far, in bytes, when the platform reports one.
+///
+/// macOS: `ledger_phys_footprint_peak` from `TASK_VM_INFO` -- the figure `/usr/bin/time -l` prints
+/// as "peak memory footprint". Linux: `VmHWM`, the resident high-water mark.
+fn peak_footprint_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        const TASK_VM_INFO: libc::task_flavor_t = 22;
+        const PEAK_WORD: usize = 21;
+        let mut info = [0u64; 64];
+        // The count is in `natural_t` (32-bit) units.
+        let mut count = (info.len() * 2) as libc::mach_msg_type_number_t;
+        #[allow(deprecated)]
+        let status = unsafe {
+            libc::task_info(
+                libc::mach_task_self(),
+                TASK_VM_INFO,
+                info.as_mut_ptr().cast(),
+                &mut count,
+            )
+        };
+        if status != 0 || (count as usize) < (PEAK_WORD + 1) * 2 {
+            return None;
+        }
+        Some(info[PEAK_WORD])
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kib * 1024)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Formats a byte count for the timing table's peak-memory column.
+fn format_bytes(bytes: Option<u64>) -> String {
+    match bytes {
+        Some(bytes) if bytes >= 1 << 30 => format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64),
+        Some(bytes) => format!("{:.0} MB", bytes as f64 / (1u64 << 20) as f64),
+        None => "-".to_string(),
+    }
+}
+
 /// Returns `part`'s share of `total` as a percentage, or `0.0` when `total` is
 /// zero (guards the first phase recorded before any measurable time elapses).
 fn percentage(part: Duration, total: Duration) -> f64 {
@@ -170,7 +257,7 @@ const BAR_WIDTH: usize = 16;
 
 /// Renders the complete timing table using the process-wide color capability.
 fn render_timing_table(
-    phases: &[(&str, Duration)],
+    phases: &[PhaseSample],
     total: Duration,
     decorated: bool,
     bars: bool,
@@ -187,7 +274,7 @@ fn render_timing_table(
 
 /// Renders the complete timing table with an explicit color capability, kept pure for tests.
 fn render_timing_table_with(
-    phases: &[(&str, Duration)],
+    phases: &[PhaseSample],
     total: Duration,
     decorated: bool,
     bars: bool,
@@ -199,27 +286,53 @@ fn render_timing_table_with(
     } else {
         &ASCII_TABLE
     };
+    let format_cpu = |cpu: Option<Duration>| {
+        cpu.map(crate::progress::format_phase_duration)
+            .unwrap_or_else(|| "-".to_string())
+    };
+    let rows: Vec<[String; 5]> = phases
+        .iter()
+        .map(|(phase, duration, cpu, peak)| {
+            [
+                crate::progress::phase_label(phase).to_string(),
+                crate::progress::format_phase_duration(*duration),
+                format_cpu(*cpu),
+                format!("{:.1}%", percentage(*duration, total)),
+                format_bytes(*peak),
+            ]
+        })
+        .collect();
     let total_duration = crate::progress::format_phase_duration(total);
+    let total_cpu = format_cpu(
+        phases
+            .iter()
+            .map(|(_, _, cpu, _)| *cpu)
+            .sum::<Option<Duration>>(),
+    );
     let total_share = "100.0%";
+    let total_peak = format_bytes(phases.iter().filter_map(|(_, _, _, peak)| *peak).max());
+    let header = ["Phase", "Duration", "CPU", "Share", "Peak memory"];
+    let total_cells = [
+        "Total",
+        total_duration.as_str(),
+        total_cpu.as_str(),
+        total_share,
+        total_peak.as_str(),
+    ];
 
-    let mut rows: Vec<Vec<String>> = Vec::with_capacity(phases.len());
-    let mut bar_cells: Vec<Option<String>> = Vec::with_capacity(phases.len());
-    for (phase, duration) in phases {
-        let share = percentage(*duration, total);
-        let mut row = vec![
-            crate::progress::phase_label(phase).to_string(),
-            crate::progress::format_phase_duration(*duration),
-            format!("{share:.1}%"),
-        ];
-        if bars {
+    let mut bar_plain: Vec<String> = Vec::with_capacity(phases.len());
+    let mut bar_colored: Vec<String> = Vec::with_capacity(phases.len());
+    if bars {
+        for (_, duration, _, _) in phases {
+            let share = percentage(*duration, total);
             let filled = ((share / 100.0) * BAR_WIDTH as f64).round() as usize;
             let filled = filled.min(BAR_WIDTH);
-            row.push(format!(
+            bar_plain.push(format!(
                 "{}{}",
                 "\u{2588}".repeat(filled),
                 "\u{2591}".repeat(BAR_WIDTH - filled)
             ));
-            bar_cells.push(Some(format!(
+            bar_colored.push(format!(
                 "{}{}",
                 crate::terminal_style::paint_with(
                     crate::terminal_style::Role::Brand,
@@ -233,27 +346,20 @@ fn render_timing_table_with(
                     colors,
                     colors_256,
                 )
-            )));
-        } else {
-            bar_cells.push(None);
+            ));
         }
-        rows.push(row);
     }
 
-    let phase_width = rows
-        .iter()
-        .map(|row| row[0].chars().count())
-        .fold("Phase".len().max("Total".len()), usize::max);
-    let duration_width = rows
-        .iter()
-        .map(|row| row[1].len())
-        .fold("Duration".len().max(total_duration.len()), usize::max);
-    let share_width = rows
-        .iter()
-        .map(|row| row[2].len())
-        .fold("Share".len().max(total_share.len()), usize::max);
-    let mut widths = vec![phase_width, duration_width, share_width];
-    let mut align_right = vec![false, true, true];
+    let mut widths: Vec<usize> = (0..5)
+        .map(|column| {
+            rows.iter()
+                .map(|row| row[column].chars().count())
+                .chain([header[column].len(), total_cells[column].chars().count()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut align_right = vec![false, true, true, true, true];
     if bars {
         widths.push(BAR_WIDTH);
         align_right.push(false);
@@ -267,18 +373,12 @@ fn render_timing_table_with(
         chars.top_join,
         chars.top_right,
     ));
-    let mut header = vec![
-        "Phase".to_string(),
-        "Duration".to_string(),
-        "Share".to_string(),
-    ];
+    let mut header_cells: Vec<String> = header.iter().map(|cell| cell.to_string()).collect();
     if bars {
-        header.push("Bar".to_string());
+        header_cells.push("Bar".to_string());
     }
-    lines.push(style_if(
-        decorated,
-        &format_table_row(chars, &header, &widths, &align_right),
-    ));
+    let header_row = format_table_row(chars, &header_cells, &widths, &align_right);
+    lines.push(style_if(decorated, &header_row));
     lines.push(format_table_rule(
         chars,
         &widths,
@@ -287,10 +387,14 @@ fn render_timing_table_with(
         chars.middle_right,
     ));
     let has_phase_rows = !rows.is_empty();
-    for (row, bar) in rows.iter().zip(bar_cells) {
-        let mut line = format_table_row(chars, row, &widths, &align_right);
-        if let Some(colored) = bar {
-            line = line.replace(&row[3], &colored);
+    for (index, row) in rows.iter().enumerate() {
+        let mut cells = row.to_vec();
+        if bars {
+            cells.push(bar_plain[index].clone());
+        }
+        let mut line = format_table_row(chars, &cells, &widths, &align_right);
+        if bars {
+            line = line.replace(&bar_plain[index], &bar_colored[index]);
         }
         lines.push(line);
     }
@@ -303,18 +407,12 @@ fn render_timing_table_with(
             chars.middle_right,
         ));
     }
-    let mut total_row = vec![
-        "Total".to_string(),
-        total_duration,
-        total_share.to_string(),
-    ];
+    let mut total_row: Vec<String> = total_cells.iter().map(|cell| cell.to_string()).collect();
     if bars {
         total_row.push(String::new());
     }
-    lines.push(style_if(
-        decorated,
-        &format_table_row(chars, &total_row, &widths, &align_right),
-    ));
+    let total_line = format_table_row(chars, &total_row, &widths, &align_right);
+    lines.push(style_if(decorated, &total_line));
     lines.push(format_table_rule(
         chars,
         &widths,
@@ -435,7 +533,7 @@ mod tests {
     #[test]
     fn plain_timing_table_is_ascii_and_complete() {
         let table = render_timing_table(
-            &[("read", Duration::from_millis(25))],
+            &[("read", Duration::from_millis(25), Some(Duration::from_millis(40)), None)],
             Duration::from_millis(100),
             false,
             false,
@@ -445,6 +543,7 @@ mod tests {
         assert!(table.contains("| Reading source "));
         assert!(table.contains("25.00 ms"));
         assert!(table.contains("25.0%"));
+        assert!(table.contains("40.00 ms"));
         assert!(table.contains("| Total"));
         assert!(!table.contains('┌'));
         assert!(!table.contains('\u{2588}'));
@@ -455,7 +554,7 @@ mod tests {
     #[test]
     fn decorated_timing_table_uses_unicode_and_friendly_labels() {
         let table = render_timing_table(
-            &[("ir-opt", Duration::from_millis(1_250))],
+            &[("ir-opt", Duration::from_millis(1_250), None, Some(3 << 30))],
             Duration::from_millis(2_500),
             true,
             true,
@@ -466,6 +565,7 @@ mod tests {
         assert!(table.contains("Optimizing EIR"));
         assert!(table.contains("1.25 s"));
         assert!(table.contains("50.0%"));
+        assert!(table.contains("3.00 GB"));
         assert!(table.contains('\u{2588}'));
         assert!(table.contains('\u{2591}'));
     }
@@ -475,8 +575,8 @@ mod tests {
     fn colored_timing_table_paints_the_orange_bar_without_breaking_widths() {
         let table = render_timing_table_with(
             &[
-                ("typecheck", Duration::from_millis(50)),
-                ("codegen", Duration::from_millis(25)),
+                ("typecheck", Duration::from_millis(50), None, None),
+                ("codegen", Duration::from_millis(25), None, None),
             ],
             Duration::from_millis(100),
             true,
@@ -490,11 +590,11 @@ mod tests {
         assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "{visible}");
     }
 
-    /// A TTY with color disabled keeps the three-column table and no bars.
+    /// A TTY with color disabled keeps the plain table and no bars.
     #[test]
     fn uncolored_decorated_table_has_no_bars() {
         let table = render_timing_table(
-            &[("read", Duration::from_millis(25))],
+            &[("read", Duration::from_millis(25), None, None)],
             Duration::from_millis(100),
             true,
             false,
@@ -509,8 +609,8 @@ mod tests {
     fn plain_timing_table_columns_align() {
         let table = render_timing_table(
             &[
-                ("read", Duration::from_micros(500)),
-                ("autoload-run", Duration::from_millis(1_250)),
+                ("read", Duration::from_micros(500), Some(Duration::from_millis(3)), Some(5 << 20)),
+                ("autoload-run", Duration::from_millis(1_250), None, None),
             ],
             Duration::from_millis(2_000),
             false,
@@ -528,5 +628,22 @@ mod tests {
         assert_eq!(lines.len(), 5);
         assert!(lines[1].contains("Phase"));
         assert!(lines[3].contains("Total"));
+    }
+
+    /// Verifies each recorded phase carries the CPU time spent since the previous record.
+    #[test]
+    fn recorded_phases_carry_cpu_time() {
+        let mut timings = CompileTimings::new(true);
+        let started = Instant::now();
+        let mut spin = 0u64;
+        while started.elapsed() < Duration::from_millis(30) {
+            spin = std::hint::black_box(spin.wrapping_add(1));
+        }
+        timings.record_since("read", started);
+        let (_, _, cpu, _) = timings.phases[0];
+        #[cfg(unix)]
+        assert!(cpu.is_some_and(|cpu| cpu >= Duration::from_millis(10)), "{cpu:?}");
+        let table = render_timing_table(&timings.phases, timings.elapsed(), false, false);
+        assert!(table.contains(" CPU |"));
     }
 }

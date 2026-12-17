@@ -212,7 +212,7 @@ fn emit_push_string_handler_triple(
         len_offset: 8,
         call_reg,
     };
-    for case in &cases {
+    for case in cases.iter() {
         let next_case = ctx.next_label("ob_start_cb_next");
         let matched_label = ctx.next_label("ob_start_cb_case");
         callable_dispatch::emit_branch_if_callable_case_mismatch(
@@ -600,7 +600,94 @@ fn resolve_integer_arg_to_result(
     Ok(())
 }
 
+/// Lowers `headers_sent()` and writes its optional filename and line outputs.
+pub(crate) fn lower_headers_sent(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    ensure_arg_count_between(inst, "headers_sent", 0, 2)?;
+    abi::emit_call_label(ctx.emitter, "__rt_headers_sent");
+    let file_slot = match inst.operands.first().copied() {
+        Some(value) => super::by_ref_outputs::output_local_slot(ctx, value)?,
+        None => None,
+    };
+    let line_slot = match inst.operands.get(1).copied() {
+        Some(value) => super::by_ref_outputs::output_local_slot(ctx, value)?,
+        None => None,
+    };
+    if file_slot.is_none() && line_slot.is_none() {
+        return store_if_result(ctx, inst);
+    }
+
+    // The location `__rt_note_output_start` recorded for the first real output byte. Before any
+    // output (and after a web request reset) the length and line words are zero: an empty file
+    // and line zero, as php answers.
+    let (pointer_reg, length_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x9", "x10"),
+        Arch::X86_64 => ("r9", "r10"),
+    };
+    if let Some(slot) = file_slot {
+        // The length first: a symbol load borrows a scratch register for the address, and
+        // x9/r9 (the pointer) is one of them.
+        abi::emit_load_symbol_to_reg(ctx.emitter, length_reg, "_output_start_file_len", 0);
+        abi::emit_load_symbol_to_reg(ctx.emitter, pointer_reg, "_output_start_file", 0);
+        super::by_ref_outputs::store_string_output(ctx, slot, pointer_reg, length_reg, &[])?;
+    }
+    if let Some(slot) = line_slot {
+        abi::emit_load_symbol_to_reg(ctx.emitter, length_reg, "_output_start_line", 0);
+        super::by_ref_outputs::store_int_output(ctx, slot, length_reg, &[])?;
+    }
+    store_if_result(ctx, inst)
+}
+
 /// Verifies that the builtin call has between the expected lowered operand counts.
+/// Lowers `header_remove()` into the web-gated response-state runtime bridge.
+pub(crate) fn lower_header_remove(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    ensure_arg_count_between(inst, "header_remove", 0, 1)?;
+    match inst.operands.first().copied() {
+        Some(name) => {
+            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+            super::strings::load_value_as_string_to_regs(
+                ctx,
+                name,
+                "header_remove name",
+                ptr_reg,
+                len_reg,
+            )?;
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("mov x0, x1");                      // forward name pointer through the first C ABI argument
+                    ctx.emitter.instruction("mov x1, x2");                      // forward the byte length through the second argument
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("mov rdi, rax");                    // forward name pointer through the first C ABI argument
+                    ctx.emitter.instruction("mov rsi, rdx");                    // forward the byte length through the second argument
+                }
+            }
+        }
+        None => {
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 0);
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), -1);
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_header_remove");
+    super::store_if_result(ctx, inst)
+}
+
+/// Lowers `headers_list()` into the web-gated runtime helper that builds the owned line array.
+pub(crate) fn lower_headers_list(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    ensure_arg_count_between(inst, "headers_list", 0, 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_headers_list");
+    super::store_if_result(ctx, inst)
+}
+
+/// Validates that a lowered builtin call carries an inclusive number of operands.
 fn ensure_arg_count_between(inst: &Instruction, name: &str, min: usize, max: usize) -> Result<()> {
     if (min..=max).contains(&inst.operands.len()) {
         return Ok(());

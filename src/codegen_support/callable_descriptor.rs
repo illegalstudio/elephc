@@ -35,6 +35,7 @@ pub(crate) const CALLABLE_DESC_KIND_OBJECT_INVOKE: u64 =
 pub(crate) const CALLABLE_DESC_KIND_FUNCTION: u64 = CallableDescriptorShape::Function as u64;
 pub(crate) const CALLABLE_DESC_KIND_BUILTIN: u64 = CallableDescriptorShape::Builtin as u64;
 pub(crate) const CALLABLE_DESC_KIND_EXTERN: u64 = CallableDescriptorShape::Extern as u64;
+pub(crate) const CALLABLE_DESC_KIND_ARRAY: u64 = CallableDescriptorShape::Array as u64;
 pub(crate) const CALLABLE_DESC_KIND_STATIC_METHOD: u64 =
     CallableDescriptorShape::StaticMethod as u64;
 pub(crate) const CALLABLE_DESC_KIND_INSTANCE_METHOD: u64 =
@@ -48,10 +49,31 @@ pub(crate) const CALLABLE_DESC_ORIGIN_STRING: u64 = 1 << 8;
 pub(crate) const CALLABLE_DESC_ORIGIN_ARRAY: u64 = 1 << 9;
 
 pub(crate) const CALLABLE_DESC_ENTRY_OFFSET: usize = 8;
+/// Pointer to the descriptor's PHP name (`"strlen"`, `"Foo::bar"`), or 0 when it has none.
 pub(crate) const CALLABLE_DESC_NAME_OFFSET: usize = 16;
-pub(crate) const CALLABLE_DESC_NAME_LENGTH_OFFSET: usize = 24;
-#[allow(dead_code)]
+/// Byte length of the name at [`CALLABLE_DESC_NAME_OFFSET`].
+pub(crate) const CALLABLE_DESC_NAME_LEN_OFFSET: usize = 24;
+/// Same offset as [`CALLABLE_DESC_NAME_LEN_OFFSET`], under the spelling main's literal-parameter
+/// guards use.
+pub(crate) const CALLABLE_DESC_NAME_LENGTH_OFFSET: usize = CALLABLE_DESC_NAME_LEN_OFFSET;
 pub(crate) const CALLABLE_DESC_SIGNATURE_OFFSET: usize = 32;
+/// Byte offset, inside the signature record, of the visible (public) parameter count.
+pub(crate) const CALLABLE_SIG_VISIBLE_COUNT_OFFSET: usize = 0;
+/// Byte offset of the source-variadic index (`u64::MAX` when the signature has none).
+pub(crate) const CALLABLE_SIG_VARIADIC_INDEX_OFFSET: usize = 24;
+/// Byte offset of the `(pointer, length)` parameter-name table (0 when there is no parameter).
+pub(crate) const CALLABLE_SIG_PARAM_NAMES_OFFSET: usize = 56;
+/// Byte offset of the per-parameter by-reference word table (0 when there is no parameter).
+pub(crate) const CALLABLE_SIG_REF_FLAGS_OFFSET: usize = 80;
+/// Byte offset of the "some visible parameter is by reference" word: 0 when every visible
+/// parameter is taken by value, 1 otherwise. It lets a call site that only needs the passing mode
+/// of a value typed callable answer "by value" with two loads and a test, without calling
+/// `__rt_callable_param_is_by_ref`. Only a record built by `signature_record` carries it.
+pub(crate) const CALLABLE_SIG_ANY_REF_OFFSET: usize = 104;
+/// Byte offset of the `(file, line)` site words naming the callee's declaration line. Their
+/// address is what the invoker publishes as the current php site while it converts an argument,
+/// so the line is read at run time and one invoker body serves every callee of a signature.
+pub(crate) const CALLABLE_SIG_DECL_SITE_OFFSET: usize = 112;
 #[allow(dead_code)]
 pub(crate) const CALLABLE_DESC_ENVIRONMENT_OFFSET: usize = 40;
 #[allow(dead_code)]
@@ -451,6 +473,19 @@ pub(crate) fn emit_initialize_runtime_descriptor(emitter: &mut Emitter, dest: &s
     }
 }
 
+/// Copies a fixed descriptor header from a runtime-selected template pointer.
+pub(crate) fn emit_copy_descriptor_template_to_runtime(
+    emitter: &mut Emitter,
+    dest_reg: &str,
+    source_reg: &str,
+) {
+    let word_reg = abi::secondary_scratch_reg(emitter);
+    for offset in (0..CALLABLE_DESC_STATIC_SIZE).step_by(8) {
+        abi::emit_load_from_address(emitter, word_reg, source_reg, offset);
+        abi::emit_store_to_address(emitter, word_reg, dest_reg, offset);
+    }
+}
+
 /// Stores the current result registers into a runtime descriptor capture slot.
 pub(crate) fn emit_store_current_result_to_runtime_capture(
     emitter: &mut Emitter,
@@ -561,6 +596,7 @@ fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
     let defaults = optional_symbol(default_table(data, &public_defaults));
     let ref_flags = optional_symbol(flag_table(data, &public_ref_flags));
     let declared_flags = optional_symbol(flag_table(data, &public_declared_flags));
+    let param_type_specs = optional_symbol(param_type_spec_table(data, sig, &public_indices));
 
     data.add_words(vec![
         DataWord::U64(visible_param_count as u64),
@@ -575,7 +611,50 @@ fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
         defaults,
         ref_flags,
         declared_flags,
+        param_type_specs,
+        DataWord::U64(u64::from(public_ref_flags.iter().any(|flag| *flag))),
+        DataWord::U64(0),
+        DataWord::U64(u64::from(sig.decl_line)),
     ])
+}
+
+/// Builds the `(pointer, length)` table of each declared parameter's type-spec string.
+///
+/// The type table above holds representation TAGS, which is all the ABI needs and too little for
+/// reflection: `\ReflectionClass|\ReflectionMethod` is a boxed slot, tag `Mixed`, and
+/// `(new \ReflectionFunction($closure))->getParameters()[0]->getType()` answered `mixed` for it.
+/// Symfony's `AttributeAutoconfigurationPass` reads exactly that type to decide which reflectors
+/// an attribute autoconfigurator applies to. The spec is the one native function registration
+/// already sends the bridge, so both paths parse the same text.
+fn param_type_spec_table(
+    data: &mut DataSection,
+    sig: &FunctionSig,
+    public_indices: &[usize],
+) -> Option<String> {
+    let all_specs = crate::codegen::lower_inst::builtins::eval::eval_native_callable_param_type_specs(sig);
+    // Only the public parameters are visible to the descriptor's readers, in their order.
+    let specs = public_indices
+        .iter()
+        .map(|index| all_specs.get(*index).cloned().flatten())
+        .collect::<Vec<_>>();
+    if specs.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut words = Vec::with_capacity(specs.len() * 2);
+    for spec in specs {
+        match spec {
+            Some(spec) if !spec.is_empty() => {
+                let (label, len) = data.add_string(spec.as_bytes());
+                words.push(DataWord::Symbol(label));
+                words.push(DataWord::U64(len as u64));
+            }
+            _ => {
+                words.push(DataWord::U64(0));
+                words.push(DataWord::U64(0));
+            }
+        }
+    }
+    Some(data.add_words(words))
 }
 
 /// Builds the descriptor environment record for captures and hidden wrapper params.
@@ -807,7 +886,7 @@ mod tests {
     #[test]
     fn test_descriptor_serializes_signature_environment_and_invocation_records() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![
                 ("value".to_string(), PhpType::Int),
                 ("label".to_string(), PhpType::Str),
@@ -862,7 +941,7 @@ mod tests {
     #[test]
     fn test_descriptor_serializes_optional_invoker_slot() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![("value".to_string(), PhpType::Int)],
             param_type_exprs: vec![None],
             param_attributes: Vec::new(),
@@ -899,7 +978,7 @@ mod tests {
     #[test]
     fn descriptor_signature_hides_introspection_parameters() {
         let mut data = DataSection::new();
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: vec![
                 ("value".to_string(), PhpType::Int),
                 (

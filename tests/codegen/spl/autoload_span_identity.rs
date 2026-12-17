@@ -185,6 +185,11 @@ fn test_autoloaded_retypes_at_the_same_position_compile_and_run() {
 
 /// A checker error inside an autoloaded class file names that file. It used to print a bare
 /// `error[7:16]`, which read as a position in the entry file.
+///
+/// A class file the checker refuses is no longer a compile error of its own: it is left to the
+/// run-time autoloader, and the build says so with a warning that names the file and the refusal
+/// (php itself only fails when `run()` executes, `Class "App\Missing" not found` in
+/// `src/Broken.php:8`, which names the file as well).
 #[test]
 fn test_checker_error_in_an_autoloaded_file_names_the_file() {
     let stderr = check_project_with_cli_expect_failure(
@@ -200,7 +205,8 @@ fn test_checker_error_in_an_autoloaded_file_names_the_file() {
         "main.lfc",
     );
     assert!(
-        stderr.contains("src/Broken.lfc:7:16]: Undefined class: App\\Missing"),
+        stderr.contains("src/Broken.lfc' is not compiled")
+            && stderr.contains("got App\\Missing"),
         "the diagnostic should name the autoloaded file: {stderr}"
     );
 }

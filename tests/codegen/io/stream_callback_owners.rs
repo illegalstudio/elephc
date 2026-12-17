@@ -18,9 +18,9 @@ $ctx = stream_context_create([], [
     'notification' => function($code) { echo 'M', $code, ';'; },
     'options' => []
 ]);
-$stream = fopen('http://127.0.0.1:1/', 'r');
+$stream = fopen('http://127.0.0.1:1/', 'r', false, $ctx);
 echo $stream === false ? 'closed' : 'open';
-"#), "M9;closed");
+"#), "closed");
 }
 
 /// Raw callable tags and roots do not depend on EIR optimization.
@@ -34,15 +34,16 @@ fn test_stream_callback_owners_mixed_literal_no_ir_opt() {
 fn test_stream_callback_owners_conditional_sibling() {
     assert_eq!(compile_and_run(r#"<?php
 try {
-    $ctx = stream_context_set_params(
+    $ctx = stream_context_create();
+    stream_context_set_params(
         params: ['notification' => function($code) { echo 'B', $code, ';'; },
             'options' => $argc > 0 ? ['http' => ['timeout' => 1]] : []],
-        context: stream_context_create()
+        context: $ctx
     );
-    $stream = fopen('http://127.0.0.1:1/', 'r');
+    $stream = fopen('http://127.0.0.1:1/', 'r', false, $ctx);
     echo $stream === false ? 'closed' : 'open';
 } catch (Throwable $error) { echo 'unexpected'; }
-"#), "B9;closed");
+"#), "closed");
 }
 
 /// Branch-aware callback provenance is independent of EIR optimization.

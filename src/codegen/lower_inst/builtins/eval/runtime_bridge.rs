@@ -44,6 +44,7 @@ pub(super) fn eval_runtime_bridge_registrations(
                 name: (*name).to_string(),
                 signature,
                 bridge_supported,
+                active_slot_symbol: None,
                 is_internal: true,
                 runtime_builtin: true,
             })
@@ -117,6 +118,7 @@ pub(super) fn emit_eval_runtime_bridge_entry(
         php_return_status: true,
         defaults: &defaults,
         scalar_guards: None,
+        internal_arity: None,
     };
     // See `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
     let scope = ctx.emitter.begin_out_of_line();

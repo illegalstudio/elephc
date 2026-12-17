@@ -21,7 +21,7 @@
 //!   preempted — but it needs one for SIZE: every `.globl` in a Mach-O image is an export, hence
 //!   a `-dead_strip` root, so without marking, dead stripping a dylib collects nothing.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 /// Scans `asm` for `.globl`/`.comm` symbol declarations and returns the same
 /// assembly with a trailing block of visibility directives covering every
@@ -56,41 +56,108 @@ fn append_visibility_directives(
     directive: &str,
     additional_internal: &[&str],
 ) -> String {
-    let mut seen = HashSet::<String>::new();
+    let hidden = hidden_symbols(&[asm.as_str()], exported, additional_internal);
+    // The footer is built apart and appended in place: the owned body is never copied.
+    let suffix = visibility_suffix(asm.ends_with('\n'), &hidden, directive);
+    asm.push_str(&suffix);
+    asm
+}
+
+/// Returns only the block `append_hidden_directives_with_extras` would append to the
+/// concatenation of `pieces` (which must each end on a line boundary, except the last).
+///
+/// The user program's text is 1.5 GB on the Symfony build; returning a copy of it with the
+/// footer appended kept two copies live. `UserAssembly` appends this suffix while streaming.
+pub(crate) fn hidden_directives_suffix(
+    pieces: &[&str],
+    exported: &HashSet<String>,
+    platform: crate::codegen_support::platform::Platform,
+    additional_internal: &[&str],
+) -> String {
+    let directive = match platform {
+        crate::codegen_support::platform::Platform::MacOS => ".private_extern",
+        _ => ".hidden",
+    };
+    let hidden = hidden_symbols(pieces, exported, additional_internal);
+    let ends_with_newline = pieces
+        .iter()
+        .rev()
+        .find(|piece| !piece.is_empty())
+        .map_or(true, |piece| piece.ends_with('\n'));
+    visibility_suffix(ends_with_newline, &hidden, directive)
+}
+
+/// Returns the declared global symbols to hide, deduplicated in first-declaration order.
+fn hidden_symbols(
+    pieces: &[&str],
+    exported: &HashSet<String>,
+    additional_internal: &[&str],
+) -> Vec<String> {
+    let mut seen = HashSet::<String>::default();
     let mut hidden = Vec::<String>::new();
     for symbol in additional_internal {
         if !symbol.is_empty() && !exported.contains(*symbol) && seen.insert((*symbol).to_string()) {
             hidden.push((*symbol).to_string());
         }
     }
-    for line in asm.lines() {
-        let trimmed = line.trim_start();
-        let symbol = if let Some(rest) = trimmed.strip_prefix(".globl ") {
-            rest.trim()
-        } else if let Some(rest) = trimmed.strip_prefix(".comm ") {
-            rest.split(',').next().unwrap_or("").trim()
-        } else {
-            continue;
-        };
-        if symbol.is_empty() || exported.contains(symbol) || !seen.insert(symbol.to_string()) {
-            continue;
+    // The directives are found with `memmem` rather than by walking every line: on the 2.8 GB
+    // Symfony demo listing the line walk with its per-line trim took 1.2 s of serial codegen.
+    for piece in pieces {
+        for (symbol, _) in declared_symbols(piece) {
+            if symbol.is_empty() || exported.contains(symbol) || !seen.insert(symbol.to_string()) {
+                continue;
+            }
+            hidden.push(symbol.to_string());
         }
-        hidden.push(symbol.to_string());
     }
+    hidden
+}
+
+/// The symbols `piece` declares with a line-leading `.globl` or `.comm`, in text order.
+fn declared_symbols(piece: &str) -> Vec<(&str, usize)> {
+    let bytes = piece.as_bytes();
+    let line_start_ok = |at: usize| {
+        bytes[..at]
+            .iter()
+            .rev()
+            .take_while(|byte| **byte != b'\n')
+            .all(|byte| *byte == b' ' || *byte == b'\t')
+    };
+    let line_end = |from: usize| memchr::memchr(b'\n', &bytes[from..]).map_or(bytes.len(), |at| from + at);
+    let mut found = Vec::new();
+    for at in memchr::memmem::find_iter(bytes, b".globl ") {
+        if line_start_ok(at) {
+            let rest = &piece[at + ".globl ".len()..line_end(at)];
+            found.push((rest.trim(), at));
+        }
+    }
+    for at in memchr::memmem::find_iter(bytes, b".comm ") {
+        if line_start_ok(at) {
+            let rest = &piece[at + ".comm ".len()..line_end(at)];
+            found.push((rest.split(',').next().unwrap_or("").trim(), at));
+        }
+    }
+    found.sort_unstable_by_key(|(_, at)| *at);
+    found
+}
+
+/// Formats the visibility footer for `hidden`, empty when there is nothing to hide.
+fn visibility_suffix(ends_with_newline: bool, hidden: &[String], directive: &str) -> String {
     if hidden.is_empty() {
-        return asm;
+        return String::new();
     }
-    if !asm.ends_with('\n') {
-        asm.push('\n');
+    let mut out = String::with_capacity(hidden.len() * 24 + 64);
+    if !ends_with_newline {
+        out.push('\n');
     }
-    asm.push_str("\n// -- internal symbols are local to the cdylib public ABI --\n");
+    out.push_str("\n// -- internal symbols are local to the cdylib public ABI --\n");
     for symbol in hidden {
-        asm.push_str(directive);
-        asm.push(' ');
-        asm.push_str(&symbol);
-        asm.push('\n');
+        out.push_str(directive);
+        out.push(' ');
+        out.push_str(symbol);
+        out.push('\n');
     }
-    asm
+    out
 }
 
 #[cfg(test)]
@@ -115,7 +182,7 @@ mod tests {
     #[test]
     fn deduplicates_and_preserves_declaration_order() {
         let asm = ".globl _b\n_b:\n.globl _a\n_a:\n.globl _b\n";
-        let out = append_hidden_directives(asm, &HashSet::new(), Platform::Linux);
+        let out = append_hidden_directives(asm, &HashSet::default(), Platform::Linux);
         let b = out.find(".hidden _b").expect("hidden _b present");
         let a = out.find(".hidden _a").expect("hidden _a present");
         assert!(b < a, "first-declared symbol must be hidden first");
@@ -127,7 +194,7 @@ mod tests {
     #[test]
     fn leaves_asm_without_globals_untouched() {
         let asm = "    mov x0, #0\n    ret\n";
-        assert_eq!(append_hidden_directives(asm, &HashSet::new(), Platform::Linux), asm);
+        assert_eq!(append_hidden_directives(asm, &HashSet::default(), Platform::Linux), asm);
     }
 
     /// Uses Mach-O private extern visibility while preserving public symbols.

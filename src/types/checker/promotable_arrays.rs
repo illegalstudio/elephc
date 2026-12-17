@@ -20,7 +20,7 @@
 //! - Syntactic apart from the callee declarations, which are fixed before any body is checked, so
 //!   every repeated checker walk of a body gets the same answer.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::parser::ast::{BinOp, CastType, Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
@@ -470,7 +470,7 @@ impl Checker {
     /// Marks the parameters a caller activated as promotable from the body's entry.
     pub(crate) fn activate_promotable_params(
         &mut self,
-        params: &std::collections::HashMap<String, PhpType>,
+        params: &crate::fast_hash::FastMap<String, PhpType>,
     ) {
         let Some(function) = self.current_function.clone() else {
             return;
@@ -975,7 +975,7 @@ impl Scan {
                 self.disqualified.extend(capture_refs.iter().cloned());
                 if *is_arrow {
                     // An arrow function captures every local its body names, by value.
-                    let mut named = HashSet::new();
+                    let mut named = HashSet::default();
                     collect_named_locals(body, &mut named);
                     self.disqualified.extend(named);
                 }

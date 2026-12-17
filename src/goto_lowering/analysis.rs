@@ -17,7 +17,7 @@
 //!   or a `finally` body may not be entered, and neither may the two shapes listed in
 //!   `plan::Unsupported`.
 
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Stmt, StmtKind};

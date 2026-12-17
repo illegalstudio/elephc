@@ -182,7 +182,7 @@ impl<V: RuntimeValueOps> EvalJsonTraversal<'_, V> {
                 value, depth, EvalJsonContainerKind::ObjectProperties, false,
             ),
             EvalJsonObjectEncoding::NativeOperator(method) => {
-                self.encode_object_hook(value, depth, Some(method))
+                self.encode_object_hook(value, depth, Some(method), false)
             }
             EvalJsonObjectEncoding::BackedEnum(backing) => {
                 self.work.push(EvalJsonAction::Release(backing));
@@ -201,7 +201,10 @@ impl<V: RuntimeValueOps> EvalJsonTraversal<'_, V> {
                 )
             }
             EvalJsonObjectEncoding::SerializableEnum => {
-                self.encode_object_hook(value, depth, None)
+                self.encode_object_hook(value, depth, None, true)
+            }
+            EvalJsonObjectEncoding::Serializable => {
+                self.encode_object_hook(value, depth, None, false)
             }
         }
     }
@@ -212,6 +215,7 @@ impl<V: RuntimeValueOps> EvalJsonTraversal<'_, V> {
         value: RuntimeCellHandle,
         depth: usize,
         native_method: Option<&str>,
+        is_enum: bool,
     ) -> EvalJsonEncodeResult {
         let identity = self.values.object_identity(value)? as usize;
         if self.active.contains(&identity) {
@@ -236,10 +240,9 @@ impl<V: RuntimeValueOps> EvalJsonTraversal<'_, V> {
             && self.values.object_identity(result)? as usize == identity;
         if returns_receiver && native_method.is_none() {
             // Native enum iterators do not expose their synthetic name/value properties.
-            let native_receiver = dynamic_object_is_a(
-                result, "UnitEnum", false, self.context, self.values,
-            )?
-            .is_none();
+            let native_receiver = is_enum
+                && dynamic_object_is_a(result, "UnitEnum", false, self.context, self.values)?
+                    .is_none();
             let kind = if native_receiver {
                 EvalJsonContainerKind::NativeEnumProperties
             } else {

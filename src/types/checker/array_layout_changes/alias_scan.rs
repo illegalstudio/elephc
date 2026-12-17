@@ -129,6 +129,21 @@ impl Scan {
                 self.expr(object);
                 self.expr(value);
             }
+            StmtKind::StaticPropertyElementRefAssign { index, source, .. } => {
+                self.expr(index);
+                self.expr(source);
+            }
+            StmtKind::DynamicStaticPropertyWrite { property, index, value, .. } => {
+                self.expr(property);
+                if let Some(index) = index {
+                    self.expr(index);
+                }
+                self.expr(value);
+            }
+            StmtKind::PropertyRefAssign { object, source, .. } => {
+                self.expr(object);
+                self.expr(source);
+            }
             StmtKind::PropertyArrayAssign { object, index, value, .. } => {
                 self.expr(object);
                 self.expr(index);
@@ -279,6 +294,7 @@ impl Scan {
             | StmtKind::FunctionDecl { .. }
             | StmtKind::FunctionVariantGroup { .. }
             | StmtKind::FunctionVariantMark { .. }
+            | StmtKind::ClassLikeActivate { .. }
             | StmtKind::ClassDecl { .. }
             | StmtKind::EnumDecl { .. }
             | StmtKind::PackedClassDecl { .. }

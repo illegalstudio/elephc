@@ -1,7 +1,7 @@
 //! Purpose:
 //! Walks the whole AST in place, rewriting `func_num_args()`, `func_get_args()` and
 //! `func_get_arg()` inside every function scope that supports them and adding that scope's
-//! hidden `mixed ...$__elephc_func_args` parameter when at least one call was rewritten.
+//! hidden `mixed ...$__elephc_func_args` parameter when the source has no variadic tail.
 //!
 //! Called from:
 //! - `crate::func_args::desugar()`.
@@ -32,6 +32,8 @@
 
 use std::collections::HashSet;
 
+use crate::fast_hash::{FastMap as HashMap, FastSet as FastHashSet};
+
 use crate::errors::CompileError;
 use crate::names::{php_symbol_key, Name, NameKind};
 use crate::parser::ast::{
@@ -50,7 +52,8 @@ struct Scope {
     param_names: Vec<String>,
     /// The first declared parameter that carries a default value, if any.
     optional_param: Option<String>,
-    /// The variadic parameter the source function declares itself, if any.
+    /// The variadic parameter the source function declares itself, if any. Its original
+    /// tail can reconstruct surplus arguments without adding a second ABI parameter.
     source_variadic: Option<String>,
     /// Set once an introspection call was rewritten in this scope, which is what makes the
     /// hidden variadic parameter necessary.
@@ -64,6 +67,16 @@ pub(super) struct Rewriter {
     capture_all_frames: bool,
     rewrite_introspection: bool,
     saw_backtrace: bool,
+    /// Virtual methods, per owner, that whole-program frame capture must leave on their source
+    /// signature because their family holds a source-variadic member.
+    capture_opt_outs: HashMap<String, FastHashSet<(String, bool)>>,
+    /// Set by `walk_methods` for the one method scope it is about to enter.
+    next_scope_opts_out_of_capture: bool,
+    /// Set for the one scope about to be walked when its ABI may carry the count-only argc.
+    next_scope_count_only: bool,
+    /// Local names of functions that belong to a conditional variant group: one call convention
+    /// serves every variant, so none of them may take the count-only argc.
+    variant_function_names: HashSet<String>,
     /// True for the backtrace detector, which must not walk compiler-injected prelude bodies.
     detect_only: bool,
     /// True inside a class-like member body, where `forward_static_call()` has a class scope:
@@ -83,6 +96,10 @@ impl Rewriter {
             capture_all_frames,
             rewrite_introspection,
             saw_backtrace: false,
+            capture_opt_outs: HashMap::default(),
+            next_scope_opts_out_of_capture: false,
+            next_scope_count_only: false,
+            variant_function_names: HashSet::default(),
             detect_only: false,
             class_scope: false,
             declared_forwarders: HashSet::new(),
@@ -101,6 +118,51 @@ impl Rewriter {
             detect_only: true,
             ..Self::new(false, false)
         }
+    }
+
+    /// Installs the method families that frame capture must skip (see `method_families`).
+    pub(super) fn set_capture_opt_outs(&mut self, opt_outs: HashMap<String, FastHashSet<(String, bool)>>) {
+        self.capture_opt_outs = opt_outs;
+    }
+
+    /// Records the local names of every function that belongs to a variant group, so the walk
+    /// leaves their shared call convention without the count-only argc (a narrower variant
+    /// called through the widest variant's convention would read a surplus argument as its count).
+    ///
+    /// Two sources: the include-loaded groups the resolver already built, and a name declared
+    /// more than once in the program (each conditional declaration is a variant the later
+    /// conditional-binding pass groups).
+    pub(super) fn set_variant_function_names(&mut self, program: &[Stmt]) {
+        fn collect(
+            stmts: &[Stmt],
+            seen: &mut HashSet<String>,
+            variants: &mut HashSet<String>,
+        ) {
+            for stmt in stmts {
+                match &stmt.kind {
+                    StmtKind::FunctionVariantGroup { variants: names, .. } => {
+                        for variant in names {
+                            let local = variant.rsplit('\\').next().unwrap_or(variant);
+                            variants.insert(local.to_string());
+                        }
+                    }
+                    StmtKind::FunctionDecl { name, .. } => {
+                        if !seen.insert(name.clone()) {
+                            variants.insert(name.clone());
+                        }
+                    }
+                    kind => {
+                        for (body, _) in crate::conditional_functions::child_bodies(kind, false) {
+                            collect(body, seen, variants);
+                        }
+                    }
+                }
+            }
+        }
+        let mut seen = HashSet::default();
+        let mut variants = HashSet::default();
+        collect(program, &mut seen, &mut variants);
+        self.variant_function_names = variants;
     }
 
     /// Consumes the rewriter and returns every diagnostic collected during the walk.
@@ -145,6 +207,7 @@ impl Rewriter {
             | StmtKind::PackedClassDecl { .. }
             | StmtKind::ExternFunctionDecl { .. }
             | StmtKind::ExternClassDecl { .. }
+            | StmtKind::ClassLikeActivate { .. }
             | StmtKind::ExternGlobalDecl { .. } => {}
 
             StmtKind::Echo(expr)
@@ -173,6 +236,7 @@ impl Rewriter {
                 self.walk_expr(value);
             }
             StmtKind::PropertyAssign { object, value, .. }
+            | StmtKind::PropertyRefAssign { object, source: value, .. }
             | StmtKind::PropertyArrayPush { object, value, .. } => {
                 self.walk_expr(object);
                 self.walk_expr(value);
@@ -191,6 +255,22 @@ impl Rewriter {
             | StmtKind::StaticPropertyArrayPush { value, .. } => self.walk_expr(value),
             StmtKind::StaticPropertyArrayAssign { index, value, .. } => {
                 self.walk_expr(index);
+                self.walk_expr(value);
+            }
+            StmtKind::StaticPropertyElementRefAssign { index, source, .. } => {
+                self.walk_expr(index);
+                self.walk_expr(source);
+            }
+            StmtKind::DynamicStaticPropertyWrite {
+                property,
+                index,
+                value,
+                ..
+            } => {
+                self.walk_expr(property);
+                if let Some(index) = index {
+                    self.walk_expr(index);
+                }
                 self.walk_expr(value);
             }
             StmtKind::If {
@@ -285,6 +365,18 @@ impl Rewriter {
             } => {
                 let label = format!("function '{}'", name);
                 let outer = std::mem::replace(&mut self.class_scope, false);
+                // The compiler's own Throwable-string helpers read `getTrace()` on every program
+                // (they are injected unconditionally), so their calls say nothing about whether
+                // the user's program inspects traces. Counting them switched whole-program frame
+                // capture on everywhere and appended the hidden variadic to every closure.
+                let compiler_helper = crate::throwable_string_prelude::FUNCTIONS
+                    .contains(&name.as_str());
+                let saw_before = self.saw_backtrace;
+                // A compiler-internal helper is called by synthesized wrappers with the arguments
+                // they hold, never with a source argument count.
+                self.next_scope_count_only = !self.detect_only
+                    && !name.starts_with("__elephc_")
+                    && !self.variant_function_names.contains(name.as_str());
                 self.walk_function_scope(
                     label,
                     params,
@@ -294,6 +386,9 @@ impl Rewriter {
                     body,
                 );
                 self.class_scope = outer;
+                if compiler_helper {
+                    self.saw_backtrace = saw_before;
+                }
             }
             StmtKind::ClassDecl {
                 name,
@@ -329,6 +424,16 @@ impl Rewriter {
         let outer = std::mem::replace(&mut self.class_scope, true);
         for method in methods.iter_mut() {
             let label = format!("method '{}::{}'", owner, method.name);
+            self.next_scope_opts_out_of_capture = method.visibility
+                != crate::parser::ast::Visibility::Private
+                && self.capture_opt_outs.get(owner).is_some_and(|set| {
+                    set.contains(&(crate::names::php_symbol_key(&method.name), method.is_static))
+                });
+            // A constructor or a private method belongs to no virtual family, so its ABI can
+            // carry the count alone; every other method keeps the family's shared signature.
+            self.next_scope_count_only = !self.detect_only
+                && (method.visibility == crate::parser::ast::Visibility::Private
+                    || crate::names::php_symbol_key(&method.name) == "__construct");
             let ClassMethod {
                 params,
                 param_attributes,
@@ -363,6 +468,9 @@ impl Rewriter {
         variadic_type: &mut Option<TypeExpr>,
         body: &mut Vec<Stmt>,
     ) {
+        // Consumed here so closures nested in the method body capture frames as usual.
+        let opts_out = std::mem::take(&mut self.next_scope_opts_out_of_capture);
+        let count_only_scope = std::mem::take(&mut self.next_scope_count_only);
         let scope = Scope {
             param_names: params.iter().map(|(name, ..)| name.clone()).collect(),
             optional_param: params
@@ -372,13 +480,58 @@ impl Rewriter {
             // Compiler-provided collectors already contain the passed-count metadata.
             // They must not be snapshotted again as a PHP-declared variadic tail.
             source_variadic: variadic.clone().filter(|name| name != HIDDEN_ARGS_PARAM),
-            used: self.capture_all_frames,
+            // A generator's parameters, `$this` included, live in the coroutine's fixed start
+            // slots, and the snapshot collector would take one more: Symfony's six-parameter
+            // `FileLoader::glob()` generator overflowed them only because a backtrace call
+            // elsewhere asked for every frame's arguments. Such a frame keeps its source
+            // signature; an explicit `func_get_args()` in it still sets `used` below.
+            // A frame with an OPTIONAL BY-REFERENCE parameter always keeps the passed-argument
+            // count: an omitted one holds a default cell the caller created, which an exception
+            // trace must not list (php lists only the arguments passed), or the objects the
+            // callee stored through it outlive the unwind until the exception dies.
+            used: (self.capture_all_frames
+                || (!self.detect_only
+                    && params.iter().any(|(_, _, default, by_ref)| *by_ref && default.is_some())))
+                && !opts_out
+                && !(params.len() + 2
+                    > crate::codegen_support::runtime::GENERATOR_START_ARGS_MAX as usize
+                    && crate::types::checker::yield_validation::body_contains_yield(body)),
         };
         let outer = self.scope.replace(scope);
         self.walk_stmts(body);
         let scope = std::mem::replace(&mut self.scope, outer)
             .expect("function scope was installed before walking the body");
         if !scope.used {
+            // A frame no introspection reads still lists its arguments in an exception trace,
+            // and php lists only the ones passed: a scope with an optional parameter and no
+            // variadic carries the caller's static argument count, nothing else. Generators
+            // keep their fixed start slots, and a frame in a family that opted out keeps its
+            // source ABI.
+            if count_only_scope
+                && !opts_out
+                && variadic.is_none()
+                && scope.optional_param.is_some()
+                && !params.iter().any(|(name, ..)| name == HIDDEN_ARGC_PARAM)
+                && !crate::types::checker::yield_validation::body_contains_yield(body)
+            {
+                let span = body
+                    .first()
+                    .map(|statement| statement.span)
+                    .unwrap_or_else(crate::span::Span::dummy);
+                let attribute_index = params.len();
+                params.push((
+                    HIDDEN_ARGC_PARAM.to_string(),
+                    Some(TypeExpr::Int),
+                    // An entry that does not pass the count (a runtime caller) reads as unknown.
+                    Some(Expr::new(ExprKind::IntLiteral(-1), span)),
+                    false,
+                ));
+                if let Some(param_attributes) = param_attributes {
+                    if param_attributes.len() >= attribute_index {
+                        param_attributes.insert(attribute_index, Vec::new());
+                    }
+                }
+            }
             return;
         }
         if let Some(source_variadic) = scope.source_variadic {
@@ -455,7 +608,11 @@ impl Rewriter {
             | ExprKind::ClassConstant { .. }
             | ExprKind::ScopedConstantAccess { .. } => {}
 
+            ExprKind::DynamicStaticPropertyAccess { property, .. } => self.walk_expr(property),
+            ExprKind::DynamicScopedConstantAccess { receiver, .. } => self.walk_expr(receiver),
+
             ExprKind::Negate(inner)
+            | ExprKind::ArrayReference(inner)
             | ExprKind::Not(inner)
             | ExprKind::BitNot(inner)
             | ExprKind::Throw(inner)
@@ -550,8 +707,19 @@ impl Rewriter {
                 self.walk_expr(object);
                 self.walk_expr(property);
             }
-            ExprKind::MethodCall { object, args, .. }
-            | ExprKind::NullsafeMethodCall { object, args, .. } => {
+            ExprKind::MethodCall { object, method, args }
+            | ExprKind::NullsafeMethodCall { object, method, args } => {
+                // A Throwable records its frames, arguments included, when it is created, so a
+                // program that reads one needs the same hidden argument-count snapshot as
+                // `debug_backtrace()`. Without it every declared parameter prints, including a
+                // defaulted one the caller never passed (`f('a', 'b', 0)` where php prints
+                // `f('a', 'b')`). The receiver is not consulted; a user method of the same name
+                // only costs the snapshot.
+                if method.eq_ignore_ascii_case("getTrace")
+                    || method.eq_ignore_ascii_case("getTraceAsString")
+                {
+                    self.saw_backtrace = true;
+                }
                 self.walk_expr(object);
                 self.walk_exprs(args);
             }
@@ -620,6 +788,7 @@ impl Rewriter {
                 body,
                 ..
             } => {
+                self.next_scope_count_only = !self.detect_only;
                 self.walk_function_scope(
                     "closure".to_string(),
                     params,

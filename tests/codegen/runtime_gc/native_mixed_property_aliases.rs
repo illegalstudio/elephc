@@ -67,6 +67,37 @@ unset($direct, $aliased);
     assert!(!output.stderr.contains("Warning:"), "{}", output.stderr);
 }
 
+/// A branch that never runs `$alias =& $items['key']` still reads `$items` in the representation the
+/// vivifying branch gives it: the region boxes the local at its entry, so the join sees one layout.
+#[test]
+fn test_reference_vivify_branch_not_taken_keeps_one_local_representation() {
+    let source = r#"<?php
+class ManagedElementPromotion {
+    public function __construct(public mixed &$value) {}
+}
+function make(bool $viaAlias): ManagedElementPromotion {
+    $items = ['key' => 'before'];
+    if ($viaAlias) {
+        $alias =& $items['key'];
+        $holder = new ManagedElementPromotion($alias);
+        unset($alias);
+    } else {
+        $holder = new ManagedElementPromotion($items['key']);
+    }
+    $items['key'] = 'after';
+    $items = [];
+    return $holder;
+}
+$direct = make(false);
+echo $direct->value, '|';
+unset($direct);
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={} stderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "after|");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Native aliases already make object projections shared before eval exports any PHP wrapper.
 #[test]
 fn test_native_mixed_projection_without_eval_bundle() {

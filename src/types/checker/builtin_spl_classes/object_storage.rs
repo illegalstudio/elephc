@@ -1,5 +1,5 @@
 //! Purpose:
-//! Injects `SplObjectStorage` metadata backed by per-instance arrays.
+//! Injects `SplObjectStorage` and `WeakMap` metadata backed by per-instance arrays.
 //! Provides object identity storage, info payloads, ArrayAccess, Countable, and Iterator methods.
 //!
 //! Called from:
@@ -9,7 +9,7 @@
 //! - Object identity uses strict comparison against stored object handles.
 //! - The parallel arrays are ordinary object properties, so object deep-free finalizes each instance.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::parser::ast::{BinOp, ClassMethod, ClassProperty, Expr, Stmt, TypeExpr, Visibility};
 use crate::types::traits::FlattenedClass;
@@ -57,12 +57,22 @@ fn spl_object_storage_methods() -> Vec<ClassMethod> {
         method_with_body("__construct", Vec::new(), Some(TypeExpr::Void), construct_body()),
         method_with_body(
             "attach",
-            vec![param("object", mixed_type()), param("info", mixed_type())],
+            vec![param("object", mixed_type()), param_default("info", mixed_type(), null_expr())],
             Some(TypeExpr::Void),
-            attach_body(),
+            deprecated_body("attach", "offsetSet", attach_body()),
         ),
-        method_with_body("detach", vec![param("object", mixed_type())], Some(TypeExpr::Void), detach_body()),
-        method_with_body("contains", vec![param("object", mixed_type())], Some(TypeExpr::Bool), contains_body()),
+        method_with_body(
+            "detach",
+            vec![param("object", mixed_type())],
+            Some(TypeExpr::Void),
+            deprecated_body("detach", "offsetUnset", detach_body()),
+        ),
+        method_with_body(
+            "contains",
+            vec![param("object", mixed_type())],
+            Some(TypeExpr::Bool),
+            deprecated_body("contains", "offsetExists", contains_body()),
+        ),
         method_with_body("addAll", vec![param("storage", named_type("SplObjectStorage"))], Some(TypeExpr::Void), add_all_body()),
         method_with_body("removeAll", vec![param("storage", named_type("SplObjectStorage"))], Some(TypeExpr::Void), remove_all_body()),
         method_with_body(
@@ -84,7 +94,7 @@ fn spl_object_storage_methods() -> Vec<ClassMethod> {
         method_with_body("offsetGet", vec![param("object", mixed_type())], Some(mixed_type()), offset_get_body()),
         method_with_body(
             "offsetSet",
-            vec![param("object", mixed_type()), param("info", mixed_type())],
+            vec![param("object", mixed_type()), param_default("info", mixed_type(), null_expr())],
             Some(TypeExpr::Void),
             offset_set_body(),
         ),
@@ -114,6 +124,22 @@ fn protected_method_with_body(
     let mut method = method_with_body(name, params, return_type, body);
     method.visibility = Visibility::Protected;
     method
+}
+
+/// Prepends php 8.5's deprecation notice to a method body: `attach()`, `detach()` and
+/// `contains()` are the same implementations as `offsetSet()`, `offsetUnset()` and
+/// `offsetExists()`, which stay silent, as do the internal callers (`addAll()` and friends).
+fn deprecated_body(method: &str, replacement: &str, body: Vec<Stmt>) -> Vec<Stmt> {
+    let message = format!(
+        "Method SplObjectStorage::{method}() is deprecated since 8.5, use method SplObjectStorage::{replacement}() instead"
+    );
+    let mut statements = vec![if_stmt(
+        binary_expr(crate::synthetic_class::e_const("PHP_VERSION_ID"), BinOp::GtEq, int_expr(80500)),
+        vec![expr_stmt(function_call("__elephc_builtin_deprecated", vec![string_expr(&message)]))],
+        None,
+    )];
+    statements.extend(body);
+    statements
 }
 
 /// Returns `$this->objects`.
@@ -213,7 +239,7 @@ fn add_all_body() -> Vec<Stmt> {
         "object",
         vec![expr_stmt(method_call(
             this_expr(),
-            "attach",
+            "offsetSet",
             vec![var_expr("object"), array_access(var_expr("storage"), var_expr("object"))],
         ))],
     )]
@@ -225,7 +251,7 @@ fn remove_all_body() -> Vec<Stmt> {
         var_expr("storage"),
         None,
         "object",
-        vec![expr_stmt(method_call(this_expr(), "detach", vec![var_expr("object")]))],
+        vec![expr_stmt(method_call(this_expr(), "offsetUnset", vec![var_expr("object")]))],
     )]
 }
 
@@ -241,7 +267,7 @@ fn remove_all_except_body() -> Vec<Stmt> {
             vec![
                 assign_stmt("object", object_at(var_expr("i"))),
                 if_stmt(
-                    method_call(var_expr("storage"), "contains", vec![var_expr("object")]),
+                    method_call(var_expr("storage"), "offsetExists", vec![var_expr("object")]),
                     vec![
                         assign_stmt("info", info_at(var_expr("i"))),
                         array_push_stmt("newObjects", var_expr("object")),
@@ -342,11 +368,7 @@ fn offset_get_body() -> Vec<Stmt> {
 
 /// Stores info for a specific object through ArrayAccess syntax.
 fn offset_set_body() -> Vec<Stmt> {
-    vec![expr_stmt(method_call(
-        this_expr(),
-        "attach",
-        vec![var_expr("object"), var_expr("info")],
-    ))]
+    attach_body()
 }
 
 /// Returns a stable decimal hash for objects currently attached to this storage.

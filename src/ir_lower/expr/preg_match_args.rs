@@ -20,6 +20,10 @@
 //!   `array<array<string>>` capture, and a call that passes `$flags` or `$offset` always
 //!   carries `$flags`. One that never passed `$offset` drops a materialized default so
 //!   count-only calls keep the count helper.
+//! - A pattern that declares a named capture group or may report a `MARK` makes the runtime
+//!   build a hash-backed matrix with boxed Mixed cells. Those three-operand calls carry an
+//!   explicit zero `$flags` operand so the backend stores the boxed matrix instead of
+//!   unboxing it into typed rows.
 
 use super::*;
 
@@ -35,6 +39,14 @@ pub(super) fn normalize_operands(
         let extended = crate::builtins::preg_match_uses_extended_capture(args);
         if !extended {
             operands.truncate(3);
+            // A named capture group or a pattern that may report a `MARK` makes the helper
+            // build a hash-backed matrix with boxed cells: carry an explicit zero `$flags`
+            // operand so the backend stores it boxed instead of unboxing typed rows.
+            let typed_matrix = crate::builtins::preg_capture_output_type(canonical, args)
+                .is_some_and(|ty| crate::builtins::is_preg_capture_matrix(&ty));
+            if !typed_matrix && operands.len() == 3 {
+                operands.push(const_zero(ctx, span));
+            }
             return operands;
         }
         if !crate::builtins::preg_passes_parameter_from(args, &["offset"], 4) {

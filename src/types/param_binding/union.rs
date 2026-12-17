@@ -96,7 +96,10 @@ pub(crate) fn runtime_int_binding_needs_diagnostics(expected: &PhpType, value: &
         }
         _ => return None,
     };
-    Some(both(selected, call("is_float", &numeric_value(value)), span))
+    // An int never diagnoses, so it must not pay for the `+ 0` classification below (a boxed
+    // mixed addition that allocates) on every call.
+    let not_int = Expr::new(ExprKind::Not(Box::new(call("is_int", value))), span);
+    Some(both(not_int, both(selected, call("is_float", &numeric_value(value)), span), span))
 }
 
 /// Classifies numeric strings without rounding an already exact integer through a float.

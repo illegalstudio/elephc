@@ -12,12 +12,12 @@
 //! - Item order is preserved because static archive order affects symbol resolution.
 //! - Embedded Rust bridge dependencies replace duplicate standalone archive inputs.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 use std::path::PathBuf;
 
 const EMBEDDED_BRIDGE_RELATIONSHIPS: &[(&str, &[&str])] = &[(
     "elephc_magician",
-    &["elephc_crypto", "elephc_iconv", "elephc_phar"],
+    &["elephc_crypto", "elephc_highlight", "elephc_iconv", "elephc_ini", "elephc_phar"],
 )];
 
 /// Identifies which compiler surface contributed a linker input.
@@ -407,6 +407,20 @@ mod tests {
             .collect();
 
         assert_eq!(names, vec!["elephc_magician", "sqlite3"]);
+    }
+
+    /// Verifies Magician's embedded highlighter replaces the standalone highlight archive.
+    #[test]
+    fn magician_suppresses_the_embedded_highlight_archive() {
+        let plan = LinkPlan::from_items(vec![
+            LinkItem::bridge_archive("libelephc_highlight.a", "elephc_highlight", false),
+            LinkItem::named_runtime("elephc_magician"),
+        ]);
+
+        let normalized = plan.without_redundant_embedded_bridges();
+
+        assert_eq!(normalized.items().len(), 1);
+        assert!(matches!(&normalized.items()[0], LinkItem::NamedLibrary { name, .. } if name == "elephc_magician"));
     }
 
     /// Verifies standalone crypto and Phar bridges remain when Magician is not requested.

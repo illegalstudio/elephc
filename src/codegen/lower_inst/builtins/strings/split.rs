@@ -251,7 +251,7 @@ fn emit_explode_separator_guard(
     ctx.emitter.label(&ok_label);
 }
 
-/// Lowers `sscanf(string, format)` into the shared scanner helper.
+/// Lowers `sscanf(string, format, &...outputs)` into the shared typed scanner helper.
 pub(crate) fn lower_sscanf(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if inst.operands.len() < 2 {
         return Err(CodegenIrError::invalid_module(format!(
@@ -259,9 +259,136 @@ pub(crate) fn lower_sscanf(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
             inst.operands.len()
         )));
     }
+    let output_slots = inst
+        .operands
+        .iter()
+        .skip(2)
+        .map(|value| sscanf_output_local_slot(ctx, *value))
+        .collect::<Result<Vec<_>>>()?;
     load_input_and_pattern_args(ctx, inst, "sscanf")?;
     abi::emit_call_label(ctx.emitter, "__rt_sscanf");
+    if !output_slots.is_empty() {
+        emit_sscanf_output_writebacks(ctx, &output_slots)?;
+    }
     store_if_result(ctx, inst)
+}
+
+/// Resolves one scanner output operand to the writable Mixed local it loaded.
+fn sscanf_output_local_slot(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+) -> Result<LocalSlotId> {
+    let value_ref = ctx
+        .function
+        .value(value)
+        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Err(CodegenIrError::unsupported(
+            "sscanf output argument that is not a local load",
+        ));
+    };
+    let inst_ref = ctx
+        .function
+        .instruction(inst)
+        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+    if !matches!(inst_ref.op, Op::LoadLocal | Op::LoadRefCell) {
+        return Err(CodegenIrError::unsupported(
+            "sscanf output argument that is not a local variable",
+        ));
+    }
+    let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate else {
+        return Err(CodegenIrError::invalid_module(
+            "sscanf output load missing local slot",
+        ));
+    };
+    if ctx.local_php_type(slot)?.codegen_repr() != PhpType::Mixed {
+        return Err(CodegenIrError::unsupported(format!(
+            "sscanf output local uses PHP type {:?} instead of Mixed storage",
+            ctx.local_php_type(slot)?.codegen_repr()
+        )));
+    }
+    Ok(slot)
+}
+
+/// Transfers scanned Mixed cells into caller locals and returns the assignment count.
+fn emit_sscanf_output_writebacks(
+    ctx: &mut FunctionContext<'_>,
+    output_slots: &[LocalSlotId],
+) -> Result<()> {
+    const SCRATCH_BYTES: usize = 32;
+    const ARRAY_OFFSET: usize = 0;
+    const COUNT_OFFSET: usize = 8;
+    const CELL_OFFSET: usize = 16;
+
+    abi::emit_reserve_temporary_stack(ctx.emitter, SCRATCH_BYTES);
+    let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+    abi::emit_store_to_sp(ctx.emitter, &result_reg, ARRAY_OFFSET);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x9, [x0]");                           // load the number of successfully scanned values
+            ctx.emitter
+                .instruction(&format!("mov x10, #{}", output_slots.len()));     // materialize the number of writable output arguments
+            ctx.emitter.instruction("cmp x9, x10");                            // cap the assignment count at the number of caller outputs
+            ctx.emitter.instruction("csel x9, x9, x10, lo");                   // select min(scanned values, output arguments)
+            abi::emit_store_to_sp(ctx.emitter, "x9", COUNT_OFFSET);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");               // load the number of successfully scanned values
+            ctx.emitter
+                .instruction(&format!("mov r11, {}", output_slots.len()));      // materialize the number of writable output arguments
+            ctx.emitter.instruction("cmp r10, r11");                           // cap the assignment count at the number of caller outputs
+            ctx.emitter.instruction("cmova r10, r11");                         // select min(scanned values, output arguments)
+            abi::emit_store_to_sp(ctx.emitter, "r10", COUNT_OFFSET);
+        }
+    }
+
+    for (index, slot) in output_slots.iter().copied().enumerate() {
+        emit_sscanf_single_output_writeback(ctx, slot, index, ARRAY_OFFSET, CELL_OFFSET)?;
+    }
+
+    abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, ARRAY_OFFSET);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, COUNT_OFFSET);
+    abi::emit_release_temporary_stack(ctx.emitter, SCRATCH_BYTES);
+    Ok(())
+}
+
+/// Writes one scanned Mixed cell into a local; an output without a scanned value is left as is.
+fn emit_sscanf_single_output_writeback(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    index: usize,
+    array_offset: usize,
+    cell_offset: usize,
+) -> Result<()> {
+    let missing = ctx.next_label("sscanf_output_missing");
+    let element_offset = 24 + index * 8;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", array_offset);
+            ctx.emitter.instruction("ldr x10, [x9]");                          // load the number of scanned cells before indexing
+            ctx.emitter.instruction(&format!("cmp x10, #{}", index));          // does this output position exist in the result array?
+            ctx.emitter.instruction(&format!("b.ls {}", missing));             // absent conversions leave the output untouched
+            abi::emit_load_from_address(ctx.emitter, "x0", "x9", element_offset);
+            abi::emit_store_to_sp(ctx.emitter, "x0", cell_offset);
+            abi::emit_call_label(ctx.emitter, "__rt_incref");                  // transfer an ownership share from the result array to the local
+        }
+        Arch::X86_64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", array_offset);
+            ctx.emitter.instruction("mov r11, QWORD PTR [r10]");               // load the number of scanned cells before indexing
+            ctx.emitter.instruction(&format!("cmp r11, {}", index));           // does this output position exist in the result array?
+            ctx.emitter.instruction(&format!("jbe {}", missing));              // absent conversions leave the output untouched
+            abi::emit_load_from_address(ctx.emitter, "rax", "r10", element_offset);
+            abi::emit_store_to_sp(ctx.emitter, "rax", cell_offset);
+            abi::emit_call_label(ctx.emitter, "__rt_incref");                  // transfer an ownership share from the result array to the local
+        }
+    }
+    ctx.release_local_before_refcounted_writeback(slot)?;
+    let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+    abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, cell_offset);
+    ctx.store_current_result_to_local(slot)?;
+    ctx.emitter.label(&missing);                                               // php leaves an output without a scanned value untouched
+    Ok(())
 }
 
 /// Lowers `str_split(string, length?)` into the fixed-width string-array splitter.
@@ -322,11 +449,18 @@ pub(crate) fn lower_implode(ctx: &mut FunctionContext<'_>, inst: &Instruction, n
     }
     let array_index = inst.operands.len() - 1;
     let array = expect_operand(inst, array_index)?;
+    if emit_implode_scalar_array_operand_error(ctx, inst, name)? {
+        // The second operand is a string/int/float: php never reaches the join.
+        return Ok(());
+    }
     if matches!(
         ctx.value_php_type(array)?.codegen_repr(),
         PhpType::Mixed | PhpType::Union(_)
     ) {
         emit_boxed_implode_array_type_guard(ctx, inst, array, name)?;
+    }
+    if array_index == 1 {
+        emit_implode_null_separator_deprecation(ctx, inst, name)?;
     }
     let runtime_label = implode_runtime_label(ctx, inst, array_index)?;
     let normalized_copy = implode_normalized_value_type(ctx, inst, array_index)?;
@@ -337,6 +471,117 @@ pub(crate) fn lower_implode(ctx: &mut FunctionContext<'_>, inst: &Instruction, n
     super::implode_owners::emit_owned_implode(ctx, runtime_label, normalized_copy);
     store_if_result(ctx, inst)
 }
+
+/// Raises php's deprecation for a null `$separator` (`implode(null, $parts)`), which then joins
+/// with the empty string: a statically null operand warns unconditionally, a boxed one when its
+/// runtime tag is null.
+fn emit_implode_null_separator_deprecation(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+) -> Result<()> {
+    let glue = expect_operand(inst, 0)?;
+    let message = format!(
+        "Deprecated: {name}(): Passing null to parameter #1 ($separator) of type array|string is deprecated\n"
+    );
+    match ctx.value_php_type(glue)?.codegen_repr() {
+        PhpType::Void => {
+            crate::codegen::lower_inst::builtins::internal_warning::emit_static_diag_warning(ctx, &message);
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            let result_reg = abi::int_result_reg(ctx.emitter);
+            ctx.load_value_to_reg(glue, result_reg)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            let not_null = ctx.next_label("implode_separator_not_null");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("cmp x0, #8");                      // is the unboxed separator PHP null?
+                    ctx.emitter.instruction(&format!("b.ne {}", not_null));     // only null is deprecated
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("cmp rax, 8");                      // is the unboxed separator PHP null?
+                    ctx.emitter.instruction(&format!("jne {}", not_null));      // only null is deprecated
+                }
+            }
+            crate::codegen::lower_inst::builtins::internal_warning::emit_static_diag_warning(ctx, &message);
+            ctx.emitter.label(&not_null);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Raises php's `TypeError` for `implode(a, b)` whose second operand is statically a string, int
+/// or float, and reports whether it did (the call then never returns).
+///
+/// php reads the first operand as the separator when it is an array or object (`Argument #1
+/// ($separator) must be of type string, array given`, the removed pre-8.0 order), and otherwise
+/// requires the second one to be `?array` (`Argument #2 ($array) must be of type ?array, string
+/// given`). A boxed first operand names its dynamic type through the shared dispatch.
+fn emit_implode_scalar_array_operand_error(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+) -> Result<bool> {
+    let array = expect_operand(inst, inst.operands.len() - 1)?;
+    let array_repr = ctx.value_php_type(array)?.codegen_repr();
+    let first = expect_operand(inst, 0)?;
+    // `implode("x")` and `implode(",", null)` select php's separator-only overload, which needs
+    // an array: its own message names the null the missing array stands for.
+    let overload_error = format!(
+        "{name}(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given"
+    );
+    let first_repr = ctx.value_php_type(first)?.codegen_repr();
+    let first_is_array = matches!(first_repr, PhpType::Array(_) | PhpType::AssocArray { .. });
+    if inst.operands.len() == 1 {
+        if matches!(array_repr, PhpType::Str | PhpType::Int | PhpType::Float) {
+            super::super::exceptions::emit_type_error(ctx, &overload_error);
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if array_repr == PhpType::Void && !first_is_array {
+        super::super::exceptions::emit_type_error(ctx, &overload_error);
+        return Ok(true);
+    }
+    let second = match array_repr {
+        PhpType::Str => "string",
+        PhpType::Int => "int",
+        PhpType::Float => "float",
+        _ => return Ok(false),
+    };
+    let first_error = format!("{name}(): Argument #1 ($separator) must be of type string");
+    let second_error = format!("{name}(): Argument #2 ($array) must be of type ?array, {second} given");
+    match ctx.value_php_type(first)?.codegen_repr() {
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {
+            super::super::exceptions::emit_type_error(ctx, &format!("{first_error}, array given"));
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            let result_reg = abi::int_result_reg(ctx.emitter);
+            ctx.load_value_to_reg(first, result_reg)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            // A scalar first operand is the separator, and the second operand is then the bad
+            // `?array`; an array or object first operand is read as the (invalid) separator.
+            let scalar_first = ctx.next_label("implode_swapped_scalar_first");
+            for tag in [0u8, 1, 2, 3, 8] {
+                super::super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, tag, &scalar_first);
+            }
+            let entry = ctx.next_label("implode_swapped_type_error");
+            super::super::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
+                ctx,
+                &entry,
+                &|given| format!("{first_error}, {given} given"),
+            );
+            ctx.emitter.label(&scalar_first);
+            super::super::exceptions::emit_type_error(ctx, &second_error);
+        }
+        _ => {
+            super::super::exceptions::emit_type_error(ctx, &second_error);
+        }
+    }
+    Ok(true)
+}
+
 /// Materializes delimiter/payload string pairs plus the optional `$limit` for `explode()`.
 pub(super) fn load_split_pair_args(
     ctx: &mut FunctionContext<'_>,

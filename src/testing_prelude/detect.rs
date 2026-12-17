@@ -42,14 +42,29 @@ pub(super) fn program_uses_testing(program: &[Stmt]) -> bool {
     program.iter().any(stmt_refs_testing)
 }
 
+thread_local! {
+    /// While set, only the `Elephc\Testing` runtime counts, not the PHPUnit alias.
+    static ELEPHC_RUNTIME_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Returns whether the program names elephc's own testing runtime (`Elephc\Testing\...`): an
+/// explicit opt-in, unlike a mention of PHPUnit's `TestCase`, which a dependency's helper or a
+/// `class_exists()` probe makes without meaning to run tests.
+pub(super) fn program_uses_elephc_testing_runtime(program: &[Stmt]) -> bool {
+    ELEPHC_RUNTIME_ONLY.with(|only| only.set(true));
+    let found = program.iter().any(stmt_refs_testing);
+    ELEPHC_RUNTIME_ONLY.with(|only| only.set(false));
+    found
+}
+
 /// Returns whether `name`, spelled in full with any leading `\` dropped and compared
 /// case-insensitively, is the testing namespace, a name below it, or the PHPUnit alias.
 fn name_is_testing_class(name: &Name) -> bool {
     let key = name.as_canonical().trim_start_matches('\\').to_ascii_lowercase();
-    key == TESTING_NAMESPACE
-        || key.starts_with(&format!("{TESTING_NAMESPACE}\\"))
-        || key == PHPUNIT_NAMESPACE
-        || key == PHPUNIT_TEST_CASE
+    let runtime = key == TESTING_NAMESPACE || key.starts_with(&format!("{TESTING_NAMESPACE}\\"));
+    runtime
+        || (!ELEPHC_RUNTIME_ONLY.with(|only| only.get())
+            && (key == PHPUNIT_NAMESPACE || key == PHPUNIT_TEST_CASE))
 }
 
 /// Returns whether a static receiver names a testing class (`TestCase::class`, ...).
@@ -236,6 +251,7 @@ fn expr_refs_testing(expr: &Expr) -> bool {
         | ExprKind::Clone(inner)
         | ExprKind::ErrorSuppress(inner)
         | ExprKind::Print(inner)
+        | ExprKind::ArrayReference(inner)
         | ExprKind::Spread(inner)
         | ExprKind::YieldFrom(inner) => expr_refs_testing(inner),
         ExprKind::NullCoalesce { value, default }
@@ -346,6 +362,8 @@ fn expr_refs_testing(expr: &Expr) -> bool {
         }
         ExprKind::ClassConstant { receiver }
         | ExprKind::ScopedConstantAccess { receiver, .. } => receiver_refs_testing(receiver),
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => receiver_refs_testing(receiver) || expr_refs_testing(property),
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => expr_refs_testing(receiver),
         ExprKind::ObjectClassName { object } => expr_refs_testing(object),
         ExprKind::NewScopedObject { receiver, args } => {
             receiver_refs_testing(receiver) || args.iter().any(expr_refs_testing)
@@ -564,6 +582,25 @@ fn stmt_refs_testing(stmt: &Stmt) -> bool {
                 || methods.iter().any(class_method_refs_testing)
                 || constants.iter().any(class_const_refs_testing)
         }
+        // Compiler-generated activation event: names a class by string, never in a class-name position.
+        StmtKind::ClassLikeActivate { .. } => false,
+        StmtKind::PropertyRefAssign { object, source, .. } => expr_refs_testing(object) || expr_refs_testing(source),
+        StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            index,
+            source,
+            ..
+        } => receiver_refs_testing(receiver) || expr_refs_testing(index) || expr_refs_testing(source),
+        StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property,
+            index,
+            value,
+            ..
+        } => receiver_refs_testing(receiver)
+            || expr_refs_testing(property)
+            || index.as_ref().is_some_and(expr_refs_testing)
+            || expr_refs_testing(value),
         StmtKind::PropertyAssign { object, value, .. } => {
             expr_refs_testing(object) || expr_refs_testing(value)
         }

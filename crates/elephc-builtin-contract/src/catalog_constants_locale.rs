@@ -26,6 +26,7 @@ macro_rules! constant {
             extension: false,
             internal: false,
             deprecation: None,
+            target_support: None,
         }
     };
 }

@@ -8,7 +8,7 @@
 //! - Replacing the argument must never write back to the parent XML node.
 //! - Ordinary object properties and unknown receiver classes keep their existing rules.
 
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{ClassInfo, PhpType};

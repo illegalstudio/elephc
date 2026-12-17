@@ -19,6 +19,25 @@ pub(super) fn lower_assignment_expr(
     conditional_value_temp: Option<&str>,
     expr: &Expr,
 ) -> LoweredValue {
+    if !matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) {
+        return lower_assignment_expr_marked(ctx, target, value, result_target, prelude, conditional_value_temp, expr);
+    }
+    let previous = ctx.compound_self_read.replace(target.clone());
+    let result = lower_assignment_expr_marked(ctx, target, value, result_target, prelude, conditional_value_temp, expr);
+    ctx.compound_self_read = previous;
+    result
+}
+
+/// Lowers an assignment expression once the target's self-read is registered.
+fn lower_assignment_expr_marked(
+    ctx: &mut LoweringContext<'_, '_>,
+    target: &Expr,
+    value: &Expr,
+    result_target: Option<&Expr>,
+    prelude: &[crate::parser::ast::Stmt],
+    conditional_value_temp: Option<&str>,
+    expr: &Expr,
+) -> LoweredValue {
     if let Some(result) = super::static_dimension_incdec::lower(
         ctx, target, value, result_target, prelude, conditional_value_temp, expr,
         |ctx, prelude| {
@@ -59,6 +78,8 @@ fn lower_ordinary_assignment_expr(
     let incdec = super::ordinary_property_incdec::captured_arithmetic(
         target, value, result_target, prelude, conditional_value_temp,
     );
+    let kernel_step = incdec.and_then(|(operation, old)|
+        super::ordinary_property_incdec::captured_step_call(operation, old, target));
     let mut value = value;
     let mut prefix_readback = false;
     if let Some(result) = super::append_updates::lower(ctx, value, prelude) {
@@ -67,6 +88,7 @@ fn lower_ordinary_assignment_expr(
     if let Some(result) = lower_weak_map_incdec_expression(ctx, target, value, result_target, prelude, expr) {
         return result;
     }
+    let terminated_prelude_result = (!prelude.is_empty()).then(|| lower_null(ctx, expr));
     let key_already_diagnosed = compound_array_key_diagnosed_in_prelude(target, value, prelude, expr.span);
     // A `++`/`--` of a scalar buffer element takes over after the prelude has stabilized its
     // receiver and key, at the element read; any other container continues below as written.
@@ -81,10 +103,19 @@ fn lower_ordinary_assignment_expr(
         }
         if position + 1 == prelude.len() {
             if let Some((operation, old)) = incdec {
-                if super::ordinary_property_incdec::scalar_operand(ctx, old)
+                // A property (named, static or runtime-named) steps a string, a null or a boxed capture through the kernel
+                // below; only an int or a float takes this plain `old ± 1` path.
+                if (super::ordinary_property_incdec::numeric_operand(ctx, old)
+                    || (!matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. })
+                        && super::ordinary_property_incdec::scalar_operand(ctx, old)))
                     && (result_target.is_some()
                         || super::ordinary_property_incdec::plain_prefix_readback(ctx, target)) {
-                    value = operation;
+                    // An integer-typed property at the end of the integer range throws php's
+                    // "past its maximal value" TypeError: the step call carries that check.
+                    value = match kernel_step.as_ref() {
+                        Some(step) if super::ordinary_property_incdec::overflow_is_rejected(ctx, target, operation) => step,
+                        _ => operation,
+                    };
                     prefix_readback = result_target.is_none();
                     continue;
                 }
@@ -119,14 +150,68 @@ fn lower_ordinary_assignment_expr(
                 }
             }
         }
-        crate::ir_lower::stmt::lower_stmt(ctx, stmt);
+        // The captured step of a property `++`/`--` runs php's kernel when `old` may hold a string,
+        // a null or anything boxed; an int or a float took the plain `old ± 1` fast path above.
+        if let (Some((operation, old)), StmtKind::Assign { name, .. }) = (incdec, &stmt.kind) {
+            let is_property = matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. });
+            let applies = position + 1 == prelude.len() && is_property
+                && super::ordinary_property_incdec::kernel_step_applies(ctx, old);
+            // The kernel result feeds the write directly, like the numeric `old ± 1` above, when
+            // the write evaluates its value once: the result is the old capture, a re-read of
+            // the target, or a re-read of ordinary storage.
+            // An opaque or object-holding capture keeps its owner capture (`new`), as before.
+            let direct = (result_target.is_some() || super::ordinary_property_incdec::plain_prefix_readback(ctx, target))
+                && super::ordinary_property_incdec::scalar_operand(ctx, old);
+            if let (true, true, Some(step)) = (applies, direct, kernel_step.as_ref()) {
+                value = step;
+                prefix_readback = result_target.is_none();
+                continue;
+            }
+            if applies && super::ordinary_property_incdec::lower_kernel_step(ctx, operation, old, name, expr) {
+                // A prefix result re-reads ordinary storage after weak property coercion (a
+                // `string` property stepped to `6` reads back `"6"`), as the fast path does.
+                prefix_readback = result_target.is_none()
+                    && super::ordinary_property_incdec::plain_prefix_readback(ctx, target);
+                continue;
+            }
+        }
+        let checked = super::ordinary_property_incdec::overflow_checked_new_stmt(ctx, target, stmt);
+        crate::ir_lower::stmt::lower_stmt(ctx, checked.as_ref().unwrap_or(stmt));
+        if ctx.builder.insertion_block_is_terminated() {
+            return terminated_prelude_result
+                .expect("non-empty assignment prelude has an unreachable result placeholder");
+        }
+    }
+    if let (
+        ExprKind::Variable(target_name),
+        ExprKind::Variable(value_name),
+        [Stmt {
+            kind: StmtKind::RefAssign {
+                target: ref_target,
+                ..
+            },
+            ..
+        }],
+    ) = (&target.kind, &value.kind, prelude)
+    {
+        if target_name == value_name && target_name == ref_target {
+            return ctx.load_local(target_name, Some(expr.span));
+        }
+    }
+    // `$object->$name = &$value` (the parser's desugar) is a statement: its marker value is only
+    // ever lowered by the property write itself.
+    if let (ExprKind::DynamicPropertyAccess { object, property }, ExprKind::ArrayReference(_)) =
+        (&target.kind, &value.kind)
+    {
+        lower_dynamic_property_assign(ctx, object, property, value, expr.span);
+        return lower_null(ctx, expr);
     }
     let target = compound_receiver.as_ref().map(|receiver| &receiver.target).unwrap_or(target);
     let result_target = result_target.or_else(|| prefix_readback.then_some(target));
     if let Some(temp_name) = conditional_value_temp {
         if let Some(result) = lower_conditional_non_local_null_coalesce_assignment(
             ctx,
-            temp_name,
+            Some(temp_name),
             target,
             value,
             result_target,
@@ -213,6 +298,9 @@ fn lower_ordinary_assignment_expr(
         .and_then(|_| callable_array.as_ref().map(|assignment| assignment.value))
         .or_else(|| assigned_name.and_then(|name| lower_closure_for_assignment(ctx, name, value)))
         .unwrap_or_else(|| lower_expr(ctx, value));
+    if ctx.builder.insertion_block_is_terminated() {
+        return lowered;
+    }
     let mut result = lowered;
     if let ExprKind::Variable(name) = &target.kind {
         let lowered = if ctx.integer_local_declarations.contains(name) {
@@ -289,6 +377,9 @@ fn lower_ordinary_assignment_expr(
     } else {
         lower_non_local_assignment_write_with_diagnosed_key(ctx, target, value, expr.span, key_already_diagnosed);
     }
+    if ctx.builder.insertion_block_is_terminated() {
+        return result;
+    }
     if let Some(result_target) = result_target {
         let result = lower_expr(ctx, result_target);
         finish_static_compound_receiver(ctx, compound_receiver, expr.span);
@@ -299,9 +390,9 @@ fn lower_ordinary_assignment_expr(
 }
 
 /// Lowers a non-local `??=` assignment expression with lazy RHS evaluation.
-pub(super) fn lower_conditional_non_local_null_coalesce_assignment(
+pub(in crate::ir_lower) fn lower_conditional_non_local_null_coalesce_assignment(
     ctx: &mut LoweringContext<'_, '_>,
-    temp_name: &str,
+    temp_name: Option<&str>,
     target: &Expr,
     value: &Expr,
     _result_target: Option<&Expr>,
@@ -327,8 +418,19 @@ pub(super) fn lower_conditional_non_local_null_coalesce_assignment(
         Op::IsNull.default_effects(),
         Some(expr.span),
     );
-    let result_type = null_coalesce_result_type(ctx, current.value, default);
-    ctx.declare_owned_hidden_temp_with_name(temp_name, result_type.clone());
+    let result_type = non_local_null_coalesce_result_type(ctx, target, current.value, default);
+    // The result must remain live independently of the target write. In particular, boxing a
+    // refcounted result for a gradual property consumes its source reference, so a one-shot owned
+    // temp would leave the later assignment-expression result dangling. An ordinary retaining
+    // local gives the target store and the expression result distinct references.
+    let temp_name = temp_name
+        .map(str::to_owned)
+        .unwrap_or_else(|| ctx.declare_synthetic_php_local(result_type.clone()));
+    ctx.declare_local_with_kind(
+        &temp_name,
+        result_type.clone(),
+        crate::ir::LocalKind::PhpLocal,
+    );
     let assign_block = ctx.builder.create_named_block("coalesce_assign.default", Vec::new());
     let keep_block = ctx.builder.create_named_block("coalesce_assign.value", Vec::new());
     let merge = ctx.builder.create_named_block("coalesce_assign.merge", Vec::new());
@@ -341,19 +443,38 @@ pub(super) fn lower_conditional_non_local_null_coalesce_assignment(
     });
 
     ctx.builder.position_at_end(assign_block);
-    // The target was read once, before the branch, to decide which way to go. The keep path
-    // adopts that value; THIS path discards it, so it has to be released here or it leaks one
-    // block per execution — a leak the old over-release used to cancel, which is why the two
-    // defects hid each other.
-    crate::ir_lower::ownership::release_if_owned(ctx, current, Some(expr.span));
-    store_expr_into_temp(ctx, temp_name, result_type.clone(), default, expr.span);
+    // NO release of `current` here, deliberately. Upstream released it on this path, paired with
+    // its own one-shot `take_owned_temp` result storage: under that design the pre-branch read
+    // owned a reference this path discards, and dropping the release leaked a block per
+    // execution. This branch replaced that storage with an ordinary retaining local (see the
+    // comment above `temp_name`), and under THAT design the read is not an owned temporary —
+    // adding the release over-releases it. Measured, not reasoned: with the release in place
+    // `return $box->name ??= 'fallback';` on a `?Box` receiver returned eight poison bytes
+    // (`codegen::objects::property_access::mutations::test_null_coalesce_assignment_on_nullable_object_receiver`),
+    // and removing it makes that test pass with the `runtime_gc` coalesce heap tests still clean.
+    //
+    // The exception is a read that IS an owned temporary (the boxed null a quiet element-property
+    // probe hands back, `$rows[$k]->p ??= 1`): nothing else owns it, so this path frees it.
+    if ctx.value_is_owning_temporary(current) {
+        crate::ir_lower::ownership::release_if_owned(ctx, current, Some(expr.span));
+    }
+    super::lazy_branches::store_branch_expr_into_temp(
+        ctx,
+        &temp_name,
+        result_type.clone(),
+        default,
+        expr.span,
+    );
     // A `throw` default of a buffer target (`$o->buf ??= throw ...`) ends the branch inside
     // `store_expr_into_temp`: nothing is left to write, and nothing may be emitted after it.
     if !ctx.builder.insertion_block_is_terminated() {
-        let temp_value = Expr::new(ExprKind::Variable(temp_name.to_string()), expr.span);
+        let temp_value = Expr::new(ExprKind::Variable(temp_name.clone()), expr.span);
         // The write BORROWS the temporary: `array_set` takes its own reference by retaining, and
         // the slot keeps hers for the merge below to hand to the consumer. One store, one owned
-        // load (the merge's) per execution.
+        // load — the merge's — per execution.
+        //
+        // Narrowing this to element writes only was tried and MEASURED not to matter: the poison
+        // bytes the nullable-receiver test saw came from the release above, not from this scope.
         // The insert converts a float key again: PHP's probe and its insert are separate
         // accesses, and each reports the deprecation.
         ctx.with_borrowed_write_operand(|ctx| {
@@ -363,11 +484,38 @@ pub(super) fn lower_conditional_non_local_null_coalesce_assignment(
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(keep_block);
-    store_value_into_temp(ctx, temp_name, result_type, current, expr.span);
+    store_value_into_temp(ctx, &temp_name, result_type, current, expr.span);
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(merge);
-    Some(take_owned_temp(ctx, temp_name, expr.span))
+    Some(ctx.load_local(&temp_name, Some(expr.span)))
+}
+
+/// Chooses storage for a non-local `??=` expression while preserving a concrete property ABI.
+///
+/// An uninitialized typed property first materializes as boxed null so its lazy read can avoid a
+/// typed-property error. When the assignment target itself has concrete object storage, keeping
+/// the merge in that storage lets both branches cross the same property and fluent-call boundary
+/// without reinterpreting a Mixed cell as an object pointer.
+fn non_local_null_coalesce_result_type(
+    ctx: &LoweringContext<'_, '_>,
+    target: &Expr,
+    current: crate::ir::ValueId,
+    default: &Expr,
+) -> PhpType {
+    let merged = null_coalesce_result_type(ctx, current, default);
+    let ExprKind::PropertyAccess { object, property } = &target.kind else {
+        return merged;
+    };
+    let Some(property_type) = property_access_expr_type_for_ir(ctx, object, property) else {
+        return merged;
+    };
+    let property_type = property_type.codegen_repr();
+    if matches!(property_type, PhpType::Object(_)) {
+        property_type
+    } else {
+        merged
+    }
 }
 
 /// Lowers a statement-level `$place[$key] ??= $default` the way PHP executes it.
@@ -446,7 +594,24 @@ pub(super) fn lower_non_local_assignment_write(
 }
 
 /// Writes an assignment target whose key may already have been diagnosed by its read half.
+///
+/// An element write creates its root variable, so a root with a run-time definedness flag is
+/// defined once the write has run.
 pub(super) fn lower_non_local_assignment_write_with_diagnosed_key(
+    ctx: &mut LoweringContext<'_, '_>,
+    target: &Expr,
+    value: &Expr,
+    span: Span,
+    key_already_diagnosed: bool,
+) {
+    write_non_local_assignment_target(ctx, target, value, span, key_already_diagnosed);
+    if let Some(root) = crate::ir_lower::local_definedness::element_write_root(target) {
+        crate::ir_lower::local_definedness::define_element_write_root(ctx, root);
+    }
+}
+
+/// Emits the write of `lower_non_local_assignment_write_with_diagnosed_key`.
+fn write_non_local_assignment_target(
     ctx: &mut LoweringContext<'_, '_>,
     target: &Expr,
     value: &Expr,
@@ -614,7 +779,7 @@ pub(super) fn non_local_assignment_stmt_kind(target: &Expr, value: &Expr) -> Opt
 }
 
 /// Lowers a runtime-name property write (`$object->{$property} = $value`).
-pub(super) fn lower_dynamic_property_assign(
+pub(crate) fn lower_dynamic_property_assign(
     ctx: &mut LoweringContext<'_, '_>,
     object: &Expr,
     property: &Expr,
@@ -629,6 +794,30 @@ pub(super) fn lower_dynamic_property_assign(
 pub(super) fn lower_dynamic_property_assign_prepared(
     ctx: &mut LoweringContext<'_, '_>, object: &Expr, property: &Expr, value: &Expr, span: Span,
 ) {
+    lower_dynamic_property_assign_with(ctx, object, property, value, span, false);
+}
+
+/// Lowers `$object->property = $value` whose property only a class EXTENDING the receiver's static
+/// class declares: the receiver is boxed so the store resolves the name against the run-time class.
+pub(crate) fn lower_descendant_property_assign(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &Expr,
+    value: &Expr,
+    span: Span,
+) {
+    lower_dynamic_property_assign_with(ctx, object, property, value, span, true);
+}
+
+/// The shared body of [`lower_dynamic_property_assign`] and [`lower_descendant_property_assign`].
+fn lower_dynamic_property_assign_with(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &Expr,
+    value: &Expr,
+    span: Span,
+    box_receiver: bool,
+) {
     let (receiver, property, value) = if is_static_property_write_chain(object)
         || defer_native_property_write_receiver(ctx, object) {
         let property = lower_expr(ctx, property);
@@ -641,7 +830,9 @@ pub(super) fn lower_dynamic_property_assign_prepared(
         let guarded_property = ctx.emit_value(Op::Borrow, vec![property.value], None, PhpType::Str,
             Op::Borrow.default_effects(), Some(span));
         ctx.builder.set_value_ownership(guarded_property.value, Ownership::Borrowed);
-        let value = lower_expr(ctx, value);
+        // `$object->$name = &$value` stores the marker over `$value`'s reference cell, as an
+        // array element does; any other value lowers exactly as `lower_expr` would.
+        let value = assoc_array_literals::lower_array_reference_or_value(ctx, value);
         let value = ctx.borrow_write_operand_if_needed(value, span);
         let mut receiver = lower_static_property_write_chain_with_operands(
             ctx, object, &[guarded_property.value, value.value], span);
@@ -650,17 +841,67 @@ pub(super) fn lower_dynamic_property_assign_prepared(
     } else {
         let object = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
         let object = refine_member_receiver_at_span(ctx, object, span);
+        // A property only a class EXTENDING the receiver's static class declares is stored
+        // through the boxed receiver, so the store resolves the name against the run-time class;
+        // a bare `object`, an interface or an uncompiled class needs the same box.
+        let object = if box_receiver {
+            ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span))
+        } else {
+            property_access::box_generic_object_for_dynamic_property(ctx, object, span)
+        };
         let receiver = crate::ir_lower::stmt::property_write_receiver::PropertyWriteReceiver::new(ctx, object, span);
         let property = lower_expr(ctx, property);
         let property = property_access::coerce_runtime_property_name(ctx, property, span);
         let property = crate::ir_lower::ownership::persist_string_byte_view(ctx, property, Some(span));
-        let property = lease_provisional_property_name(ctx, property, span);
+        let property = if name_survives_leaf_value(ctx, property, value) {
+            property
+        } else {
+            lease_provisional_property_name(ctx, property, span)
+        };
         let property_pins = pin_in_flight_owners(ctx, &[property.value], span);
-        let value = lower_expr(ctx, value);
+        let value = assoc_array_literals::lower_array_reference_or_value(ctx, value);
         unpin_in_flight_owners(ctx, property_pins, span);
         (receiver, property, ctx.borrow_write_operand_if_needed(value, span))
     };
     lower_dynamic_property_assign_with_values(ctx, receiver, property, value, span);
+}
+
+/// Whether a runtime property name read from a plain string local stays valid while the write runs.
+///
+/// The name is leased (copied) before the right-hand side so that a side effect of that expression
+/// cannot free it. A right-hand side that is a variable or a literal has no side effect, and without
+/// `eval` or other run-time code no other code can reassign the local, so the loaded string is
+/// alive until the store: the copy and its owner records are pure cost (two heap allocations per
+/// write on the Symfony hot path).
+fn name_survives_leaf_value(ctx: &LoweringContext<'_, '_>, name: LoweredValue, value: &Expr) -> bool {
+    matches!(
+        value.kind,
+        ExprKind::Variable(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::IntLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Null
+    ) && string_local_stays_put(ctx, name)
+}
+
+/// Whether `name` is a load of an ordinary string local in a program with no run-time code loading.
+fn string_local_stays_put(ctx: &LoweringContext<'_, '_>, name: LoweredValue) -> bool {
+    if ctx.program_loads_code_at_run_time() || ctx.has_eval_barrier() || ctx.eval_executed() {
+        return false;
+    }
+    if ctx.builder.value_php_type(name.value).codegen_repr() != PhpType::Str {
+        return false;
+    }
+    let Some(inst) = ctx.builder.value_defining_instruction(name.value) else {
+        return false;
+    };
+    let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
+        return false;
+    };
+    inst.op == Op::LoadLocal
+        && ctx.builder.local_kind(slot) == LocalKind::PhpLocal
+        && ctx.builder.local_php_type(slot).codegen_repr() == PhpType::Str
 }
 
 /// Turns a possibly detached local string read into an independently pinnable name before the RHS.
@@ -699,10 +940,23 @@ fn lower_dynamic_property_assign_with_values(
     value: LoweredValue,
     span: Span,
 ) {
+    // A name captured in a hidden temp can come back boxed (a prepared compound update reloads
+    // it through a Mixed slot); the store ladders only take a string operand, so cast it once
+    // here. An already-string name is returned untouched.
+    let property = property_access::coerce_runtime_property_name(ctx, property, span);
     // A later eval can widen the name's local after this read was lowered, making the
     // read detach an owned string. Publish its lifetime before any write guard can throw.
-    let (property, property_owner) = ctx.with_independent_write_receiver(|ctx|
-        root_owned_call_operand(ctx, property, span));
+    // Nothing between the name's load and the store can change a plain string local when the value
+    // is a leaf (a load or a constant) and no run-time code can run, so the name needs no root.
+    let leaf_value = matches!(
+        ctx.builder.value_defining_op(value.value),
+        Some(Op::LoadLocal | Op::ConstI64 | Op::ConstF64 | Op::ConstStr | Op::ConstNull | Op::ConstBool)
+    );
+    let (property, property_owner) = if leaf_value && string_local_stays_put(ctx, property) {
+        (property, None)
+    } else {
+        ctx.with_independent_write_receiver(|ctx| root_owned_call_operand(ctx, property, span))
+    };
     let property = if property_owner.is_some() {
         let ty = ctx.builder.value_php_type(property.value);
         let borrowed = ctx.emit_value(Op::Borrow, vec![property.value], None, ty,
@@ -744,6 +998,8 @@ fn lower_dynamic_property_assign_with_values(
         ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
         borrowed
     } else { value };
+    // A name `unset()` emptied on a class with `__set` goes to `__set`, as for a literal name.
+    let unset_guard = crate::ir_lower::stmt::begin_runtime_name_unset_guard(ctx, object, property, store_value, span);
     if !crate::ir_lower::stmt::lower_native_dynamic_property_set(ctx, object, property, store_value, span) {
         ctx.emit_void(
             Op::DynamicPropSet,
@@ -753,8 +1009,15 @@ fn lower_dynamic_property_assign_with_values(
             Some(span),
         );
     }
+    if let Some(merge) = unset_guard {
+        branch_to(ctx, merge);
+        ctx.builder.position_at_end(merge);
+    }
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
     if owns_value { crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span)); }
+    // The name is a string cast out of a boxed `Mixed` name (`coerce_runtime_property_name`): an
+    // owning temporary nobody else retires. A read and an `unset` release it after their
+    // instruction; the write leaked the name's string copy on every `$o->{$mixedName} = $v`.
     if let Some(owner) = property_owner {
         retire_owned_call_operand(ctx, owner, span);
     } else if ctx.value_needs_release_after_use(property) {
@@ -831,7 +1094,30 @@ pub(super) fn lower_inc_dec(
     post: bool,
     expr: &Expr,
 ) -> LoweredValue {
+    lower_inc_dec_discarding(ctx, name, increment, post, expr, false)
+}
+
+/// `lower_inc_dec` for an expression statement whose result is dropped: a boxed local is not
+/// re-read afterwards (that read authenticated the cell and was released at once).
+pub(crate) fn lower_discarded_inc_dec(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    increment: bool,
+    expr: &Expr,
+) -> LoweredValue {
+    lower_inc_dec_discarding(ctx, name, increment, false, expr, true)
+}
+
+fn lower_inc_dec_discarding(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    increment: bool,
+    post: bool,
+    expr: &Expr,
+    discard: bool,
+) -> LoweredValue {
     crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
+    crate::ir_lower::local_definedness::define_before_increment(ctx, name, expr.span);
     let old = ctx.load_local(name, Some(expr.span));
     let existing_type = ctx.local_type(name);
     let op = if increment { BinOp::Add } else { BinOp::Sub };
@@ -850,6 +1136,11 @@ pub(super) fn lower_inc_dec(
             ctx.store_local(name, new, stored_type, Some(expr.span));
             return if post { return_old } else { ctx.load_local(name, Some(expr.span)) };
         }
+    }
+    if matches!(existing_type.codegen_repr(), PhpType::Bool | PhpType::False) {
+        // php leaves a bool unchanged and warns; the local keeps its value in both forms.
+        super::ordinary_property_incdec::bool_incdec_warning(ctx, old, increment, expr);
+        return old;
     }
     if matches!(existing_type.codegen_repr(), PhpType::Void) {
         if increment {
@@ -891,6 +1182,9 @@ pub(super) fn lower_inc_dec(
             |ctx| lower_str_inc_dec(ctx, old, increment, expr))
             .unwrap_or_else(|| lower_str_inc_dec(ctx, old, increment, expr));
         ctx.store_local(name, new, PhpType::Mixed, Some(expr.span));
+        if discard {
+            return lower_int_literal(ctx, 0, expr);
+        }
         return if post {
             return_old
         } else {

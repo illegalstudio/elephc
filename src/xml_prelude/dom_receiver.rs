@@ -11,7 +11,7 @@
 //! - Non-static closures can rebind their receiver and class scope without changing ordinary captures.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use std::rc::Rc;
 
 use crate::names::{php_symbol_key, Name};
@@ -58,11 +58,11 @@ fn type_classes(ty: &TypeExpr) -> Classes {
             if ["mixed", "object", "array", "callable", "null"].iter().any(|ty| name.as_str().eq_ignore_ascii_case(ty)) {
                 return None;
             }
-            Some(HashSet::from([class_key(name)]))
+            Some(HashSet::from_iter([class_key(name)]))
         }
         TypeExpr::Nullable(inner) => type_classes(inner),
         TypeExpr::Union(members) | TypeExpr::Intersection(members) => {
-            let mut classes = HashSet::new();
+            let mut classes = HashSet::default();
             for member in members {
                 classes.extend(type_classes(member)?);
             }
@@ -81,9 +81,9 @@ impl DomReceiver {
         let mut declarations = Declarations::default();
         if dom_available { collect_declarations(program, &mut declarations); }
         Self {
-            declarations: Rc::new(declarations), variables: RefCell::new(HashMap::new()),
-            callables: RefCell::new(HashMap::new()), escaped_refs: RefCell::new(HashSet::new()),
-            aliases: RefCell::new(HashMap::new()), uncertain_aliases: RefCell::new(HashSet::new()),
+            declarations: Rc::new(declarations), variables: RefCell::new(HashMap::default()),
+            callables: RefCell::new(HashMap::default()), escaped_refs: RefCell::new(HashSet::default()),
+            aliases: RefCell::new(HashMap::default()), uncertain_aliases: RefCell::new(HashSet::default()),
             global_scope: true, observers: Vec::new(),
             class: None, dom_available,
         }
@@ -93,11 +93,11 @@ impl DomReceiver {
     pub(super) fn nested(&self, params: &[Parameter], capture: bool, is_static: bool) -> Self {
         let result = Self {
             declarations: self.declarations.clone(),
-            variables: RefCell::new(if capture { self.variables.borrow().clone() } else { HashMap::new() }),
-            callables: RefCell::new(if capture { self.callables.borrow().clone() } else { HashMap::new() }),
-            escaped_refs: RefCell::new(if capture { self.escaped_refs.borrow().clone() } else { HashSet::new() }),
-            aliases: RefCell::new(if capture { self.aliases.borrow().clone() } else { HashMap::new() }),
-            uncertain_aliases: RefCell::new(if capture { self.uncertain_aliases.borrow().clone() } else { HashSet::new() }),
+            variables: RefCell::new(if capture { self.variables.borrow().clone() } else { HashMap::default() }),
+            callables: RefCell::new(if capture { self.callables.borrow().clone() } else { HashMap::default() }),
+            escaped_refs: RefCell::new(if capture { self.escaped_refs.borrow().clone() } else { HashSet::default() }),
+            aliases: RefCell::new(if capture { self.aliases.borrow().clone() } else { HashMap::default() }),
+            uncertain_aliases: RefCell::new(if capture { self.uncertain_aliases.borrow().clone() } else { HashSet::default() }),
             global_scope: false, observers: Vec::new(),
             class: if capture && !is_static { None } else { self.class.clone() }, dom_available: self.dom_available,
         };
@@ -240,17 +240,17 @@ impl DomReceiver {
     /// Infers only provenance supported by explicit constructors, annotations, and aliases.
     fn classes(&self, expr: &Expr) -> Classes {
         match &expr.kind {
-            ExprKind::NewObject { class_name, .. } => Some(HashSet::from([class_key(class_name)])),
+            ExprKind::NewObject { class_name, .. } => Some(HashSet::from_iter([class_key(class_name)])),
             ExprKind::NewGeneric { class_type, .. } => type_classes(class_type),
             ExprKind::Variable(name) => self.variables.borrow().get(name).cloned().flatten(),
-            ExprKind::This => self.class.clone().map(|class| HashSet::from([class])),
+            ExprKind::This => self.class.clone().map(|class| HashSet::from_iter([class])),
             ExprKind::FunctionCall { name, .. } => self.declarations.returns.get(&php_symbol_key(name.as_str())).cloned().flatten(),
             ExprKind::Clone(value) | ExprKind::ErrorSuppress(value) => self.classes(value),
             ExprKind::Assignment { value, .. } => self.classes(value),
             ExprKind::PropertyAccess { object, property } | ExprKind::NullsafePropertyAccess { object, property } => {
-                let mut result = HashSet::new();
+                let mut result = HashSet::default();
                 for mut class in self.classes(object)? {
-                    let mut visited = HashSet::new();
+                    let mut visited = HashSet::default();
                     loop {
                         if !visited.insert(class.clone()) { return None; }
                         if let Some(classes) = self.declarations.properties.get(&(class.clone(), property.clone())) {
@@ -288,11 +288,11 @@ impl DomReceiver {
                 } else if name.parts.len() == 1 && name.as_str().eq_ignore_ascii_case("DOMNode") {
                     "#domnode".to_string()
                 } else { class_key(name) };
-                Some(HashSet::from([key]))
+                Some(HashSet::from_iter([key]))
             }
             StaticReceiver::Generic(ty) => type_classes(ty),
             StaticReceiver::Self_ | StaticReceiver::Static | StaticReceiver::Parent =>
-                self.class.clone().map(|class| HashSet::from([class])),
+                self.class.clone().map(|class| HashSet::from_iter([class])),
             StaticReceiver::Dynamic(class_expr) => self.classes(class_expr),
         };
         classes.is_none_or(|classes| self.may_load_classes(classes))
@@ -310,7 +310,7 @@ impl DomReceiver {
                 } else if name.eq_ignore_ascii_case("DOMNode") {
                     "#domnode".to_string()
                 } else { php_symbol_key(name) };
-                self.may_load_classes(HashSet::from([class]))
+                self.may_load_classes(HashSet::from_iter([class]))
             }
             ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::BoolLiteral(_)
             | ExprKind::Null | ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_)
@@ -329,7 +329,7 @@ impl DomReceiver {
         }
         let Some(classes) = self.classes(object) else { return true; };
         classes.into_iter().any(|mut class| {
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             loop {
                 if matches!(class.as_str(), "reflectionclass" | "reflectionobject")
                     || self.declarations.open_receivers.contains(&class) { return true; }
@@ -348,7 +348,7 @@ impl DomReceiver {
     /// Shares DOM ancestry and open-interface reasoning across instance and scoped receivers.
     fn may_load_classes(&self, classes: HashSet<String>) -> bool {
         classes.into_iter().any(|mut class| {
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             loop {
                 if matches!(class.as_str(), "#domdocument" | "#domnode")
                     || self.declarations.open_receivers.contains(&class) { return true; }

@@ -25,7 +25,10 @@ use crate::types::ClassInfo;
 
 /// Records the PHP-visible name of every class in `classes` that instantiates a PHPDoc class
 /// template, and marks the class that answers runtime lookups of each such name.
-pub(super) fn apply(classes: &mut HashMap<String, ClassInfo>, templates: &Templates) {
+pub(super) fn apply<S: std::hash::BuildHasher>(
+    classes: &mut HashMap<String, ClassInfo, S>,
+    templates: &Templates,
+) {
     if !templates.declarations().any(is_docblock_class_template) {
         return;
     }

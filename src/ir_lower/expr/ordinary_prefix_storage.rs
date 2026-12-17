@@ -38,7 +38,7 @@ pub(super) fn lower(
     let (class_name, owner) = root_owned_call_operand(ctx, class_name, span);
     let result = ctx.declare_owned_hidden_temp(PhpType::Mixed);
     let done = ctx.builder.create_named_block("property.prefix.stored.merge", vec![]);
-    let mut merged: Option<std::collections::HashSet<LocalSlotId>> = None;
+    let mut merged: Option<crate::fast_hash::FastSet<LocalSlotId>> = None;
     for (class, property, ty) in candidates {
         let data = ctx.intern_string(class.trim_start_matches('\\'));
         let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,

@@ -13,7 +13,7 @@ use super::*;
 pub(super) fn collect_property_initialization(
     module: &crate::ir::Module,
     class_info: &ClassInfo,
-    inst: &Instruction,
+    op_name: &str,
 ) -> PropertyInitialization {
     if class_info.deferred_property_default_error.is_some() {
         return PropertyInitialization::Thunk {
@@ -49,9 +49,9 @@ pub(super) fn collect_property_initialization(
         }
         let context = format!("property ${}", property);
         let value = if let Some(value) = resolved {
-            crate::codegen::literal_defaults::enum_case_default_value(&context, php_type, value, inst.op.name())
+            crate::codegen::literal_defaults::enum_case_default_value(&context, php_type, value, op_name)
         } else {
-            literal_default_value(&context, php_type, &default_expr.kind, inst.op.name())
+            literal_default_value(&context, php_type, &default_expr.kind, op_name)
         };
         let Ok(value) = value else {
             // The class initializer is ordinary EIR and can preserve lazy branches in constant
@@ -114,12 +114,7 @@ pub(super) fn emit_stacked_property_initialization(
 /// Calls one emitted class-property initializer with the object in ABI argument zero.
 fn emit_property_init_thunk_call(ctx: &mut FunctionContext<'_>, class_id: u64) -> Result<()> {
     let thunk = format!("_class_propinit_{class_id}");
-    if !ctx
-        .module
-        .functions
-        .iter()
-        .any(|function| function.name == thunk)
-    {
+    if !ctx.module.has_function_named(&thunk) {
         return Err(CodegenIrError::unsupported(format!(
             "object property initializer thunk {thunk} was not emitted"
         )));
@@ -129,6 +124,38 @@ fn emit_property_init_thunk_call(ctx: &mut FunctionContext<'_>, class_id: u64) -
     abi::emit_call_label(ctx.emitter, &thunk);
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     Ok(())
+}
+
+/// Calls `_class_propinit_<class_id>(object)` through `_class_propinit_ptrs`, the table
+/// `__rt_new_by_name` already uses, when the class has a thunk (a zero entry means none).
+///
+/// `object_reg` holds the object on entry and again on exit; the thunk is an ordinary compiled
+/// function, so the object is kept on the stack across the call.
+fn emit_property_init_thunk_call_via_table(ctx: &mut FunctionContext<'_>, object_reg: &str, class_id: u64) {
+    let skip = ctx.next_label("propinit_thunk_done");
+    abi::emit_push_reg(ctx.emitter, object_reg);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            // The object moves to the argument register FIRST: `object_reg` may be one of the
+            // scratch registers the table lookup below uses.
+            ctx.emitter.instruction(&format!("mov x0, {}", object_reg)); // this = the new object (first argument)
+            abi::emit_symbol_address(ctx.emitter, "x10", "_class_propinit_ptrs");
+            abi::emit_load_int_immediate(ctx.emitter, "x11", class_id as i64);
+            ctx.emitter.instruction("ldr x10, [x10, x11, lsl #3]");             // _class_propinit_ptrs[class_id] (0 = no thunk)
+            ctx.emitter.instruction(&format!("cbz x10, {}", skip)); // no thunk: the literal defaults are all there is
+            ctx.emitter.instruction("blr x10");                                 // _class_propinit_<id>(this) assigns every default
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("mov rdi, {}", object_reg)); // this = the new object (first SysV argument)
+            abi::emit_symbol_address(ctx.emitter, "r10", "_class_propinit_ptrs");
+            ctx.emitter.instruction(&format!("mov r10, QWORD PTR [r10 + {}]", class_id * 8)); // _class_propinit_ptrs[class_id] (0 = no thunk)
+            ctx.emitter.instruction("test r10, r10");                           // does this class have a property-init thunk?
+            ctx.emitter.instruction(&format!("jz {}", skip)); // no thunk: the literal defaults are all there is
+            ctx.emitter.instruction("call r10");                                // _class_propinit_<id>(this) assigns every default
+        }
+    }
+    ctx.emitter.label(&skip);
+    abi::emit_pop_reg(ctx.emitter, object_reg);
 }
 
 /// Writes all supported property defaults into the newly allocated object.
@@ -167,6 +194,9 @@ pub(super) fn emit_property_default(
     default: &PropertyDefault,
 ) -> Result<()> {
     match &default.value {
+        LiteralDefaultValue::InitThunk { class_id } => {
+            emit_property_init_thunk_call_via_table(ctx, object_reg, *class_id);
+        }
         LiteralDefaultValue::Int(value) => {
             let int_reg = abi::int_result_reg(ctx.emitter);
             abi::emit_load_int_immediate(ctx.emitter, int_reg, *value);

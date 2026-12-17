@@ -231,19 +231,50 @@ foreach (gen(1, 2, 3, 4, 5, "hi") as $v) {
 
 /// Verifies that a generator with more parameters than the coroutine's start-argument
 /// capacity is rejected with a clear diagnostic rather than silently corrupting adjacent
-/// fiber fields. Parameters are boxed into the fixed `FIBER_START_ARGS_MAX` (7) slots, so
-/// an 8th parameter has nowhere to live.
+/// fiber fields. Parameters are boxed into the fixed `GENERATOR_START_ARGS_MAX` (32) slots, so
+/// a 33rd parameter has nowhere to live.
 #[test]
-#[should_panic(expected = "generators support at most 7")]
+#[should_panic(expected = "generators support at most 32")]
 fn test_generator_too_many_parameters_is_rejected() {
     compile_and_run(
         r#"<?php
-function gen(int $a, int $b, int $c, int $d, int $e, int $f, int $g, int $h) {
-    yield $h;
+function gen(int $p0, int $p1, int $p2, int $p3, int $p4, int $p5, int $p6, int $p7, int $p8, int $p9, int $p10, int $p11, int $p12, int $p13, int $p14, int $p15, int $p16, int $p17, int $p18, int $p19, int $p20, int $p21, int $p22, int $p23, int $p24, int $p25, int $p26, int $p27, int $p28, int $p29, int $p30, int $p31, int $p32) {
+    yield $p32;
 }
-foreach (gen(1, 2, 3, 4, 5, 6, 7, 8) as $v) { echo $v; }
+foreach (gen(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32) as $v) { echo $v; }
 "#,
     );
+}
+
+/// A generator closure with ten parameters and captures fills the trailing generator-only start
+/// slots past the Fiber ones. Laravel's `Query\Builder::orderedLazyById()` returns such a
+/// closure; the seven-slot limit sent the whole query builder to the interpreter.
+#[test]
+fn test_generator_closure_with_ten_parameters_and_captures() {
+    let out = compile_and_run(
+        r#"<?php
+class Q {
+    public function lazy(int $chunk, string $column, ?string $alias, bool $desc) {
+        $label = "q";
+        $ratio = 1.5;
+        $seen = [7];
+        return (function (int $start, string $sep, float $scale) use ($chunk, $column, $alias, $desc, $label, $ratio, $seen) {
+            $last = $start;
+            for ($i = 0; $i < $chunk; $i++) {
+                $last += $desc ? -1 : 1;
+                yield $label . $sep . ($alias ?? $column) . $sep . $last * $scale * $ratio . $sep . count($seen);
+            }
+            return $this;
+        })(10, ':', 2.0);
+    }
+}
+$q = new Q();
+$g = $q->lazy(3, 'id', null, true);
+foreach ($g as $k => $v) { echo $k, "=", $v, "\n"; }
+var_dump($g->getReturn() === $q);
+"#,
+    );
+    assert_eq!(out, "0=q:id:27:1\n1=q:id:24:1\n2=q:id:21:1\nbool(true)\n");
 }
 
 /// Verifies that a user function call embedded in arithmetic is correctly evaluated within a yield expression.

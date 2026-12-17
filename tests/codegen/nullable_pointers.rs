@@ -820,6 +820,46 @@ live();
     assert_eq!(out, "nullNnullnull|nullnullnull|integer\n");
 }
 
+/// A top-level buffer stays usable when some declared function runs `eval`.
+///
+/// Such a function widens every top-level name into boxed `mixed` global storage, which a buffer
+/// has no form for: the value read back from it was a dead handle (`use of buffer after
+/// buffer_free()`). The buffer keeps its frame slot instead. The eval code does not see it, as it
+/// does not see a buffer local of any function.
+#[test]
+fn test_buffer_variable_survives_a_function_that_runs_eval() {
+    let out = compile_and_run(
+        r#"<?php
+packed class Vec2 { public int $x; public int $y; }
+function first(buffer<Vec2> $v): ?ptr<Vec2> { return $v[0]; }
+function live(): void { eval('echo "e|";'); }
+$v = buffer_new<Vec2>(1);
+live();
+$p = first($v);
+echo $p === null ? "null" : "ptr", "|", buffer_len($v), "|";
+"#,
+    );
+    assert_eq!(out, "e|ptr|1|");
+}
+
+/// An eval call to a compiled method declared `?ptr` boxes its null result as PHP null, not 0
+/// (the compiled call prints the same `null`).
+#[test]
+fn test_eval_method_call_returning_a_null_nullable_pointer_is_null() {
+    let out = compile_and_run(
+        r#"<?php
+class C {
+    public function r(): ?ptr { return null; }
+}
+function reads(C $o): void { eval('echo json_encode($o->r()), "|";'); }
+$o = new C();
+reads($o);
+echo json_encode($o->r()), "|";
+"#,
+    );
+    assert_eq!(out, "null|null|");
+}
+
 /// Verifies a `?ptr<T>` that reaches `mixed` through a generated wrapper is PHP null for address
 /// 0 and an integer when live: a `Fiber` closure's declared return, an interface method whose
 /// implementation takes `mixed` (the source method adapter boxes the argument), and the result

@@ -16,7 +16,7 @@
 //! - Only loops on the allowlist are rewritten. Their bodies run no call that could clobber
 //!   a register, so the forwarded address stays in a register for the whole iteration.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{Function, Immediate, InstId, LocalKind, LocalSlotId, Op, ValueId};
 use crate::types::PhpType;
@@ -31,10 +31,10 @@ pub(super) fn forward_view_loads(
     loop_ref: &NaturalLoop,
     escaping: &HashSet<LocalSlotId>,
 ) -> bool {
-    let mut replacements: HashMap<ValueId, ValueId> = HashMap::new();
+    let mut replacements: HashMap<ValueId, ValueId> = HashMap::default();
     let mut forwarded: Vec<InstId> = Vec::new();
     for &block in &loop_ref.blocks {
-        let mut resident: HashMap<LocalSlotId, ValueId> = HashMap::new();
+        let mut resident: HashMap<LocalSlotId, ValueId> = HashMap::default();
         for &inst_id in &function.blocks[block.as_raw() as usize].instructions {
             let inst = &function.instructions[inst_id.as_raw() as usize];
             match (inst.op, &inst.immediate) {

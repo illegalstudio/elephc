@@ -56,6 +56,7 @@ pub(crate) fn emit_preg_match_all(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_preg_match_all_linux_x86_64(emitter);
         super::preg_match_all_capture::emit_preg_match_all_capture(emitter);
+        super::preg_named_rekey::emit_preg_rekey_named(emitter);
         return;
     }
 
@@ -114,7 +115,7 @@ pub(crate) fn emit_preg_match_all(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x2, [sp, #{}]", subject_len_off));        // subject len
     emitter.instruction("bl __rt_cstr2");                                       // → x0=subject C string
     emitter.instruction(&format!("str x0, [sp, #{}]", subject_cstr_off));       // save subject C string
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    super::preg_error_state::emit_load_saved_subject_len(emitter, subject_len_off);                 // the subject end is its byte length, never the first NUL
     emitter.instruction(&format!("str x0, [sp, #{}]", subject_len_off));        // save the complete subject length for offset matching
 
     // -- count matches loop --
@@ -160,6 +161,7 @@ pub(crate) fn emit_preg_match_all(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 
     super::preg_match_all_capture::emit_preg_match_all_capture(emitter);
+    super::preg_named_rekey::emit_preg_rekey_named(emitter);
 }
 
 /// Target-specific implementation of `__rt_preg_match_all` for Linux x86_64.
@@ -211,8 +213,7 @@ fn emit_preg_match_all_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(                                                        // start the search cursor at the subject beginning
         &format!("mov QWORD PTR [rsp + {}], rax", current_pos_off)
     );
-    emitter.instruction("mov rdi, rax");                                        // pass the subject C string to strlen
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    super::preg_error_state::emit_load_saved_subject_len(emitter, subject_len_off);                 // the subject end is its byte length, never the first NUL
     emitter.instruction(                                                        // save the complete subject length for offset matching
         &format!("mov QWORD PTR [rsp + {}], rax", subject_len_off)
     );

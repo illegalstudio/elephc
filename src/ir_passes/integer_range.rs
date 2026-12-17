@@ -15,7 +15,9 @@
 //! - Every arithmetic proof uses `i128`; unknown or unsupported shapes keep PHP's checked
 //!   overflow-to-float path unchanged.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{VecDeque};
+use crate::fast_hash::FastMap as HashMap;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::ir::{
     validate_function, BlockId, CmpPredicate, DataPool, Function, Immediate, InstId, IrType,
@@ -40,6 +42,9 @@ const MAX_DATAFLOW_STEPS: usize = 100_000;
 const MAX_STRING_METRIC: i64 = i64::MAX / 2;
 
 mod checked_bound;
+mod range_state;
+
+use self::range_state::RangeState;
 
 #[cfg(test)]
 #[path = "tests/integer_range_domain_test.rs"]
@@ -94,9 +99,6 @@ impl IntRange {
     }
 }
 
-/// Path-local facts: scalar top and immutable literal ranges are implicit.
-type RangeState = HashMap<ValueId, IntRange>;
-
 /// Rewrites overflow-checked integer operations proven safe by range analysis.
 pub struct IntegerRange;
 
@@ -137,8 +139,20 @@ fn analyze_block_entries(
     let loops = compute_loops(function, &dominance);
     let availability = ValueAvailability::new(function, &dominance);
     let loop_headers: HashSet<BlockId> = loops.loops().iter().map(|lp| lp.header).collect();
+    // Edges into each block, the entry counting one more for the call itself. A block with a
+    // single incoming edge is dominated by its predecessor, so every fact that reached the edge
+    // is already available there and the availability filter has nothing to remove.
+    let mut incoming_edges = vec![0u32; function.blocks.len()];
+    incoming_edges[function.entry.as_raw() as usize] += 1;
+    for block in &function.blocks {
+        if let Some(term) = &block.terminator {
+            for edge in outgoing_edges(term) {
+                incoming_edges[edge.target.as_raw() as usize] += 1;
+            }
+        }
+    }
     let mut states = vec![None; function.blocks.len()];
-    let mut entry = RangeState::new();
+    let mut entry = RangeState::default();
     for &param in &function.block(function.entry)?.params {
         if value_is_i64(function, param) {
             set_range(function, &mut entry, param,
@@ -148,8 +162,8 @@ fn analyze_block_entries(
     states[function.entry.as_raw() as usize] = Some(entry);
 
     let mut work = VecDeque::from([function.entry]);
-    let mut queued: HashSet<BlockId> = HashSet::from([function.entry]);
-    let mut expansions: HashMap<(BlockId, ValueId), u8> = HashMap::new();
+    let mut queued: HashSet<BlockId> = HashSet::from_iter([function.entry]);
+    let mut expansions: HashMap<(BlockId, ValueId), u8> = HashMap::default();
     let mut steps = 0usize;
 
     while let Some(block_id) = work.pop_front() {
@@ -182,7 +196,9 @@ fn analyze_block_entries(
                 induction,
                 &mut edge_state,
             );
-            retain_values_available_at(function, &availability, edge.target, &mut edge_state);
+            if incoming_edges[edge.target.as_raw() as usize] != 1 {
+                retain_values_available_at(function, &availability, edge.target, &mut edge_state);
+            }
             if merge_entry_state(
                 function,
                 edge.target,
@@ -886,13 +902,13 @@ fn swap_predicate(predicate: CmpPredicate) -> Option<CmpPredicate> {
 fn discover_induction_ranges(function: &Function) -> HashMap<ValueId, IntRange> {
     let dominance = compute_dominance(function);
     let loops = compute_loops(function, &dominance);
-    let mut summaries = HashMap::new();
+    let mut summaries = HashMap::default();
     for lp in loops.loops() {
         let Some((condition, continue_when_true)) = loop_condition(function, lp) else {
             continue;
         };
         let inductions = super::induction::basic_inductions(function, lp, |value| {
-            static_value_range(function, value, &summaries, &mut HashMap::new())?.exact()
+            static_value_range(function, value, &summaries, &mut HashMap::default())?.exact()
         });
         for induction in inductions {
             let (param, init, step) = (induction.parameter, induction.initial, induction.step);
@@ -907,7 +923,7 @@ fn discover_induction_ranges(function: &Function) -> HashMap<ValueId, IntRange> 
             if value_def_block(function, bound).is_some_and(|block| lp.contains(block)) {
                 continue;
             }
-            let mut memo = HashMap::new();
+            let mut memo = HashMap::default();
             let Some(init_range) = static_value_range(
                 function,
                 init,
@@ -1039,7 +1055,7 @@ fn static_value_range(
     memo: &mut HashMap<ValueId, Option<IntRange>>,
 ) -> Option<IntRange> {
     let mut work = vec![(value, false)];
-    let mut visiting = HashSet::new();
+    let mut visiting = HashSet::default();
     while let Some((current, ready)) = work.pop() {
         if let Some(range) = summaries.get(&current) {
             memo.insert(current, Some(*range));
@@ -1172,7 +1188,7 @@ fn rewrite_candidate(function: &mut Function, candidate: InstId) {
     if let Some(inst) = function.instruction_mut(candidate) {
         inst.op = replacement;
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = replacement.default_effects();
         inst.origin = Some(PassOrigin::IntegerRange);
@@ -1182,4 +1198,14 @@ fn rewrite_candidate(function: &mut Function, candidate: InstId) {
         value.php_type = PhpType::Int;
         value.ownership = Ownership::NonHeap;
     }
+}
+
+#[cfg(test)]
+pub(super) fn range_state_work_reset() {
+    range_state::WORK.with(|work| work.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn range_state_work() -> u64 {
+    range_state::WORK.with(|work| work.get())
 }

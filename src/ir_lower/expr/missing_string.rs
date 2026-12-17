@@ -18,7 +18,7 @@
 //! - A call or ternary stored into a local carries the sentinel when one of its arguments or
 //!   branches does. A call that has not been stored may also return a sentinel its callee built.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::ir::{Immediate, LocalSlotId, Op, ValueId};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
@@ -30,8 +30,8 @@ pub(super) fn string_value_may_carry_missing_entry(
     ctx: &LoweringContext<'_, '_>,
     value: LoweredValue,
 ) -> bool {
-    let mut values = HashSet::new();
-    let mut slots = HashSet::new();
+    let mut values = HashSet::default();
+    let mut slots = HashSet::default();
     value_may_carry_missing_string(ctx, value.value, &mut values, &mut slots, false)
 }
 
@@ -172,9 +172,9 @@ pub(crate) fn loop_region_missing_string_names(
     condition: Option<&Expr>,
     update: Option<&Stmt>,
 ) -> HashSet<String> {
-    let mut carried = HashSet::new();
+    let mut carried = HashSet::default();
     loop {
-        let mut found = HashSet::new();
+        let mut found = HashSet::default();
         collect_stmts(body, &carried, ctx, &mut found);
         if let Some(condition) = condition {
             collect_expr(condition, &carried, ctx, &mut found);
@@ -196,8 +196,8 @@ fn emitted_local_may_carry(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
     let Some(slot) = ctx.local_slots.get(name).copied() else {
         return false;
     };
-    let mut values = HashSet::new();
-    let mut slots = HashSet::new();
+    let mut values = HashSet::default();
+    let mut slots = HashSet::default();
     if !slots.insert(slot) {
         return false;
     }
@@ -353,6 +353,21 @@ fn collect_stmt(
             collect_expr(index, carried, ctx, found);
             collect_expr(value, carried, ctx, found);
         }
+        StmtKind::PropertyRefAssign { object, source, .. } => {
+            collect_expr(object, carried, ctx, found);
+            collect_expr(source, carried, ctx, found);
+        }
+        StmtKind::StaticPropertyElementRefAssign { index, source, .. } => {
+            collect_expr(index, carried, ctx, found);
+            collect_expr(source, carried, ctx, found);
+        }
+        StmtKind::DynamicStaticPropertyWrite { property, index, value, .. } => {
+            collect_expr(property, carried, ctx, found);
+            if let Some(index) = index {
+                collect_expr(index, carried, ctx, found);
+            }
+            collect_expr(value, carried, ctx, found);
+        }
         StmtKind::Include { path, .. } => collect_expr(path, carried, ctx, found),
         StmtKind::ListUnpack { value, .. } => collect_expr(value, carried, ctx, found),
         StmtKind::Return(None)
@@ -374,6 +389,7 @@ fn collect_stmt(
         | StmtKind::TraitDecl { .. }
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }
+        | StmtKind::ClassLikeActivate { .. }
         | StmtKind::ExternGlobalDecl { .. } => {}
     }
 }
@@ -545,6 +561,11 @@ fn collect_expr(
             }
         }
         ExprKind::BufferNew { len, .. } => collect_expr(len, carried, ctx, found),
+        ExprKind::ArrayReference(inner)
+        | ExprKind::DynamicStaticPropertyAccess { property: inner, .. }
+        | ExprKind::DynamicScopedConstantAccess { receiver: inner, .. } => {
+            collect_expr(inner, carried, ctx, found)
+        }
         ExprKind::ObjectClassName { object } => collect_expr(object, carried, ctx, found),
         ExprKind::Yield { key, value } => {
             if let Some(key) = key {

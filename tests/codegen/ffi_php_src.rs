@@ -119,7 +119,7 @@ fn compile_and_capture(
         compile_source_to_asm_with_defines_repr_and_php_version(
             source,
             work,
-            &std::collections::HashSet::new(),
+            &Default::default(),
             8_388_608,
             false,
             false,

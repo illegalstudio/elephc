@@ -211,12 +211,7 @@ fn emit_aarch64_done(emitter: &mut Emitter) {
 /// Used for invalid mode string length and invalid mode byte values.
 fn emit_aarch64_fail(emitter: &mut Emitter, label: &str, msg_label: &str, msg_len: usize) {
     emitter.label(label);
-    abi::emit_symbol_address(emitter, "x1", msg_label);
-    emitter.instruction(&format!("mov x2, #{}", msg_len));                      // pass the fatal php_uname diagnostic length to write()
-    emitter.instruction("mov x0, #2");                                          // write php_uname diagnostics to stderr
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #1");                                          // use a failing process exit status for invalid php_uname modes
-    emitter.syscall(1);
+    abi::emit_fatal_write_and_exit(emitter, &msg_label, msg_len, 1);
 }
 
 /// Emits the `__rt_php_uname` runtime helper for Linux x86_64 targets.
@@ -406,12 +401,5 @@ fn emit_x86_64_done(emitter: &mut Emitter) {
 /// Used for invalid mode string length and invalid mode byte values on x86_64.
 fn emit_x86_64_fail(emitter: &mut Emitter, label: &str, msg_label: &str, msg_len: usize) {
     emitter.label(label);
-    abi::emit_symbol_address(emitter, "rsi", msg_label);
-    emitter.instruction(&format!("mov edx, {}", msg_len));                      // pass the fatal php_uname diagnostic length to write()
-    emitter.instruction("mov edi, 2");                                          // write php_uname diagnostics to stderr
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 writes the diagnostic bytes
-    emitter.instruction("syscall");                                             // emit the invalid php_uname mode diagnostic
-    emitter.instruction("mov edi, 1");                                          // use a failing process exit status for invalid php_uname modes
-    emitter.instruction("mov eax, 231");                                        // Linux x86_64 syscall 231 exits the process group
-    emitter.instruction("syscall");                                             // terminate after the fatal php_uname diagnostic
+    abi::emit_fatal_write_and_exit(emitter, &msg_label, msg_len, 1);
 }

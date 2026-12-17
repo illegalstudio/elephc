@@ -30,7 +30,12 @@ fn emit_release_ir(source: &str, ir_opt: bool) -> String {
     );
     let text = String::from_utf8(output.stdout).expect("EIR output should be UTF-8");
     let _ = fs::remove_dir_all(&dir);
-    text
+    // The module header lists the source files, and this fixture's directory is named after the
+    // op under test, so the header is not part of the instruction stream the tests search.
+    match (text.find("  sources {"), text.find("  data {")) {
+        (Some(start), Some(end)) if start < end => format!("{}{}", &text[..start], &text[end..]),
+        _ => text,
+    }
 }
 
 /// Compiles and runs one heap-debug fixture through the CLI in a fixed optimizer mode.
@@ -118,8 +123,9 @@ for ($i = 0; $i < $argc; $i = (int)($i + 1)) {
 "#;
     for ir_opt in [false, true] {
         let ir = emit_release_ir(source, ir_opt);
+        let user_ir = super::without_throwable_machinery(&ir);
         assert!(
-            !ir.contains("release_local_slot"),
+            !user_ir.contains("release_local_slot"),
             "scalar slot should not retain deferred release with ir_opt={ir_opt}:\n{ir}"
         );
     }
@@ -142,9 +148,15 @@ echo $alias;
         let ir = emit_release_ir(source, ir_opt);
         assert!(ir.contains("promote_local_ref_cell"));
         assert!(ir.contains("store_ref_cell"));
+        // The Throwable string helpers a program that can raise roots hold their own releases;
+        // the property under test is about the user's code.
+        // The data section is out too: its strings spell the fixture directory, which is named
+        // after the op.
+        let user_ir = super::without_throwable_machinery(&ir);
+        let user_ir = user_ir.split_once("\n  function ").map_or(user_ir.as_str(), |(_, code)| code);
         assert!(
-            !ir.contains("release_local_slot"),
-            "ref-bound slot should not use raw release with ir_opt={ir_opt}:\n{ir}"
+            !user_ir.contains("release_local_slot"),
+            "ref-bound slot should not use raw release with ir_opt={ir_opt}:\n{user_ir}"
         );
     }
 }
@@ -192,16 +204,23 @@ echo "ok";
 
     for ir_opt in [false, true] {
         let ir = emit_release_ir(source, ir_opt);
+        // The slot NUMBER depends on how many hidden locals the program prologue declares, so
+        // the `$string` slot is read off the invoker argument rather than hard-coded.
+        let invoker_slot = ir
+            .lines()
+            .find_map(|line| {
+                let (_, rest) = line.split_once("php=mixed own=owned = invoker_ref_arg ")?;
+                rest.split_whitespace().next().map(str::to_string)
+            });
+        let Some(invoker_slot) = invoker_slot else {
+            panic!("the live local must be widened to Mixed before the call with ir_opt={ir_opt}:\n{ir}");
+        };
         let cleanup = ir.lines().find(|line| {
-            line.contains("release_local_slot slot[2]") && line.contains("span: 5:5")
+            line.contains(&format!("release_local_slot {invoker_slot}")) && line.contains("span: 5:5")
         });
         assert!(
             cleanup.is_some(),
             "assignment cleanup must retire the local slot with ir_opt={ir_opt}:\n{ir}"
-        );
-        assert!(
-            ir.lines().any(|line| line.contains("php=mixed own=owned = invoker_ref_arg slot[2]")),
-            "the live local must be widened to Mixed before the call with ir_opt={ir_opt}:\n{ir}"
         );
 
         let (stdout, stderr) = run_release_fixture(source, ir_opt);

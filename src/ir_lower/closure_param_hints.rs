@@ -12,7 +12,7 @@
 //! - A missing hint keeps the existing `Mixed` fallback, so ordinary closures are unaffected.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::span::Span;
 use crate::types::PhpType;

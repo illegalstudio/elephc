@@ -161,6 +161,22 @@ echo $v;
     );
 }
 
+/// `call_user_func(bump(...), $a["k"])` over a by-reference parameter: php -n accepts the call,
+/// warns "bump(): Argument #1 ($value) must be passed by reference, value given" and the script
+/// continues (stdout `done`; the harness reads the warning on stderr).
+#[test]
+fn test_call_user_func_by_ref_callback_over_array_element_warns_and_continues() {
+    let output = compile_and_run_capture(
+        r#"<?php function bump(mixed &$value): void {} $a = ["k" => 1]; call_user_func(bump(...), $a["k"]); echo "done\n";"#,
+    );
+    assert_eq!(output.stdout, "done\n");
+    assert!(
+        output.stderr.contains("must be passed by reference, value given"),
+        "missing by-reference warning: {}",
+        output.stderr
+    );
+}
+
 /// `unset($a[0])` removes one element; unrelated scalars keep folding and the
 /// removed offset reads as absent afterwards.
 #[test]

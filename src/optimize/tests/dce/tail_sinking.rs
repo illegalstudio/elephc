@@ -331,8 +331,8 @@ fn test_tail_stays_out_of_a_branch_that_boxes_a_local_on_one_path() {
         other => panic!("expected the function, got {other:?}"),
     };
 
-    let decisions = HashSet::from([store]);
-    let sunk = crate::optimize::eliminate_dead_code(program.clone(), decisions.clone(), HashSet::new());
+    let decisions: HashSet<_> = [store].into_iter().collect();
+    let sunk = crate::optimize::eliminate_dead_code(program.clone(), decisions.clone(), HashSet::default());
     assert_eq!(body_len(&sunk), 1, "a store that is boxed on every path lets the tail sink");
 
     let kept = crate::optimize::eliminate_dead_code(program, decisions.clone(), decisions);

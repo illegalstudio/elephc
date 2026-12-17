@@ -21,6 +21,17 @@ pub(super) struct OutputPaths {
     pub(super) header: Option<PathBuf>,
 }
 
+impl OutputPaths {
+    /// Returns the file the backend spills completed assembly text to (`<asm>.spill`).
+    ///
+    /// It is a generated destination like the others, so the symlink guard checks it too.
+    pub(super) fn asm_spill(&self) -> PathBuf {
+        let mut path = self.asm.clone().into_os_string();
+        path.push(".spill");
+        PathBuf::from(path)
+    }
+}
+
 /// Returns the post-link reminder for dynamic eval without optional regex support.
 ///
 /// `runs_interpreted_code` separates a program that EXECUTES code through the interpreter from
@@ -50,10 +61,13 @@ pub(super) fn output_paths(
     target: Target,
     emit: Emit,
     output: Option<&Path>,
+    output_dir: Option<&Path>,
 ) -> OutputPaths {
     let path = Path::new(filename);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = output_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     let bin_name = match emit {
         Emit::Executable => stem.to_string(),
         Emit::Cdylib => match target.platform {
@@ -101,6 +115,7 @@ mod tests {
             target,
             Emit::Cdylib,
             Some(Path::new("build/libapp.so")),
+            None,
         );
         assert_eq!(paths.header.as_deref(), Some(Path::new("build/libapp.h")));
     }
@@ -114,7 +129,53 @@ mod tests {
             target,
             Emit::Cdylib,
             Some(Path::new("build/app.so")),
+            None,
         );
         assert_eq!(paths.header.as_deref(), Some(Path::new("build/libapp.h")));
+    }
+}
+
+#[cfg(test)]
+mod output_directory_tests {
+    //! Purpose:
+    //! Unit tests for compiler artifact path selection.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+    //!
+    //! Key details:
+    //! - Explicit output directories must relocate every artifact together.
+
+    use super::output_paths;
+    use crate::codegen::platform::{Arch, Platform, Target};
+    use crate::codegen::Emit;
+    use std::path::Path;
+
+    /// Verifies the legacy default keeps artifacts beside the PHP source.
+    #[test]
+    fn default_paths_remain_beside_source() {
+        let target = Target::new(Platform::Linux, Arch::AArch64);
+        let paths = output_paths("app/public/index.php", target, Emit::Executable, None, None);
+        assert_eq!(paths.asm, Path::new("app/public/index.s"));
+        assert_eq!(paths.obj, Path::new("app/public/index.o"));
+        assert_eq!(paths.bin, Path::new("app/public/index"));
+        assert_eq!(paths.source_map, Path::new("app/public/index.map"));
+    }
+
+    /// Verifies an explicit directory relocates all artifacts without changing names.
+    #[test]
+    fn explicit_directory_relocates_all_artifacts() {
+        let target = Target::new(Platform::Linux, Arch::AArch64);
+        let paths = output_paths(
+            "app/public/index.php",
+            target,
+            Emit::Executable,
+            None,
+            Some(Path::new("target/application")),
+        );
+        assert_eq!(paths.asm, Path::new("target/application/index.s"));
+        assert_eq!(paths.obj, Path::new("target/application/index.o"));
+        assert_eq!(paths.bin, Path::new("target/application/index"));
+        assert_eq!(paths.source_map, Path::new("target/application/index.map"));
     }
 }

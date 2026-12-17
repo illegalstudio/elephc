@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Computed roots and name values run before the key; writable traversal follows it.
-//! - False/null bases remain quiet, and unsupported ordinary storage raises an explicit Error.
+//! - False/null bases remain quiet; ordinary array storage is separated, shortened and stored back.
 
 use super::*;
 
@@ -81,7 +81,7 @@ pub(super) fn lower(
     for owner in owners.into_iter().rev() { retire_owned_call_operand(ctx, owner, expr.span); }
 }
 
-/// Removes through object handles, leaving unsupported array storage under an explicit Error.
+/// Removes through object handles: XML selections natively, arrays by separation and store-back.
 fn remove_property_value(
     ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, property: &Expr, key: &Expr,
     mode: PropertyFetchMode, array: &Expr, expr: &Expr, owners: &mut Vec<crate::ir::LocalSlotId>,
@@ -108,8 +108,7 @@ fn remove_property_value(
     ctx.builder.terminate(Terminator::CondBr { cond: is_array.value,
         then_target: unsupported, then_args: Vec::new(), else_target: other, else_args: Vec::new() });
     ctx.builder.position_at_end(unsupported);
-    crate::ir_lower::stmt::lower_throw_access_error(ctx,
-        "Unsupported unset(): opaque array property storage has no attached removal path", expr.span);
+    remove_array_property_element(ctx, receiver, array, name_value, selected, key, expr);
     jump(ctx, done);
     ctx.builder.position_at_end(other);
     ctx.restore_initialized_slots(initial.clone());
@@ -134,6 +133,54 @@ fn remove_property_value(
     ctx.builder.position_at_end(done);
     ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initial, object_slots, true, scalar_slots, true));
     for owner in owners.split_off(inner_owners).into_iter().rev() { retire_owned_call_operand(ctx, owner, expr.span); }
+}
+
+/// Removes `$object->name[$key]` for an object whose class is only known at run time when the
+/// selected property holds an array.
+///
+/// A property named in the source reuses the gradual removal an erased container receiver already
+/// takes (`lower_unset_gradual_property_element`). A name computed at run time (`$o->$name[$k]`),
+/// or one that removal declines, resolves the slot by name through the dynamic property ops: the
+/// array already fetched is turned into an independent hash (separated from its other holders),
+/// the key is removed from that hash, and the hash is stored back with `DynamicPropSet`, which
+/// applies the run-time class's visibility, type and hook rules like any `$o->$name = ...`.
+fn remove_array_property_element(
+    ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, array: &Expr, name: LoweredValue,
+    selected: LoweredValue, key: &Expr, expr: &Expr,
+) {
+    // A receiver statically typed as a native XML class holds no ordinary array property: its
+    // selections are never arrays, so this branch is dead there and has no property op to lower.
+    let xml_receiver = singular_object_class(&ctx.builder.value_php_type(receiver.value))
+        .is_some_and(|(class, _)| crate::types::builtin_classes::has_native_dimensions(class, ctx.classes));
+    if xml_receiver {
+        crate::ir_lower::stmt::lower_throw_access_error(ctx,
+            "Unsupported unset(): opaque array property storage has no attached removal path", expr.span);
+        return;
+    }
+    if let ExprKind::PropertyAccess { property, .. } = &array.kind {
+        if lower_unset_gradual_property_element(ctx, &receiver, property, key, expr) { return; }
+    }
+    let assoc_ty = PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) };
+    let hash = ctx.emit_value(Op::MixedToHash, vec![selected.value], None, assoc_ty,
+        Op::MixedToHash.default_effects(), Some(expr.span));
+    let key_value = lower_expr(ctx, key);
+    ctx.emit_void(Op::HashUnset, vec![hash.value, key_value.value], None,
+        Op::HashUnset.default_effects(), Some(expr.span));
+    let boxed = ctx.box_value_as_mixed(hash, PhpType::Mixed, Some(expr.span));
+    // The property op resolves the slot from the run-time class, so an interface-typed receiver
+    // is viewed through a Mixed box exactly as the gradual removal does for a class-less holder.
+    let receiver_box = (!matches!(ctx.builder.value_php_type(receiver.value).codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)))
+        .then(|| ctx.box_value_as_mixed(receiver, PhpType::Mixed, Some(expr.span)));
+    let target = receiver_box.as_ref().unwrap_or(&receiver);
+    ctx.emit_void(Op::DynamicPropSet, vec![target.value, name.value, boxed.value], None,
+        Op::DynamicPropSet.default_effects(), Some(expr.span));
+    if let Some(boxed) = receiver_box {
+        crate::ir_lower::ownership::release_if_owned(ctx, boxed, Some(expr.span));
+    }
+    if ctx.value_is_owning_temporary(key_value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, key_value, Some(expr.span));
+    }
 }
 
 /// Captures computed roots and names now while postponing property traversal until after the key.

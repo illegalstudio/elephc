@@ -140,11 +140,25 @@ pub(super) fn lower_named_descriptor_invoker_arg_container(
     for arg in args {
         match &arg.kind {
             ExprKind::Spread(inner) => {
-                let by_ref_origin = (mb_variables && positional_index >= 2)
+                // php binds every element that lands on a by-reference parameter to the source
+                // slot itself, making it a reference (`f(...$plain)` writes `$plain`). The walk
+                // can only do that wholesale, so it does when EVERY parameter this unpack can
+                // reach is by-reference; a by-value one must not turn its element into a
+                // reference. Reference elements are carried by marker either way.
+                // `by_ref_suffix` is the first position of a by-reference SUFFIX this unpack can
+                // reach: every parameter from there on (variadic included) takes a reference.
+                let by_ref_suffix = if ctx.direct_by_ref_unpack {
+                    sig.and_then(|sig| crate::types::call_args::by_ref_suffix_start(sig, positional_index))
+                } else {
+                    None
+                };
+                let by_ref_origin = ((mb_variables && positional_index >= 2) || by_ref_suffix.is_some())
                     .then(|| crate::ir_lower::stmt::promote_by_ref_foreach_source(ctx, inner, true))
                     .flatten();
                 let source = lower_expr(ctx, inner);
-                lower_descriptor_unpack_source(ctx, &state, source, arg.span, by_ref_origin);
+                lower_descriptor_unpack_source(
+                    ctx, &state, source, arg.span, by_ref_origin, by_ref_suffix.unwrap_or(0),
+                );
             }
             ExprKind::NamedArg { name, value } => {
                 let key = lower_string_literal(ctx, name, arg);
@@ -311,6 +325,20 @@ fn lower_invoker_ref_arg_marker_at(
     storage: RefArgStorage,
     span: Span,
 ) -> LoweredValue {
+    // A program-global variable of the main body (every main variable once `eval` can read the
+    // scope) lives in its shared global cell, a boxed Mixed that reads and writes go through; its
+    // frame slot is never written. The marker names that cell, as a superglobal's does.
+    if ctx.local_uses_global_storage(var_name) {
+        let data = ctx.intern_global_storage_name(var_name);
+        return ctx.emit_value(
+            Op::InvokerRefArg,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Mixed,
+            Op::InvokerRefArg.default_effects(),
+            Some(span),
+        );
+    }
     if storage == RefArgStorage::WidenedToMixed {
         ctx.promote_local_mixed_ref_cell(var_name, Some(span));
     }

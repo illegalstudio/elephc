@@ -187,14 +187,14 @@ echo run();"
     let program = crate::parser::parse(&tokens).expect("fixture must parse");
     let optimizer = PostTypecheckOptimizer::new(&program);
 
-    let program = optimizer.prune(program, HashSet::new());
+    let program = optimizer.prune(program, HashSet::default());
     assert!(has_catch(&program), "pruning hoisted a throwing rebind out of its try: {program:?}");
-    let program = optimizer.normalize(program, HashSet::new());
+    let program = optimizer.normalize(program, HashSet::default());
     assert!(
         has_catch(&program),
         "normalization hoisted a throwing rebind out of its try: {program:?}",
     );
-    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
+    let program = optimizer.eliminate_dead_code(program, HashSet::default(), HashSet::default());
     assert!(
         has_catch(&program),
         "DCE pruned the same-frame destructor catch: {program:?}",
@@ -219,9 +219,9 @@ echo run();
     .expect("fixture must tokenize");
     let program = crate::parser::parse(&tokens).expect("fixture must parse");
     let optimizer = PostTypecheckOptimizer::new(&program);
-    let program = optimizer.prune(program, HashSet::new());
-    let program = optimizer.normalize(program, HashSet::new());
-    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
+    let program = optimizer.prune(program, HashSet::default());
+    let program = optimizer.normalize(program, HashSet::default());
+    let program = optimizer.eliminate_dead_code(program, HashSet::default(), HashSet::default());
 
     assert!(
         !has_catch(&program),
@@ -242,7 +242,7 @@ class Quiet { public function __destruct() { echo 'q'; } }
 function buildResult(Quiet $marker): Payload { return new Payload(); }
 function run(): string {
     try { buildResult(new Quiet()); return 'no'; }
-    catch (TypeError $error) { return 'caught'; }
+    catch (LogicException $error) { return 'caught'; }
 }
 echo run();
 "#,
@@ -290,7 +290,7 @@ function makePayload(): Payload { return new Payload(); }
 function run(): string {
     $marker = makePayload();
     try { makePayload(); unset($marker); return 'no'; }
-    catch (TypeError $error) { return 'caught'; }
+    catch (LogicException $error) { return 'caught'; }
 }
 echo run();
 "#,
@@ -814,9 +814,9 @@ class RefValidationWriters {
     let optimizer = PostTypecheckOptimizer::new(&program);
     for phase in ["prune", "normalize", "dce"] {
         program = match phase {
-            "prune" => optimizer.prune(program, HashSet::new()),
-            "normalize" => optimizer.normalize(program, HashSet::new()),
-            _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new()),
+            "prune" => optimizer.prune(program, HashSet::default()),
+            "normalize" => optimizer.normalize(program, HashSet::default()),
+            _ => optimizer.eliminate_dead_code(program, HashSet::default(), HashSet::default()),
         };
         for stmt in &program {
             match &stmt.kind {

@@ -46,7 +46,14 @@ pub(super) fn normalize_for_update(
     let attached = ctx.declare_synthetic_php_local(PhpType::Bool);
     let present = lower_expr(ctx, &Expr::new(ExprKind::BoolLiteral(true), span));
     ctx.store_local(&attached, present, PhpType::Bool, Some(span));
-    if ctx.builder.value_php_type(parent.value).codegen_repr() != PhpType::Mixed {
+    // The storage decides, not only the PHP type. A superglobal element whose value is a
+    // concrete assoc array (`$_SERVER['APP_RUNTIME_OPTIONS'] += [...]` after `??= []`) reports
+    // Mixed in the checker but stores a Hash; the false-to-array promotion below is dead for it,
+    // and passing that Hash to `MixedCellHasOtherOwner` fails EIR validation (and would read a
+    // hash header as a boxed cell).
+    if ctx.builder.value_php_type(parent.value).codegen_repr() != PhpType::Mixed
+        || ctx.builder.value_type(parent.value) != crate::ir::IrType::Heap(crate::ir::IrHeapKind::Mixed)
+    {
         return present;
     }
     let boolean = ctx.emit_value(Op::TypePredicate, vec![parent.value],

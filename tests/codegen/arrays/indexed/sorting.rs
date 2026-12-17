@@ -149,8 +149,12 @@ echo implode(',', $d), "\n";
     );
 }
 
-/// Verifies asort keeps each value on its original key.
-/// Fixture: [3, 1, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 3.
+/// Verifies asort maintains key-value associations and sorts by values in ascending order.
+///
+/// Fixture: `[3, 1, 2]` sorts to values `1, 2, 3` under keys `1, 2, 0` — the key travels with the
+/// value, which is the whole difference from `sort()`. `$a[0]` therefore still reads `3`, the
+/// element index 0 held all along. This assertion used to read `1`, the value the renumbering left
+/// there, against a doc comment that already described the correct rule.
 #[test]
 fn test_asort() {
     let out = compile_and_run(
@@ -163,8 +167,10 @@ echo $a[0];
     assert_eq!(out, "3");
 }
 
-/// Verifies arsort keeps each value on its original key.
-/// Fixture: [1, 3, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 1.
+/// Verifies arsort maintains key-value associations and sorts by values in descending order.
+///
+/// Fixture: `[1, 3, 2]` sorts to values `3, 2, 1` under keys `1, 2, 0`, so `$a[0]` still reads the
+/// `1` that index 0 held. See `test_asort` for why the previous expectation was the bug.
 #[test]
 fn test_arsort() {
     let out = compile_and_run(
@@ -564,7 +570,7 @@ foreach ($grid[0] as $key => $value) {
 /// Verifies a scalar Mixed child remains a controlled krsort type error.
 #[test]
 fn test_krsort_scalar_child_of_mixed_packed_parent_reports_type_error() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 $grid = [[3, 1, 2], "sentinel"];
 krsort($grid[1]);
@@ -583,7 +589,7 @@ krsort($grid[1]);
 /// Verifies a missing Mixed child remains a controlled krsort type error.
 #[test]
 fn test_krsort_missing_child_of_mixed_packed_parent_reports_type_error() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 $grid = [[3, 1, 2], "sentinel"];
 krsort($grid[9]);
@@ -618,7 +624,7 @@ foreach ($matrix["row"] as $key => $value) {
 /// Verifies a missing nested element fails with a PHP-level type error instead of crashing.
 #[test]
 fn test_krsort_missing_nested_element_reports_type_error() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 $matrix = ["row" => [3, 1, 2]];
 krsort($matrix["missing"]);
@@ -634,8 +640,8 @@ krsort($matrix["missing"]);
     );
 }
 
-/// Verifies natsort keeps each integer on its original key.
-/// Fixture: [3, 1, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 3.
+/// Verifies natsort sorts values naturally (human ordering), preserving key-value associations.
+/// Fixture: [3, 1, 2] keeps its keys (php -n prints 3 for $a[0] after natsort), so $a[0] is still 3.
 #[test]
 fn test_natsort() {
     let out = compile_and_run(
@@ -648,8 +654,8 @@ echo $a[0];
     assert_eq!(out, "3");
 }
 
-/// Verifies natcasesort keeps each integer on its original key.
-/// Fixture: [3, 1, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 3.
+/// Verifies natcasesort sorts values naturally case-insensitively, preserving key-value associations.
+/// Fixture: [3, 1, 2] keeps its keys (php -n prints 3 for $a[0] after natcasesort), so $a[0] is still 3.
 #[test]
 fn test_natcasesort() {
     let out = compile_and_run(
@@ -1386,17 +1392,20 @@ foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
     assert_eq!(out, "10 20 30 \n1=10 2=20 0=30 ");
 }
 
-/// Verifies padding a sorted integer list with a string is refused instead of storing a pointer.
+/// Verifies padding a sorted integer list with a string follows php instead of being refused or
+/// storing a pointer in an integer slot. The test used to expect a compile refusal; php accepts
+/// the call, so the expectation is `php -n`'s exact output (the name is kept).
 #[test]
-#[should_panic(expected = "array_pad value PHP type")]
 fn test_array_pad_rejects_a_string_after_an_integer_sort() {
-    compile_and_run(
+    let out = compile_and_run(
         r#"<?php
 $a = [30, 10, 20];
 asort($a);
-array_pad($a, 4, "hey");
+echo json_encode(array_pad($a, 4, "hey")), "\n";
+echo json_encode($a), "\n";
 "#,
     );
+    assert_eq!(out, "[10,20,30,\"hey\"]\n{\"1\":10,\"2\":20,\"0\":30}\n");
 }
 
 /// Verifies an array that starts associative still chunks and slices.
@@ -1556,4 +1565,94 @@ echo $a[0] . "," . $a[1] . "," . $a[2] . "," . $a[3];
 "#,
     );
     assert_eq!(out, "date,cherry,banana,apple");
+}
+
+/// Verifies gradual callback sorts preserve or reset keys according to the PHP builtin used.
+#[test]
+fn test_gradual_sort_compatibility_helpers() {
+    let output = compile_and_run(
+        r#"<?php
+function compare_values(mixed $left, mixed $right): int { return $left <=> $right; }
+function compare_keys(mixed $left, mixed $right): int { return $right <=> $left; }
+function sort_all(mixed $input): array {
+    $preserved = $input;
+    uasort($preserved, 'compare_values');
+    $reindexed = $input;
+    usort($reindexed, 'compare_values');
+    $keys = $input;
+    uksort($keys, 'compare_keys');
+    return [$preserved, $reindexed, $keys];
+}
+$result = sort_all(["b" => 2, "a" => 1]);
+echo implode(',', array_keys($result[0])).'|';
+echo implode(',', array_keys($result[1])).'|';
+echo implode(',', array_keys($result[2]));
+"#,
+    );
+    assert_eq!(output, "a,b|0,1|b,a");
+}
+
+/// Verifies key sorting a boxed gradual array reaches typed hash codegen without a backend refusal.
+#[test]
+fn test_ksort_gradual_local_reaches_typed_codegen_with_flags() {
+    let source = r#"<?php
+function sorted(mixed $values): mixed {
+    ksort($values, SORT_STRING);
+    return $values;
+}
+$source = ["b" => 2, "a" => 1];
+$result = sorted($source);
+foreach ($result as $key => $value) { echo $key . $value; }
+echo ":";
+foreach ($source as $key => $value) { echo $key . $value; }
+"#;
+    let dir = make_cli_test_dir("elephc_ksort_gradual_local");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    // The boxed receiver is unboxed to its hash and sorted by the hash key-sort helper
+    // (`__rt_hash_ksort`); an indexed receiver would use `__rt_ksort`. Either is the typed
+    // key-sort call this test is about, as opposed to a refusal or a prelude fallback.
+    assert!(
+        user_asm.contains("__rt_ksort") || user_asm.contains("__rt_hash_ksort"),
+        "gradual ksort must reach the typed key-sort runtime call"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    // php 8.5: the sorted copy is returned and the caller's array is untouched.
+    assert_eq!(compile_and_run(source), "a1b2:b2a1");
+}
+
+/// Verifies `ksort($flags)` reaches the sorter on an `array<mixed>` receiver whose storage was
+/// promoted to a hash and on a union receiver, and that the union arm answers `true`.
+///
+/// Both arms used to leave the second argument register unset, so the comparator was picked by
+/// whatever the previous helper left there: `SORT_STRING` over keys 10 and 9 must give `[10, 9]`.
+#[test]
+fn test_ksort_flags_reach_gradual_and_union_receivers() {
+    let out = compile_and_run(
+        r#"<?php
+function gradual(array $names) {
+    $g = [];
+    foreach ($names as $n) { $g[$n] = 1; }
+    ksort($g, SORT_STRING);
+    return array_keys($g);
+}
+function plain(array $names) {
+    $g = [];
+    foreach ($names as $n) { $g[$n] = 1; }
+    ksort($g);
+    return array_keys($g);
+}
+function union(array|int $x) {
+    if (is_array($x)) {
+        var_dump(ksort($x, SORT_STRING) === true);
+        return array_keys($x);
+    }
+    return [];
+}
+echo implode(",", gradual([10, 9])), "\n";
+echo implode(",", plain([10, 9])), "\n";
+echo implode(",", union([10 => 1, 9 => 1])), "\n";
+"#,
+    );
+    assert_eq!(out, "10,9\n9,10\nbool(true)\n10,9\n");
 }

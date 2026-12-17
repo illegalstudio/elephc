@@ -74,6 +74,8 @@ fn emit_function_variant_dispatcher(
     let fail_label = format!("{}_undefined_variant", label);
     // Instantiated symbols are internal; PHP diagnostics name the source-level function.
     let public_name = name.split_once('<').map_or(name, |(base, _)| base);
+    // A PHPDoc template's hidden twin is the function as written.
+    let public_name = public_name.strip_suffix(crate::generics::DOC_TWIN_SUFFIX).unwrap_or(public_name);
     let message = format!("Fatal error: Call to undefined function {}()\n", public_name);
     let (message_label, message_len) = data.add_string(message.as_bytes());
     let target_reg = abi::symbol_scratch_reg(emitter);
@@ -98,19 +100,11 @@ fn emit_function_variant_dispatcher(
     emitter.label(&fail_label);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #2");                                  // write the undefined-function diagnostic to stderr
-            emitter.adrp("x1", &message_label);                                 // load the diagnostic string page for stderr output
-            emitter.add_lo12("x1", "x1", &message_label);                      // resolve the diagnostic string address for stderr output
-            emitter.instruction(&format!("mov x2, #{}", message_len));          // pass the diagnostic byte length to write
-            emitter.syscall(4);
+            abi::emit_fatal_write(emitter, &message_label, message_len);
             abi::emit_exit(emitter, 1);
         }
         Arch::X86_64 => {
-            emitter.instruction("mov edi, 2");                                  // write the undefined-function diagnostic to Linux stderr
-            abi::emit_symbol_address(emitter, "rsi", &message_label);
-            emitter.instruction(&format!("mov edx, {}", message_len));          // pass the diagnostic byte length to write
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
-            emitter.instruction("syscall");                                     // emit the fatal diagnostic before terminating
+            abi::emit_fatal_write(emitter, &message_label, message_len);
             abi::emit_exit(emitter, 1);
         }
     }

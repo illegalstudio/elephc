@@ -392,6 +392,38 @@ pub(super) fn lower_int_mod(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 /// Reference PHP 8.4 raises a catchable `DivisionByZeroError("Division by zero")` for a zero
 /// divisor, so the hardware quotient (`INF` / `NaN`) is never observable. The guard runs before
 /// the promotion for both supported targets.
+/// Lowers php `int / int`: a zero divisor raises `DivisionByZeroError` here, anything else goes
+/// to `__rt_int_div_checked`, which boxes an exact quotient as `int` and every other as a double.
+pub(super) fn lower_int_checked_div(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let lhs = expect_operand(inst, 0)?;
+    let rhs = expect_operand(inst, 1)?;
+    let lhs_reg = abi::int_result_reg(ctx.emitter);
+    let rhs_reg = abi::secondary_scratch_reg(ctx.emitter);
+    load_integer_operand(ctx, lhs, lhs_reg, inst)?;
+    load_integer_operand(ctx, rhs, rhs_reg, inst)?;
+    let zero_label = ctx.next_label("div_zero");
+    let done_label = ctx.next_label("div_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz {}, {}", rhs_reg, zero_label)); // branch to the zero-divisor throw when the divisor is zero
+            ctx.emitter.instruction(&format!("mov x1, {}", rhs_reg));           // place the divisor in the helper's second argument register
+            abi::emit_call_label(ctx.emitter, "__rt_int_div_checked");
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {}, {}", rhs_reg, rhs_reg)); // test whether the divisor is zero
+            ctx.emitter.instruction(&format!("je {}", zero_label));             // branch to the zero-divisor throw when the divisor is zero
+            ctx.emitter.instruction(&format!("mov rdi, {}", lhs_reg));          // place the dividend in the first SysV argument register
+            ctx.emitter.instruction(&format!("mov rsi, {}", rhs_reg));          // place the divisor in the second SysV argument register
+            abi::emit_call_label(ctx.emitter, "__rt_int_div_checked");
+        }
+    }
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&zero_label);
+    super::exceptions::emit_division_by_zero_error(ctx, DIVISION_BY_ZERO_MESSAGE);
+    ctx.emitter.label(&done_label);
+    store_if_result(ctx, inst)
+}
+
 pub(super) fn lower_int_div_to_float(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -585,6 +617,81 @@ pub(super) fn load_integer_operand(
     }
 }
 
+/// Lowers `MixedArithOperands`: the two boxed operands of `%`, `<<` or `>>` are checked the way php
+/// converts them before the integer casts run (a leading-numeric string warns, an array or a string
+/// with no numeric prefix raises the operand-types TypeError). Operands: left box, right box and a
+/// constant operator code.
+pub(in crate::codegen) fn lower_mixed_arith_operands(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let left = expect_operand(inst, 0)?;
+    let right = expect_operand(inst, 1)?;
+    let code = expect_operand(inst, 2)?;
+    let code = integer_rhs_constant(ctx.function, code).ok_or_else(|| {
+        CodegenIrError::invalid_module("mixed_arith_operands expects a constant operator code")
+    })?;
+    super::core_builtins::publish_warning_site(ctx, inst)?;
+    let left_tag = push_arith_operand_payload(ctx, left)?;
+    let right_tag = push_arith_operand_payload(ctx, right)?;
+    // Stack: [sp] = right payload, [sp + 16] = left payload.
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            load_mixed_cell_at(ctx, 16, "x1");
+            load_mixed_cell_at(ctx, 0, "x3");
+            abi::emit_load_int_immediate(ctx.emitter, "x0", left_tag);
+            abi::emit_load_int_immediate(ctx.emitter, "x2", right_tag);
+            abi::emit_load_int_immediate(ctx.emitter, "x4", code);
+        }
+        Arch::X86_64 => {
+            load_mixed_cell_at(ctx, 16, "rsi");
+            load_mixed_cell_at(ctx, 0, "rcx");
+            abi::emit_load_int_immediate(ctx.emitter, "rdi", left_tag);
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", right_tag);
+            abi::emit_load_int_immediate(ctx.emitter, "r8", code);
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_arith_operands_tp");
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    Ok(())
+}
+
+/// Pushes one `%` / shift operand's payload word and returns its runtime tag: a boxed Mixed or
+/// string cell is tag 7 (a nested box the check peels), a raw float is tag 2 with its IEEE bits,
+/// a raw bool tag 3, null tag 8 and every other raw integer tag 0.
+fn push_arith_operand_payload(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<i64> {
+    let ir_type = ctx.value_ir_type(value)?;
+    let php_type = ctx.value_php_type(value)?;
+    ctx.load_value_to_result(value)?;
+    let tag = match (&ir_type, php_type.codegen_repr()) {
+        (IrType::F64, _) => {
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => ctx.emitter.instruction("fmov x0, d0"),        // the float's bits are the payload word
+                Arch::X86_64 => ctx.emitter.instruction("movq rax, xmm0"),      // the float's bits are the payload word
+            }
+            2
+        }
+        (IrType::I64, PhpType::Bool) => 3,
+        (IrType::I64, PhpType::Void | PhpType::Never) => {
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+            8
+        }
+        (IrType::I64, _) => 0,
+        _ => 7,
+    };
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    Ok(tag)
+}
+
+/// Records the call just emitted in the numeric call-site table, so a warning or a throw the
+/// helper raises resolves this instruction's file and line from the call's return address
+/// (`__rt_numeric_site_resolve`). Nothing runs for it: the pair lives in a data section.
+fn register_numeric_call_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    let Some(record) = super::core_builtins::site_record_label(ctx, inst) else { return };
+    let after_call = ctx.next_label("numeric_site_ra");
+    crate::codegen_support::runtime::emit_numeric_site_entry(ctx.emitter, &after_call, &record);
+}
+
 /// Lowers a dynamic mixed numeric add/sub/mul through the boxed-Mixed runtime helpers.
 pub(super) fn lower_mixed_numeric_binop(
     ctx: &mut FunctionContext<'_>,
@@ -598,6 +705,23 @@ pub(super) fn lower_mixed_numeric_binop(
     let op = expect_mixed_numeric_op(inst)?;
     let lhs_ty = ctx.value_php_type(lhs)?;
     let rhs_ty = ctx.value_php_type(rhs)?;
+    // A string operand can be leading-numeric, which the helper reports as php's `A non-numeric
+    // value encountered` warning at THIS expression's line: publish the site first. Only an
+    // operand statically typed as a string (or a union naming `string`) pays for the store: a
+    // boxed `mixed` operand is mostly a checked int/float accumulator, and a numeric hot path
+    // must not republish a diagnostic site on every iteration. A string that reaches the helper
+    // through a `mixed` operand therefore warns at the last site the program published.
+    let may_hold_string = |ty: &PhpType| match ty.codegen_repr() {
+        PhpType::Str => true,
+        PhpType::Union(members) => members.iter().any(|member| matches!(member, PhpType::Str)),
+        _ => false,
+    };
+    if may_hold_string(&lhs_ty) || may_hold_string(&rhs_ty) {
+        super::core_builtins::publish_warning_site(ctx, inst)?;
+    }
+    // A string that reaches the helper through a `mixed` operand is located by the helper's own
+    // slow path, from the call's return address (see `register_numeric_call_site`).
+    let site_record = super::core_builtins::site_record_label(ctx, inst);
     if matches!(op, MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul)
         && is_mixed_like(&lhs_ty)
         && ctx.value_ir_type(lhs)? == IrType::Heap(IrHeapKind::Mixed)
@@ -609,7 +733,9 @@ pub(super) fn lower_mixed_numeric_binop(
         if let Some(integer) = integer_rhs_constant(ctx.function, rhs) {
             ctx.load_value_to_result(lhs)?;
             abi::emit_load_int_immediate(ctx.emitter, rhs_reg, integer);
-            assert!(abi::emit_mixed_numeric_integer_rhs_call(ctx.emitter, op));
+            let after_call = ctx.next_label("numeric_site_ra");
+            let site = site_record.as_deref().map(|record| (after_call.as_str(), record));
+            assert!(abi::emit_mixed_numeric_integer_rhs_call_at(ctx.emitter, op, site));
             return store_if_result(ctx, inst);
         }
         // A proven scalar counter is already an integer payload. Lend it to the same
@@ -619,7 +745,9 @@ pub(super) fn lower_mixed_numeric_binop(
         {
             ctx.load_value_to_result(lhs)?;
             ctx.load_value_to_reg(rhs, rhs_reg)?;
-            assert!(abi::emit_mixed_numeric_integer_rhs_call(ctx.emitter, op));
+            let after_call = ctx.next_label("numeric_site_ra");
+            let site = site_record.as_deref().map(|record| (after_call.as_str(), record));
+            assert!(abi::emit_mixed_numeric_integer_rhs_call_at(ctx.emitter, op, site));
             return store_if_result(ctx, inst);
         }
     }
@@ -630,17 +758,13 @@ pub(super) fn lower_mixed_numeric_binop(
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     materialize_value_as_mixed(ctx, rhs, &rhs_ty)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
-        }
-        Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
-        }
+    if op == MixedNumericOp::Add {
+        lower_mixed_add_runtime_dispatch(ctx, inst)?;
+    } else {
+        load_mixed_binary_operands(ctx);
+        abi::emit_call_label(ctx.emitter, mixed_numeric_helper(op));
+        register_numeric_call_site(ctx, inst);
     }
-    abi::emit_call_label(ctx.emitter, mixed_numeric_helper(op));
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     if left_box_temp {
         decref_mixed_temp_at(ctx, 32);
@@ -650,6 +774,23 @@ pub(super) fn lower_mixed_numeric_binop(
     }
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     abi::emit_release_temporary_stack(ctx.emitter, 32);
+    // `__rt_mixed_numeric_div` answers a zero divisor with a null cell; the temporaries are
+    // already released, so the throw leaves nothing behind.
+    if op == MixedNumericOp::Div {
+        let ok_label = ctx.next_label("mixed_div_ok");
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbnz {}, {}", result_reg, ok_label)); // a non-null cell is the quotient
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("test {}, {}", result_reg, result_reg)); // is the quotient cell null?
+                ctx.emitter.instruction(&format!("jnz {}", ok_label));             // a non-null cell is the quotient
+            }
+        }
+        super::exceptions::emit_division_by_zero_error(ctx, DIVISION_BY_ZERO_MESSAGE);
+        ctx.emitter.label(&ok_label);
+    }
     store_if_result(ctx, inst)
 }
 
@@ -665,6 +806,250 @@ fn integer_rhs_constant(function: &Function, value: ValueId) -> Option<i64> {
         (Op::ConstI64, Some(Immediate::I64(integer))) => Some(*integer),
         _ => None,
     }
+}
+
+/// Dispatches boxed PHP `+` operands between numeric addition and array union at runtime.
+fn lower_mixed_add_runtime_dispatch(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let left_array = ctx.next_label("mixed_add_left_array");
+    let array_union = ctx.next_label("mixed_add_array_union");
+    let numeric = ctx.next_label("mixed_add_numeric");
+    let right_array_error = ctx.next_label("mixed_add_right_array_error");
+    let unsupported = ctx.next_label("mixed_add_unsupported");
+    let done = ctx.next_label("mixed_add_done");
+
+    load_mixed_cell_at(ctx, 16, abi::int_result_reg(ctx.emitter));
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_branch_if_array_tag(ctx, &left_array);
+
+    load_mixed_cell_at(ctx, 0, abi::int_result_reg(ctx.emitter));
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_branch_if_array_tag(ctx, &right_array_error);
+    abi::emit_jump(ctx.emitter, &numeric);
+
+    ctx.emitter.label(&left_array);
+    load_mixed_cell_at(ctx, 0, abi::int_result_reg(ctx.emitter));
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_branch_if_array_tag(ctx, &array_union);
+    emit_unsupported_add_operands_operands(ctx, true);
+    abi::emit_jump(ctx.emitter, &unsupported);
+
+    ctx.emitter.label(&right_array_error);
+    emit_unsupported_add_operands_operands(ctx, false);
+    ctx.emitter.label(&unsupported);
+    emit_unsupported_add_operands_throw(ctx);
+
+    ctx.emitter.label(&array_union);
+    emit_mixed_array_union(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+
+    ctx.emitter.label(&numeric);
+    load_mixed_binary_operands(ctx);
+    abi::emit_call_label(ctx.emitter, mixed_numeric_helper(MixedNumericOp::Add));
+    register_numeric_call_site(ctx, inst);
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Loads the non-array operand and the operand-order flag for the shared unsupported-`+` throw.
+///
+/// Like php-src's `zend_binop_error`, the non-array operand is named by its runtime type, read
+/// from the boxed cell the dispatch left on the stack: the right operand at offset 0 when the
+/// array is on the left, the left operand at offset 16 otherwise. The flag travels in the second
+/// integer argument register to `mixed_add_error_message_helper`.
+fn emit_unsupported_add_operands_operands(ctx: &mut FunctionContext<'_>, array_on_left: bool) {
+    let result = abi::int_result_reg(ctx.emitter);
+    load_mixed_cell_at(ctx, if array_on_left { 0 } else { 16 }, result);
+    let flag = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_load_int_immediate(ctx.emitter, flag, i64::from(array_on_left));
+}
+
+/// Throws PHP's `Unsupported operand types: <left> + <right>` for the operands
+/// `emit_unsupported_add_operands_operands` loaded.
+///
+/// The message is built by one shared out-of-line helper, so each `+` site pays a call and the
+/// throw, not a copy of the type ladder and the concatenations.
+fn emit_unsupported_add_operands_throw(ctx: &mut FunctionContext<'_>) {
+    let message_helper = mixed_add_error_message_helper(ctx);
+    abi::emit_call_label(ctx.emitter, &message_helper);
+    super::exceptions::emit_type_error_from_string_result(ctx);
+}
+
+/// Returns the label of the shared helper that builds the unsupported-`+` message, emitting it out
+/// of line the first time a body needs it.
+///
+/// In: the non-array operand's boxed cell in the integer result register, and `1` in the second
+/// integer argument register when the array is the LEFT operand (`0` for `<type> + array`). Out:
+/// the persisted message in the string result registers. The operand is named by its runtime type
+/// (`int`, `string`, `float`, `bool`, `null`, `resource`, `Closure`, or the object's class name).
+/// The helper keeps its own frame, so the calls inside it cannot clobber the caller's return
+/// address.
+fn mixed_add_error_message_helper(ctx: &mut FunctionContext<'_>) -> String {
+    let key = "mixed_add_error_message";
+    let label = ctx.keyed_global_label(key, "mixed_add_error_message");
+    if !ctx.shared.first_keyed_helper_emission(key) {
+        return label;
+    }
+    let frame_slot_base = ctx.emitter.frame_slot_base.take();
+    let scope = ctx.emitter.begin_out_of_line();
+    ctx.emit_keyed_helper(key, |ctx| {
+        ctx.emitter.label_global(&label);
+        abi::emit_frame_prologue(ctx.emitter, 16);
+        emit_mixed_add_error_message_body(ctx);
+        abi::emit_frame_restore(ctx.emitter, 16);
+        abi::emit_return(ctx.emitter);
+    });
+    ctx.emitter.end_out_of_line(scope);
+    ctx.emitter.frame_slot_base = frame_slot_base;
+    label
+}
+
+/// Body of the shared message helper: names the operand in the result register, then wraps the
+/// name in the `array + <type>` or `<type> + array` message and persists it.
+fn emit_mixed_add_error_message_body(ctx: &mut FunctionContext<'_>) {
+    let int_case = ctx.next_label("mixed_add_error_int");
+    let string_case = ctx.next_label("mixed_add_error_string");
+    let float_case = ctx.next_label("mixed_add_error_float");
+    let bool_case = ctx.next_label("mixed_add_error_bool");
+    let null_case = ctx.next_label("mixed_add_error_null");
+    let object_case = ctx.next_label("mixed_add_error_object");
+    let resource_case = ctx.next_label("mixed_add_error_resource");
+    let closure_case = ctx.next_label("mixed_add_error_closure");
+    let named = ctx.next_label("mixed_add_error_named");
+    let array_left = ctx.next_label("mixed_add_error_array_left");
+    let message_done = ctx.next_label("mixed_add_error_message_done");
+    let result = abi::int_result_reg(ctx.emitter);
+    let flag = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_push_reg(ctx.emitter, flag);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::builtins::emit_branch_on_gettype_mixed_tag(ctx, 0, &int_case);
+    super::builtins::emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
+    super::builtins::emit_branch_on_gettype_mixed_tag(ctx, 2, &float_case);
+    super::builtins::emit_branch_on_gettype_mixed_tag(ctx, 3, &bool_case);
+    super::builtins::emit_branch_on_gettype_mixed_tag(ctx, 6, &object_case);
+    super::builtins::emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
+    super::builtins::emit_branch_on_gettype_mixed_tag(ctx, 10, &closure_case);
+    abi::emit_jump(ctx.emitter, &null_case);
+    for (label, name) in [
+        (&int_case, b"int".as_slice()),
+        (&string_case, b"string".as_slice()),
+        (&float_case, b"float".as_slice()),
+        (&bool_case, b"bool".as_slice()),
+        (&null_case, b"null".as_slice()),
+        (&resource_case, b"resource".as_slice()),
+        (&closure_case, b"Closure".as_slice()),
+    ] {
+        super::builtins::emit_mixed_gettype_case(ctx, label, name, &named);
+    }
+    ctx.emitter.label(&object_case);
+    abi::emit_reg_move(
+        ctx.emitter,
+        result,
+        crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target),
+    );
+    super::runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result, "object");
+    ctx.emitter.label(&named);
+    // The register the flag is popped into lies outside the string result pair on both targets
+    // (`x10`, `rcx`), so the type name survives the pop.
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_pop_reg(ctx.emitter, "x10");
+            ctx.emitter.instruction(&format!("cbnz x10, {}", array_left));      // the array was the left operand
+        }
+        Arch::X86_64 => {
+            abi::emit_pop_reg(ctx.emitter, "rcx");
+            ctx.emitter.instruction("test rcx, rcx");                           // was the array the left operand?
+            ctx.emitter.instruction(&format!("jnz {}", array_left));            // the array was the left operand
+        }
+    }
+    super::runtime_class_messages::emit_concat_static_prefix(ctx, "Unsupported operand types: ");
+    super::runtime_class_messages::emit_concat_static_suffix(ctx, " + array");
+    abi::emit_jump(ctx.emitter, &message_done);
+    ctx.emitter.label(&array_left);
+    super::runtime_class_messages::emit_concat_static_prefix(
+        ctx,
+        "Unsupported operand types: array + ",
+    );
+    ctx.emitter.label(&message_done);
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+}
+
+/// Branches when the current unboxed Mixed tag denotes an indexed or associative array.
+fn emit_branch_if_array_tag(ctx: &mut FunctionContext<'_>, label: &str) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #4");                              // runtime tag 4 denotes indexed array storage
+            ctx.emitter.instruction(&format!("b.eq {}", label));
+            ctx.emitter.instruction("cmp x0, #5");                              // runtime tag 5 denotes associative array storage
+            ctx.emitter.instruction(&format!("b.eq {}", label));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 4");                              // runtime tag 4 denotes indexed array storage
+            ctx.emitter.instruction(&format!("je {}", label));
+            ctx.emitter.instruction("cmp rax, 5");                              // runtime tag 5 denotes associative array storage
+            ctx.emitter.instruction(&format!("je {}", label));
+        }
+    }
+}
+
+/// Converts two boxed arrays to owned hashes, unions them, and returns a boxed Mixed hash.
+fn emit_mixed_array_union(ctx: &mut FunctionContext<'_>) {
+    let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    load_mixed_cell_at(ctx, 16, arg_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_to_owned_hash");
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+
+    load_mixed_cell_at(ctx, 16, arg_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_to_owned_hash");
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
+        }
+        Arch::X86_64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 16);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 0);
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_hash_union");
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    decref_hash_temp_at(ctx, 32);
+    decref_hash_temp_at(ctx, 16);
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    crate::codegen::emit_box_current_owned_value_as_mixed(
+        ctx.emitter,
+        &PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        },
+    );
+}
+
+/// Loads one boxed Mixed cell from the temporary operand stack.
+fn load_mixed_cell_at(ctx: &mut FunctionContext<'_>, offset: usize, reg: &str) {
+    abi::emit_load_temporary_stack_slot(ctx.emitter, reg, offset);
+}
+
+/// Loads the two boxed Mixed operands into the runtime helper ABI registers.
+fn load_mixed_binary_operands(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            load_mixed_cell_at(ctx, 16, "x0");
+            load_mixed_cell_at(ctx, 0, "x1");
+        }
+        Arch::X86_64 => {
+            load_mixed_cell_at(ctx, 16, "rax");
+            load_mixed_cell_at(ctx, 0, "rdi");
+        }
+    }
+}
+
+/// Releases an owned hash stored in one temporary stack slot.
+fn decref_hash_temp_at(ctx: &mut FunctionContext<'_>, offset: usize) {
+    load_mixed_cell_at(ctx, offset, abi::int_result_reg(ctx.emitter));
+    abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
 }
 
 /// Returns true when a PHP type is already represented as a boxed Mixed pointer.
@@ -726,5 +1111,9 @@ fn mixed_numeric_helper(op: MixedNumericOp) -> &'static str {
         MixedNumericOp::Sub => "__rt_mixed_numeric_sub",
         MixedNumericOp::Mul => "__rt_mixed_numeric_mul",
         MixedNumericOp::Pow => "__rt_mixed_numeric_pow",
+        MixedNumericOp::Div => "__rt_mixed_numeric_div",
+        MixedNumericOp::BitAnd => "__rt_mixed_bitwise_and",
+        MixedNumericOp::BitOr => "__rt_mixed_bitwise_or",
+        MixedNumericOp::BitXor => "__rt_mixed_bitwise_xor",
     }
 }

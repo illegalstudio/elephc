@@ -100,7 +100,10 @@ fn starts_complex_incdec_target(tokens: &[SpannedToken], pos: usize) -> bool {
         Some(Token::This | Token::Identifier(_) | Token::Backslash | Token::LParen) => true,
         Some(Token::Variable(_)) => matches!(
             tokens.get(pos + 1).map(|(token, _)| token),
-            Some(Token::Arrow) | Some(Token::QuestionArrow) | Some(Token::LBracket)
+            Some(Token::Arrow)
+                | Some(Token::QuestionArrow)
+                | Some(Token::LBracket)
+                | Some(Token::DoubleColon)
         ),
         _ => false,
     }
@@ -120,6 +123,9 @@ pub(in crate::syntax::parser::stmt) fn parse_global(
     loop {
         match tokens.get(*pos).map(|(t, _)| t) {
             Some(Token::Variable(n)) => {
+                // `global $GLOBALS;` (psysh's `GlobalVariableEnumerator::getGlobals()`) binds a
+                // global named `GLOBALS`, null, which php then lists among the globals; every
+                // read of `$GLOBALS` itself is the superglobal (`globals_snapshot_prelude`).
                 vars.push(n.clone());
                 *pos += 1;
             }

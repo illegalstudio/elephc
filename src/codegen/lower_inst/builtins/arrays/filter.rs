@@ -142,6 +142,15 @@ fn constant_zero(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
 
 /// Returns whether a closure body can run without throwing, warning, or mutating state.
 fn pure_predicate_body(closure: &crate::ir::Function) -> bool {
+    // Answered up front once the closure's body may be gone (see `crate::ir::CalleeFacts`).
+    closure
+        .callee_facts
+        .pure_predicate_body
+        .unwrap_or_else(|| scan_pure_predicate_body(closure))
+}
+
+/// Scans the live body of `closure` for [`pure_predicate_body`].
+pub(in crate::codegen) fn scan_pure_predicate_body(closure: &crate::ir::Function) -> bool {
     closure.instructions.iter().all(|inst| {
         if !inst
             .effects

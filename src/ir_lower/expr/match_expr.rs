@@ -18,6 +18,10 @@ pub(super) fn lower_match(
     expr: &Expr,
 ) -> LoweredValue {
     let subject_span = subject.span;
+    let subject_literal = match subject.kind {
+        ExprKind::BoolLiteral(value) => Some(value),
+        _ => None,
+    };
     let subject = lower_expr(ctx, subject);
     let (subject, subject_owner) = root_owned_call_operand(ctx, subject, subject_span);
     let result_type = match_merge_result_type(ctx, arms, default, expr);
@@ -70,7 +74,28 @@ pub(super) fn lower_match(
             Some(hits) => hits.finish(ctx, result_block, expr.span),
             None => ctx.builder.position_at_end(result_block),
         }
-        store_expr_into_temp(ctx, &temp_name, result_type.clone(), result, expr.span);
+        // `match (true) { $it instanceof Foo => $it->m() }` narrows like a ternary does: nette's
+        // `Iterables::toIterator()` calls a method on an `iterable` parameter this way.
+        let narrowing = match (subject_literal, conditions.as_slice()) {
+            (Some(matches), [condition]) => {
+                crate::ir_lower::expr::instanceof_branch_local_type(ctx, condition, matches)
+            }
+            _ => None,
+        };
+        let previous = narrowing.as_ref().map(|(name, _)| (name.clone(), ctx.local_type(name)));
+        if let Some((name, ty)) = narrowing {
+            ctx.set_local_logical_type(&name, ty);
+        }
+        super::lazy_branches::store_branch_expr_into_temp(
+            ctx,
+            &temp_name,
+            result_type.clone(),
+            result,
+            expr.span,
+        );
+        if let Some((name, ty)) = previous {
+            ctx.set_local_logical_type(&name, ty);
+        }
         join.leave_arm(ctx);
         dispatch.enter_arm(ctx);
         if let Some(fallthrough) = fallthrough {
@@ -78,7 +103,13 @@ pub(super) fn lower_match(
         }
     }
     if let Some(default) = default {
-        store_expr_into_temp(ctx, &temp_name, result_type.clone(), default, expr.span);
+        super::lazy_branches::store_branch_expr_into_temp(
+            ctx,
+            &temp_name,
+            result_type.clone(),
+            default,
+            expr.span,
+        );
         join.leave_arm(ctx);
     } else if !ctx.builder.insertion_block_is_terminated() {
         let message = ctx.intern_string("Fatal error: unhandled match case\n");

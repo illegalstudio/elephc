@@ -8,7 +8,7 @@
 //! - Uses the actual injected XML prelude, checker metadata, and reachability graph.
 //! - Explicit XML forcing and opaque eval retain their complete capabilities.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 use super::{graph, usage, PreludeInventory, PruneOptions};
 use crate::names::php_symbol_key;
@@ -20,16 +20,16 @@ fn xml_reachability(source: &str, force: bool) -> graph::Reachability {
     let mut inventory = PreludeInventory::new();
     let ast = crate::core_prelude::inject_if_used(ast, false, false, &mut inventory);
     let ast = crate::xml_prelude::inject_if_used(ast, true, &mut inventory);
-    let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut inventory);
+    let ast = crate::dom_modern_prelude::inject_if_used(ast, crate::php_version::PhpVersion::default(), false, &mut inventory);
     let ast = crate::name_resolver::resolve(ast).expect("fixture must resolve");
     let ast = crate::func_args::desugar(ast).expect("fixture must desugar");
     let ast = crate::optimize::fold_constants(ast);
     let check = crate::types::check(&ast).expect("fixture must type check");
-    let forced = if force { HashSet::from(["xml".to_string()]) } else { HashSet::new() };
+    let forced = if force { HashSet::from_iter(["xml".to_string()]) } else { HashSet::default() };
     graph::compute(&ast, &check, &PruneOptions {
         inventory: &inventory,
         forced_groups: &forced,
-        exported_functions: &HashSet::new(),
+        exported_functions: &HashSet::default(),
         eval_forced: false,
     })
 }
@@ -51,7 +51,7 @@ fn simplexml_factories_keep_only_compatible_class_families() {
 /// Literal XML-only eval keeps the bridge sentinel without importing SAX callback hazards.
 #[test]
 fn simplexml_literal_eval_does_not_root_unused_parser_callbacks() {
-    let reach = xml_reachability("<?php $xml = new SimpleXMLElement('<r/>'); eval('echo (string)$xml->node;');", false);
+    let reach = xml_reachability("<?php $xml = new SimpleXMLElement('<r/>'); eval('echo $xml->node->getName();');", false);
     assert!(reach.functions.contains(&php_symbol_key("xml_parser_create")));
     assert!(!reach.functions.contains(&php_symbol_key("xml_parse")));
     assert!(!reach.classes.contains(&php_symbol_key("XMLWriter")));

@@ -137,6 +137,7 @@ Elephc\Web\Worker::register(new Application());
 /// Eval preserves internal cancellation across repeated request-local Fiber teardown.
 #[test]
 fn web_application_coroutine_eval_cancellation_skips_catches_and_releases_temporaries() {
+    let _eval = crate::with_eval();
     let fixture = Fixture(make_test_dir("web_application_coroutine_eval"));
     let binary = application(&fixture, r#"<?php
 class EvalBoundaryCount {

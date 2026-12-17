@@ -8,7 +8,7 @@
 //! Key details:
 //! - Merge and validation rules must report conflicts early because downstream class metadata is treated as canonical.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -17,6 +17,35 @@ use crate::span::Span;
 
 use super::validation::validate_direct_method_duplicates;
 use super::{ImportedMethod, TraitMethod};
+
+/// Merges a class's own properties with the ones its traits import, in php's order: the class's
+/// own declarations first, then each imported property it does not declare itself.
+///
+/// php compiles the class body before binding its traits, so a trait's properties take the slots
+/// after the class's own -- `var_dump()`, `json_encode()`, an `(array)` cast and
+/// `ReflectionClass::getProperties()` all list them last. Conflicts are validated exactly as
+/// `merge_properties` does; only the order differs.
+pub(super) fn merge_class_properties(
+    imported: &[ClassProperty],
+    local: &[ClassProperty],
+    span: Span,
+    owner_label: &str,
+) -> Result<Vec<ClassProperty>, CompileError> {
+    let mut merged = merge_properties(imported, local, span, owner_label, true)?;
+    let local_names: HashSet<&str> = local.iter().map(|property| property.name.as_str()).collect();
+    let mut ordered = Vec::with_capacity(merged.len());
+    for property in local {
+        if let Some(index) = merged.iter().position(|existing| existing.name == property.name) {
+            ordered.push(merged.remove(index));
+        }
+    }
+    ordered.extend(
+        merged
+            .into_iter()
+            .filter(|property| !local_names.contains(property.name.as_str())),
+    );
+    Ok(ordered)
+}
 
 /// Merges `imported` trait properties with `local` class/trait properties.
 /// Conflicts (same name, incompatible modifiers) are reported as errors.
@@ -105,13 +134,13 @@ pub(super) fn merge_methods(
 ) -> Result<Vec<TraitMethod>, CompileError> {
     validate_direct_method_duplicates(local, span, owner_label)?;
 
-    let mut local_keys = HashSet::new();
+    let mut local_keys = HashSet::default();
     for method in local {
         local_keys.insert((php_symbol_key(&method.name), method.is_static));
     }
 
     let mut merged: Vec<TraitMethod> = Vec::new();
-    let mut seen_imported: HashMap<(String, bool), usize> = HashMap::new();
+    let mut seen_imported: HashMap<(String, bool), usize> = HashMap::default();
     for imported_method in imported {
         let key = (php_symbol_key(&imported_method.decl.name), imported_method.decl.is_static);
         if local_keys.contains(&key) {
@@ -146,6 +175,26 @@ pub(super) fn merge_methods(
         origin: local_origin.to_string(),
         decl: method.clone(),
     }));
+    Ok(merged)
+}
+
+/// Merges a class's (or enum's) trait methods with its own, in the order php's method table
+/// holds them: the class's own declarations first, then what its traits bring in.
+///
+/// `getMethods()` and `get_class_methods()` both read that order, and so does anything a
+/// framework derives from them (Symfony's attribute route loader meets controller methods in
+/// exactly this sequence). Nested trait flattening keeps `merge_methods`' order.
+pub(super) fn merge_class_methods(
+    imported: Vec<TraitMethod>,
+    local: &[ClassMethod],
+    local_origin: &str,
+    span: Span,
+    owner_label: &str,
+) -> Result<Vec<TraitMethod>, CompileError> {
+    let mut merged = merge_methods(imported, local, local_origin, span, owner_label)?;
+    let imported_count = merged.len() - local.len();
+    let imported: Vec<TraitMethod> = merged.drain(..imported_count).collect();
+    merged.extend(imported);
     Ok(merged)
 }
 
@@ -307,43 +356,6 @@ pub(super) fn trait_method_collision(
     )
 }
 
-/// Merges imported trait constants with constants declared directly by a class or trait.
-///
-/// PHP permits duplicate trait constants only when their complete declarations
-/// are compatible. Values are folded before comparison, so different syntax
-/// producing the same PHP value remains compatible. A differing value,
-/// visibility, final flag, type, or attribute is a composition error;
-/// compatible local declarations replace the imported copy.
-pub(super) fn merge_constants(
-    imported: &[ClassConst],
-    local: &[ClassConst],
-    span: Span,
-    owner_label: &str,
-) -> Result<Vec<ClassConst>, CompileError> {
-    let mut merged = imported.to_vec();
-    for constant in local {
-        merge_constant_into(
-            &mut merged,
-            constant.clone(),
-            span,
-            owner_label,
-            true,
-        )?;
-    }
-    // PHP lists the owner's own constants, in declaration order, before the ones its traits
-    // bring in (`ReflectionClass::getConstants()` on 8.5.10). The merge above appends a new
-    // local after the imported set but replaces a compatible redeclaration IN PLACE, so a
-    // redeclared constant would stay ahead of earlier locals. Sorting by each local's own
-    // position (imported ones after, stably) restores PHP's order without touching the check.
-    merged.sort_by_key(|constant| {
-        local
-            .iter()
-            .position(|own| own.name == constant.name)
-            .map_or((1, 0), |index| (0, index))
-    });
-    Ok(merged)
-}
-
 /// Adds constants imported from another trait, rejecting incompatible duplicate declarations.
 pub(super) fn merge_imported_constant_set(
     existing: &mut Vec<ClassConst>,
@@ -352,37 +364,7 @@ pub(super) fn merge_imported_constant_set(
     owner_label: &str,
 ) -> Result<(), CompileError> {
     for constant in incoming {
-        merge_constant_into(existing, constant, span, owner_label, false)?;
-    }
-    Ok(())
-}
-
-/// Inserts one trait constant or validates it against an existing same-named declaration.
-fn merge_constant_into(
-    merged: &mut Vec<ClassConst>,
-    constant: ClassConst,
-    span: Span,
-    owner_label: &str,
-    replace_compatible_existing: bool,
-) -> Result<(), CompileError> {
-    let Some(index) = merged
-        .iter()
-        .position(|existing| existing.name == constant.name)
-    else {
-        merged.push(constant);
-        return Ok(());
-    };
-    if !constants_compatible(&merged[index], &constant) {
-        return Err(CompileError::new(
-            span,
-            &format!(
-                "{} has incompatible duplicate trait constant '{}'",
-                owner_label, constant.name
-            ),
-        ));
-    }
-    if replace_compatible_existing {
-        merged[index] = constant;
+        merge_constant_into(existing, constant, span, owner_label, false, "trait constant")?;
     }
     Ok(())
 }
@@ -411,4 +393,85 @@ fn properties_compatible(left: &ClassProperty, right: &ClassProperty) -> bool {
         && left.is_abstract == right.is_abstract
         && left.by_ref == right.by_ref
         && left.default == right.default
+}
+
+/// Merges imported trait constants with constants declared directly by the consuming class-like.
+pub(super) fn merge_constants(
+    imported: &[ClassConst],
+    local: &[ClassConst],
+    span: Span,
+    owner_label: &str,
+    replace_compatible_existing: bool,
+) -> Result<Vec<ClassConst>, CompileError> {
+    // php lists a class-like's OWN constants first, in declaration order, and then the ones its
+    // traits add (`zend_do_bind_traits` runs after the class body is compiled), so
+    // `getConstants()` on `class C { use T; const Z = 1; }` starts with `Z`. A constant the
+    // class-like redeclares keeps the class's position; the trait's copy is only validated.
+    let mut local_names = HashSet::default();
+    for constant in local {
+        if !local_names.insert(constant.name.as_str()) {
+            return Err(CompileError::new(
+                constant.span,
+                &format!(
+                    "{} declares duplicate constant '{}'",
+                    owner_label, constant.name
+                ),
+            ));
+        }
+    }
+    let mut merged: Vec<ClassConst> = Vec::with_capacity(imported.len() + local.len());
+    for constant in imported {
+        if let Some(own) = local.iter().find(|own| own.name == constant.name) {
+            if !constants_compatible(constant, own) {
+                return Err(CompileError::new(
+                    span,
+                    &format!(
+                        "{} has incompatible duplicate constant '{}'",
+                        owner_label, constant.name
+                    ),
+                ));
+            }
+            continue;
+        }
+        merged.push(constant.clone());
+    }
+    let _ = replace_compatible_existing;
+    let mut ordered = local.to_vec();
+    ordered.extend(merged);
+    Ok(ordered)
+}
+
+/// Inserts one constant or validates it against an existing same-named declaration.
+///
+/// `replace_compatible_existing` lets a class's own declaration take the place of a compatible
+/// imported one. The diagnostic names a trait-to-trait clash a "trait constant" and a class
+/// declaration clashing with an imported one a plain "constant", which is how each reads.
+fn merge_constant_into(
+    merged: &mut Vec<ClassConst>,
+    constant: ClassConst,
+    span: Span,
+    owner_label: &str,
+    replace_compatible_existing: bool,
+    noun: &str,
+) -> Result<(), CompileError> {
+    let Some(index) = merged
+        .iter()
+        .position(|existing| existing.name == constant.name)
+    else {
+        merged.push(constant);
+        return Ok(());
+    };
+    if !constants_compatible(&merged[index], &constant) {
+        return Err(CompileError::new(
+            span,
+            &format!(
+                "{} has incompatible duplicate {} '{}'",
+                owner_label, noun, constant.name
+            ),
+        ));
+    }
+    if replace_compatible_existing {
+        merged[index] = constant;
+    }
+    Ok(())
 }

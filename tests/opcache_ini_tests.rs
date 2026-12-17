@@ -87,6 +87,7 @@ fn compile_with_ini(
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
     cmd.arg("build");
+    cmd.arg("--with-eval");
     managed_pcre2::configure_host_managed_pcre2(&mut cmd, dir);
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());

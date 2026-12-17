@@ -118,7 +118,7 @@ fn compile_php(stem: &str, source: &str, flags: &[&str]) -> PathBuf {
     for flag in flags {
         cmd.arg(flag);
     }
-    let compile = cmd.output().expect("failed to spawn elephc");
+    let compile = crate::output_with_requested_eval(&mut cmd).expect("failed to spawn elephc");
     let raw_stderr = String::from_utf8_lossy(&compile.stderr).into_owned();
     assert!(
         compile.status.success(),
@@ -239,6 +239,7 @@ fn eval_boundary_keeps_spl_object_id_and_printed_handle_in_agreement() {
 /// HANDLE, AND IS DISTINCT FROM THE ONE THAT WENT IN.
 #[test]
 fn object_created_inside_eval_takes_the_next_handle() {
+    let _eval = crate::with_eval();
     let out = run_php(
         "handle_eval_inside",
         concat!(
@@ -268,6 +269,7 @@ fn object_created_inside_eval_takes_the_next_handle() {
 /// first half and fail the second, so the pair discriminates between them.
 #[test]
 fn eval_writes_propagate_without_renumbering() {
+    let _eval = crate::with_eval();
     let out = run_php(
         "handle_eval_mutate",
         concat!(
@@ -328,6 +330,7 @@ fn container_reachable_objects_keep_handles_across_eval() {
 /// and had it released one twice the free stack would hand the same number to both.
 #[test]
 fn eval_preserves_lifo_handle_reuse() {
+    let _eval = crate::with_eval();
     let out = run_php(
         "handle_eval_lifo",
         concat!(
@@ -365,6 +368,7 @@ fn eval_preserves_lifo_handle_reuse() {
 /// and the object created afterwards at `#2`.
 #[test]
 fn repeated_and_nested_eval_do_not_drift_handles() {
+    let _eval = crate::with_eval();
     let out = run_php(
         "handle_eval_repeat",
         concat!(
@@ -402,6 +406,7 @@ fn repeated_and_nested_eval_do_not_drift_handles() {
 /// derived — the first draft of this test asserted `#1` and was wrong.
 #[test]
 fn eval_can_name_enum_cases_matches_php_case_numbering() {
+    let _eval = crate::with_eval();
     let out = run_php(
         "handle_eval_enum_names",
         concat!(

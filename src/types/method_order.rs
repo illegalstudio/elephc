@@ -15,7 +15,7 @@
 //!   position (see [`trait_imported_method_keys`]).
 //! - A key keeps its first position; keys are lowercase php symbol keys.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::names::php_symbol_key;
 use crate::span::Span;
@@ -29,7 +29,7 @@ pub(crate) fn zend_method_table_order(
     imported: &dyn Fn(&ClassInfo) -> HashSet<String>,
 ) -> Vec<String> {
     let mut order = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     append_class_table(class_name, classes, imported, &mut order, &mut seen, 0);
     // Compiler-generated `__elephc_*` helpers are implementation details of injected preludes,
     // not part of the class's PHP reflection surface. Direct calls resolve through the class's
@@ -128,7 +128,7 @@ pub(crate) fn trait_imported_method_keys<V>(
         .flat_map(|methods| methods.values().map(span_of))
         .filter(|span| span.identifies_a_node())
         .collect();
-    let mut by_name = HashSet::new();
+    let mut by_name = HashSet::default();
     for trait_name in &info.used_traits {
         let trimmed = trait_name.trim_start_matches('\\');
         let methods = declared_trait_methods.get(trimmed).or_else(|| {

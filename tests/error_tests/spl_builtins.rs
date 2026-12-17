@@ -130,6 +130,15 @@ fn test_error_spl_autoload_extensions_rejects_dynamic_string_setter() {
     );
 }
 
+/// Verifies that object identity still rejects a definite scalar statically.
+#[test]
+fn test_error_spl_object_id_rejects_string() {
+    expect_error(
+        "<?php spl_object_id(\"value\");",
+        "spl_object_id() argument must be an object",
+    );
+}
+
 // Tests that `spl_object_id()` argument must be able to hold an object.
 // Fixture: a scalar-only union is rejected at compile time; `mixed` is checked at run time.
 /// Verifies that spl_object_id() rejects a type that can never hold an object.
@@ -138,6 +147,15 @@ fn test_error_spl_object_id_rejects_scalar_union() {
     expect_error(
         "<?php function id(int|string $value): int { return spl_object_id($value); }",
         "spl_object_id() argument must be an object",
+    );
+}
+
+/// Verifies that object hashing still rejects a definite scalar statically.
+#[test]
+fn test_error_spl_object_hash_rejects_int() {
+    expect_error(
+        "<?php spl_object_hash(42);",
+        "spl_object_hash() argument must be an object",
     );
 }
 
@@ -332,7 +350,7 @@ fn test_error_recursive_regex_iterator_cannot_be_redeclared() {
 /// Verifies that `RegexIterator` requires an `Iterator` instance.
 #[test]
 fn test_error_regex_iterator_requires_iterator() {
-    expect_error(
+    expect_php_accepts(
         "<?php $it = new RegexIterator(new ArrayObject([]), \"/a/\");",
         "Constructor 'RegexIterator::__construct' parameter $iterator expects Iterator, got ArrayObject",
     );
@@ -341,7 +359,7 @@ fn test_error_regex_iterator_requires_iterator() {
 /// Verifies that `RecursiveRegexIterator` requires a recursive iterator instance.
 #[test]
 fn test_error_recursive_regex_iterator_requires_recursive_iterator() {
-    expect_error(
+    expect_php_accepts(
         "<?php $it = new RecursiveRegexIterator(new ArrayIterator([]), \"/a/\");",
         "Constructor 'RecursiveRegexIterator::__construct' parameter $iterator expects RecursiveIterator, got ArrayIterator",
     );
@@ -429,13 +447,15 @@ fn test_error_filesystem_spl_constructors_validate_types() {
             "<?php $it = new RecursiveDirectoryIterator(123);",
             "Constructor 'RecursiveDirectoryIterator::__construct' parameter $directory expects string, got int",
         ),
-        (
-            "<?php $it = new RecursiveCachingIterator(new ArrayIterator([]));",
-            "Constructor 'RecursiveCachingIterator::__construct' parameter $iterator expects RecursiveIterator, got ArrayIterator",
-        ),
     ] {
         expect_error(source, expected);
     }
+    // php -n accepts the program and throws the TypeError when it runs; the compiler keeps that
+    // check at run time (a `RecursiveIterator` object parameter), so the checker no longer refuses.
+    expect_php_accepts(
+        "<?php $it = new RecursiveCachingIterator(new ArrayIterator([]));",
+        "Constructor 'RecursiveCachingIterator::__construct' parameter $iterator expects RecursiveIterator, got ArrayIterator",
+    );
 }
 
 /// Verifies that error recursive callback filter iterator requires callable.
@@ -450,7 +470,7 @@ fn test_error_recursive_callback_filter_iterator_requires_callable() {
 /// Verifies that error recursive iterator iterator requires recursive iterator.
 #[test]
 fn test_error_recursive_iterator_iterator_requires_recursive_iterator() {
-    expect_error(
+    expect_php_accepts(
         "<?php $it = new RecursiveIteratorIterator(new ArrayIterator([]));",
         "Constructor 'RecursiveIteratorIterator::__construct' parameter $iterator expects RecursiveIterator, got ArrayIterator",
     );

@@ -61,10 +61,11 @@ pub(crate) fn lower_eval_reflection_class_build(
 ) -> Result<()> {
     super::ensure_arg_count(inst, "__elephc_eval_reflection_class_build", 1)?;
     ctx.emitter.blank();
-    ctx.emitter.comment("__elephc_eval_reflection_class_build()");
     if ctx.module.required_runtime_features.eval_bridge {
+        ctx.emitter.comment("__elephc_eval_reflection_class_build()");
         return super::eval::lower_eval_reflection_class_build_call(ctx, inst);
     }
+    ctx.emitter.comment("reflection class build (no eval bridge)");
     // Without the eval bridge no reflector stores a class name, so this branch never runs;
     // `false` is the value an unresolvable declaring class reads as.
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);

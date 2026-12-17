@@ -152,7 +152,7 @@ impl Printer {
             }
             ExprKind::Variable(name) => self.variable(name),
             ExprKind::This => self.push("$this"),
-            ExprKind::Reference(inner) => {
+            ExprKind::Reference(inner) | ExprKind::ArrayReference(inner) => {
                 self.push("&");
                 self.expr(inner, priority, indent);
             }
@@ -489,6 +489,11 @@ impl Printer {
                 self.push("::$");
                 self.member_name(property);
             }
+            ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+                self.receiver(receiver, indent);
+                self.push("::$");
+                self.member_expr(property, indent);
+            }
             ExprKind::MethodCall { object, method, args } => {
                 self.expr(object, 0, indent);
                 self.push("->");
@@ -553,6 +558,11 @@ impl Printer {
             }
             ExprKind::ScopedConstantAccess { receiver, name } => {
                 self.receiver(receiver, indent);
+                self.push("::");
+                self.push(name);
+            }
+            ExprKind::DynamicScopedConstantAccess { receiver, name } => {
+                self.expr(receiver, 0, indent);
                 self.push("::");
                 self.push(name);
             }
@@ -1020,10 +1030,62 @@ impl Printer {
         }
     }
 
+    /// Exports one destructuring pattern of a runtime assignment as written.
+    fn destructure_pattern(
+        &mut self,
+        pattern: &[Option<super::RuntimeDestructureSlot>],
+        indent: usize,
+    ) {
+        self.push("[");
+        for (index, slot) in pattern.iter().enumerate() {
+            if index > 0 {
+                self.push(", ");
+            }
+            let Some(slot) = slot else { continue; };
+            if let Some(key) = &slot.key {
+                self.expr(key, 80, indent);
+                self.push(" => ");
+            }
+            match &slot.target {
+                super::RuntimeDestructureTarget::Lvalue(target) => self.expr(target, 80, indent),
+                super::RuntimeDestructureTarget::Nested(nested) => {
+                    self.destructure_pattern(nested, indent)
+                }
+            }
+        }
+        self.push("]");
+    }
+
     /// Exports the source forms the runtime-fragment parser keeps for the interpreter.
     fn runtime(&mut self, runtime: &RuntimeExpr, priority: i32, indent: usize) {
         match runtime {
             RuntimeExpr::UnaryPlus(inner) => self.prefix("+", inner, priority, indent),
+            RuntimeExpr::VariableVariable(inner) => match &inner.kind {
+                ExprKind::Variable(name) => {
+                    self.push("$");
+                    self.variable(name);
+                }
+                _ => {
+                    self.push("${");
+                    self.expr(inner, 0, indent);
+                    self.push("}");
+                }
+            },
+            RuntimeExpr::AppendSlot(base) => {
+                self.expr(base, 260, indent);
+                self.push("[]");
+            },
+            RuntimeExpr::Destructure { pattern, value } => {
+                if priority > 90 {
+                    self.push("(");
+                }
+                self.destructure_pattern(pattern, indent);
+                self.push(" = ");
+                self.expr(value, 90, indent);
+                if priority > 90 {
+                    self.push(")");
+                }
+            }
             RuntimeExpr::ObjectMemberCall { object, member, arguments, nullsafe } => {
                 self.expr(object, 0, indent);
                 self.push(if *nullsafe { "?->" } else { "->" });
@@ -1101,10 +1163,20 @@ impl Printer {
                     }
                     self.expr(target, 91, indent);
                     self.push(" =& ");
-                    self.variable(source);
+                    self.expr(source, 0, indent);
                     if priority > 90 {
                         self.push(")");
                     }
+                }
+                RuntimeWrite::NullCoalesce(value) => {
+                    self.binary_parts(
+                        target,
+                        " ??= ",
+                        value,
+                        Priorities { own: 90, left: 91, right: 90 },
+                        priority,
+                        indent,
+                    );
                 }
                 RuntimeWrite::IncDec { increment, prefix } => {
                     let text = if *increment { "++" } else { "--" };

@@ -3,7 +3,7 @@
 //! declarative registry.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::registry::eval_declared_builtin_values_call`.
+//! - `crate::interpreter::builtins::registry::eval_declared_builtin_values_call_from_scope`.
 //!
 //! Key details:
 //! - Values hooks run after named/default argument binding has produced PHP
@@ -47,6 +47,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     ArrayValues,
     /// Dispatches `base_convert(...)`.
     BaseConvert,
+    /// Dispatches the six fixed-base conversions (`dechex`, `hexdec`, ...).
+    BaseDigits,
     /// Dispatches the PHP BCMath procedural surface.
     Bcmath,
     /// Dispatches the `ext/gmp` procedural surface by forwarding to the compiled GMP prelude.
@@ -55,6 +57,10 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Sodium,
     /// Dispatches `base64_decode(...)`.
     Base64Decode,
+    /// Dispatches `highlight_string(...)` and `highlight_file(...)`.
+    Highlight,
+    /// Dispatches `parse_ini_file(...)` and `parse_ini_string(...)`.
+    ParseIni,
     /// Dispatches `base64_encode(...)`.
     Base64Encode,
     /// Dispatches `bin2hex(...)`.
@@ -63,6 +69,12 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Chr,
     /// Dispatches `chunk_split(...)`.
     ChunkSplit,
+    /// Dispatches `substr_count(...)`.
+    SubstrCount,
+    /// Dispatches `get_debug_type(...)`.
+    GetDebugType,
+    /// Dispatches the `password_*` API.
+    PasswordApi,
     /// Dispatches `clamp(...)`.
     Clamp,
     /// Dispatches `count(...)` and `sizeof(...)`.
@@ -77,6 +89,7 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Ctype,
     /// Dispatches filesystem and path builtins.
     Filesystem,
+    /// Dispatches `filter_var(...)`.
     /// Dispatches the whole `ext/curl` easy-interface family (behind the `curl` Cargo
     /// feature; see `crate::interpreter::builtins::curl`'s module doc). One shared
     /// variant with internal name dispatch, mirroring `HashContext`/`Openssl`.
@@ -223,6 +236,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Pi,
     /// Dispatches `mt_rand(...)`.
     MtRand,
+    /// Dispatches `preg_quote(...)`.
+    PregQuote,
     /// Dispatches `quotemeta(...)`.
     QuoteMeta,
     /// Dispatches `quoted_printable_encode(...)`.
@@ -237,6 +252,14 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Round,
     /// Dispatches `range(...)`.
     Range,
+    /// Dispatches `preg_filter(...)`.
+    PregFilter,
+    /// Dispatches `preg_grep(...)`.
+    PregGrep,
+    /// Dispatches `preg_last_error(...)`.
+    PregLastError,
+    /// Dispatches `preg_last_error_msg(...)`.
+    PregLastErrorMsg,
     /// Dispatches `preg_match(...)`.
     PregMatch,
     /// Dispatches `preg_match_all(...)`.
@@ -245,12 +268,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     PregReplace,
     /// Dispatches `preg_replace_callback(...)`.
     PregReplaceCallback,
-    /// Dispatches `preg_grep(...)`.
-    PregGrep,
-    /// Dispatches `preg_last_error(...)`.
-    PregLastError,
-    /// Dispatches `preg_last_error_msg(...)`.
-    PregLastErrorMsg,
+    /// Dispatches `preg_replace_callback_array(...)`.
+    PregReplaceCallbackArray,
     /// Dispatches `preg_split(...)`.
     PregSplit,
     /// Dispatches `buffer_free(...)`.
@@ -344,7 +363,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     StrSplit,
     /// Dispatches `str_word_count(...)`.
     StrWordCount,
-    /// Dispatches the whole `iconv*` extension family.
+    /// Dispatches the whole `iconv*` extension family and the `elephc-iconv`-backed
+    /// `mb_strtoupper(...)` / `mb_strtolower(...)` pair.
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
@@ -356,12 +376,12 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Strval,
     /// Dispatches `strtr(...)`.
     Strtr,
+    /// Dispatches `strpbrk(...)`.
+    Strpbrk,
     /// Dispatches `strstr(...)`.
     Strstr,
     /// Dispatches `stristr(...)`.
     Stristr,
-    /// Dispatches `strpbrk(...)`.
-    Strpbrk,
     /// Dispatches `substr(...)`.
     Substr,
     /// Dispatches `substr_replace(...)`.
@@ -429,6 +449,9 @@ impl EvalValuesHook {
             Self::Atan => one_arg(evaluated_args, values, eval_atan_result),
             Self::Atan2 => two_args(evaluated_args, values, eval_atan2_result),
             Self::BaseConvert => three_args(evaluated_args, values, eval_base_convert_result),
+            Self::BaseDigits => one_arg(evaluated_args, values, |value, values| {
+                eval_base_digits_result(name, value, values)
+            }),
             Self::Bcmath => eval_bcmath_values_result(name, evaluated_args, context, values),
             Self::Gmp => eval_gmp_values_result(name, evaluated_args, context, values),
             Self::Sodium => eval_sodium_values_result(name, evaluated_args, context, values),
@@ -440,6 +463,8 @@ impl EvalValuesHook {
                 }
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::Highlight => eval_highlight_values(name, evaluated_args, values),
+            Self::ParseIni => eval_parse_ini_values(name, evaluated_args, context, values),
             Self::Base64Encode => one_arg(evaluated_args, values, eval_base64_encode_result),
             Self::Bin2Hex => one_arg(evaluated_args, values, eval_bin2hex_result),
             Self::Chr => one_arg(evaluated_args, values, eval_chr_result),
@@ -453,6 +478,9 @@ impl EvalValuesHook {
                 }
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::SubstrCount => eval_substr_count_values(evaluated_args, context, values),
+            Self::GetDebugType => eval_get_debug_type_values(evaluated_args, context, values),
+            Self::PasswordApi => eval_password_api_values(name, evaluated_args, context, values),
             Self::Clamp => three_args(evaluated_args, values, eval_clamp_result),
             Self::Core => {
                 eval_core_values_result(name, evaluated_args, lexical_scope, context, values)
@@ -542,24 +570,30 @@ impl EvalValuesHook {
             },
             Self::Hex2Bin => one_arg(evaluated_args, values, eval_hex2bin_result),
             Self::HtmlEntity => {
-                // htmlspecialchars/htmlentities accept optional flags/encoding args; the
-                // flags select quote handling like the compiled helper, the encoding is unused.
-                let (value, flags) = match (name, evaluated_args) {
-                    (_, [value]) => (*value, None),
-                    ("htmlspecialchars" | "htmlentities", [value, flags])
-                    | ("htmlspecialchars" | "htmlentities", [value, flags, _]) => {
-                        (*value, Some(*flags))
+                // All three accept the optional flags/encoding args; like the static
+                // runtime they are accepted without effect (ENT_QUOTES). `html_entity_decode`
+                // must be here too: excluded, the ordinary three-argument php call was an
+                // uncatchable eval fatal while the compiled backend accepted it.
+                let value = match evaluated_args {
+                    [value] | [value, _] | [value, _, _] => *value,
+                    // php's fourth `$double_encode`, which the AOT contract also accepts.
+                    [value, flags, _, double_encode] if name == "htmlspecialchars" => {
+                        if !values.truthy(*double_encode)? {
+                            let flags = eval_int_value(*flags, values)?;
+                            return eval_htmlspecialchars_keeping_entities(*value, flags, values);
+                        }
+                        *value
                     }
                     _ => return Err(EvalStatus::RuntimeFatal),
                 };
-                let flags = match flags {
-                    Some(flags) => eval_int_value(flags, values)?,
-                    None => ENT_DEFAULT_FLAGS,
+                let flags = match evaluated_args.get(1) {
+                    Some(flags) => eval_int_value(*flags, values)?,
+                    None => EVAL_ENT_DEFAULT_FLAGS,
                 };
                 match name {
                     "html_entity_decode" => eval_html_entity_decode_result(value, values),
-                    "htmlentities" => eval_htmlentities_result(value, flags, values),
-                    "htmlspecialchars" => eval_htmlspecialchars_result(value, flags, values),
+                    "htmlentities" => eval_htmlentities_result_with_flags(value, flags, values),
+                    "htmlspecialchars" => eval_htmlspecialchars_with_flags(value, flags, values),
                     _ => Err(EvalStatus::RuntimeFatal),
                 }
             }
@@ -618,6 +652,7 @@ impl EvalValuesHook {
                 eval_pi_result(values)
             }
             Self::Printf => eval_printf_result(evaluated_args, context, values),
+            Self::PregQuote => eval_preg_quote_values(evaluated_args, values),
             Self::QuoteMeta => one_arg(evaluated_args, values, eval_quotemeta_result),
             Self::QuotedPrintableEncode => {
                 one_arg(evaluated_args, values, eval_quoted_printable_encode_result)
@@ -635,7 +670,12 @@ impl EvalValuesHook {
             },
             Self::PregMatch => eval_preg_match_values_result(evaluated_args, context, values),
             Self::PregMatchAll => eval_preg_match_all_values_result(evaluated_args, context, values),
-            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, values),
+            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, context, values),
+            Self::PregFilter => eval_preg_filter_values_result(evaluated_args, context, values),
+            Self::PregGrep => eval_preg_grep_values_result(evaluated_args, context, values),
+            Self::PregReplaceCallbackArray => {
+                eval_preg_replace_callback_array_values_result(evaluated_args, context, values)
+            }
             Self::PregReplaceCallback => {
                 eval_preg_replace_callback_values_result(
                     evaluated_args,
@@ -644,7 +684,6 @@ impl EvalValuesHook {
                     values,
                 )
             }
-            Self::PregGrep => eval_preg_grep_values_result(evaluated_args, context, values),
             Self::PregLastError => {
                 if !evaluated_args.is_empty() {
                     return Err(EvalStatus::RuntimeFatal);
@@ -827,7 +866,7 @@ impl EvalValuesHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::Strpbrk => match evaluated_args {
-                [subject, characters] => eval_strpbrk_result(*subject, *characters, context, values),
+                [string, characters] => eval_strpbrk_result(*string, *characters, context, values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::Strstr => match evaluated_args {

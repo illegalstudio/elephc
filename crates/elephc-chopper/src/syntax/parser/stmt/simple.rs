@@ -32,20 +32,10 @@ pub(super) fn parse_include(
 ) -> Result<Stmt, CompileError> {
     *pos += 1; // consume include/require keyword
 
-    // Support both: include 'file.php'; and include('file.php');
-    let has_parens = *pos < tokens.len() && tokens[*pos].0 == Token::LParen;
-    if has_parens {
-        *pos += 1;
-    }
-
+    // `include` is a language construct, not a call: its operand is the whole expression that
+    // follows, so `require ($a ?: __DIR__) . '/f.php'` includes `(…) . '/f.php'` and
+    // `include('f.php')` is a parenthesised operand like any other.
     let path = parse_expr(tokens, pos)?;
-
-    if has_parens {
-        if *pos >= tokens.len() || tokens[*pos].0 != Token::RParen {
-            return Err(CompileError::new(span, "Expected ')' after include path"));
-        }
-        *pos += 1;
-    }
 
     expect_semicolon(tokens, pos)?;
     Ok(Stmt::new(
@@ -84,14 +74,8 @@ pub(in crate::syntax::parser) fn try_parse_value_include(
     let span = tokens[*pos].1.span;
     *pos += 1; // consume the include/require keyword
 
-    let has_parens = *pos < tokens.len() && tokens[*pos].0 == Token::LParen;
-    if has_parens {
-        *pos += 1;
-    }
+    // The operand is the full expression after the keyword (see `parse_include`).
     let path = parse_expr(tokens, pos)?;
-    if has_parens {
-        expect_token(tokens, pos, &Token::RParen, "Expected ')' after include path")?;
-    }
 
     Ok(Some(Expr::new(
         ExprKind::IncludeValue {

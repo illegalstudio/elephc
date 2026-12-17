@@ -8,7 +8,10 @@
 //! - Parameter names, nullable defaults, and return types follow the PHP 8.5 baseline.
 //! - The runtime implementation and target adapters carry no duplicate PHP signatures.
 
-use crate::{Area, BuiltinContract, BuiltinId, BuiltinKind, DefaultSpec, ParamSpec, PhpModule, PhpVersion, TypeSpec};
+use crate::{
+    Area, BuiltinContract, BuiltinId, BuiltinKind, DefaultSpec, ParamSpec, PhpModule, PhpVersion,
+    TypeSpec,
+};
 
 pub(crate) static CONTRACTS: &[BuiltinContract] = &[
     BuiltinContract {
@@ -522,8 +525,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 by_ref: false,
             },
         ],
-        variadic: None,
-        variadic_by_ref: false,
+        variadic: None, variadic_by_ref: false,
         min_args: None,
         max_args: None,
         arity_error: None,

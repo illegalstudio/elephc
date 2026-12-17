@@ -7,8 +7,8 @@
 //! - `crate::hash_prelude::inject_if_used` and `crate::hash_prelude::program_uses_surface`.
 //!
 //! Key details:
-//! - Runs before name resolution, so `Name`s are raw source text and PHP function
-//!   and class names are case-insensitive. A reference may be written `hash_init`,
+//! - Runs before or after name resolution, so names may be raw or canonical while PHP function
+//!   and class names remain case-insensitive. A reference may be written `hash_init`,
 //!   `\hash_init`, or `\Some\hash_init`, and `HashContext` may be spelled
 //!   `\HashContext` or `hashcontext`. The walk therefore matches the unqualified
 //!   last segment case-insensitively.
@@ -86,7 +86,15 @@ fn names_prelude_function_in_a_string(program: &[Stmt]) -> bool {
             .iter()
             .any(|candidate| segment.eq_ignore_ascii_case(candidate))
     };
-    usage.literals.iter().any(names) || usage.callable_slot_literals.iter().any(names)
+    // The native one-shot builtins take `$options` through the prelude helper when reached by a
+    // callable (php accepts `call_user_func('hash', ..., $options)`), so a string naming one of
+    // them in a callable slot pulls the prelude in too.
+    let options_names = |literal: &String| {
+        let segment = literal.rsplit('\\').next().unwrap_or(literal);
+        super::options_helper(segment).is_some()
+    };
+    usage.literals.iter().any(names)
+        || usage.callable_slot_literals.iter().any(|literal| names(literal) || options_names(literal))
 }
 
 /// Returns whether a call to `name` with `args` is a `hash()` / `hash_file()` call the
@@ -139,7 +147,10 @@ fn instanceof_target_refs_hash(target: &InstanceOfTarget) -> bool {
 /// instance-method object expression.
 fn callable_target_refs_hash(target: &CallableTarget) -> bool {
     match target {
-        CallableTarget::Function(name) => name_is_hash_function(name),
+        CallableTarget::Function(name) => {
+            name_is_hash_function(name)
+                || name.last_segment().is_some_and(|segment| super::options_helper(segment).is_some())
+        }
         CallableTarget::StaticMethod { receiver, .. } => receiver_refs_hash(receiver),
         CallableTarget::Method { object, .. } => expr_refs_hash(object),
     }
@@ -266,6 +277,7 @@ fn expr_refs_hash(expr: &Expr) -> bool {
             expr_refs_hash(value) || instanceof_target_refs_hash(target)
         }
         ExprKind::Negate(inner)
+        | ExprKind::ArrayReference(inner)
         | ExprKind::Not(inner)
         | ExprKind::BitNot(inner)
         | ExprKind::Throw(inner)
@@ -367,6 +379,9 @@ fn expr_refs_hash(expr: &Expr) -> bool {
             expr_refs_hash(object) || expr_refs_hash(property)
         }
         ExprKind::StaticPropertyAccess { receiver, .. } => receiver_refs_hash(receiver),
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+            receiver_refs_hash(receiver) || expr_refs_hash(property)
+        }
         ExprKind::MethodCall { object, args, .. }
         | ExprKind::NullsafeMethodCall { object, args, .. } => {
             expr_refs_hash(object) || args.iter().any(expr_refs_hash)
@@ -386,6 +401,7 @@ fn expr_refs_hash(expr: &Expr) -> bool {
         ExprKind::ClassConstant { receiver }
         | ExprKind::ScopedConstantAccess { receiver, .. } => receiver_refs_hash(receiver),
         ExprKind::ObjectClassName { object } => expr_refs_hash(object),
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => expr_refs_hash(receiver),
         ExprKind::NewScopedObject { receiver, args } => {
             receiver_refs_hash(receiver) || args.iter().any(expr_refs_hash)
         }
@@ -595,6 +611,9 @@ fn stmt_refs_hash(stmt: &Stmt) -> bool {
         StmtKind::PropertyAssign { object, value, .. } => {
             expr_refs_hash(object) || expr_refs_hash(value)
         }
+        StmtKind::PropertyRefAssign { object, source, .. } => {
+            expr_refs_hash(object) || expr_refs_hash(source)
+        }
         StmtKind::StaticPropertyAssign {
             receiver, value, ..
         }
@@ -607,6 +626,24 @@ fn stmt_refs_hash(stmt: &Stmt) -> bool {
             value,
             ..
         } => receiver_refs_hash(receiver) || expr_refs_hash(index) || expr_refs_hash(value),
+        StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            index,
+            source,
+            ..
+        } => receiver_refs_hash(receiver) || expr_refs_hash(index) || expr_refs_hash(source),
+        StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property,
+            index,
+            value,
+            ..
+        } => {
+            receiver_refs_hash(receiver)
+                || expr_refs_hash(property)
+                || index.as_ref().is_some_and(expr_refs_hash)
+                || expr_refs_hash(value)
+        }
         StmtKind::PropertyArrayPush { object, value, .. } => {
             expr_refs_hash(object) || expr_refs_hash(value)
         }
@@ -616,6 +653,7 @@ fn stmt_refs_hash(stmt: &Stmt) -> bool {
             value,
             ..
         } => expr_refs_hash(object) || expr_refs_hash(index) || expr_refs_hash(value),
+        StmtKind::ClassLikeActivate { .. } => false,
     }
 }
 

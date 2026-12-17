@@ -10,6 +10,9 @@
 //! - Control-flow joins union finite name sets; unknown inputs keep the result open.
 //! - Ref-cell and eval writes invalidate affected local facts conservatively.
 //! - CFG states store finite facts sparsely; absent local slots remain unknown.
+//! - A block's local state lists only the locals holding a FINITE set; every other local is
+//!   unknown. One entry per local per block cost blocks x locals: 757 MB for a single
+//!   43k-instruction Symfony method, kept for the rest of the build.
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -25,6 +28,11 @@ use local_state::CallableLocalState;
 mod sparse_tests;
 
 const MAX_FINITE_CALLABLE_NAMES: usize = 32;
+
+/// Analyses run so far, for the regression test that bodies without a callable site pay none.
+#[cfg(test)]
+pub(crate) static REACHABILITY_ANALYSES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Finite callable-name provenance for one EIR value or local slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +85,8 @@ pub(crate) struct CallableReachabilityAnalysis {
 impl CallableReachabilityAnalysis {
     /// Runs the forward local-value analysis for one lowered EIR function.
     pub(crate) fn new(module: &Module, function: &Function) -> Self {
+        #[cfg(test)]
+        REACHABILITY_ANALYSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let value_names = analyze_value_names(module, function);
         Self { value_names }
     }
@@ -274,7 +284,7 @@ fn set_local_state(state: &mut CallableLocalState, slot: LocalSlotId, names: Cal
 }
 
 /// Returns blocks entered through implicit exception-handler control-flow edges.
-fn exception_handler_blocks(function: &Function) -> BTreeSet<BlockId> {
+pub(crate) fn exception_handler_blocks(function: &Function) -> BTreeSet<BlockId> {
     function
         .instructions
         .iter()
@@ -423,5 +433,90 @@ mod tests {
             analysis.candidates(loaded),
             Some(vec!["strtolower".to_string(), "strtoupper".to_string()])
         );
+    }
+
+    /// Verifies a local stored on only one branch stays open at the join.
+    ///
+    /// The other branch keeps the entry state, where every local is unknown; with sparse block
+    /// states that side has no entry for the local, and the join must not read the absence as
+    /// "no names".
+    #[test]
+    fn one_sided_store_leaves_the_join_open() {
+        let mut module = Module::new(Target::detect_host());
+        let upper_name = module.data.intern_string("strtoupper");
+        let mut function = Function::new("main".to_string(), IrType::Void, PhpType::Void);
+        let callback = function.add_local(
+            Some("callback".to_string()),
+            IrType::Str,
+            PhpType::Str,
+            LocalKind::PhpLocal,
+        );
+        let loaded;
+        {
+            let mut builder = Builder::new(&mut function);
+            let entry = builder.create_named_block("entry", Vec::new());
+            let then_block = builder.create_named_block("then", Vec::new());
+            let else_block = builder.create_named_block("else", Vec::new());
+            let merge = builder.create_named_block("merge", Vec::new());
+            builder.set_entry(entry);
+
+            builder.position_at_end(entry);
+            let cond = builder.emit_const_bool(true);
+            builder.terminate(Terminator::CondBr {
+                cond,
+                then_target: then_block,
+                then_args: Vec::new(),
+                else_target: else_block,
+                else_args: Vec::new(),
+            });
+
+            // The worklist reaches the join from `then` first, so the storing side is what the
+            // join holds when the open side arrives — the order that has to drop the fact.
+            builder.position_at_end(else_block);
+            builder.terminate(Terminator::Br {
+                target: merge,
+                args: Vec::new(),
+            });
+
+            builder.position_at_end(then_block);
+            let upper = builder
+                .emit(
+                    Op::ConstStr,
+                    Vec::new(),
+                    Some(Immediate::Data(upper_name)),
+                    IrType::Str,
+                    PhpType::Str,
+                    Ownership::MaybeOwned,
+                )
+                .expect("const string produces a value");
+            builder.emit(
+                Op::StoreLocal,
+                vec![upper],
+                Some(Immediate::LocalSlot(callback)),
+                IrType::Void,
+                PhpType::Void,
+                Ownership::NonHeap,
+            );
+            builder.terminate(Terminator::Br {
+                target: merge,
+                args: Vec::new(),
+            });
+
+            builder.position_at_end(merge);
+            loaded = builder
+                .emit(
+                    Op::LoadLocal,
+                    Vec::new(),
+                    Some(Immediate::LocalSlot(callback)),
+                    IrType::Str,
+                    PhpType::Str,
+                    Ownership::Borrowed,
+                )
+                .expect("load local produces a value");
+            builder.terminate(Terminator::Return { value: None });
+        }
+
+        let analysis = CallableReachabilityAnalysis::new(&module, &function);
+        assert_eq!(analysis.candidates(loaded), None);
     }
 }

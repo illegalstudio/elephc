@@ -50,6 +50,11 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // establish the helper frame
     emitter.instruction("str x0, [sp, #0]");                                    // save the source descriptor
     emitter.instruction("bl __rt_object_handle_of");                            // x0 = the descriptor's object handle, 0 for none
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the source descriptor
+    emitter.instruction("ldr x10, [x9]");                                       // load its kind word
+    emitter.instruction(&format!("mov x11, #{origin}"));                        // the string and array origin flags
+    emitter.instruction("tst x10, x11");                                        // does it stand for a PHP string or array, handle or not?
+    emitter.instruction("b.ne __rt_callable_closure_copy_shape");               // a private copy of an implicit callable is no Closure yet
     emitter.instruction("cbz x0, __rt_callable_closure_copy_shape");            // without identity it is no Closure yet
 
     // -- an existing Closure, or a shape this helper does not copy: share it --
@@ -173,6 +178,9 @@ fn emit_callable_closure_copy_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 32");                                         // reserve source, count, result and index slots
     emitter.instruction("mov [rsp], rax");                                      // save the source descriptor
     emitter.instruction("call __rt_object_handle_of");                          // rax = the descriptor's object handle, 0 for none
+    emitter.instruction("mov r9, [rsp]");                                       // reload the source descriptor
+    emitter.instruction(&format!("test QWORD PTR [r9], {origin}"));             // does it stand for a PHP string or array, handle or not?
+    emitter.instruction("jnz __rt_callable_closure_copy_shape");                // a private copy of an implicit callable is no Closure yet
     emitter.instruction("test rax, rax");                                       // does the descriptor already have identity?
     emitter.instruction("jz __rt_callable_closure_copy_shape");                 // without identity it is no Closure yet
 

@@ -35,7 +35,7 @@ pub(in crate::codegen) fn function_signature_from_eir_with_param_count(
         .collect();
     let is_generator = source.map_or(function.flags.is_generator, |signature| signature.is_generator);
 
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: function
             .params
             .iter()

@@ -21,6 +21,7 @@
 //! - `__rt_error_get_last` returns a fresh `Mixed` cell: boxed `null`, or a boxed
 //!   associative array with the keys `type`, `message`, `file` and `line` in PHP's order.
 
+use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
@@ -64,12 +65,86 @@ const GET_FRAME: usize = 32;
 
 const CLEAR_FRAME: usize = 16;
 
-/// Emits `__rt_last_error_record`, `__rt_error_clear_last` and `__rt_error_get_last`.
+/// Emits `__rt_last_error_record`, `__rt_error_clear_last`, `__rt_error_get_last` and the
+/// field readers backing the internal `__elephc_last_error_int` / `_str` builtins.
 pub fn emit_last_error(emitter: &mut Emitter) {
     assert!(RECORD_FRAME - 16 >= R_COPY && GET_FRAME - 16 >= G_RESULT);
     emit_record(emitter);
     emit_clear(emitter);
     emit_get(emitter);
+    emit_legacy_int_reader(emitter);
+    emit_legacy_str_reader(emitter);
+}
+
+/// Emits `__rt_last_error_int(field)`: 0 = type, 1 = line, 2 = clear the record (answer 0).
+fn emit_legacy_int_reader(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: last_error int reader ---");
+    emitter.label_global("__rt_last_error_int");
+    let result = abi::int_result_reg(emitter);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x0, #2");                                  // field 2 clears the record
+            emitter.instruction("b.eq __rt_last_error_int_clear");              // run the clear and answer 0
+            emitter.instruction("cmp x0, #1");                                  // field 1 reads the line
+            emitter.instruction("b.eq __rt_last_error_int_line");               // answer the recorded line
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rdi, 2");                                  // field 2 clears the record
+            emitter.instruction("je __rt_last_error_int_clear");                // run the clear and answer 0
+            emitter.instruction("cmp rdi, 1");                                  // field 1 reads the line
+            emitter.instruction("je __rt_last_error_int_line");                 // answer the recorded line
+        }
+    }
+    abi::emit_load_symbol_to_reg(emitter, result, "_rt_last_error_type", 0);
+    emitter.instruction("ret");                                                 // answer the recorded level, 0 when none
+    emitter.label("__rt_last_error_int_line");
+    abi::emit_load_symbol_to_reg(emitter, result, "_rt_last_error_line", 0);
+    emitter.instruction("ret");                                                 // answer the recorded line
+    emitter.label("__rt_last_error_int_clear");
+    abi::emit_frame_prologue(emitter, 16);
+    abi::emit_call_label(emitter, "__rt_error_clear_last");
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_frame_restore(emitter, 16);
+    emitter.instruction("ret");                                                 // the clear answers 0
+}
+
+/// Emits `__rt_last_error_str(field)`: 0 = message, 1 = file, as a fresh owned string.
+fn emit_legacy_str_reader(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: last_error string reader ---");
+    emitter.label_global("__rt_last_error_str");
+    abi::emit_frame_prologue(emitter, 16);
+    let (ptr, len) = abi::string_result_regs(emitter);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x0, #1");                                  // field 1 reads the file
+            emitter.instruction("b.eq __rt_last_error_str_file");               // load the recorded file
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rdi, 1");                                  // field 1 reads the file
+            emitter.instruction("je __rt_last_error_str_file");                 // load the recorded file
+        }
+    }
+    abi::emit_load_symbol_to_reg(emitter, ptr, "_rt_last_error_message", 0);
+    abi::emit_load_symbol_to_reg(emitter, len, "_rt_last_error_message_len", 0);
+    abi::emit_jump(emitter, "__rt_last_error_str_loaded");
+    emitter.label("__rt_last_error_str_file");
+    abi::emit_load_symbol_to_reg(emitter, ptr, "_rt_last_error_file", 0);
+    abi::emit_load_symbol_to_reg(emitter, len, "_rt_last_error_file_len", 0);
+    emitter.label("__rt_last_error_str_loaded");
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction("cbnz x2, __rt_last_error_str_copy"), // a recorded string has bytes to copy
+        Arch::X86_64 => {
+            emitter.instruction("test rdx, rdx");                               // a recorded string has bytes to copy
+            emitter.instruction("jnz __rt_last_error_str_copy");                // copy it into an owned string
+        }
+    }
+    abi::emit_symbol_address(emitter, ptr, "_rt_warning_prefix");
+    emitter.label("__rt_last_error_str_copy");
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    abi::emit_frame_restore(emitter, 16);
+    emitter.instruction("ret");                                                 // the caller owns the copy
 }
 
 /// Emits `__rt_last_error_record(type, message, message_len, file, file_len, line)`.
@@ -237,7 +312,13 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_last_error(&mut emitter);
             let assembly = emitter.output();
-            for label in ["__rt_last_error_record:", "__rt_error_clear_last:", "__rt_error_get_last:"] {
+            for label in [
+                "__rt_last_error_record:",
+                "__rt_error_clear_last:",
+                "__rt_error_get_last:",
+                "__rt_last_error_int:",
+                "__rt_last_error_str:",
+            ] {
                 assert!(assembly.contains(label), "{name}: {label}");
             }
             for helper in ["__rt_heap_alloc", "memcpy", "__rt_heap_free_safe", "__rt_hash_new", "__rt_hash_set", "__rt_str_persist", "__rt_mixed_from_value", "__rt_decref_hash"] {

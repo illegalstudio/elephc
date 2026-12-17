@@ -5,7 +5,7 @@
 //! - `crate::interpreter::builtins::filesystem`.
 //!
 //! Key details:
-//! - Current eval behavior validates arity/evaluation and returns the default context resource.
+//! - Installs the options on the host's shared default context and returns that resource.
 
 eval_builtin! {
     contract: "stream_context_set_default",
@@ -26,18 +26,19 @@ pub(in crate::interpreter) fn eval_stream_context_set_default_declared_call(
     let [options] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    eval_expr(options, context, scope, values)?;
-    super::stream_context_get_default::eval_stream_context_get_default_result(context, values)
+    let options = eval_expr(options, context, scope, values)?;
+    eval_stream_context_set_default_declared_values_result(&[options], context, values)
 }
 
-/// Returns the default context after validating already evaluated arguments.
+/// Installs the options on the host's default context and returns it.
 pub(in crate::interpreter) fn eval_stream_context_set_default_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [_options] = evaluated_args else {
+    let [options] = evaluated_args else {
         return Err(EvalStatus::RuntimeFatal);
     };
+    super::stream_context_get_default::eval_default_context_install_options(*options, values)?;
     super::stream_context_get_default::eval_stream_context_get_default_result(context, values)
 }

@@ -24,7 +24,7 @@ fn mbstring_array_reference_identity_and_late_reads() {
     let later = values.string("UTF-8").unwrap();
     scope.set("encoding", first, ScopeCellOwnership::Borrowed);
     context.bind_array_element_alias(token, key.clone(), EvalReferenceTarget::Variable {
-        scope: &mut scope, name: "encoding".to_string(),
+        scope: crate::scope::EvalScopeRef::new(&mut scope), name: "encoding".to_string(),
     });
     let mut owners = Vec::new();
     let read = read_owned_array_reference(token, key.clone(), &mut context, &mut values, &mut owners).unwrap().unwrap();
@@ -52,7 +52,7 @@ fn mbstring_array_reference_value_copy_metadata() {
     let later = values.string("after").unwrap();
     scope.set("value", first, ScopeCellOwnership::Borrowed);
     context.bind_array_element_alias(source, key.clone(), EvalReferenceTarget::Variable {
-        scope: &mut scope, name: "value".to_string(),
+        scope: crate::scope::EvalScopeRef::new(&mut scope), name: "value".to_string(),
     });
     context.bind_array_element_alias(target, stale.clone(), EvalReferenceTarget::Cell { cell: first });
     context.set_array_cursor(source, EvalArrayCursor::Position(1));
@@ -142,14 +142,16 @@ fn assert_array_element_writeback_preserves_metadata(through_cell: bool) {
     let reference = values.reference_new(array).unwrap();
     let alias = values.reference_new(before).unwrap();
     let key = EvalArrayReferenceKey::Int(1);
+    // The write lands on element 0 (the cell `index` names); the alias sits on element 1.
+    let write_key = EvalArrayReferenceKey::Int(0);
     context.bind_array_element_alias(reference, key.clone(), EvalReferenceTarget::Cell { cell: alias });
     scope.set("array", reference, ScopeCellOwnership::Borrowed);
     let target = if through_cell {
         EvalReferenceTarget::NestedArrayElement {
-            array_target: Box::new(EvalReferenceTarget::Cell { cell: reference }), index,
+            array_target: Box::new(EvalReferenceTarget::Cell { cell: reference }), index: write_key.clone(),
         }
     } else {
-        EvalReferenceTarget::ArrayElement { scope: &mut scope, array_name: "array".into(), index }
+        EvalReferenceTarget::ArrayElement { scope: crate::scope::EvalScopeRef::new(&mut scope), array_name: "array".into(), index: write_key.clone() }
     };
     for cursor in [EvalArrayCursor::Position(1), EvalArrayCursor::Invalid] {
         context.set_array_cursor(reference, cursor);

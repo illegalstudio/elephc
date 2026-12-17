@@ -5,8 +5,8 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - The third param `matches` is by-reference (`ref matches: Mixed = DefaultSpec::EmptyArray`),
-//!   matching the golden signature where `ref_params[2] = true`.
+//! - The third param `matches` is a by-reference array output and the optional flags and offset
+//!   parameters follow PHP's public five-parameter signature.
 //! - `lazy_check: true` suppresses the registry's default pre-inference loop so the hook
 //!   can infer args[0] and args[1] (pattern and subject) while deliberately skipping
 //!   inference of args[2] (`$matches`). `$matches` is a write-only output parameter;
@@ -14,6 +14,7 @@
 //!   "Undefined variable" error.
 //! - `check` validates that args[2] (when present) is a `Variable` expression; passing
 //!   a non-variable to the by-ref `$matches` param is a compile error.
+//! - A literal pattern with the `u` modifier returns `int|false`: an invalid UTF-8 subject fails.
 //! - A call that passes `$flags` or `$offset` (see `uses_extended_capture()`) fills
 //!   `$matches` with boxed Mixed cells, because `PREG_OFFSET_CAPTURE` and
 //!   `PREG_UNMATCHED_AS_NULL` produce arrays and nulls.
@@ -21,6 +22,10 @@
 //!   `pattern_may_report_mark()`): PHP then adds a string-keyed `MARK` entry, and only the
 //!   boxed `array<mixed>` form may hold hash storage behind an indexed static type. The
 //!   typed `array<string>` form is kept for a literal pattern without backtracking verbs.
+//! - `preg_match_all()` keeps the typed `array<array<string>>` matrix only for a literal pattern
+//!   without named groups and without a potential `(*MARK)` verb. A named capture group or mark
+//!   verb makes the runtime build a hash-backed matrix whose cells are boxed Mixed, so the call
+//!   takes the boxed form too (`pattern_declares_named_capture_group()`).
 //! - Checker, EIR lowering and the backend all key the output representation on
 //!   `preg_match_uses_boxed_capture()`, through `capture_output_type()`, which also types
 //!   the `preg_match_all()` output.
@@ -40,12 +45,12 @@ builtin! {
     ),
 }
 
-/// Validates that `$matches`, when supplied, is a variable expression.
+/// Infers every input while leaving the by-reference capture destination write-only.
 ///
 /// Infers args[0] (pattern) and args[1] (subject) to trigger type-environment side
 /// effects, but deliberately skips inference of args[2] (`$matches`) because it is a
-/// write-only output parameter that is undefined before the call. Passing a non-variable
-/// (such as a literal or function call) to `$matches` is a compile-time error.
+/// write-only output parameter that is undefined before the call. Shared call validation
+/// owns l-value enforcement for the by-reference destination.
 /// The result is PHP `int|false`: `1` or `0` for a completed search, and `false` when
 /// the pattern is invalid or uses the removed `/e` modifier.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
@@ -54,7 +59,9 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     cx.checker.infer_type(&cx.args[1], cx.env)?;
     if cx.args.len() >= 3
         && !cx.argument_was_omitted(2)
-        && !matches!(cx.args[2].kind, ExprKind::Variable(_))
+        && !cx
+            .checker
+            .is_by_ref_argument_lvalue(&cx.args[2], cx.env)?
     {
         return Err(CompileError::new(
             cx.args[2].span,
@@ -65,6 +72,23 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         cx.checker.infer_type(&cx.args[index], cx.env)?;
     }
     Ok(PhpType::Union(vec![PhpType::Int, PhpType::False]))
+}
+
+/// Returns whether a preg call with this pattern can report failure in its RESULT.
+///
+/// php returns false (or null for the replace family) when the pattern does not compile, and
+/// when a match fails outright -- a subject that is not valid UTF-8 under `u`. The compiler has
+/// no PCRE of its own, so every call is typed for the failure value (see the body); the
+/// literal-pattern classifiers that once narrowed some calls were removed with that rule.
+pub(crate) fn preg_pattern_can_fail(pattern: &crate::parser::ast::Expr) -> bool {
+    // PCRE2 compiles the pattern at run time and the compiler has no PCRE of its own, so no
+    // literal is known to compile: a lookbehind it rejects, a quantifier it cannot repeat, a
+    // `(*VERB)` it does not know. php answers false (null for the replace family) for each, and
+    // `preg_match_all()` with an `$offset` past the subject answers false too, so every call is
+    // typed for the failure value instead of keeping a narrow result that would hand back the
+    // subject, an empty array or a raw error count.
+    let _ = pattern;
+    true
 }
 
 /// Returns true when a source-order `preg_match()` / `preg_match_all()` argument list passes
@@ -87,15 +111,14 @@ pub(crate) fn preg_match_uses_boxed_capture(args: &[crate::parser::ast::Expr]) -
         || (passes_parameter_from(args, &["matches"], 2) && pattern_may_report_mark(args))
 }
 
-/// Returns true unless the `$pattern` argument is a string literal without a backtracking
-/// verb, the only patterns known at compile time to report no mark.
+/// Resolves the `$pattern` argument and returns whether `predicate` accepts it.
 ///
-/// PCRE2 reports a mark for `(*MARK:name)`, `(*:name)` and the named forms of `(*PRUNE)`,
-/// `(*SKIP)`, `(*THEN)` and `(*COMMIT)`, which all start with `(*`. A literal containing
-/// `(*` for another reason (an escaped parenthesis, a start-of-pattern option) only takes
-/// the boxed form without need. Every non-literal pattern, and a pattern passed through a
-/// spread, may carry a verb.
-pub(crate) fn pattern_may_report_mark(args: &[crate::parser::ast::Expr]) -> bool {
+/// Literal indexed spreads are flattened and static string-keyed spreads count as the named
+/// arguments they expand to, matching `passes_parameter_from()`.
+fn pattern_argument_satisfies(
+    args: &[crate::parser::ast::Expr],
+    predicate: impl FnOnce(Option<&crate::parser::ast::Expr>) -> bool,
+) -> bool {
     let positional = crate::types::call_args::expand_planned_positional_spreads(args);
     let args = crate::types::call_args::expand_static_assoc_spread_args(
         positional.as_deref().unwrap_or(args),
@@ -106,7 +129,62 @@ pub(crate) fn pattern_may_report_mark(args: &[crate::parser::ast::Expr]) -> bool
         _ if index == 0 => Some(arg),
         _ => None,
     });
-    !matches!(pattern.map(|expr| &expr.kind), Some(ExprKind::StringLiteral(text)) if !text.contains("(*"))
+    predicate(pattern)
+}
+
+/// Returns true unless the `$pattern` argument is a string literal without a backtracking
+/// verb, the only patterns known at compile time to report no mark.
+///
+/// PCRE2 reports a mark for `(*MARK:name)`, `(*:name)` and the named forms of `(*PRUNE)`,
+/// `(*SKIP)`, `(*THEN)` and `(*COMMIT)`, which all start with `(*`. A literal containing
+/// `(*` for another reason (an escaped parenthesis, a start-of-pattern option) only takes
+/// the boxed form without need. Every non-literal pattern, and a pattern passed through a
+/// spread, may carry a verb.
+pub(crate) fn pattern_may_report_mark(args: &[crate::parser::ast::Expr]) -> bool {
+    pattern_argument_satisfies(args, |pattern| {
+        !matches!(pattern.map(|expr| &expr.kind), Some(ExprKind::StringLiteral(text)) if !text.contains("(*"))
+    })
+}
+
+/// Returns true when a literal `$pattern` declares a named capture group (`(?<name>`,
+/// `(?'name'` or `(?P<name>`), which makes PHP list every capture under its name before its
+/// number.
+///
+/// Non-literal patterns may carry a name and are boxed by `pattern_may_report_mark()`; escaped
+/// parentheses and the `(?<=`/`(?<!` lookbehind forms are not group names.
+pub(crate) fn pattern_declares_named_capture_group(args: &[crate::parser::ast::Expr]) -> bool {
+    pattern_argument_satisfies(args, |pattern| {
+        let Some(expr) = pattern else {
+            return false;
+        };
+        let ExprKind::StringLiteral(pattern) = &expr.kind else {
+            return false;
+        };
+        let bytes = pattern.as_bytes();
+        let mut index = 0usize;
+        while index + 2 < bytes.len() {
+            if bytes[index] == b'\\' {
+                index += 2;                                                 // an escaped byte cannot open a group
+                continue;
+            }
+            if bytes[index] != b'(' || bytes[index + 1] != b'?' {
+                index += 1;
+                continue;
+            }
+            let rest = &bytes[index + 2..];
+            let named = match rest.first() {
+                Some(b'<') => !matches!(rest.get(1), Some(b'=' | b'!')),     // `(?<=` and `(?<!` are lookbehind
+                Some(b'\'') => true,
+                Some(b'P') => matches!(rest.get(1), Some(b'<')),
+                _ => false,
+            };
+            if named {
+                return true;
+            }
+            index += 2;
+        }
+        false
+    })
 }
 
 /// Returns the type a `preg_match()` / `preg_match_all()` call writes to `$matches`, or `None`
@@ -114,16 +192,26 @@ pub(crate) fn pattern_may_report_mark(args: &[crate::parser::ast::Expr]) -> bool
 ///
 /// The typed forms have one fixed shape: `array<string>` for `preg_match()`, and the
 /// `PREG_PATTERN_ORDER` matrix `array<array<string>>` for `preg_match_all()`. Passing `$flags`
-/// or `$offset` selects the boxed form, because the flags decide the shape at run time, and
-/// so does a `preg_match()` pattern that may report a mark (`preg_match_uses_boxed_capture()`).
+/// or `$offset` selects the boxed form, because the flags decide the shape at run time, and so
+/// does a pattern that may report a mark or declare a named capture group: `preg_match_all()`
+/// then builds a hash-backed matrix with boxed cells instead of the typed numbered rows.
 /// Checker, EIR lowering and the backend all key the output representation on this function.
 pub(crate) fn capture_output_type(
     canonical: &str,
     args: &[crate::parser::ast::Expr],
 ) -> Option<PhpType> {
+    let boxed = match canonical {
+        "preg_match" => preg_match_uses_boxed_capture(args),
+        "preg_match_all" => {
+            uses_extended_capture(args)
+                || pattern_may_report_mark(args)
+                || pattern_declares_named_capture_group(args)
+        }
+        _ => return None,
+    };
     let element = match canonical {
-        "preg_match" if preg_match_uses_boxed_capture(args) => PhpType::Mixed,
-        "preg_match_all" if uses_extended_capture(args) => PhpType::Mixed,
+        "preg_match" if boxed => PhpType::Mixed,
+        "preg_match_all" if boxed => PhpType::Mixed,
         "preg_match" => PhpType::Str,
         "preg_match_all" => PhpType::Array(Box::new(PhpType::Str)),
         _ => return None,
@@ -242,12 +330,30 @@ mod tests {
         ]));
     }
 
-    /// `preg_match_all()` does not report `MARK`, so its typed matrix does not depend on the
-    /// pattern.
+    /// `preg_match_all()` keeps the typed matrix only for a literal pattern that declares no
+    /// named group and cannot report a `MARK`; a named group, mark-capable literal or runtime
+    /// pattern selects the boxed `array<mixed>` matrix, matching the runtime's hash-backed
+    /// storage.
     #[test]
-    fn preg_match_all_capture_type_ignores_the_pattern() {
-        let matrix = capture_output_type("preg_match_all", &[variable("regex"), variable("s"), variable("m")])
+    fn preg_match_all_capture_type_follows_the_pattern_shape() {
+        let matrix = capture_output_type("preg_match_all", &[literal("/(\\d)(\\w)/"), variable("s"), variable("m")])
             .expect("preg_match_all has a capture type");
         assert!(is_capture_matrix(&matrix));
+        let boxed = PhpType::Array(Box::new(PhpType::Mixed));
+        for args in [
+            vec![literal("/(?<word>\\w+)/"), variable("s"), variable("m")],
+            vec![literal("/(?'word'\\w+)/"), variable("s"), variable("m")],
+            vec![literal("/(?P<word>\\w+)/"), variable("s"), variable("m")],
+            vec![literal("/a(*MARK:x)/"), variable("s"), variable("m")],
+            vec![variable("regex"), variable("s"), variable("m")],
+        ] {
+            assert_eq!(capture_output_type("preg_match_all", &args), Some(boxed.clone()), "{args:?}");
+        }
+        // Lookbehind and escaped parentheses are not named capture groups.
+        for pattern in ["/(?<=a)b/", "/(?<!a)b/", "/(\\(?<x>/"] {
+            let args = [literal(pattern), variable("s"), variable("m")];
+            let capture = capture_output_type("preg_match_all", &args).expect("capture type");
+            assert!(is_capture_matrix(&capture), "{pattern}");
+        }
     }
 }

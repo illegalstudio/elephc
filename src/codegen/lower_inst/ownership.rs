@@ -36,7 +36,8 @@ pub(super) fn lower_push_call_operand_owner(ctx: &mut FunctionContext<'_>, inst:
     );
     let callable = !holds_reference_cell
         && ctx.local_php_type(slot)?.codegen_repr() == PhpType::Callable;
-    let address = abi::tertiary_scratch_reg(ctx.emitter);
+    // The owner address is formed directly in the helper's owner-argument register.
+    let address = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_frame_slot_address(ctx.emitter, address, offset);
     if ctx.function.locals[slot.as_raw() as usize].is_reference_argument_owner {
         if !holds_reference_cell {
@@ -47,7 +48,8 @@ pub(super) fn lower_push_call_operand_owner(ctx: &mut FunctionContext<'_>, inst:
         let record = ctx.return_owner_guard_offset(slot)?;
         abi::emit_link_call_operand_owner_in_frame(ctx.emitter, address, record);
     } else {
-        abi::emit_push_call_operand_owner(ctx.emitter, address, callable);
+        // The standalone op is a register clobber point: one call into the shared helper.
+        abi::emit_push_call_operand_owner_call(ctx.emitter, address, callable);
     }
     Ok(())
 }
@@ -58,8 +60,14 @@ pub(super) fn lower_pop_call_operand_owner(ctx: &mut FunctionContext<'_>, inst: 
     if ctx.local_kind(slot)? == crate::ir::LocalKind::ReturnRefCell {
         let record = ctx.return_owner_guard_offset(slot)?;
         abi::emit_unlink_call_operand_owner_in_frame(ctx.emitter, record);
-    } else {
+    } else if ctx.function.locals.iter().any(|local| local.kind == crate::ir::LocalKind::ReturnRefCell) {
+        // A pending reference-return lease is a fixed frame record that may be linked NEWER than
+        // this temporary (`return h()->node;` publishes the lease before the receiver retires).
+        // The out-of-line pop resets the chain head to the record's saved head and would drop it,
+        // so a same-frame catch would never clear the lease. Splice out this exact record instead.
         abi::emit_pop_call_operand_owner(ctx.emitter);
+    } else {
+        abi::emit_pop_call_operand_owner_call(ctx.emitter);
     }
     Ok(())
 }

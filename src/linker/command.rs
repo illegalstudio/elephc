@@ -10,7 +10,7 @@
 //! - Whole-archive flags are scoped to exactly one archive and item order is preserved.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use crate::codegen::platform::{AppleVariant, Platform, Target};
@@ -36,12 +36,19 @@ use crate::link_plan::{LinkItem, LinkOrigin, LinkPlan, LinuxLinkMode};
 /// apply to a given output kind.
 const LINUX_HARDENING_FLAGS: [&str; 3] = ["-Wl,-z,noexecstack", "-Wl,-z,relro", "-Wl,-z,now"];
 
-/// Paths for the final output and its two required input objects.
+/// Paths for the final output and its required input objects.
 pub(super) struct LinkPaths<'a> {
     /// Final executable or shared-library path.
     pub(super) bin: &'a Path,
-    /// Generated user-code object path.
+    /// Generated user-code object path, or the FIRST slice of one when the user
+    /// assembly was split across parallel `as` runs.
     pub(super) object: &'a Path,
+    /// Remaining user-object slices, in slice order. Empty for an unsplit build.
+    ///
+    /// Order is not cosmetic: `ld` concatenates each section in input order, and
+    /// an emitted `__data` record depends on the record next to it. A reordered
+    /// or size-packed input list links cleanly and dies at process start.
+    pub(super) extra_objects: &'a [PathBuf],
     /// Cached runtime object path.
     pub(super) runtime: &'a Path,
 }
@@ -69,6 +76,16 @@ impl RenderedCommand {
         command
     }
 
+    /// Renders the command as a shell line, quoting every part that needs it.
+    fn shell_line(&self) -> String {
+        let mut line = shell_quote(&self.program);
+        for argument in &self.args {
+            line.push(' ');
+            line.push_str(&shell_quote(argument));
+        }
+        line
+    }
+
     /// Returns arguments as lossy strings for focused renderer tests.
     #[cfg(test)]
     fn arguments_lossy(&self) -> Vec<String> {
@@ -76,6 +93,20 @@ impl RenderedCommand {
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect()
+    }
+}
+
+/// Quotes one shell word, leaving ordinary paths and flags readable.
+fn shell_quote(value: &std::ffi::OsStr) -> String {
+    let text = value.to_string_lossy();
+    let plain = !text.is_empty()
+        && text.chars().all(|character| {
+            character.is_ascii_alphanumeric() || "-_./=:,@+".contains(character)
+        });
+    if plain {
+        text.into_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
     }
 }
 
@@ -103,10 +134,26 @@ pub(super) fn render_link_command(
     }
 }
 
-/// Executes a rendered linker command and exits on failure.
-pub(super) fn execute_link_command(rendered: RenderedCommand) {
-    let mut command = rendered.into_command();
-    run_tool("Linker", &mut command);
+/// One failed linker invocation, carrying the exact command for a replay.
+pub(super) struct LinkCommandFailure {
+    /// Exit status or spawn error, rendered for the diagnostic.
+    pub(super) status: String,
+    /// Shell-quoted linker command line.
+    pub(super) command: String,
+}
+
+/// Executes a rendered linker command and returns its failure instead of exiting.
+///
+/// The pipeline prints the timings table on a failed link, so the linker must return the error
+/// rather than calling `process::exit`; the caller also writes the command to a replay script.
+pub(super) fn execute_link_command(rendered: RenderedCommand) -> Result<(), LinkCommandFailure> {
+    let command = rendered.shell_line();
+    let mut process = rendered.into_command();
+    match execute_tool(&mut process, &mut std::io::stderr()) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(LinkCommandFailure { status: status.to_string(), command }),
+        Err(error) => Err(LinkCommandFailure { status: error.to_string(), command }),
+    }
 }
 
 /// Executes a prepared external tool and exits with a concise failure diagnostic.
@@ -197,6 +244,9 @@ fn render_macos_command(
         OsString::from("-o"),
         paths.bin.as_os_str().to_owned(),
         paths.object.as_os_str().to_owned(),
+    ]);
+    args.extend(paths.extra_objects.iter().map(|object| object.as_os_str().to_owned()));
+    args.extend([
         paths.runtime.as_os_str().to_owned(),
         OsString::from("-syslibroot"),
         OsString::from(sdk.path),
@@ -255,8 +305,9 @@ fn render_linux_command(
         OsString::from("-o"),
         paths.bin.as_os_str().to_owned(),
         paths.object.as_os_str().to_owned(),
-        paths.runtime.as_os_str().to_owned(),
     ]);
+    args.extend(paths.extra_objects.iter().map(|object| object.as_os_str().to_owned()));
+    args.push(paths.runtime.as_os_str().to_owned());
     if matches!(emit, Emit::Executable) && matches!(plan.linux_mode(), LinuxLinkMode::Static) {
         args.push(OsString::from("-static"));
     }
@@ -383,6 +434,15 @@ fn bridge_archive_count(plan: &LinkPlan) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// A replayed command keeps spaces and quotes intact as shell words.
+    #[test]
+    fn link_command_shell_line_quotes_words() {
+        let command = RenderedCommand {
+            program: "clang".into(),
+            args: vec!["-o".into(), "a b".into(), "it's".into()],
+        };
+        assert_eq!(command.shell_line(), "clang -o 'a b' 'it'\\''s'");
+    }
     use std::path::PathBuf;
 
     use crate::codegen::platform::{AppleVariant, Arch, Platform};
@@ -394,8 +454,70 @@ mod tests {
         LinkPaths {
             bin: Path::new("out"),
             object: Path::new("user.o"),
+            extra_objects: &[],
             runtime: Path::new("runtime.o"),
         }
+    }
+
+    /// Returns fixed paths for a user object that was assembled in three slices.
+    fn split_paths(extra: &[PathBuf]) -> LinkPaths<'_> {
+        LinkPaths {
+            bin: Path::new("out"),
+            object: Path::new("user.o"),
+            extra_objects: extra,
+            runtime: Path::new("runtime.o"),
+        }
+    }
+
+    /// Every user-object slice must reach the link line, between the first slice
+    /// and the runtime object, in slice order.
+    ///
+    /// `ld` concatenates section contents in input order. Emitted `__data`
+    /// records are adjacent by construction, so a dropped or reordered slice
+    /// produces a binary that links and then reads the wrong record at run time —
+    /// which is why this is asserted rather than left to review.
+    #[test]
+    fn split_user_objects_keep_their_order_before_the_runtime() {
+        let extra = vec![PathBuf::from("user.slice1.o"), PathBuf::from("user.slice2.o")];
+        for args in [
+            render_link_command(
+                Target::new(Platform::MacOS, Arch::AArch64),
+                Emit::Executable,
+                split_paths(&extra),
+                &LinkPlan::new(),
+                false,
+                Some(MacSdk { path: "/SDK", version: "14.0" }),
+                &[],
+            )
+            .arguments_lossy(),
+            render_link_command(
+                Target::new(Platform::Linux, Arch::X86_64),
+                Emit::Executable,
+                split_paths(&extra),
+                &LinkPlan::new(),
+                false,
+                None,
+                &[],
+            )
+            .arguments_lossy(),
+        ] {
+            let index = |needle: &str| {
+                args.iter()
+                    .position(|argument| argument == needle)
+                    .unwrap_or_else(|| panic!("{needle} missing from {args:?}"))
+            };
+            assert!(index("user.o") < index("user.slice1.o"));
+            assert!(index("user.slice1.o") < index("user.slice2.o"));
+            assert!(index("user.slice2.o") < index("runtime.o"));
+        }
+    }
+
+    /// An unsplit build must render exactly the command it renders today.
+    #[test]
+    fn an_unsplit_build_adds_no_object_arguments() {
+        let args = render_linux(&LinkPlan::new());
+        let object = args.iter().position(|argument| argument == "user.o").expect("user object");
+        assert_eq!(args.get(object + 1).map(String::as_str), Some("runtime.o"));
     }
 
     /// Renders one Linux executable command with no host probes.
@@ -609,6 +731,7 @@ mod tests {
             runtime_requirements: &[],
             managed_packages: &packages,
             forced_bridges: &forced,
+            embedded_bridges: &[],
             web: false,
         });
         // Bridge resolution turns each named bridge into its archive.

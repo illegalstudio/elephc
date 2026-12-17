@@ -165,6 +165,38 @@ fn test_effect_analysis_recognizes_pure_builtin_calls() {
     assert!(!expr_is_observable(&expr));
 }
 
+/// A string builtin may throw `TypeError` for any operand not proven scalar (a variable, a user
+/// call, an array literal) and stays pure for operands proven scalar.
+#[test]
+fn test_string_builtin_may_throw_for_operands_that_may_be_arrays() {
+    let call = |operand: Expr| Expr::new(
+        ExprKind::FunctionCall { name: Name::from("strtoupper"), args: vec![operand] },
+        Span::dummy(),
+    );
+    let user_call = Expr::new(
+        ExprKind::FunctionCall { name: Name::from("g"), args: vec![] },
+        Span::dummy(),
+    );
+    for operand in [
+        Expr::var("a"),
+        user_call,
+        Expr::new(ExprKind::ArrayLiteral(vec![Expr::int_lit(1)]), Span::dummy()),
+    ] {
+        let expr = call(operand);
+        assert!(expr_effect(&expr).may_throw, "{expr:?}");
+        assert!(expr_is_observable(&expr), "{expr:?}");
+    }
+    let concat = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(Expr::var("a")),
+        op: BinOp::Concat,
+        right: Box::new(Expr::string_lit("x")),
+    }, Span::dummy());
+    for operand in [Expr::string_lit("abc"), Expr::int_lit(1), concat] {
+        let expr = call(operand);
+        assert!(!expr_effect(&expr).may_throw, "{expr:?}");
+    }
+}
+
 /// Verifies that `eval` is modeled as an observable, throwing dynamic barrier.
 #[test]
 fn test_effect_analysis_treats_eval_as_dynamic_barrier() {
@@ -278,6 +310,38 @@ fn test_effect_analysis_preserves_throwing_builtin_metadata() {
     assert_eq!(eliminate_dead_code(vec![statement.clone()]), vec![statement]);
 }
 
+/// Verifies an unused `array_combine` call remains observable because unequal cardinalities
+/// raise a catchable `ValueError` at runtime.
+#[test]
+fn test_effect_analysis_preserves_array_combine_value_error() {
+    let expr = Expr::new(
+        ExprKind::FunctionCall {
+            name: Name::from("array_combine"),
+            args: vec![
+                Expr::new(
+                    ExprKind::ArrayLiteral(vec![Expr::string_lit("only")]),
+                    Span::dummy(),
+                ),
+                Expr::new(
+                    ExprKind::ArrayLiteral(vec![Expr::int_lit(1), Expr::int_lit(2)]),
+                    Span::dummy(),
+                ),
+            ],
+        },
+        Span::dummy(),
+    );
+
+    assert!(expr_effect(&expr).may_throw);
+    assert!(expr_is_observable(&expr));
+
+    let statement = Stmt::new(StmtKind::ExprStmt(expr), Span::dummy());
+    assert_eq!(
+        prune_constant_control_flow(vec![statement.clone()]),
+        vec![statement.clone()]
+    );
+    assert_eq!(eliminate_dead_code(vec![statement.clone()]), vec![statement]);
+}
+
 /// Verifies callback builtins combine a known callback summary with intrinsic array work.
 #[test]
 fn test_effect_analysis_refines_builtin_with_known_pure_callback() {
@@ -336,6 +400,39 @@ fn test_program_function_effects_recognize_pure_user_functions() {
     let (function_effects, _, _) = compute_program_callable_effects(&program);
 
     assert_eq!(function_effects.get("len3"), Some(&Effect::PURE));
+}
+
+/// Verifies a declared parameter type remains a throwing call-boundary effect even when the
+/// function body itself has no observable behavior.
+#[test]
+fn test_program_function_effects_preserve_typed_parameter_checks() {
+    let program = vec![Stmt::new(
+        StmtKind::FunctionDecl {
+            type_params: Vec::new(),
+            name: "accept_int".to_string(),
+            params: vec![(
+                "value".to_string(),
+                Some(TypeExpr::Int),
+                None,
+                false,
+            )],
+            param_attributes: Vec::new(),
+            variadic: None,
+            variadic_by_ref: false,
+            variadic_type: None,
+            return_type: None,
+            by_ref_return: false,
+            body: Vec::new(),
+        },
+        Span::dummy(),
+    )];
+
+    let (function_effects, _, _) = compute_program_callable_effects(&program);
+
+    assert_eq!(
+        function_effects.get("accept_int"),
+        Some(&Effect::PURE.with_may_throw())
+    );
 }
 
 /// Verifies that a wrapper function calling a function that throws is classified
@@ -402,7 +499,9 @@ fn test_program_function_effects_propagate_throwing_calls() {
     );
 }
 
-/// Declared dynamic int returns can throw, while inferred and native int returns stay pure.
+/// Declared dynamic int returns can throw and inferred returns stay pure. Native `int`
+/// parameters keep `may_throw`: php raises a TypeError when `nativeInt('abc')` binds the
+/// argument, and callable-value calls see only this summary (php-src compliance, 2026-11-22).
 #[test]
 fn test_function_effects_keep_declared_int_return_verification() {
     let tokens = crate::lexer::tokenize("<?php function checked(mixed $input): int { return $input; } function inferred(mixed $input) { return $input; } function nativeInt(int $input): int { return $input; } function changed(int $input, mixed $replacement): int { $input = $replacement; return $input; } function relay(int $input): int { return NATIVEINT($input); } function strlen(mixed $input): mixed { return $input; } function shadowed(mixed $input): int { return STRLEN($input); }").unwrap();
@@ -411,7 +510,7 @@ fn test_function_effects_keep_declared_int_return_verification() {
     assert!(effects["checked"].may_throw);
     assert!(effects["changed"].may_throw);
     assert_eq!(effects["inferred"], Effect::PURE);
-    assert_eq!(effects["nativeInt"], Effect::PURE);
-    assert_eq!(effects["relay"], Effect::PURE);
+    assert_eq!(effects["nativeInt"], Effect::PURE.with_may_throw());
+    assert_eq!(effects["relay"], Effect::PURE.with_may_throw());
     assert!(effects["shadowed"].may_throw);
 }

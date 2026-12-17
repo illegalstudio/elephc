@@ -86,6 +86,16 @@ fn compile_lfc_eval_project_and_run(
         mbstring_mime: false,
         phar_archive: false,
         descriptor_invoker: true,
+        const_introspection: false,
+        class_introspection: false,
+        class_relation_introspection: false,
+        // The source-unit include lookup and the callable wrappers of an eval program probe
+        // `__rt_member_exists`, restore handler state and clone objects; this hand-built set
+        // has to carry what the generated code names (an unused family only leaves a
+        // declaration unused, a missing one fails to link).
+        class_methods_introspection: true,
+        handler_state: true,
+        object_clone: true,
         eval_bridge: true,
         eval_scope: true,
         web: false,
@@ -98,14 +108,27 @@ fn compile_lfc_eval_project_and_run(
         // neither kind-specific destructor arm.
         popen_resource: false,
         directory_resource: false,
+        // The fixture names no error function, so the error-handling prelude is never injected
+        // and `__elephc_diag_render` is not among the surviving functions — which is exactly the
+        // condition `runtime_features::diag_user_handler` is derived from. `false` is also the
+        // only safe direction to guess here: the runtime emitted for `true` REFERS to that
+        // compiled symbol by name, so a runtime built ahead of a program that does not declare it
+        // fails to link, while the reverse merely leaves a declaration unused.
+        diag_user_handler: false,
         ..elephc::codegen::RuntimeFeatures::none()
     };
+    // The CLI compiled the program out of process, and its eval prelude stores a non-string
+    // Throwable message, so the generated code boxes the message slot: the runtime built here
+    // must carry the routine that boxes it (the layout is decided per compilation, not per
+    // process).
+    elephc::codegen_support::set_throwable_message_boxed(true);
     let runtime_asm =
         elephc::codegen::generate_runtime_with_features(8_388_608, target(), runtime_features);
+    elephc::codegen_support::set_throwable_message_boxed(false);
     // Opaque eval retains timezone, tokenizer, compression-backed Phar methods and FFI.
     let mut checker_libraries = vec![
         "elephc_tz".to_string(), "elephc_tokenizer".to_string(), "elephc_filter".to_string(),
-        "elephc_uri".to_string(), "z".to_string(), "bz2".to_string(),
+        "elephc_uri".to_string(), "elephc_web".to_string(), "z".to_string(), "bz2".to_string(),
         "elephc_ffi".to_string(),
     ];
     if target().platform == Platform::MacOS {
@@ -225,9 +248,9 @@ require "part.lfc";
     assert_eq!(output, "7:p:i:7:7:7:L:I:1:1:1");
 }
 
-/// Verifies Composer files and PSR-4 discovery both load tagless LFC source in strict builds.
+/// Verifies manifest entries and PSR-4 discovery both load tagless LFC source in strict builds.
 #[test]
-fn lfc_composer_autoload_files_and_psr4_use_physical_source_modes() {
+fn lfc_manifest_autoload_files_and_psr4_use_physical_source_modes() {
     let output = compile_lfc_project_and_run(
         &[
             (

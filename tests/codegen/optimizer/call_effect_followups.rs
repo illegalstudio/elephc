@@ -185,6 +185,7 @@ echo GuardRoot::relay($argc, $argc === 999);
 /// Runtime-defined overrides preserve catch readers and output in both optimizer modes.
 #[test]
 fn test_call_effect_batch_eval_dispatch_bundle() {
+    let _eval = with_eval();
     let cases = [
         BundleCase {
             name: "eval_override_catch_reader",

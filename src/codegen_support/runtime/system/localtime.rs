@@ -33,6 +33,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("stp x29, x30, [sp, #32]");                     // save frame pointer and return address
             emitter.instruction("add x29, sp, #32");                            // set the frame pointer
             emitter.instruction("str x1, [sp, #24]");                           // save the associative-keys flag across the libc/runtime calls
+
             emitter.label("__rt_localtime_have");
             emitter.instruction("str x0, [sp, #0]");                            // save the timestamp; the lowering resolves "now"
             emitter.instruction("bl __rt_tz_init_utc");                         // default the timezone to UTC on first use (PHP-compatible) unless already set
@@ -207,6 +208,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
             emitter.instruction("sub rsp, 48");                                 // reserve the local slots (16-aligned)
             emitter.instruction("mov QWORD PTR [rbp - 32], rsi");               // save the associative-keys flag (2nd argument)
+
             emitter.label("__rt_localtime_have_x86");
             emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // save the timestamp; the lowering resolves "now"
             emitter.instruction("call __rt_tz_init_utc");                       // default the timezone to UTC on first use (PHP-compatible) unless already set

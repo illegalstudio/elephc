@@ -102,6 +102,7 @@ fn ownership_case(name: &str) {
         ("eval_buffer", "ob_start();ob_start(\"mb_output_handler\");echo \"é\";ob_end_flush();$b=ob_get_clean();echo bin2hex($b);", "e900"),
         ("eval_plain", "ob_start();echo \"é\";$b=ob_get_clean();echo bin2hex($b);", "c3a9"),
         ("eval_header", "header(\"Content-Type: text/plain\");echo \"ready\";", "ready"),
+        ("eval_header_forms", "header(\"X-A: 1\", false, 201);header_remove(\"X-A\");header_remove();echo \"ready\";", "ready"),
     ];
     let (_, body, expected) = cases.into_iter().find(|(case, _, _)| *case == name).unwrap();
     let body = if name.starts_with("eval_") {
@@ -150,3 +151,7 @@ fn test_mbstring_output_handler_ownership_eval_plain() { ownership_case("eval_pl
 /// Releases the evaluated header argument after response metadata has copied its bytes.
 #[test]
 fn test_mbstring_output_handler_ownership_eval_header() { ownership_case("eval_header"); }
+
+/// Releases the owned line copy of every `header()` form and the name of `header_remove()` from eval.
+#[test]
+fn test_mbstring_output_handler_ownership_eval_header_forms() { ownership_case("eval_header_forms"); }

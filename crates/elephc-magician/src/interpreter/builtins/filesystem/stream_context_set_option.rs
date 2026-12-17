@@ -79,11 +79,8 @@ pub(in crate::interpreter) fn eval_stream_context_set_options_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_stream_context_resource_id(stream_context, values)?;
     let options = super::stream_context_create::eval_stream_context_options_arg(Some(options), values)?;
-    values.bool_value(
-        context
-            .stream_resources_mut()
-            .set_stream_context_options(id, options),
-    )
+    let stored = super::stream_context_get_options::eval_store_context_options(id, options, context, values)?;
+    values.bool_value(stored)
 }
 
 /// Stores one nested `options[wrapper][option] = value` entry on a stream context.
@@ -98,18 +95,16 @@ pub(in crate::interpreter) fn eval_stream_context_set_option_result(
     let id = eval_stream_context_resource_id(stream_context, values)?;
     let wrapper = values.cast_string(wrapper)?;
     let option = values.cast_string(option)?;
-    let options = match context.stream_resources().stream_context_options(id) {
+    let options = match super::stream_context_get_options::eval_context_options(id, context, values)? {
         Some(options) => options,
         None => values.assoc_new(1)?,
     };
     let wrapper_options = eval_stream_context_wrapper_options(options, wrapper, values)?;
     let wrapper_options = values.array_set(wrapper_options, option, value)?;
     let options = values.array_set(options, wrapper, wrapper_options)?;
-    values.bool_value(
-        context
-            .stream_resources_mut()
-            .set_stream_context_options(id, Some(options)),
-    )
+    let stored =
+        super::stream_context_get_options::eval_store_context_options(id, Some(options), context, values)?;
+    values.bool_value(stored)
 }
 
 /// Converts a runtime resource cell into eval's zero-based stream context id.

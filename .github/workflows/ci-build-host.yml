@@ -63,6 +63,8 @@ env:
     -p elephc-ftp
     -p elephc-readline
     -p elephc-tokenizer
+    -p elephc-highlight
+    -p elephc-ini
     -p elephc-filter
     -p elephc-magician
     -p elephc-reference

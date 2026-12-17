@@ -36,8 +36,7 @@ const fn pcntl_contract_with_min_args(
         since: None,
         kind: BuiltinKind::Function,
         params,
-        variadic: None,
-        variadic_by_ref: false,
+        variadic: None, variadic_by_ref: false,
         min_args,
         max_args: None,
         arity_error: None,
@@ -640,7 +639,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
         ],
         TypeSpec::Bool,
-        "Sends a signal to a process or process group.",
+        "Sends a signal to a process or process group; signal 0 only checks that the process exists.",
     ),
     posix_contract(
         "posix_setpgid",

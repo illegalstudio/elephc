@@ -9,7 +9,7 @@
 //! Key details:
 //! - Dummy AST members carry type contracts only; runtime behavior is implemented elsewhere.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -17,12 +17,15 @@ use crate::types::traits::FlattenedClass;
 
 use super::exception::{
     builtin_exception_code_property, builtin_exception_constructor_method,
+    builtin_exception_file_property,
     builtin_exception_get_code_method, builtin_exception_get_file_method,
     builtin_exception_get_line_method, builtin_exception_get_message_method,
     builtin_exception_get_previous_method, builtin_exception_get_trace_as_string_method,
+    builtin_exception_line_property,
     builtin_exception_get_trace_method, builtin_exception_message_property,
-    builtin_exception_previous_property, builtin_exception_to_string_method,
-    builtin_throwable_methods,
+    builtin_exception_previous_property, builtin_exception_string_property,
+    builtin_exception_to_string_method, builtin_exception_trace_property,
+    builtin_throwable_methods, builtin_exception_wakeup_method, builtin_exception_clone_method,
 };
 use super::fiber::builtin_fiber_methods;
 
@@ -86,7 +89,9 @@ pub(crate) const RESERVED_FOR_INTERNAL_USE: [&str; 1] = ["FiberError"];
 pub(crate) fn inject_builtin_throwables(
     interface_map: &mut HashMap<String, InterfaceDeclInfo>,
     class_map: &mut HashMap<String, FlattenedClass>,
-    wanted: &std::collections::HashSet<String>,
+    wanted: &crate::fast_hash::FastSet<String>,
+    throwable_code_mixed: bool,
+    throwable_message_mixed: bool,
 ) -> Result<(), CompileError> {
     for builtin_name in [
         "Throwable",
@@ -130,7 +135,7 @@ pub(crate) fn inject_builtin_throwables(
             name: "Throwable".to_string(),
             extends: Vec::new(),
             properties: Vec::new(),
-            methods: builtin_throwable_methods(),
+            methods: builtin_throwable_methods(throwable_code_mixed),
             span: crate::span::Span::dummy(),
             constants: Vec::new(),
         },
@@ -148,18 +153,24 @@ pub(crate) fn inject_builtin_throwables(
             properties: vec![
                 builtin_exception_message_property(),
                 builtin_exception_code_property(),
+                builtin_exception_string_property(),
+                builtin_exception_file_property(),
+                builtin_exception_line_property(),
+                builtin_exception_trace_property(),
                 builtin_exception_previous_property(),
             ],
             methods: vec![
-                builtin_exception_constructor_method(),
-                builtin_exception_get_message_method(),
-                builtin_exception_get_code_method(),
+                builtin_exception_constructor_method("Error"),
+                builtin_exception_wakeup_method(throwable_message_mixed),
+                builtin_exception_get_message_method(throwable_message_mixed),
+                builtin_exception_get_code_method(throwable_code_mixed),
                 builtin_exception_get_file_method(),
                 builtin_exception_get_line_method(),
                 builtin_exception_get_trace_method(),
-                builtin_exception_get_trace_as_string_method(),
                 builtin_exception_get_previous_method(),
+                builtin_exception_get_trace_as_string_method(),
                 builtin_exception_to_string_method(),
+                builtin_exception_clone_method(),
             ],
             attributes: Vec::new(),
             constants: Vec::new(),
@@ -180,18 +191,24 @@ pub(crate) fn inject_builtin_throwables(
             properties: vec![
                 builtin_exception_message_property(),
                 builtin_exception_code_property(),
+                builtin_exception_string_property(),
+                builtin_exception_file_property(),
+                builtin_exception_line_property(),
+                builtin_exception_trace_property(),
                 builtin_exception_previous_property(),
             ],
             methods: vec![
-                builtin_exception_constructor_method(),
-                builtin_exception_get_message_method(),
-                builtin_exception_get_code_method(),
+                builtin_exception_constructor_method("Exception"),
+                builtin_exception_wakeup_method(throwable_message_mixed),
+                builtin_exception_get_message_method(throwable_message_mixed),
+                builtin_exception_get_code_method(throwable_code_mixed),
                 builtin_exception_get_file_method(),
                 builtin_exception_get_line_method(),
                 builtin_exception_get_trace_method(),
-                builtin_exception_get_trace_as_string_method(),
                 builtin_exception_get_previous_method(),
+                builtin_exception_get_trace_as_string_method(),
                 builtin_exception_to_string_method(),
+                builtin_exception_clone_method(),
             ],
             attributes: Vec::new(),
             constants: Vec::new(),
