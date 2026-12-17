@@ -37,12 +37,12 @@ description: "Compiler internals for readdir(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function readdir(resource $dir_handle = null): mixed
+function readdir(resource $dir_handle): mixed
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes 0–1 arguments (1 optional).
+- **Arity**: takes exactly 1 argument.
 
 ## Eval interpreter (magician)
 

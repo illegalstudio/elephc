@@ -19,7 +19,7 @@
 //! - On hit, writes 0/1 to `*out_addr` and returns 1; on miss returns 0 and
 //!   leaves `*out_addr` untouched so callers can pre-load a default.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// `__rt_get_bool_context_option`:
 /// Input:  AArch64 x0 = wrapper_ptr, x1 = wrapper_len,
@@ -49,7 +49,7 @@ pub fn emit_get_bool_context_option(emitter: &mut Emitter) {
     emitter.instruction("str x4, [sp, #32]");                                   // save out_addr
 
     // -- load the top-level options hash; bail when null --
-    abi::emit_symbol_address(emitter, "x9", "_stream_context_options");
+    elephc_memoir::buffers::stream_context_owners::emit_options_address(emitter, "x9");
     emitter.instruction("ldr x0, [x9]");                                        // top hash pointer (may be null)
     emitter.instruction("cbz x0, __rt_gbco_miss");                              // no options at all means a miss
 
@@ -131,7 +131,7 @@ fn emit_get_bool_context_option_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // save out_addr
 
     // -- load the top-level options hash --
-    abi::emit_load_symbol_to_reg(emitter, "rdi", "_stream_context_options", 0); // top hash pointer (may be null)
+    elephc_memoir::buffers::stream_context_owners::emit_load_options(emitter, "rdi"); // top hash pointer (may be null)
     emitter.instruction("test rdi, rdi");                                       // any options at all?
     emitter.instruction("jz __rt_gbco_miss_x86");                               // no options means a miss
 

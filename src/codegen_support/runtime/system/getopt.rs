@@ -163,7 +163,7 @@ fn guard_long_options(a: &mut Asm<'_>) {
     let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
     a.note("-- converting a long option runs PHP code: a throw releases what this frame owns --");
     a.area(record, GUARD);
-    a.symbol(top, "_exc_call_frame_top");
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_address(a.e, top);
     a.load_word(word, top, 0);
     a.store_word(word, record, 0);
     a.symbol(word, UNWIND);
@@ -214,11 +214,11 @@ fn emit_unwind(emitter: &mut Emitter) {
     a.addi(t0, 1);
     a.store(t0, UNWIND_INDEX);
     a.bri(Cond::Eq, ret, 0, "name_next");
-    a.call("__rt_heap_free");
+    elephc_memoir::buffers::owned_bytes::emit_release(a.e, a.ret);
     a.jmp("name_next");
     a.label("names_released");
     load_unwound(&mut a, ret, OPTS);
-    a.call("__rt_heap_free");
+    elephc_memoir::buffers::owned_bytes::emit_release(a.e, a.ret);
     a.label("table_released");
     a.note("-- the long options hash: an indexed array's projection or a retained hash --");
     load_unwound(&mut a, ret, LONG_OWNED);
@@ -283,7 +283,7 @@ fn allocate_table(a: &mut Asm<'_>) {
     a.add(ret, t0);
     a.addi(ret, 1);
     a.shl(ret, ENTRY_SHIFT);
-    a.call("__rt_heap_alloc");
+    elephc_memoir::buffers::owned_bytes::emit_allocate(a.e);
     a.store(ret, OPTS);
 }
 
@@ -372,7 +372,7 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.load(low, VALUE);
     a.load(high, VALUE_HIGH);
     a.load(tag, TAG);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, BOX);
     a.jmp("long_cast");
     a.label("long_mixed");
@@ -425,7 +425,7 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.note("-- keep a copy of the name in a new entry: the string form may be scratch --");
     a.mov(ret, t0);
     a.addi(ret, 1);
-    a.call("__rt_heap_alloc");
+    elephc_memoir::buffers::owned_bytes::emit_allocate(a.e);
     a.store(ret, NAME);
     a.load(t0, COUNT);
     entry_address(a, t1, t0);
@@ -916,7 +916,7 @@ fn finish(a: &mut Asm<'_>) {
     a.load_word(t1, t2, E_CHAR);
     a.bri(Cond::Ne, t1, 0, "free_skip");
     a.load_word(ret, t2, E_NAME);
-    a.call("__rt_heap_free");
+    elephc_memoir::buffers::owned_bytes::emit_release(a.e, a.ret);
     a.label("free_skip");
     a.load(t0, INDEX);
     a.addi(t0, 1);
@@ -924,13 +924,13 @@ fn finish(a: &mut Asm<'_>) {
     a.jmp("free_next");
     a.label("free_table");
     a.load(ret, OPTS);
-    a.call("__rt_heap_free");
+    elephc_memoir::buffers::owned_bytes::emit_release(a.e, a.ret);
     a.note("-- box the result; the box takes its own reference --");
     let [tag, low, high] = a.boxed;
     a.load(low, RESULT);
     a.li(high, 0);
     a.li(tag, TAG_HASH);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, BOX);
     a.load(ret, RESULT);
     a.call("__rt_decref_hash");

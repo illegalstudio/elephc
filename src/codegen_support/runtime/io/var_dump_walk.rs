@@ -1163,7 +1163,7 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_vd_val_obj");                                // recurse into the object walker
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // tag 10 = callable descriptor
     emitter.instruction("b.eq __rt_vd_val_callable");                           // render the descriptor as a Closure object
-    emitter.instruction("cmp x0, #9");                                          // tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
     emitter.instruction("b.eq __rt_vd_val_res");                                // render the resource line
     emitter.instruction("b __rt_vd_val_null");                                  // unsupported or null tags render NULL
 
@@ -1263,11 +1263,11 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // boxed Mixed cell pointer
     emitter.instruction("cbz x0, __rt_vd_val_null");                            // defensive: a null cell renders NULL
     // A declared untyped property that holds null keeps the in-band null sentinel (#2798).
-    abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x0, x9");                                          // is the slot the in-band null sentinel?
     emitter.instruction("b.eq __rt_vd_val_null");                               // it renders NULL, not a cell
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=inner tag, x1=lo, x2=hi
-    emitter.instruction("cmp x0, #9");                                          // a boxed resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // a boxed resource?
     emitter.instruction("b.ne __rt_vd_val_mixed_value");                        // other values redispatch
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the box pointer
     emitter.instruction("ldr w9, [x9, #-12]");                                  // the box's owner count is the resource's
@@ -1337,7 +1337,7 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_vd_val_obj_x86");                              // recurse into the object walker
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // tag 10 = callable descriptor
     emitter.instruction("je __rt_vd_val_callable_x86");                         // render the descriptor as a Closure object
-    emitter.instruction("cmp rax, 9");                                          // tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
     emitter.instruction("je __rt_vd_val_res_x86");                              // render the resource line
     emitter.instruction("jmp __rt_vd_val_null_x86");                            // unsupported or null tags render NULL
 
@@ -1444,11 +1444,11 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // defensive null-cell check
     emitter.instruction("jz __rt_vd_val_null_x86");                             // a null cell renders NULL
     // A declared untyped property that holds null keeps the in-band null sentinel (#2798).
-    abi::emit_load_int_immediate(emitter, "r11", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r11");
     emitter.instruction("cmp rax, r11");                                        // is the slot the in-band null sentinel?
     emitter.instruction("je __rt_vd_val_null_x86");                             // it renders NULL, not a cell
     emitter.instruction("call __rt_mixed_unbox");                               // rax=inner tag, rdi=lo, rdx=hi
-    emitter.instruction("cmp rax, 9");                                          // a boxed resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // a boxed resource?
     emitter.instruction("jne __rt_vd_val_mixed_value_x86");                     // other values redispatch
     emitter.instruction("mov rsi, rdx");                                        // resource subtype → resource line
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // reload the box pointer
@@ -1828,10 +1828,7 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
         emitter, "x3", ("x9", "w9"), ("x10", "w10"), ("x10", "x11"), "__rt_vd_hash_reference",
     );
-    emitter.instruction("cmp w9, #1");                                          // is the cell shared with a live alias?
-    emitter.instruction("b.ls __rt_vd_hash_value_ready");                       // a singleton reference prints as its value
-    emitter.instruction("mov x9, #1");                                          // request the `&` marker on this value line
-    emitter.instruction("str x9, [sp, #72]");                                   // publish the marker request
+    emitter.instruction("str x9, [sp, #72]");                                   // publish the logical reference count for the renderer
     emitter.label("__rt_vd_hash_value_ready");
     emitter.instruction("bl __rt_hash_entry_deref");                            // dereference a tag-11 cell for rendering
     emitter.instruction("str x3, [sp, #48]");                                   // save value low payload word
@@ -1920,9 +1917,7 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
         emitter, "rcx", ("r10", "r10d"), ("r11", "r11d"), ("r11", "rax"), "__rt_vd_hash_reference_x86",
     );
-    emitter.instruction("cmp r10d, 1");                                         // is the cell shared with a live alias?
-    emitter.instruction("jbe __rt_vd_hash_value_ready_x86");                    // a singleton reference prints as its value
-    emitter.instruction("mov QWORD PTR [rbp - 80], 1");                         // request the `&` marker on this value line
+    emitter.instruction("mov QWORD PTR [rbp - 80], r10");                       // publish the logical reference count for the renderer
     emitter.label("__rt_vd_hash_value_ready_x86");
     emitter.instruction("call __rt_hash_entry_deref");                          // dereference a tag-11 cell for rendering
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save value low payload word

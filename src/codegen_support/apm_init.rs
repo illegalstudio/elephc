@@ -48,7 +48,7 @@ pub(crate) fn emit_heap_peak_slot(emitter: &mut Emitter) {
     );
     abi::emit_store_reg_to_symbol(emitter, scratch, &target.extern_symbol("elephc_probe_heap_peak"), 0);
     // `_gc_peak` restarts at every bridge charge or release; the closed epochs' peak lives here.
-    abi::emit_symbol_address(emitter, scratch, "_gc_peak_all");
+    elephc_memoir::memory::emit_metric_address(emitter, scratch, elephc_memoir::memory::HeapMetric::ClosedEpochPeakBytes);
     abi::emit_store_reg_to_symbol(emitter, scratch, &target.extern_symbol("elephc_probe_heap_peak_all"), 0);
 }
 

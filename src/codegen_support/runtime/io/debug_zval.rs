@@ -59,77 +59,7 @@ const RESOURCE_MID_LEN: i64 = 11;
 /// both are 0 for a pointer that is not an exact live allocation base.
 /// Leaf helper; clobbers x9-x13 (x86_64: rcx, r8-r10).
 pub fn emit_vd_owner_count(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: vd_owner_count ---");
-    emitter.label_global("__rt_vd_owner_count");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("test dil, 7");                                     // allocation bases are 8-byte aligned
-        emitter.instruction("jnz __rt_vd_owner_count_none");                    // a misaligned pointer is no heap base
-        abi::emit_symbol_address(emitter, "r8", "_heap_buf");
-        emitter.instruction("mov r9, rdi");                                     // copy the pointer before deriving its heap offset
-        emitter.instruction("sub r9, r8");                                      // heap-relative byte offset (wraps high below the heap)
-        emitter.instruction("cmp r9, 16");                                      // the first payload follows a 16-byte header
-        emitter.instruction("jb __rt_vd_owner_count_none");                     // no payload starts this low
-        abi::emit_symbol_address(emitter, "r8", "_heap_off");
-        emitter.instruction("cmp r9, QWORD PTR [r8]");                          // is the offset inside the bump extent?
-        emitter.instruction("jae __rt_vd_owner_count_none");                    // outside the heap: static or foreign data
-        emitter.instruction("mov r10, r9");                                     // offset → bitmap byte index
-        emitter.instruction("shr r10, 6");                                      // one bitmap byte covers 64 heap bytes
-        abi::emit_symbol_address(emitter, "r8", "_heap_live_bases");
-        emitter.instruction("movzx r10d, BYTE PTR [r8 + r10]");                 // load the bitmap byte that owns this granule
-        emitter.instruction("mov rcx, r9");                                     // offset → granule bit index
-        emitter.instruction("shr rcx, 3");                                      // one bit per 8-byte granule
-        emitter.instruction("and ecx, 7");                                      // bit within the bitmap byte
-        emitter.instruction("shr r10d, cl");                                    // move this granule's bit to bit 0
-        emitter.instruction("test r10d, 1");                                    // is this an exact live allocation base?
-        emitter.instruction("jz __rt_vd_owner_count_none");                     // interior views and freed blocks carry no count
-        emitter.instruction("movzx edx, BYTE PTR [rdi - 8]");                   // uniform heap kind from the header's kind word
-        emitter.instruction("test edx, edx");                                   // kind 0 is a raw helper buffer
-        emitter.instruction("jz __rt_vd_owner_count_none");                     // raw buffers are not PHP values
-        emitter.instruction("mov eax, DWORD PTR [rdi - 12]");                   // 32-bit reference count from the header
-        emitter.instruction("cmp edx, 3");                                      // is it a hash?
-        emitter.instruction("jne __rt_vd_owner_count_done");                    // other kinds count every owner
-        emitter.instruction("sub rax, QWORD PTR [rdi + 48]");                   // a hash's pins are internal roots, not PHP owners
-        emitter.label("__rt_vd_owner_count_done");
-        emitter.instruction("ret");                                             // count in rax, kind in rdx
-        emitter.label("__rt_vd_owner_count_none");
-        emitter.instruction("xor eax, eax");                                    // no counter
-        emitter.instruction("xor edx, edx");                                    // no heap kind
-        emitter.instruction("ret");                                             // report an uncounted value
-        return;
-    }
-
-    emitter.instruction("tst x0, #7");                                          // allocation bases are 8-byte aligned
-    emitter.instruction("b.ne __rt_vd_owner_count_none");                       // a misaligned pointer is no heap base
-    abi::emit_symbol_address(emitter, "x9", "_heap_buf");
-    emitter.instruction("sub x10, x0, x9");                                     // heap-relative byte offset (wraps high below the heap)
-    emitter.instruction("cmp x10, #16");                                        // the first payload follows a 16-byte header
-    emitter.instruction("b.lo __rt_vd_owner_count_none");                       // no payload starts this low
-    abi::emit_symbol_address(emitter, "x11", "_heap_off");
-    emitter.instruction("ldr x11, [x11]");                                      // current bump extent
-    emitter.instruction("cmp x10, x11");                                        // is the offset inside the bump extent?
-    emitter.instruction("b.hs __rt_vd_owner_count_none");                       // outside the heap: static or foreign data
-    emitter.instruction("lsr x12, x10, #6");                                    // one bitmap byte covers 64 heap bytes
-    abi::emit_symbol_address(emitter, "x11", "_heap_live_bases");
-    emitter.instruction("ldrb w12, [x11, x12]");                                // load the bitmap byte that owns this granule
-    emitter.instruction("lsr x13, x10, #3");                                    // one bit per 8-byte granule
-    emitter.instruction("and x13, x13, #7");                                    // bit within the bitmap byte
-    emitter.instruction("lsr w12, w12, w13");                                   // move this granule's bit to bit 0
-    emitter.instruction("tbz w12, #0, __rt_vd_owner_count_none");               // interior views and freed blocks carry no count
-    emitter.instruction("ldrb w1, [x0, #-8]");                                  // uniform heap kind from the header's kind word
-    emitter.instruction("cbz w1, __rt_vd_owner_count_none");                    // raw helper buffers are not PHP values
-    emitter.instruction("ldr w9, [x0, #-12]");                                  // 32-bit reference count from the header
-    emitter.instruction("cmp x1, #3");                                          // is it a hash?
-    emitter.instruction("b.ne __rt_vd_owner_count_done");                       // other kinds count every owner
-    emitter.instruction("ldr x10, [x0, #48]");                                  // the hash's internal pins
-    emitter.instruction("sub x9, x9, x10");                                     // pins are internal roots, not PHP owners
-    emitter.label("__rt_vd_owner_count_done");
-    emitter.instruction("mov x0, x9");                                          // count in x0, kind in x1
-    emitter.instruction("ret");                                                 // return the owner count
-    emitter.label("__rt_vd_owner_count_none");
-    emitter.instruction("mov x0, #0");                                          // no counter
-    emitter.instruction("mov x1, #0");                                          // no heap kind
-    emitter.instruction("ret");                                                 // report an uncounted value
+    elephc_memoir::heap_refcount::emit_vd_owner_count(emitter);
 }
 
 /// `__rt_vd_refcount_open`: writes ` refcount(N` for the count in AArch64 x0 / x86_64 rdi;
@@ -380,7 +310,7 @@ pub fn emit_vd_mark_reference(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #1");                                          // is the cell shared with a live alias?
     emitter.instruction("b.ls __rt_vd_mark_reference_done");                    // a singleton reference prints as its value
     abi::emit_symbol_address(emitter, "x9", "_vd_ref_prefix");
-    emitter.instruction("mov x10, #1");                                         // one `&` before the value type
+    emitter.instruction("mov x10, #1");                                         // set the shared-reference marker
     emitter.instruction("str x10, [x9]");                                       // request the marker on this value line
     emitter.label("__rt_vd_mark_reference_done");
     emitter.instruction("ret");                                                 // return to caller

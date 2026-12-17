@@ -37,12 +37,12 @@ description: "Compiler internals for rewinddir(): lowering path, type checks, an
 ## Signature summary
 
 ```php
-function rewinddir(resource $dir_handle = null): void
+function rewinddir(resource $dir_handle): void
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes 0–1 arguments (1 optional).
+- **Arity**: takes exactly 1 argument.
 
 ## Eval interpreter (magician)
 

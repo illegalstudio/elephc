@@ -1,18 +1,18 @@
 ---
 title: "readdir()"
-description: "Reads the next entry from a directory handle, defaulting to the last directory opened."
+description: "Read entry from directory handle."
 ---
 
 ## readdir()
 
 ```php
-function readdir(resource $dir_handle = null): mixed
+function readdir(resource $dir_handle): mixed
 ```
 
-Reads the next entry from a directory handle, defaulting to the last directory opened.
+Read entry from directory handle.
 
 **Parameters**:
-- `$dir_handle` (`resource`), default `null`, optional
+- `$dir_handle` (`resource`)
 
 **Returns**: `mixed`
 

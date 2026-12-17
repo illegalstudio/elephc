@@ -404,6 +404,16 @@ pub fn emit_heap_alloc(emitter: &mut impl Emitter) {
         emitter.instruction("b __rt_throw_current");                            // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
+    if !emitter.phpext_output() {
+        // -- the full report, once: a second exhaustion while it runs takes the minimal message --
+        crate::abi::emit_symbol_address(emitter, "x9", "_heap_fatal_active");
+        emitter.instruction("ldr x10, [x9]");                                   // read the re-entry guard
+        emitter.instruction("cbnz x10, __rt_heap_exhausted_minimal");           // the report itself ran out of memory: fall back to the bare message
+        emitter.instruction("mov x10, #1");                                     // mark the report as running
+        emitter.instruction("str x10, [x9]");                                   // publish the guard before anything is written
+        emitter.instruction("b __rt_memory_fatal_report");                      // php-shaped report with location and trace (x0 = tried size); never returns
+    }
+    emitter.label("__rt_heap_exhausted_minimal");
     // Preserve the failed request across the two decimal conversions.
     crate::abi::emit_symbol_address(emitter, "x9", "_heap_fail_request");
     emitter.instruction("str x0, [x9]");                                        // remember the allocation size for the diagnostic
@@ -794,6 +804,16 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut impl Emitter) {
         emitter.instruction("jmp __rt_throw_current");                          // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
+    if !emitter.phpext_output() {
+        // -- the full report, once: a second exhaustion while it runs takes the minimal message --
+        crate::abi::emit_load_symbol_to_reg(emitter, "r10", "_heap_fatal_active", 0);
+        emitter.instruction("test r10, r10");                                   // read the re-entry guard
+        emitter.instruction("jnz __rt_heap_exhausted_minimal");                 // the report itself ran out of memory: fall back to the bare message
+        emitter.instruction("mov r10, 1");                                      // mark the report as running
+        crate::abi::emit_store_reg_to_symbol(emitter, "r10", "_heap_fatal_active", 0); // publish the guard before anything is written
+        emitter.instruction("jmp __rt_memory_fatal_report");                    // php-shaped report with location and trace (rax = tried size); never returns
+    }
+    emitter.label("__rt_heap_exhausted_minimal");
     // This fatal entry also accepts tail-branches. The process will exit without restoring rsp.
     emitter.instruction("and rsp, -16");                                        // align the stack for the decimal conversion calls
     // Preserve the failed request across the two decimal conversions.
