@@ -897,7 +897,7 @@ pub(crate) fn loop_null_assigned_local_names(
 }
 
 /// Collects local assignments from every statement in source traversal order.
-fn collect_value_assignments<'a>(
+pub(super) fn collect_value_assignments<'a>(
     statements: &'a [Stmt],
     out: &mut LoopWrites<'a>,
 ) {

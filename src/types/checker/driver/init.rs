@@ -133,6 +133,7 @@ impl Checker {
             // for the handful of tests that build a `Checker` directly.
             program_global_names: HashSet::new(),
             active_statics: HashSet::new(),
+            static_reentry_body: None,
             foreach_key_locals: HashSet::new(),
             proven_local_views: HashMap::new(),
             proof_scope_invalidations: Vec::new(),

@@ -3232,6 +3232,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             .copied()
             .unwrap_or(LocalKind::PhpLocal);
         let uses_global = self.uses_global_storage(name, previous_kind);
+        // A `static` local whose re-entry storage is boxed `Mixed` (see
+        // `crate::types::checker::static_reentry`) keeps that storage for every store: the next
+        // call reads it with no flow fact, so a value of another shape is boxed here, where the
+        // box gets its own owner, instead of re-typing the persistent slot.
+        let value = match previous_slot {
+            Some(slot)
+                if previous_kind == LocalKind::StaticLocal
+                    && !uses_global
+                    && self.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed
+                    && self.builder.value_php_type(value.value).codegen_repr() != PhpType::Mixed =>
+            {
+                self.box_value_as_mixed(value, PhpType::Mixed, span)
+            }
+            _ => value,
+        };
         let php_type = if uses_global {
             self.global_alias_type(name)
         } else if ref_cell_store_type

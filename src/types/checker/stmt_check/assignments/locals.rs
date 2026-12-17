@@ -1894,12 +1894,16 @@ pub(super) fn check_global(
 /// Type-checks a `static` variable declaration and registers it in the checker.
 ///
 /// Infers the type of the initializer expression, marks the variable as static in
-/// `checker.active_statics`, and inserts the inferred type into the local environment.
-/// Static variables retain their values across function calls.
+/// `checker.active_statics`, and inserts the storage type into the local environment.
+/// Static variables retain their values across function calls, so a later call re-enters
+/// the declaration with whatever the body stored: when that needs wider storage than the
+/// initializer's own type, the re-entry storage is the declaration's type and is recorded
+/// in `loop_storage_types` under the declaration's span for EIR lowering.
 pub(super) fn check_static_var(
     checker: &mut Checker,
     name: &str,
     init: &Expr,
+    span: crate::span::Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     // A `static` local's storage outlives the call, so its binding is never killable — record
@@ -1916,6 +1920,21 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    let ty = match super::super::super::static_reentry::static_reentry_storage(checker, name, &ty, env) {
+        Some(storage) => {
+            let scope = checker.current_loop_storage_scope.clone();
+            if !checker.loop_storage_types.contains_key(&(scope.clone(), span)) {
+                checker.loop_storage_scope_spans.entry(scope.clone()).or_default().push(span);
+            }
+            checker
+                .loop_storage_types
+                .entry((scope, span))
+                .or_default()
+                .insert(name.to_string(), storage.clone());
+            storage
+        }
+        None => ty,
+    };
     env.insert(name.to_string(), ty);
     Ok(())
 }
