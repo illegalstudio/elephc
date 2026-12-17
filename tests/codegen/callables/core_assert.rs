@@ -1241,7 +1241,7 @@ outer after
 /// A literal `call_user_func()` or `call_user_func_array()` of `ini_set()`, `ini_alter()` or
 /// `assert_options()` stores `assert.callback` as a direct call does, so the callback it names
 /// stays in the program even when nothing else calls it, and a failed assertion calls it as
-/// PHP 8.5.12 does (the `assert_options()` one once a later ini change binds it).
+/// PHP 8.5.12 does (the `assert_options()` one once a later ini change binds it, #2875).
 #[test]
 fn test_core_assert_callback_installed_through_call_user_func_is_kept() {
     let out = compile_and_run(
@@ -1344,7 +1344,7 @@ var_dump(assert(false, "string callee"));
 /// `forward_static_call()` and `forward_static_call_array()` of `ini_set()`, `ini_alter()` or
 /// `assert_options()` store `assert.callback` as `call_user_func*()` does, so callbacks named
 /// only there stay in the program and a failed assertion calls them as PHP 8.5.12 does (the
-/// `assert_options()` ones once a later ini change binds them).
+/// `assert_options()` ones once a later ini change binds them, #2875).
 #[test]
 fn test_core_assert_callback_installed_through_forward_static_call_is_kept() {
     let out = compile_and_run(

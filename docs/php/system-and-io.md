@@ -413,7 +413,7 @@ The differences from php-src:
   `assert_options()` stores through `call_user_func()`, `forward_static_call()`, a variable
   function or `eval()` is called only after a later direct `assert_options()` call or an
   `ini_set()`, `ini_alter()` or `ini_restore()` of `zend.assertions` or an `assert.*`
-  directive.
+  directive (#2875).
 - `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
   exception report (#2785).
 
