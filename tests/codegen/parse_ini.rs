@@ -975,6 +975,8 @@ echo $grown < 8 * 1024 * 1024 ? "linear\n" : "grew by $grown bytes\n";
     assert_eq!(output, "20000\nlinear\n");
 }
 
+/// Inside a namespace the call falls back to the global function, in any case, fully qualified
+/// with a qualified constant, and with named arguments that skip `$process_sections`.
 #[test]
 fn test_parse_ini_string_resolves_from_a_namespace() {
     let output = compile_and_run(
