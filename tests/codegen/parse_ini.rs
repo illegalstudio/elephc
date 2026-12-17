@@ -587,6 +587,23 @@ show($typed("n = 5", false, INI_SCANNER_TYPED));
 
 /// The function resolves from a namespace in any case, fully qualified or not, and takes named
 /// arguments in any order.
+/// A chain of adjacent quoted pieces grows one string instead of keeping a copy per piece: 20000
+/// pieces used to retain about 200 MB of intermediate text.
+#[test]
+fn test_parse_ini_string_concatenation_memory_is_linear() {
+    let output = compile_and_run(
+        r##"<?php
+$ini = "key=" . str_repeat('"x"', 20000);
+$before = memory_get_peak_usage();
+$result = parse_ini_string($ini);
+$grown = memory_get_peak_usage() - $before;
+echo strlen($result["key"]), "\n";
+echo $grown < 8 * 1024 * 1024 ? "linear\n" : "grew by $grown bytes\n";
+"##,
+    );
+    assert_eq!(output, "20000\nlinear\n");
+}
+
 #[test]
 fn test_parse_ini_string_resolves_from_a_namespace() {
     let output = compile_and_run(

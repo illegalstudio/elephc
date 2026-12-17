@@ -63,8 +63,13 @@ pub(super) const C_ERR_COUNT: usize = 208;
 pub(super) const C_ERR_SYMS: usize = 216;
 /// bison's `yyval`: the value the reduction being run produces.
 pub(super) const C_YYVAL: usize = 256;
+/// The arena string the last concatenation copied into, the bytes written to it and its
+/// capacity: a value that still ends there grows in place, as php-src's `zend_string_extend()`.
+pub(super) const C_GROW: usize = 288;
+pub(super) const C_GROW_LEN: usize = 296;
+pub(super) const C_GROW_CAP: usize = 304;
 /// The bytes of the context.
-pub(super) const C_SIZE: usize = 288;
+pub(super) const C_SIZE: usize = 312;
 
 /// The zero bytes after the input copy, php-src's `ZEND_MMAP_AHEAD`.
 pub(super) const PAD: usize = 32;

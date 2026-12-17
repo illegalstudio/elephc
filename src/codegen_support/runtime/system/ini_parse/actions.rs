@@ -18,6 +18,9 @@
 //!   at run time, and an array constant reads `Array` after PHP's "Array to string
 //!   conversion" warning.
 //! - A value stored in the result is persisted first; the arena strings die with the parse.
+//! - A concatenation copies into an arena string twice its length, and a later one whose left
+//!   side still ends that string appends in place (`C_GROW*`), so a chain of N pieces uses
+//!   memory linear in its length instead of keeping every intermediate copy.
 
 use super::layout::*;
 use super::ops::{self, CTX};
@@ -54,6 +57,8 @@ const CONCAT_SECOND: [i64; 6] = [18, 19, 24, 25, 30, 31];
 const CONCAT_THIRD: [i64; 2] = [26, 32];
 /// `$$ = $2`.
 const TAKE_SECOND: [i64; 3] = [23, 29, 39];
+/// The spare bytes a concatenation's copy reserves beyond twice its length.
+const GROW_MIN: u32 = 16;
 
 /// Emits both routines.
 pub(crate) fn emit_ini_actions(emitter: &mut Emitter) {
@@ -188,21 +193,46 @@ fn emit_strings(a: &mut Asm<'_>) {
     a.label("concat_both");
     a.add(t1, t3);
     a.store(t1, COUNT);
+    a.note("-- $1 still ends the string the last copy made, and the rest fits: append in place --");
+    a.load_word(t4, t2, V_A);
+    ops::ctx_load(a, t5, C_GROW);
+    a.br(Cond::Ne, t4, t5, "concat_copy");
+    ops::ctx_load(a, t5, C_GROW_LEN);
+    a.br(Cond::Ne, t3, t5, "concat_copy");
+    ops::ctx_load(a, t5, C_GROW_CAP);
+    a.br(Cond::Hi, t1, t5, "concat_copy");
+    a.mov(t0, t4);
+    a.store(t0, ROW);
+    a.mov(t1, t3);
+    a.jmp("concat_right");
+
+    a.label("concat_copy");
+    a.note("-- a copy with room to grow: a chain of pieces costs memory linear in its length --");
     let (context, size) = (a.arg(0), a.arg(1));
-    a.mov(size, t1);
+    a.load(size, COUNT);
+    a.shl(size, 1);
+    a.addi(size, GROW_MIN);
     a.load(context, CTX);
     a.call(super::memory::ALLOC);
     a.mov(t0, ret);
     a.store(t0, ROW);
+    ops::ctx_store(a, t0, C_GROW, t1);
+    a.load(t1, COUNT);
+    a.shl(t1, 1);
+    a.addi(t1, GROW_MIN);
+    ops::ctx_store(a, t1, C_GROW_CAP, t2);
+    a.load(t0, ROW);
     a.li(t1, 0);
     yyval(a, t2);
     a.load_word(t3, t2, V_A);
     a.load_word(t2, t2, V_B);
     a.append_bytes(t0, t1, t3, t2, [t4, t5]);
+    a.label("concat_right");
     a.load(t2, LEFT);
     a.load_word(t3, t2, V_A);
     a.load_word(t2, t2, V_B);
     a.append_bytes(t0, t1, t3, t2, [t4, t5]);
+    ops::ctx_store(a, t1, C_GROW_LEN, t2);
     a.load(t0, ROW);
     a.load(t1, COUNT);
     set_string(a, t0, t1, [t2, t3]);
