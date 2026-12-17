@@ -226,6 +226,11 @@ pub(super) fn static_array_callable_parts(
     let [class_expr, method_expr] = items else {
         return None;
     };
+    // `static::class` names the frame's called class, which only the run time knows: binding
+    // the lexical class here would run its implementation for a subclass that overrides it.
+    if matches!(&class_expr.kind, ExprKind::ClassConstant { receiver: StaticReceiver::Static }) {
+        return None;
+    }
     let class_name = static_callable_class_name(ctx, class_expr)?;
     let ExprKind::StringLiteral(method) = &method_expr.kind else {
         return None;

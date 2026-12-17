@@ -198,6 +198,8 @@ pub enum RuntimeFnId {
     Usort,
     CallUserFunc,
     CallUserFuncArray,
+    ForwardStaticCall,
+    ForwardStaticCallArray,
     CloneWith,
     ClassAlias,
     ClassExists,
@@ -2514,7 +2516,10 @@ impl RuntimeFnId {
                 )
             }
             RuntimeFnId::CallUserFunc => E::PURE,
-            RuntimeFnId::CallUserFuncArray => E::READS_HEAP,
+            // `forward_static_call()` throws php's `Error` outside a class scope whatever its
+            // callback does, so a call with a pure callback is still observable.
+            RuntimeFnId::ForwardStaticCall => E::MAY_THROW,
+            RuntimeFnId::CallUserFuncArray | RuntimeFnId::ForwardStaticCallArray => E::READS_HEAP,
             _ => self.effects(),
         }
     }
@@ -3213,7 +3218,9 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::ArrayMap
             | RuntimeFnId::CallUserFunc
-            | RuntimeFnId::CallUserFuncArray => Some(0),
+            | RuntimeFnId::CallUserFuncArray
+            | RuntimeFnId::ForwardStaticCall
+            | RuntimeFnId::ForwardStaticCallArray => Some(0),
             RuntimeFnId::ArrayFilter
             | RuntimeFnId::ArrayReduce
             | RuntimeFnId::ArrayWalk
@@ -4002,6 +4009,8 @@ impl RuntimeFnId {
             RuntimeFnId::Usort => "usort",
             RuntimeFnId::CallUserFunc => "call_user_func",
             RuntimeFnId::CallUserFuncArray => "call_user_func_array",
+            RuntimeFnId::ForwardStaticCall => "forward_static_call",
+            RuntimeFnId::ForwardStaticCallArray => "forward_static_call_array",
             RuntimeFnId::CloneWith => "clone",
             RuntimeFnId::ClassAlias => "class_alias",
             RuntimeFnId::ClassExists => "class_exists",

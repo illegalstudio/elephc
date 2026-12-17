@@ -38,7 +38,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
 }
 
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
-fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
         return value;
     }
@@ -69,6 +69,17 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
         crate::filter_prelude::strict::wrapper_name(canonical).unwrap_or(canonical)
     } else {
         canonical
+    };
+    // `forward_static_call*()` is `call_user_func*()` unless its static method callback keeps
+    // the caller's called class.
+    let forwarded_args;
+    let (canonical, args) = match super::forward_static_calls::lower_forward_static_call(ctx, canonical, args, expr) {
+        super::forward_static_calls::ForwardStaticCall::Lowered(value) => return value,
+        super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
+            forwarded_args = positional;
+            (equivalent, forwarded_args.as_slice())
+        }
+        super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
     };
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;

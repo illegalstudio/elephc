@@ -443,6 +443,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// ordinary constructor calls nested in the forwarded arguments on the calling file's
     /// own `strict_types` mode.
     pub(crate) reflected_invoke_call_span: Option<Span>,
+    /// The calling file's `strict_types` mode while a `forward_static_call*()` call is lowered
+    /// in the coercive mode its callback is bound in. `lower_expr` takes it for the next
+    /// expression it lowers (the callback, then each argument), so those are evaluated in the
+    /// caller's own mode, and puts it back once that expression is lowered.
+    pub(crate) caller_argument_strict_types: Option<bool>,
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
@@ -965,6 +970,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             call_description: None,
             exact_binding_call_site: None,
             reflected_invoke_call_span: None,
+            caller_argument_strict_types: None,
             call_site_span: None,
             pending_receiver_layout: None,
             scalar_guard_deferral: None,

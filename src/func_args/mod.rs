@@ -29,9 +29,11 @@
 mod build;
 mod walk;
 
+use std::collections::HashSet;
+
 use crate::errors::CompileError;
-use crate::names::Name;
-use crate::parser::ast::{ClassMethod, Program, Stmt, StmtKind};
+use crate::names::{php_symbol_key, Name};
+use crate::parser::ast::{Program, Stmt, StmtKind};
 use crate::types::FunctionSig;
 
 /// Name of the hidden variadic parameter that collects the surplus positional arguments.
@@ -137,7 +139,8 @@ fn desugar_on_compiler_stack(program: Program) -> Result<Program, CompileError> 
     if !rewrite_introspection && !capture_all_frames {
         return Ok(program);
     }
-    let mut rewriter = walk::Rewriter::new(capture_all_frames, rewrite_introspection);
+    let mut rewriter = walk::Rewriter::new(capture_all_frames, rewrite_introspection)
+        .with_declared_forwarders(declared_forwarding_functions(&program));
     rewriter.walk_stmts(&mut program);
     match rewriter.into_errors() {
         errors if errors.is_empty() => Ok(program),
@@ -197,7 +200,7 @@ pub(crate) fn sig_has_hidden_argc_param(sig: &FunctionSig) -> bool {
         .any(|(name, _)| name == HIDDEN_ARGC_PARAM)
 }
 
-/// Returns whether the program declares a function or method named after one of the three
+/// Returns whether the program declares a function named after one of the three
 /// introspection constructs.
 ///
 /// PHP resolves an unqualified call inside a namespace to the namespaced function when one
@@ -206,91 +209,144 @@ pub(crate) fn sig_has_hidden_argc_param(sig: &FunctionSig) -> bool {
 /// constructs stay unsupported in that one program, which is exactly the behaviour before
 /// this pass existed.
 fn program_declares_introspection_name(program: &[Stmt]) -> bool {
-    program.iter().any(stmt_declares_introspection_name)
+    let mut collides = false;
+    visit_declared_function_names(program, &mut |name| collides |= declared_name_collides(name));
+    collides
 }
 
-/// Returns whether a statement — or any statement nested inside it — declares a function
-/// or method whose name collides with one of the three introspection constructs.
-fn stmt_declares_introspection_name(stmt: &Stmt) -> bool {
-    match &stmt.kind {
-        StmtKind::FunctionDecl { name, body, .. } => {
-            declared_name_collides(name) || body.iter().any(stmt_declares_introspection_name)
+/// Returns the keys of the functions named `forward_static_call` or
+/// `forward_static_call_array` the program declares in a namespace: a call spelled like the
+/// builtin there resolves to the user function.
+fn declared_forwarding_functions(program: &[Stmt]) -> HashSet<String> {
+    let mut declared = HashSet::new();
+    visit_bound_function_names(program, &mut |name| {
+        let segment = name.rsplit('\\').next().unwrap_or(name);
+        if segment.eq_ignore_ascii_case("forward_static_call")
+            || segment.eq_ignore_ascii_case("forward_static_call_array")
+        {
+            declared.insert(php_symbol_key(name.trim_start_matches('\\')));
         }
-        StmtKind::ClassDecl { methods, .. }
-        | StmtKind::EnumDecl { methods, .. }
-        | StmtKind::InterfaceDecl { methods, .. }
-        | StmtKind::TraitDecl { methods, .. } => methods.iter().any(method_declares_introspection_name),
-        StmtKind::NamespaceBlock { body, .. }
-        | StmtKind::Synthetic(body)
-        | StmtKind::IncludeOnceGuard { body, .. }
-        | StmtKind::While { body, .. }
-        | StmtKind::DoWhile { body, .. }
-        | StmtKind::Foreach { body, .. } => body.iter().any(stmt_declares_introspection_name),
-        StmtKind::If {
-            then_body,
-            elseif_clauses,
-            else_body,
-            ..
-        } => {
-            then_body.iter().any(stmt_declares_introspection_name)
-                || elseif_clauses
-                    .iter()
-                    .any(|(_, body)| body.iter().any(stmt_declares_introspection_name))
-                || else_body
-                    .as_ref()
-                    .is_some_and(|body| body.iter().any(stmt_declares_introspection_name))
+    });
+    declared
+}
+
+/// Calls `visit` with the name of every function a call can resolve to at compile time: the
+/// declarations name resolution binds (`collect_symbols`), at the top level, in namespaces and
+/// in `if` branches. An included function is bound through its `FunctionVariantGroup`, whose
+/// name is the public one.
+///
+/// A function declared anywhere else (a function or method body, a loop, an `ifdef`, a
+/// `switch`, a `try`, a `declare` block or an included file's conditional) is not bound, so a
+/// call spelled like it in the global namespace still names the builtin.
+fn visit_bound_function_names(stmts: &[Stmt], visit: &mut dyn FnMut(&str)) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::FunctionDecl { name, .. } | StmtKind::FunctionVariantGroup { name, .. } => visit(name),
+            StmtKind::NamespaceBlock { body, .. } => visit_bound_function_names(body, visit),
+            StmtKind::If {
+                then_body,
+                elseif_clauses,
+                else_body,
+                ..
+            } => {
+                visit_bound_function_names(then_body, visit);
+                for (_, body) in elseif_clauses {
+                    visit_bound_function_names(body, visit);
+                }
+                if let Some(body) = else_body {
+                    visit_bound_function_names(body, visit);
+                }
+            }
+            _ => {}
         }
-        StmtKind::IfDef {
-            then_body,
-            else_body,
-            ..
-        } => {
-            then_body.iter().any(stmt_declares_introspection_name)
-                || else_body
-                    .as_ref()
-                    .is_some_and(|body| body.iter().any(stmt_declares_introspection_name))
-        }
-        StmtKind::For {
-            init, update, body, ..
-        } => {
-            init.as_deref().is_some_and(stmt_declares_introspection_name)
-                || update.as_deref().is_some_and(stmt_declares_introspection_name)
-                || body.iter().any(stmt_declares_introspection_name)
-        }
-        StmtKind::Switch { cases, default, .. } => {
-            cases
-                .iter()
-                .any(|(_, body)| body.iter().any(stmt_declares_introspection_name))
-                || default
-                    .as_ref()
-                    .is_some_and(|body| body.iter().any(stmt_declares_introspection_name))
-        }
-        StmtKind::Try {
-            try_body,
-            catches,
-            finally_body,
-        } => {
-            try_body.iter().any(stmt_declares_introspection_name)
-                || catches
-                    .iter()
-                    .any(|catch| catch.body.iter().any(stmt_declares_introspection_name))
-                || finally_body
-                    .as_ref()
-                    .is_some_and(|body| body.iter().any(stmt_declares_introspection_name))
-        }
-        // Remaining statements cannot introduce a function declaration. A closure body can,
-        // but a function declared inside a closure only becomes visible once the closure
-        // runs, so it can never be the compile-time resolution target of a call this pass
-        // rewrites.
-        _ => false,
     }
 }
 
-/// Returns whether a class/trait/interface/enum method body declares a function whose name
-/// collides with one of the three introspection constructs. The method's own name cannot
-/// collide: methods are reached through `->`/`::` call syntax, never as free functions.
-fn method_declares_introspection_name(method: &ClassMethod) -> bool {
-    method.body.iter().any(stmt_declares_introspection_name)
+/// Calls `visit` with the name of every function a statement list declares, including the
+/// declarations nested in function and method bodies, namespaces, conditionals, loops,
+/// `switch` and `try`.
+///
+/// A closure body can declare a function too, but that function only becomes visible once the
+/// closure runs, so it can never be the compile-time resolution target of a call this pass
+/// rewrites. A method's own name is never visited: methods are reached through `->`/`::` call
+/// syntax, never as free functions.
+fn visit_declared_function_names(stmts: &[Stmt], visit: &mut dyn FnMut(&str)) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::FunctionDecl { name, body, .. } => {
+                visit(name);
+                visit_declared_function_names(body, visit);
+            }
+            StmtKind::ClassDecl { methods, .. }
+            | StmtKind::EnumDecl { methods, .. }
+            | StmtKind::InterfaceDecl { methods, .. }
+            | StmtKind::TraitDecl { methods, .. } => {
+                for method in methods {
+                    visit_declared_function_names(&method.body, visit);
+                }
+            }
+            StmtKind::NamespaceBlock { body, .. }
+            | StmtKind::Synthetic(body)
+            | StmtKind::IncludeOnceGuard { body, .. }
+            | StmtKind::While { body, .. }
+            | StmtKind::DoWhile { body, .. }
+            | StmtKind::Foreach { body, .. } => visit_declared_function_names(body, visit),
+            StmtKind::If {
+                then_body,
+                elseif_clauses,
+                else_body,
+                ..
+            } => {
+                visit_declared_function_names(then_body, visit);
+                for (_, body) in elseif_clauses {
+                    visit_declared_function_names(body, visit);
+                }
+                if let Some(body) = else_body {
+                    visit_declared_function_names(body, visit);
+                }
+            }
+            StmtKind::IfDef {
+                then_body,
+                else_body,
+                ..
+            } => {
+                visit_declared_function_names(then_body, visit);
+                if let Some(body) = else_body {
+                    visit_declared_function_names(body, visit);
+                }
+            }
+            StmtKind::For {
+                init, update, body, ..
+            } => {
+                for clause in [init.as_deref(), update.as_deref()].into_iter().flatten() {
+                    visit_declared_function_names(std::slice::from_ref(clause), visit);
+                }
+                visit_declared_function_names(body, visit);
+            }
+            StmtKind::Switch { cases, default, .. } => {
+                for (_, body) in cases {
+                    visit_declared_function_names(body, visit);
+                }
+                if let Some(body) = default {
+                    visit_declared_function_names(body, visit);
+                }
+            }
+            StmtKind::Try {
+                try_body,
+                catches,
+                finally_body,
+            } => {
+                visit_declared_function_names(try_body, visit);
+                for catch in catches {
+                    visit_declared_function_names(&catch.body, visit);
+                }
+                if let Some(body) = finally_body {
+                    visit_declared_function_names(body, visit);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Returns whether a declared function name collides with one of the three introspection

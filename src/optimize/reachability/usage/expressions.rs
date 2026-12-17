@@ -350,9 +350,13 @@ impl Scanner<'_> {
             "function_exists" => self.literal_function_or_hazard(first),
             "get_defined_functions" => self.usage.hazards.enumerates_functions = true,
             "array_map" => self.scan_array_map_class_introspection(&normalized),
-            "is_callable" | "call_user_func" | "call_user_func_array" => {
+            "is_callable" | "call_user_func" | "call_user_func_array" | "forward_static_call"
+            | "forward_static_call_array" => {
                 self.callable_or_hazard(first);
-                self.scan_call_user_func_class_introspection(&key, &normalized);
+                self.scan_call_user_func_class_introspection(
+                    crate::builtins::call_user_func_equivalent(&key),
+                    &normalized,
+                );
             }
             "method_exists" => self.method_exists(args),
             "get_class_methods" => self.usage.hazards.dynamic_method = true,
@@ -1486,6 +1490,8 @@ mod tests {
         "array_walk_recursive",
         "call_user_func",
         "call_user_func_array",
+        "forward_static_call",
+        "forward_static_call_array",
         "iterator_apply",
         "mb_ereg_replace_callback",
         "ob_start",
