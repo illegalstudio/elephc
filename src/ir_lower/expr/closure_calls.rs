@@ -133,7 +133,7 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
         expr.span,
     );
     let reference_property_guard_mark = ctx.reference_property_guards.len();
-    begin_call_argument_evaluation(ctx);
+    begin_call_argument_evaluation_for_args(ctx, args);
     let mut arg_values = lower_bound_method_args(
         ctx, instance_signature.as_ref(), args, instance_guard_description, expr.span,
     );

@@ -574,7 +574,7 @@ pub(super) fn lower_method_call(
     emit_native_factory_method_lookup(ctx, object, method, expr.span);
     let mut operands = vec![object.value];
     let reference_property_guard_mark = ctx.reference_property_guards.len();
-    begin_call_argument_evaluation(ctx);
+    begin_call_argument_evaluation_for_args(ctx, args);
     ctx.call_argument_evaluation_scopes
         .last_mut()
         .expect("call argument scope")

@@ -251,7 +251,7 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         None
     };
     let reference_property_guard_mark = ctx.reference_property_guards.len();
-    begin_call_argument_evaluation(ctx);
+    begin_call_argument_evaluation_for_args(ctx, args);
     if !is_extern && !is_user_function
         && matches!(
             php_symbol_key(canonical.trim_start_matches('\\')).as_str(),
