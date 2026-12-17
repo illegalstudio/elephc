@@ -208,7 +208,21 @@ pub(super) fn stabilize_loop_storage(
             incoming.push((name.to_string(), PhpType::Void));
         }
     }
-    let contracts = analysis.contracts;
+    let mut contracts = analysis.contracts;
+    // A reference-bound local (captured `use (&$t)` or bound with `=&`) lives in a reference
+    // cell the loop-entry box cannot retype, so it keeps the handling it had before the
+    // null-store contract (`scalar_null_store_contract`).
+    contracts.retain(|(name, contract)| {
+        let raw_scalar_entry = snapshot.get(name).is_some_and(|entry| {
+            matches!(entry.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+        });
+        !(raw_scalar_entry
+            && *contract == PhpType::Mixed
+            && !tagged_integer_locals.contains(name)
+            && (checker.by_ref_captured_locals.contains(name)
+                || evidence.references.iter().any(|reference| reference == name)
+                || backedges.references.iter().any(|reference| reference == name)))
+    });
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {
