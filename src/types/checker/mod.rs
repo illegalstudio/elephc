@@ -54,6 +54,7 @@ mod promotable_arrays;
 mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
+mod static_reentry;
 mod stmt_check;
 mod type_compat;
 /// yield_validation
@@ -416,6 +417,12 @@ pub(crate) struct Checker {
     pub program_global_names: HashSet<String>,
     /// Names introduced via `static` declarations in the current local scope.
     pub active_statics: HashSet<String>,
+    /// The function-like body being checked, kept only while it declares a `static` local.
+    ///
+    /// Calling the function again re-enters every `static` with whatever the previous call
+    /// stored, which is a back edge from the end of the body to the declaration. The static
+    /// declaration runs the loop-storage fixed point over this body to type that edge.
+    pub static_reentry_body: Option<std::rc::Rc<Vec<crate::parser::ast::Stmt>>>,
     /// Names bound as `foreach` loop keys in the current function/closure scope.
     /// A foreach key is a boxed `Mixed` cell at runtime (`Op::IterCurrentKey`)
     /// even when the checker types it as `Int`/`Str` from the source array, so an
