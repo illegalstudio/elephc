@@ -4,7 +4,9 @@
   "pending": {
     "9f261ddcce345ac78577a3c04a3701282807ebcb": {
       "first_seen": 1797539453,
-      "attempts": 0
+      "attempts": 0,
+      "last_observed": 1797539453,
+      "runs": []
     }
   },
   "completed": [
