@@ -355,8 +355,12 @@ type, and the static's slot in EIR (`lower_static_var()`, through
 storage instead of the initializer's own type. A later call has no flow fact
 that tells two shapes apart, so any value the storage cannot hold widens it to
 boxed `Mixed`: a scalar of another type, `null` into a scalar, array or object
-static, an `unset()`, and an array whose layout or element payload the body
-changes at all. A static only ever written with its initializer's
+static, and an array whose layout or element payload the body changes at all.
+A static the body `unset()`s keeps its initializer's storage: `unset` still lowers
+as a store through the static's slot rather than detaching the name, so a rebinding
+afterwards is rejected (`cannot reassign`) instead of leaking into the next call.
+An object static updated by `++`/`--` also keeps its object slot, so the object's
+own operator still applies. A static only ever written with its initializer's
 representation (`static $n = 0; $n++;`) keeps its native slot, and so does an
 `int` static updated by `+`, `-` or `*` of two integers (`$n = $n + 1`), so
 counters do not pay for boxing. Such a counter's overflow to `float` is not carried

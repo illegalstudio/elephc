@@ -157,9 +157,8 @@ pub(super) fn static_reentry_storage(
     }
     let mut arithmetic_env = analysis.fixed.clone();
     arithmetic_env.insert(name.to_string(), init_ty.clone());
-    let stores_unrepresentable = evidence.unbind_all
-        || (evidence.unbound.contains(name) && !storage_holds(&storage, &PhpType::Void))
-        || evidence.values.iter().filter(|(target, _)| *target == name).any(|(_, value)| {
+    let stores_unrepresentable =
+        evidence.values.iter().filter(|(target, _)| *target == name).any(|(_, value)| {
             let stored = match value {
                 // `+`, `-` or `*` of two integers (the static as initialized, every other local
                 // at the body's fixed point, so a reassigned operand counts),
@@ -183,15 +182,24 @@ pub(super) fn static_reentry_storage(
     // keeps the old handling and its diagnostic (`reject_unboxable_native_incdec`).
     let increments_object = evidence.values.iter().any(|(target, value)| {
         *target == name && matches!(value, AssignedValue::Increment(_))
-    }) && evidence.values.iter().filter(|(target, _)| *target == name).any(|(_, value)| {
-        matches!(value, AssignedValue::Expr(expr)
-            if matches!(infer(expr, &analysis.fixed), Some(PhpType::Object(_))))
-    });
+    }) && (matches!(init_ty, PhpType::Object(_))
+        || evidence.values.iter().filter(|(target, _)| *target == name).any(|(_, value)| {
+            matches!(value, AssignedValue::Expr(expr)
+                if matches!(infer(expr, &analysis.fixed), Some(PhpType::Object(_))))
+        }));
     if increments_object {
         storage = init_ty.clone();
     }
     if stores_unrepresentable && !increments_object {
         storage = PhpType::Mixed;
+        array_flow = None;
+    }
+    // `unset()` of a static still lowers as a store through the static's slot, so a later
+    // rebinding would write into the value the next call reads (PHP detaches the name and
+    // keeps the static). Such a static keeps the old handling and its `cannot reassign`
+    // diagnostic until `unset` detaches the binding.
+    if evidence.unbind_all || evidence.unbound.contains(name) {
+        storage = init_ty.clone();
         array_flow = None;
     }
     // A `null` initializer whose contract is a nullable pointer word is left to the existing
@@ -291,8 +299,18 @@ fn passed_by_reference(checker: &Checker, evidence: &LoopWrites<'_>, name: &str)
         else {
             return false;
         };
-        args.iter().enumerate().any(|(index, arg)| {
-            matches!(&arg.kind, ExprKind::Variable(arg_name) if arg_name == name)
+        args.iter().enumerate().any(|(position, arg)| {
+            // A named argument binds the parameter it names, wherever it is written.
+            let (index, value) = match &arg.kind {
+                ExprKind::NamedArg { name: param, value } => {
+                    match sig.params.iter().position(|(declared, _)| declared == param) {
+                        Some(index) => (index, value.as_ref()),
+                        None => return false,
+                    }
+                }
+                _ => (position, arg),
+            };
+            matches!(&value.kind, ExprKind::Variable(arg_name) if arg_name == name)
                 && sig.ref_params.get(index.min(sig.ref_params.len().saturating_sub(1))).copied().unwrap_or(false)
                 && (index < sig.params.len() || sig.variadic.is_some())
         })

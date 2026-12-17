@@ -2129,11 +2129,10 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
     expect_no_error("<?php $a = 1; $r =& $a; unset($a); $a = \"x\";");
 }
 
-/// A static local that is unset and rebound to another type is accepted: its re-entry storage
-/// is boxed (`static_reentry`), and the runtime result is covered by the codegen bundle.
+/// Static locals are never killable.
 #[test]
-fn test_static_local_unset_and_rebind_is_accepted() {
-    expect_no_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();");
+fn test_static_local_not_killable() {
+    expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "cannot reassign");
 }
 
 /// Global-bound locals are never killable.
