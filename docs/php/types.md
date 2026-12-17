@@ -434,13 +434,14 @@ echo takesInt(" 42 ");   // 42   — PHP allows surrounding whitespace
 echo takesFloat("1e3");  // 1000
 ```
 
-**Rejected at compile time.** Every remaining `float`/`string` → `int` and `string` → `float` binding is a compile error naming the PHP behaviour, because PHP decides those cases at run time with a channel elephc does not have at a parameter boundary:
+**Checked at run time.** A runtime-valued `float` or `string` bound to an `int` parameter, or a runtime `string` bound to a `float` parameter, is checked when the call runs, as a `mixed` argument is: a numeric value converts, a fractional float (or float string) at an `int` parameter emits PHP's `Deprecated: Implicit conversion ... loses precision` and passes the truncated value, and a non-numeric string throws `TypeError`. The same applies to the callback of `call_user_func()` and `call_user_func_array()`.
 
-- A **lossy** conversion. PHP emits `Deprecated: Implicit conversion from float 5.5 to int loses precision` and passes `5`; elephc has no runtime deprecation channel (the same gap documented for `++`/`--` below), so it refuses rather than dropping the notice.
-- A **non-numeric or partially numeric** string. PHP throws `TypeError` — note this differs from the `(int)` cast, where `(int)"42abc"` is `42`.
-- A **runtime-valued** `float` or `string`. Which of the three PHP outcomes applies is only knowable at run time.
+**Rejected at compile time.** A literal whose binding PHP would not accept silently is a compile error naming the PHP behaviour:
 
-Add the explicit cast the call site means — `takesInt((int) $f)`, `takesFloat((float) $s)` — or `intval()`/`floatval()`.
+- A **lossy** literal. `takesInt(5.5)`: PHP emits `Deprecated: Implicit conversion from float 5.5 to int loses precision` and passes `5`.
+- A **non-numeric or partially numeric** string literal. PHP throws `TypeError` — note this differs from the `(int)` cast, where `(int)"42abc"` is `42`.
+
+Add the explicit cast the call site means — `takesInt((int) 5.5)` — or `intval()`/`floatval()`.
 
 **Not covered.** Coercive binding applies to by-value declared parameters of user-declared functions, methods, static methods and constructors:
 

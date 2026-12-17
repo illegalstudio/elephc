@@ -288,6 +288,15 @@ impl Checker {
                 Ok(())
             }
             ParamBinding::ObjectGuard => Ok(()),
+            ParamBinding::NeedsRuntimeCheck(_)
+                if crate::types::param_binding::numeric_param_checked_from_box(expected, actual) =>
+            {
+                // A runtime float or string bound to `int`/`float`: lowering boxes it, and the
+                // call boundary's scalar guard applies PHP's numeric-string rules, the lossy
+                // conversion deprecation and the `TypeError`, as for a `mixed` argument.
+                self.record_scalar_guard_arg_site(arg.span);
+                Ok(())
+            }
             ParamBinding::Deprecated(detail)
             | ParamBinding::TypeError(detail)
             | ParamBinding::NeedsRuntimeCheck(detail) => Err(Self::param_binding_error(

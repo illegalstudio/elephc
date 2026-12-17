@@ -1017,7 +1017,7 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     let value = if by_reference {
         value
     } else {
-        super::scalar_param_guards::box_recorded_array_argument(ctx, sig, index, value, arg)
+        super::scalar_param_guards::box_recorded_guard_argument(ctx, sig, index, value, arg)
     };
     if !by_reference {
         if let Some(source) = super::scalar_param_guards::deferred_guard_source(ctx, arg) {

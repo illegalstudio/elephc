@@ -11,8 +11,9 @@
 //!
 //! Key details:
 //! - Only boxed `mixed`/union storage is checked; a statically typed argument emits nothing.
-//!   The one exception is an array at a site the checker recorded: it is boxed first, so the
-//!   check refuses it (`box_recorded_array_argument`).
+//!   The exceptions are an array, and a string or float bound to `int`/`float`, at a site the
+//!   checker recorded: it is boxed first, so the check refuses or converts it
+//!   (`box_recorded_guard_argument`).
 //! - The check is one `Op::ScalarParamGuard` (no new basic block): codegen keeps the tag test
 //!   inline and the `TypeError` construction in the function's out-of-line cold section. For
 //!   `int`/`float` it also yields the converted value (PHP's numeric-string and float rules).
@@ -282,8 +283,9 @@ pub(super) fn guarded_scalar_param(
     needed.then(|| declared.clone())
 }
 
-/// Boxes an argument lowering knows to be an array when the checker recorded it for a runtime
-/// scalar check, so that check runs and refuses it.
+/// Boxes an argument the checker recorded for a runtime scalar check when lowering holds it
+/// unboxed, so that check runs: an array, which it refuses, or a string or float bound to
+/// `int`/`float`, which it converts with PHP's coercive rules.
 ///
 /// The checker types a local by everything stored into it on the paths that reach a join, while
 /// lowering types each copy of the code after the join from the arm it was sunk into. An
@@ -291,7 +293,7 @@ pub(super) fn guarded_scalar_param(
 /// path where no other store ran: `$m = [1]; if ($c) { $m = $v; } f($m);` with a `string`
 /// parameter. A statically typed argument emits no guard, so the array pointer used to be
 /// passed as the declared scalar, and the callee read the array header as its value.
-pub(super) fn box_recorded_array_argument(
+pub(super) fn box_recorded_guard_argument(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     index: usize,
@@ -299,11 +301,25 @@ pub(super) fn box_recorded_array_argument(
     arg: &Expr,
 ) -> LoweredValue {
     let is_array = matches!(value.ir_type, IrType::Heap(IrHeapKind::Array | IrHeapKind::Hash));
-    if !is_array || ctx.call_description.is_none() || !ctx.scalar_guard_arg_sites.contains(&arg.span) {
+    let is_numeric_source = matches!(value.ir_type, IrType::Str | IrType::F64);
+    if !(is_array || is_numeric_source)
+        || ctx.call_description.is_none()
+        || !ctx.scalar_guard_arg_sites.contains(&arg.span)
+    {
         return value;
     }
     match crate::types::param_binding::runtime_scalar_guard_param(sig, index) {
-        Some(declared) if !matches!(declared, PhpType::Union(_)) => {
+        Some(declared) if is_array && !matches!(declared, PhpType::Union(_)) => {
+            ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span))
+        }
+        // A runtime string or float the checker accepted for `int`/`float`: the guard
+        // converts the box with PHP's coercive rules.
+        Some(declared)
+            if crate::types::param_binding::numeric_param_checked_from_box(
+                declared,
+                &ctx.builder.value_php_type(value.value),
+            ) =>
+        {
             ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span))
         }
         _ => value,
