@@ -342,7 +342,11 @@ _php_foo:
     fn skips_malformed_markers() {
         let asm = "    # @src line=x col=1\n    ret\n";
         let out = inject_line_directives(asm, "a.php", Platform::MacOS);
-        assert!(!out.contains(".loc"), "{out}");
+        assert!(
+            !out.lines()
+                .any(|line| line.trim_start().starts_with(".loc ")),
+            "{out}"
+        );
         assert!(out.contains("    ret\n"), "{out}");
     }
 

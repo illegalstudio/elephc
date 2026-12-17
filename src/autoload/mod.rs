@@ -213,7 +213,7 @@ fn load_autoloaded_file(
     defines: &HashSet<String>,
     known_functions: &[String],
 ) -> Result<(Program, Vec<PathBuf>), CompileError> {
-    let content = std::fs::read_to_string(path).map_err(|e| {
+    let content = crate::attestation::input_hash::read_source_to_string(path).map_err(|e| {
         CompileError::new(
             Span::dummy(),
             &format!("Autoload: cannot read '{}': {}", path.display(), e),

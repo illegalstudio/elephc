@@ -218,6 +218,7 @@ mod tests {
     fn hosted_engine_archive_keeps_bridge_identity_after_extensions() {
         let package = |name: &str, archive: &str| ResolvedNativePackage {
             package: name.to_string(),
+            version: None,
             artifact_root: PathBuf::from("/cache"),
             archives: vec![PathBuf::from(archive)],
             system_libraries: Vec::new(),
@@ -246,6 +247,7 @@ mod tests {
     fn managed_pcre2_plan_preserves_catalog_archive_order() {
         let package = ResolvedNativePackage {
             package: "pcre2".to_string(),
+            version: None,
             artifact_root: PathBuf::from("/cache/pcre2"),
             archives: vec![
                 PathBuf::from("/cache/pcre2/lib/libelephc_pcre2_shim.a"),
@@ -297,6 +299,7 @@ mod tests {
     fn managed_archives_survive_an_earlier_system_library_of_the_same_name() {
         let managed = |name: &str, archives: &[&str]| ResolvedNativePackage {
             package: name.to_string(),
+            version: None,
             artifact_root: PathBuf::from(format!("/cache/{name}")),
             archives: archives.iter().map(PathBuf::from).collect(),
             system_libraries: Vec::new(),
@@ -368,6 +371,7 @@ mod tests {
     fn managed_libxml2_follows_the_xml_bridge_in_shim_then_library_order() {
         let package = ResolvedNativePackage {
             package: "libxml2".to_string(),
+            version: None,
             artifact_root: PathBuf::from("/cache/libxml2"),
             archives: vec![
                 PathBuf::from("/cache/libxml2/lib/libelephc_libxml2_shim.a"),

@@ -8,6 +8,7 @@
 //! - Assembly-only output returns before runtime-object preparation, native resolution, assembly, and linking.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use super::*;
 
@@ -29,6 +30,14 @@ pub(super) struct BackendInputs<'a> {
     /// archive they resolve against, and the C++ runtime when one needs it.
     pub(super) hosted_php_ext: Option<&'a crate::php_ext::install::HostedExtensions>,
     pub(super) ir_module: ir::Module,
+    /// Optional build-record draft; written after strip and before the success line.
+    pub(super) record: Option<crate::attestation::record::RecordDraft>,
+    /// Optional build-time signing key; the record is written first.
+    pub(super) sign_key: Option<&'a crate::attestation::settings::SigningKeySource>,
+    /// Optional build-time attestation output path.
+    pub(super) sign_out: Option<&'a str>,
+    /// Accept a build-time signing key more permissive than 0600.
+    pub(super) sign_allow_insecure: bool,
     pub(super) web: bool,
     pub(super) web_isolation: codegen::WebIsolation,
     pub(super) extra_link_libs: &'a [String],
@@ -54,7 +63,128 @@ pub(super) struct BackendInputs<'a> {
     pub(super) timings: &'a mut CompileTimings,
 }
 
-/// Generates user assembly, resolves native requirements, and links the requested artifact.
+/// What a stale-record probe or removal outcome forces the build to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordInvalidationAction {
+    /// Nothing to report: the record is already gone.
+    Ignore,
+    /// Stop the build with this exit code before it can try to replace the record.
+    Fail(i32),
+    /// Keep building, warning that the surviving record may be stale.
+    Warn,
+}
+
+/// Removes the default build record an earlier build left beside this artifact.
+///
+/// Only a regular file (the previous record) or a symbolic link planted at the record path
+/// is invalidated; `remove_file` never follows the link, so its target survives, and the next
+/// `attest sign` cannot read a previous build's record through it. Everything else — a
+/// directory, a FIFO, a socket, a device node — is left untouched: a stray directory must not
+/// break every build, and a special file at that name was not written by the compiler. A
+/// regular file that cannot be removed exits 5 when this build writes a new record, and
+/// otherwise warns that the old record is stale and must not be signed.
+fn invalidate_previous_record(stale: &Path, emits_record: bool) {
+    let outcome = match fs::symlink_metadata(stale) {
+        Ok(metadata) if matches!(stale_record_entry(&metadata), StaleRecordEntry::Leave) => {
+            return
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(error),
+    }
+    .and_then(|()| match fs::remove_file(stale) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    });
+    report_record_invalidation_failure(stale, &outcome, emits_record);
+}
+
+/// What a rebuild does with one entry sitting at the default record path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaleRecordEntry {
+    /// A regular file or a symbolic link: remove the entry itself.
+    Remove,
+    /// A directory or any other special file: leave it alone.
+    Leave,
+}
+
+/// Decides whether one existing entry at the default record path may be removed.
+///
+/// A regular file is a previous record, and a symbolic link is a link planted at the record
+/// path; both are removed with `remove_file`, which never follows the link. A directory is not
+/// a record and must not break every build. A FIFO, socket or device node is somebody else's
+/// file: a plain rebuild that removed it would destroy a resource it never wrote, and opening
+/// one can block or fail, so it is left in place.
+fn stale_record_entry(metadata: &fs::Metadata) -> StaleRecordEntry {
+    let file_type = metadata.file_type();
+    if file_type.is_file() || file_type.is_symlink() {
+        StaleRecordEntry::Remove
+    } else {
+        StaleRecordEntry::Leave
+    }
+}
+
+/// Decides how one stale-record probe or removal outcome is handled.
+///
+/// `NotFound` is success either way: another process already removed the record. Every
+/// other error stops a build that emits a record, because the later install would fail on
+/// the file it could not invalidate, and only warns on a plain build, whose artifact is
+/// still usable but whose leftover record must not be signed.
+fn record_invalidation_action(
+    outcome: &std::io::Result<()>,
+    emits_record: bool,
+) -> RecordInvalidationAction {
+    match outcome {
+        Ok(()) => RecordInvalidationAction::Ignore,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            RecordInvalidationAction::Ignore
+        }
+        Err(_) if emits_record => RecordInvalidationAction::Fail(crate::attestation::EXIT_USAGE),
+        Err(_) => RecordInvalidationAction::Warn,
+    }
+}
+
+/// Renders the plain-build warning for a stale record this build could not remove.
+///
+/// The label is passed in so the wording is independent of whether stderr is a terminal.
+fn stale_record_warning(label: &str, stale: &Path, error: &std::io::Error) -> String {
+    format!(
+        "{label} the previous build record '{}' could not be removed: {error}; it may be stale, do not sign it",
+        stale.display()
+    )
+}
+
+/// Reports one failed stale-record invalidation with the exit code or warning it owns.
+///
+/// A build that emits a record cannot continue: it would leave the old record in place and
+/// then fail to replace it. A plain build keeps going, but the surviving record is stale and
+/// must not be signed, so the warning says exactly that.
+fn report_record_invalidation_failure(
+    stale: &Path,
+    outcome: &std::io::Result<()>,
+    emits_record: bool,
+) {
+    let Err(error) = outcome else {
+        return;
+    };
+    crate::progress::clear();
+    match record_invalidation_action(outcome, emits_record) {
+        RecordInvalidationAction::Ignore => {}
+        RecordInvalidationAction::Fail(code) => {
+            eprintln!(
+                "error: cannot invalidate the previous build record '{}': {error}",
+                stale.display()
+            );
+            process::exit(code);
+        }
+        RecordInvalidationAction::Warn => {
+            let label =
+                crate::attestation::report::stderr_label(crate::attestation::report::Status::Warning);
+            eprintln!("{}", stale_record_warning(label, stale, error));
+        }
+    }
+}
+
 /// Restricts a file to its owner (0600).
 ///
 /// The build key is written with whatever the umask allows, which on a normal
@@ -79,6 +209,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         linked_php_surfaces,
         hosted_php_ext,
         mut ir_module,
+        mut record,
+        sign_key,
+        sign_out,
+        sign_allow_insecure,
         web,
         web_isolation,
         extra_link_libs,
@@ -408,6 +542,42 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         web,
     });
 
+    // Capture every dependency digest before the link. `enrich_dependencies` compares the
+    // inputs the linker reports using against this snapshot, so a cache update between the
+    // link and the record can never make the record describe bytes that were not linked.
+    let include_linked = !matches!(emit, Emit::Staticlib);
+    let dependency_snapshot = if record.is_some() {
+        let bridge_inputs = if include_linked {
+            match crate::linker::resolve_archive_inputs(target, &link_plan, &forced_bridge_libs) {
+                Ok(inputs) => inputs,
+                Err(error) => {
+                    crate::progress::clear();
+                    eprintln!(
+                        "error: cannot capture the dependency snapshot before the link: {error}"
+                    );
+                    process::exit(1);
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        match crate::pipeline::build_record::snapshot_dependencies(
+            &resolved_native,
+            &bridge_inputs,
+            &runtime_object.path,
+            include_linked,
+        ) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                crate::progress::clear();
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
     // Keep only the post-link values before another process builds the object.
     // Large source graphs otherwise retain their assembly and EIR throughout assembly.
     let post_link_probe_key = ir_module.probe_key;
@@ -432,8 +602,18 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         crate::progress::event("Linking", &detail);
     }
 
+    // EVERY linked build replaces the artifact, so the previous default record must
+    // not survive it — whether or not this build emits a new one. A plain rebuild
+    // followed by `attest sign` would otherwise pair the fresh binary with the old
+    // record, and records carry no artifact digest to detect the mismatch. Remove it
+    // before the link: a failed build then leaves no sidecar rather than a fresh
+    // binary beside a stale record that `attest` could otherwise sign.
+    let stale = crate::attestation::record::record_path(&output_paths.bin);
+    invalidate_previous_record(&stale, record.is_some());
+
     crate::progress::phase("link");
     let phase_started = Instant::now();
+    let mut link_inputs: Vec<(PathBuf, Option<String>)> = Vec::new();
     if matches!(emit, Emit::Staticlib) {
         // The consuming project performs the final link and supplies bridge and
         // managed-native archives alongside this library.
@@ -449,15 +629,18 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             &forced_bridge_libs,
         );
         match linked {
-            Ok(inputs) if repl_build => {
-                let path = output_paths.bin.with_extension("inputs.json");
-                let contents = serde_json::to_vec(&inputs).expect("serializable linker inputs");
-                if let Err(error) = fs::write(&path, contents) {
-                    eprintln!("Cannot record REPL dependencies: {error}");
-                    process::exit(1);
+            Ok(inputs) => {
+                if repl_build {
+                    let path = output_paths.bin.with_extension("inputs.json");
+                    let contents =
+                        serde_json::to_vec(&inputs).expect("serializable linker inputs");
+                    if let Err(error) = fs::write(&path, contents) {
+                        eprintln!("Cannot record REPL dependencies: {error}");
+                        process::exit(1);
+                    }
                 }
+                link_inputs = inputs;
             }
-            Ok(_) => {}
             Err(error) => {
                 eprintln!("Linker error: {error}");
                 process::exit(1);
@@ -465,6 +648,24 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         }
     }
     timings.record_since("link", phase_started);
+
+    if let Some(draft) = record.as_mut() {
+        let snapshot = dependency_snapshot.as_ref().expect(
+            "every record build snapshots its dependency digests before the link",
+        );
+        if let Err(error) = crate::pipeline::build_record::enrich_dependencies(
+            draft,
+            &resolved_native,
+            &link_inputs,
+            &runtime_object.path,
+            include_linked,
+            snapshot,
+        ) {
+            crate::progress::clear();
+            eprintln!("error: {error}");
+            process::exit(1);
+        }
+    }
 
     if let Some(header_path) = &output_paths.header {
         let library_stem = header_path
@@ -522,6 +723,44 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         }
     }
 
+    if let Some(record) = record.as_ref() {
+        if let Err(error) = crate::attestation::record::write_record(record, &output_paths.bin) {
+            crate::progress::clear();
+            eprintln!("error: {error}");
+            process::exit(1);
+        }
+    }
+
+    if let Some(key) = sign_key {
+        if record.is_none() {
+            crate::progress::clear();
+            eprintln!("error: --sign requires a build record");
+            process::exit(1);
+        }
+        // The summary is printed on stdout while an interactive run may still be drawing a
+        // progress spinner on stderr; clear it first so the two never interleave on a PTY.
+        crate::progress::clear();
+        let record_path = crate::attestation::record::record_path(&output_paths.bin);
+        let binary = output_paths.bin.to_string_lossy();
+        let record_path = record_path.to_string_lossy();
+        let code = crate::attestation::attest::run(
+            binary.as_ref(),
+            record_path.as_ref(),
+            key,
+            sign_out,
+            sign_allow_insecure,
+        );
+        if code != crate::attestation::EXIT_OK {
+            process::exit(code);
+        }
+        eprintln!(
+            "{} --sign signed the artifact during the build; \
+             any later strip, codesign, notarization or installer change invalidates it. \
+             Re-run `elephc attest sign` on the final bytes.",
+            crate::attestation::report::stderr_label(crate::attestation::report::Status::Warning)
+        );
+    }
+
     crate::progress::clear();
     timings.report();
     if let Some(warning) = post_link_warning {
@@ -558,6 +797,7 @@ fn append_hosted_extensions(
         }
         crate::native_deps::ResolvedNativePackage {
             package: format!("extension:{}", extension.name),
+            version: None,
             artifact_root: extension.artifact_dir.clone(),
             archives: vec![extension.archive()],
             system_libraries,
@@ -568,6 +808,7 @@ fn append_hosted_extensions(
     resolved.extend(packages);
     resolved.push(crate::native_deps::ResolvedNativePackage {
         package: crate::link_planning::HOSTED_ENGINE_PACKAGE.to_string(),
+        version: None,
         artifact_root: engine.parent().map(Path::to_path_buf).unwrap_or_default(),
         archives: vec![engine],
         library_paths: Vec::new(),
@@ -580,4 +821,171 @@ fn append_hosted_extensions(
         frameworks: Vec::new(),
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Purpose:
+    //! Pins the stale-record invalidation decision table: exit 5 when the build emits a
+    //! record, a warning that keeps the build going otherwise, and silence for a record
+    //! another process already removed. Also pins which entry kinds a rebuild may remove.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+    //!
+    //! Key details:
+    //! - The decision and the warning wording are pure, so these tests do not need a
+    //!   read-only parent directory (which would silently pass when the suite runs as root).
+    //! - The special-file tests create a FIFO through libc and run on Unix only.
+
+    use super::*;
+
+    /// Returns a process-unique scratch directory for one invalidation test.
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "elephc_backend_record_{}_{}",
+            label,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch directory");
+        dir
+    }
+
+    /// A regular file and a symlink are removable; a directory and a FIFO are not.
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_and_symlinks_are_removable() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        let dir = scratch("kinds");
+        let regular = dir.join("regular.json");
+        fs::write(&regular, b"{}").expect("write regular file");
+        assert_eq!(
+            stale_record_entry(&fs::symlink_metadata(&regular).expect("regular metadata")),
+            StaleRecordEntry::Remove
+        );
+
+        let directory = dir.join("directory.json");
+        fs::create_dir(&directory).expect("create directory");
+        assert_eq!(
+            stale_record_entry(&fs::symlink_metadata(&directory).expect("directory metadata")),
+            StaleRecordEntry::Leave
+        );
+
+        let target = dir.join("target.txt");
+        fs::write(&target, b"keep").expect("write link target");
+        let link = dir.join("link.json");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        assert_eq!(
+            stale_record_entry(&fs::symlink_metadata(&link).expect("link metadata")),
+            StaleRecordEntry::Remove
+        );
+
+        let fifo = dir.join("fifo.json");
+        create_fifo(&fifo);
+        assert!(
+            fs::symlink_metadata(&fifo)
+                .expect("fifo metadata")
+                .file_type()
+                .is_fifo()
+        );
+        assert_eq!(
+            stale_record_entry(&fs::symlink_metadata(&fifo).expect("fifo metadata")),
+            StaleRecordEntry::Leave
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A plain rebuild leaves a FIFO sitting at the record path untouched.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_the_record_path_is_not_removed() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        let dir = scratch("fifo-survives");
+        let fifo = dir.join("main.build.json");
+        create_fifo(&fifo);
+        invalidate_previous_record(&fifo, false);
+        assert!(
+            fs::symlink_metadata(&fifo)
+                .expect("the FIFO must survive a plain rebuild")
+                .file_type()
+                .is_fifo()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Creates a FIFO at `path` through libc, for the special-file tests.
+    #[cfg(unix)]
+    fn create_fifo(path: &Path) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let raw = CString::new(path.as_os_str().as_bytes()).expect("no interior NUL");
+        // SAFETY: `raw` is a valid NUL-terminated filesystem path; `mkfifo` reads it and
+        // creates the FIFO entry at that path.
+        let created = unsafe { libc::mkfifo(raw.as_ptr(), 0o600) };
+        assert_eq!(
+            created,
+            0,
+            "mkfifo failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    /// A failed removal stops a build that emits a record with exit 5.
+    #[test]
+    fn a_record_build_exits_usage_when_the_stale_record_cannot_be_removed() {
+        let outcome = Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            record_invalidation_action(&outcome, true),
+            RecordInvalidationAction::Fail(crate::attestation::EXIT_USAGE)
+        );
+    }
+
+    /// A failed removal only warns on a plain build, which keeps going.
+    #[test]
+    fn a_plain_build_warns_when_the_stale_record_cannot_be_removed() {
+        let outcome = Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            record_invalidation_action(&outcome, false),
+            RecordInvalidationAction::Warn
+        );
+    }
+
+    /// A record another process already removed is success, never a failure.
+    #[test]
+    fn a_missing_stale_record_is_ignored_for_both_build_kinds() {
+        let outcome = Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(
+            record_invalidation_action(&outcome, true),
+            RecordInvalidationAction::Ignore
+        );
+        assert_eq!(
+            record_invalidation_action(&outcome, false),
+            RecordInvalidationAction::Ignore
+        );
+        assert_eq!(
+            record_invalidation_action(&Ok(()), true),
+            RecordInvalidationAction::Ignore
+        );
+    }
+
+    /// The plain-build warning names the record, the error, and the stale-record duty.
+    #[test]
+    fn the_plain_build_warning_says_the_record_may_be_stale() {
+        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let warning = stale_record_warning(
+            "WARN",
+            Path::new("/tmp/project/app.build.json"),
+            &error,
+        );
+        assert!(warning.starts_with("WARN "), "{warning}");
+        assert!(warning.contains("/tmp/project/app.build.json"), "{warning}");
+        assert!(warning.contains("could not be removed"), "{warning}");
+        assert!(warning.contains(&error.to_string()), "{warning}");
+        assert!(warning.contains("it may be stale, do not sign it"), "{warning}");
+    }
 }

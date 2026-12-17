@@ -1,0 +1,3 @@
+# The example's own project root. With this manifest in the example directory,
+# the build record's default source root is this example, not a parent checkout
+# that happens to carry its own elephc.toml or composer.json.

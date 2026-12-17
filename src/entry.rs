@@ -1,7 +1,7 @@
 //! Purpose:
 //! Runs one `elephc` command line: parses the top-level command and dispatches it to
-//! help, build/run, the REPL, native-dependency management, `extension`, `monitor`,
-//! `apm`, `trace`, `test`, `doctor`, or `init`.
+//! help, build/run/check, key generation/attestation, the REPL, native-dependency
+//! management, `extension`, `monitor`, `apm`, `trace`, `test`, `doctor`, or `init`.
 //!
 //! Called from:
 //! - `src/main.rs`, on the stack established by `crate::compiler_stack::with_compiler_stack`.
@@ -11,8 +11,8 @@
 //!   module tree itself compiled the whole compiler a second time, after the library.
 
 use crate::{
-    cli, linker, monitor, native_deps, opcache, php_ext, pipeline, project_ini, project_monitoring, repl,
-    test_command,
+    cli, linker, monitor, native_deps, opcache, php_ext, pipeline, project_attestation, project_ini,
+    project_monitoring, repl, test_command,
 };
 
 /// Runs the command named by the process arguments, as the `elephc` binary's entry point.
@@ -43,12 +43,14 @@ pub fn run() {
         cli::Command::Build(mut config) => {
             apply_project_ini(&mut config);
             apply_project_monitoring(&mut config);
+            apply_project_attestation(&mut config);
             emit_ini_override_warnings(&config);
             pipeline::compile(config);
         }
         cli::Command::Run(mut command) => {
             apply_project_ini(&mut command.config);
             apply_project_monitoring(&mut command.config);
+            apply_project_attestation(&mut command.config);
             emit_ini_override_warnings(&command.config);
             let executable = pipeline::executable_output_path(&command.config);
             // stdout belongs to the program from here on, including the compiler's own
@@ -56,6 +58,9 @@ pub fn run() {
             crate::progress::route_success_to_stderr();
             pipeline::compile(command.config);
             run_executable(&executable, &command.program_args);
+        }
+        cli::Command::Attest(command) => {
+            std::process::exit(crate::attestation::cli::run_attest(command));
         }
         cli::Command::Native(command) => run_native(command),
         cli::Command::PhpExt(command) => run_php_ext(command),
@@ -160,6 +165,74 @@ fn apply_project_monitoring(config: &mut cli::CliConfig) {
         Err(message) => {
             eprintln!("error: {message}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// Resolves the signing key for `build --sign` / `run --sign` before the compile starts.
+///
+/// `--sign=KEY` wins. A bare `--sign` reads `ELEPHC_SIGNING_KEY`, then the `[attestation] key`
+/// of the project holding the entry file; when neither is configured the build stops with a
+/// usage error and the keygen/config hints. A key file inside a project gets a warning, not an
+/// error, because a CI secret can live inside the checkout on purpose.
+fn apply_project_attestation(config: &mut cli::CliConfig) {
+    if !config.sign_requested {
+        return;
+    }
+    if let Some(key) = config.signing_key.as_ref() {
+        warn_inside_project(key);
+        return;
+    }
+    let source = std::path::PathBuf::from(&config.filename);
+    let found = match project_attestation::discover(&source) {
+        Ok(found) => found,
+        Err(message) => {
+            let hint = crate::attestation::report::hint_for_failure(
+                crate::attestation::EXIT_USAGE,
+                &message,
+            );
+            crate::attestation::report::print_failure(&message, &hint, &[]);
+            std::process::exit(crate::attestation::EXIT_USAGE);
+        }
+    };
+    let (config_key, root) = match &found {
+        Some(found) => (found.settings.key.as_deref(), Some(found.root.as_path())),
+        None => (None, None),
+    };
+    let environment = crate::attestation::settings::Environment::from_process();
+    let key = match crate::attestation::settings::resolve_signing_key(
+        None,
+        environment.signing_key.as_ref().map(|value| value.as_str()),
+        config_key,
+        root,
+    ) {
+        Ok(Some(key)) => key,
+        Ok(None) => {
+            crate::attestation::report::print_failure(
+                "no signing key is configured",
+                crate::attestation::settings::MISSING_SIGNING_KEY_HINT,
+                &[],
+            );
+            std::process::exit(crate::attestation::EXIT_USAGE);
+        }
+        Err(message) => {
+            let hint = crate::attestation::report::hint_for_failure(
+                crate::attestation::EXIT_USAGE,
+                &message,
+            );
+            crate::attestation::report::print_failure(&message, &hint, &[]);
+            std::process::exit(crate::attestation::EXIT_USAGE);
+        }
+    };
+    warn_inside_project(&key);
+    config.signing_key = Some(key);
+}
+
+/// Warns when a resolved signing key file lives inside a project directory.
+fn warn_inside_project(key: &crate::attestation::settings::SigningKeySource) {
+    if let Some(path) = key.path() {
+        if let Some(warning) = crate::attestation::location::inside_project_warning(path) {
+            eprintln!("{warning}");
         }
     }
 }
