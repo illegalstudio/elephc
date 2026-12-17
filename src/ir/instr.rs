@@ -78,6 +78,9 @@ pub enum PassOrigin {
     IntegerRange,
     Licm,
     LoopOptimize,
+    /// Set by lowering, not by a pass: an arithmetic operator's implicit null-as-zero read of a
+    /// `?int`, which an explicit `(int)` cast otherwise looks identical to.
+    NullAsZeroOperand,
 }
 
 impl PassOrigin {
@@ -96,6 +99,7 @@ impl PassOrigin {
             PassOrigin::IntegerRange => "integer_range",
             PassOrigin::Licm => "licm",
             PassOrigin::LoopOptimize => "loop_optimize",
+            PassOrigin::NullAsZeroOperand => "null_as_zero_operand",
         }
     }
 }

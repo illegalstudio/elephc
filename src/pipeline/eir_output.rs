@@ -74,6 +74,8 @@ pub(super) fn emit(
     if ir_opt {
         ir_passes::optimize_module(&mut module);
     }
+    // A throw for an array operand must be correct with and without the optimizer.
+    ir_passes::guard_array_operator_operands(&mut module);
     timings.record_since("ir-opt", phase_started);
 
     crate::progress::phase("ir-print");

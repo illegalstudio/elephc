@@ -867,6 +867,7 @@ pub(crate) fn lower_and_validate_ir_for_codegen_fixture(
         let _phase = fixture_phase_timing("eir.optimize");
         elephc::ir_passes::optimize_module(&mut module);
     }
+    elephc::ir_passes::guard_array_operator_operands(&mut module);
     let _phase = fixture_phase_timing("eir.validate");
     elephc::ir::validate_module(&module).expect("EIR validation failed for codegen fixture");
     module

@@ -442,6 +442,13 @@ impl<'f> Builder<'f> {
         }
     }
 
+    /// Records the provenance of the instruction that produced `value`.
+    pub(crate) fn set_value_origin(&mut self, value: ValueId, origin: crate::ir::PassOrigin) {
+        if let ValueDef::Instruction { inst, .. } = self.func.values[value.as_raw() as usize].def {
+            self.func.instructions[inst.as_raw() as usize].origin = Some(origin);
+        }
+    }
+
     /// Refines a fresh object receiver's class metadata without altering storage or ownership.
     pub(crate) fn set_object_value_class(&mut self, value: ValueId, class: String) {
         let entry = &mut self.func.values[value.as_raw() as usize];

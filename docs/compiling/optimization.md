@@ -714,6 +714,17 @@ the loop index and locals stored into packed fields stay in registers and no
 `concat_reset` is kept between statements. The rewrite is target-independent and
 disabled by `--no-ir-opt`. See `examples/buffer-loops/main.php`.
 
+### Array operator operands
+
+A `+`, `-` or `*` on `mixed` values throws PHP's `Unsupported operand types` when
+either side is an array. `guard_array_operator_operands`
+(`src/ir_passes/array_operator_operands.rs`) runs once after the passes above,
+and also with `--no-ir-opt`. It publishes the boxed result of inner arithmetic
+as a call-operand owner across such an operator, so the `TypeError` releases it,
+and it hands a `?int` operand over with its tag, so the message says `null`.
+Operators whose operands are proven numeric are left alone, which is why it runs
+after the passes that match their shape.
+
 ### Fresh Mixed assignment transfer
 
 `FreshMixedTransfer` (`src/ir_passes/fresh_mixed_transfer.rs`) is registered with
