@@ -255,18 +255,19 @@ fn array_map_result_element_type_is_the_callback_return_type() {
 
 /// Same probe for a `string`-returning callback over an `int[]`: the element type must follow the
 /// callback (`Str`), which the old "keep the input element type" rule got wrong in the other
-/// direction. Passing the mapped element into an `int` parameter must name `Str`.
+/// direction. Passing the mapped element into an `array` parameter must name `Str` (a runtime
+/// string at an `int` parameter is converted at run time, so it would not be diagnosed).
 #[test]
 fn array_map_result_element_type_follows_a_string_callback() {
     let dir = make_test_dir("array_result_map_elemty_str");
     let src = "<?php \
         function label(int $n): string { return 'n' . $n; } \
-        function want_int(int $n): int { return $n; } \
+        function want_array(array $n): int { return count($n); } \
         $mapped = array_map('label', [1, 0]); \
-        echo want_int($mapped[0]);";
+        echo want_array($mapped[0]);";
     let diagnostics = compile_expecting_failure(&dir, src, "app");
     assert!(
-        diagnostics.contains("expects int, got string"),
+        diagnostics.contains("expects array, got string"),
         "array_map() must report the callback's Str return as the element type, got:\n{diagnostics}"
     );
 }

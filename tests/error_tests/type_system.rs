@@ -1852,6 +1852,17 @@ fn test_error_int_parameter_rejects_leading_numeric_string_constant() {
     );
 }
 
+/// Verifies `--strict-php` still rejects a runtime float at an `int` parameter and asks for an
+/// explicit cast, while the default coercive mode converts it at run time.
+#[test]
+fn test_error_strict_php_int_parameter_rejects_runtime_float() {
+    let _strict = elephc::strict_php::scoped_enable();
+    expect_error(
+        "<?php function ti(int $i) { return $i; } $f = 5.5 * $argc; echo ti($f);",
+        "add an explicit cast at the call site",
+    );
+}
+
 /// Verifies a non-numeric string constant at a `float` parameter is rejected the same way.
 #[test]
 fn test_error_float_parameter_rejects_non_numeric_string_constant() {

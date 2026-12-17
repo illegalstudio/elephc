@@ -434,7 +434,7 @@ echo takesInt(" 42 ");   // 42   — PHP allows surrounding whitespace
 echo takesFloat("1e3");  // 1000
 ```
 
-**Checked at run time.** A runtime-valued `float` or `string` bound to an `int` parameter, or a runtime `string` bound to a `float` parameter, is checked when the call runs, as a `mixed` argument is: a numeric value converts, a fractional float (or float string) at an `int` parameter emits PHP's `Deprecated: Implicit conversion ... loses precision` and passes the truncated value, and a non-numeric string throws `TypeError`. The same applies to the callback of `call_user_func()` and `call_user_func_array()`.
+**Checked at run time.** A runtime-valued `float` or `string` bound to an `int` parameter, or a runtime `string` bound to a `float` parameter, is checked when the call runs, as a `mixed` argument is: a numeric value converts, a fractional float (or float string) at an `int` parameter emits PHP's `Deprecated: Implicit conversion ... loses precision` and passes the truncated value, and a non-numeric string throws `TypeError`. The same applies to the callback of `call_user_func()` and `call_user_func_array()`. Under `--strict-php` such a runtime binding stays a compile error asking for an explicit cast.
 
 **Rejected at compile time.** A literal whose binding PHP would not accept silently is a compile error naming the PHP behaviour:
 
