@@ -49,6 +49,21 @@ try {
     echo "Domain error: ", $error->getMessage(), "\n";
 }
 
+// The deprecated assert.callback is called before the exception is thrown,
+// with the file, the line, null and the description.
+function log_failure(string $file, int $line, mixed $code, string $description = ""): void
+{
+    echo "Logged line ", $line, ": ", $description, "\n";
+}
+
+@ini_set("assert.callback", "log_failure");
+try {
+    assert($account->balance() < 0, "balance went negative");
+} catch (AssertionError $error) {
+    echo "Refused: ", $error->getMessage(), "\n";
+}
+@ini_restore("assert.callback");
+
 // The directives move at run time too. zend.assertions=0 skips the call and
 // its arguments; the deprecated assert.* switches still work, with a deprecation.
 ini_set("zend.assertions", "0");

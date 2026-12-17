@@ -16,6 +16,7 @@ use super::super::context::FunctionContext;
 use super::{expect_operand, store_if_result};
 use crate::codegen::{CodegenIrError, Result};
 
+mod assert_callback;
 mod backtrace;
 mod backtrace_sensitive;
 mod constants;
@@ -86,6 +87,10 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::Tick => ticks::lower_tick(ctx, inst)?,
         CoreBuiltinOp::RegisterTickFunction => ticks::lower_register_tick_function(ctx, inst)?,
         CoreBuiltinOp::UnregisterTickFunction => ticks::lower_unregister_tick_function(ctx, inst)?,
+        CoreBuiltinOp::AssertCallbackTake => assert_callback::lower_assert_callback_take(ctx),
+        CoreBuiltinOp::AssertCallbackBind => assert_callback::lower_assert_callback_bind(ctx, inst)?,
+        CoreBuiltinOp::AssertCallbackRefuse => assert_callback::lower_assert_callback_refuse(ctx, inst)?,
+        CoreBuiltinOp::AssertCallbackSettle => assert_callback::lower_assert_callback_settle(ctx),
         CoreBuiltinOp::DiagnosticCallerLine => backtrace::lower_diagnostic_caller_line(ctx),
         CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
         CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,

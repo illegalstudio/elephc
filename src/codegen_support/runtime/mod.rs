@@ -105,6 +105,7 @@ pub(crate) use objects::{
 pub(crate) use resource_ids::RESOURCE_ID_TABLE_SLOTS;
 /// The strict-types flag of `__rt_assert`'s description kind, which the `assert()` lowering sets.
 pub(crate) use system::DESCRIPTION_STRICT as ASSERT_DESCRIPTION_STRICT;
+pub(crate) use system::{BINDING_CURRENT as ASSERT_BINDING_CURRENT, BINDING_STARTUP as ASSERT_BINDING_STARTUP};
 pub(crate) use data::{
     OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_NTC_CREATE_FAIL,
     OB_WARN_BAD_CALLBACK_GENERIC, OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,

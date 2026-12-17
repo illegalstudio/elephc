@@ -370,11 +370,29 @@ warning `zend.assertions may be completely enabled or disabled only in php.ini` 
 A startup value from `--ini zend.assertions=-1` compiles every `assert()` call away, its
 arguments included, as php does for a php.ini value; `0` keeps the calls but skips them and
 their arguments. A `--web` request starts from the startup values.
+
+When an assertion fails with a Throwable description, `assert()` throws that Throwable as it
+is, with no callback and no bail. On any other failure it first calls the `assert.callback`
+callback, as php-src does: with the file, the line, `null` and, when there is one, the whole
+description (NUL bytes included), ignoring what it returns. A function name, a `Class::method`
+string, an array callable, a closure and a first-class callable all work, and an empty or null
+run-time value falls back to the startup callback. A value that cannot be called raises
+php-src's `Invalid callback NAME, REASON` `Error`. That `Error`, or an exception the callback
+throws, becomes the previous exception of the `AssertionError`; under `assert.exception=0` it
+propagates from `assert()`, and the warning is skipped when an error handler would receive it.
+Under `assert.bail`, the default `assert.exception=1` reports the `AssertionError`, with that
+exception before it, as a fatal uncaught exception, runs the shutdown functions and exits with
+status 255. With `assert.exception=0` the callback's exception is reported as
+`Warning: Uncaught ...`, which follows `display_errors` (stderr included) and which `@`, an
+`error_reporting()` mask without `E_WARNING` and `display_errors=0` hide; then the shutdown
+functions run and the program exits with status 0.
+
 The differences from php-src:
 
 - the deprecations of startup values (`--ini assert.exception=0`) are printed by the compiler,
   not by the program at startup;
-- the stack trace of an uncaught `AssertionError` has no `#0 … assert(…)` frame;
+- the stack trace of an uncaught `AssertionError` has no `#0 … assert(…)` frame, and the trace
+  of an exception the callback throws has no `[internal function]` frame for the call;
 - `ini_get_all('standard')` lists only the `assert.*` directives;
 - `ini_alter()` names `ini_set()` in its deprecation;
 - a callback an error handler installs while the `assert.callback` deprecation runs is
@@ -385,8 +403,19 @@ The differences from php-src:
   `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
   `strict_types` (php binds those calls by the calling file); an object of a class declared in
   `eval()` is converted instead of refused when it has no `__toString()`;
-- `assert.callback` and `assert_options(ASSERT_CALLBACK)` store the callback but `assert()`
-  does not call it yet.
+- the callback is resolved once, when it is installed, not where `assert()` runs. A direct
+  `assert_options()` call resolves it in its own scope, so a private method it installs inside
+  its class as an array callable stays callable (a `'Class::method'` string naming one is
+  refused, #2504). `ini_set()`, `ini_alter()` and `ini_restore()` resolve it in the
+  global scope, whether they are called directly, through `call_user_func()`,
+  `forward_static_call()`, a variable function or `eval()`, so a private or protected method
+  is refused there (#2824). The startup callback is resolved when `{main}` starts. A callback
+  `assert_options()` stores through `call_user_func()`, `forward_static_call()`, a variable
+  function or `eval()` is called only after a later direct `assert_options()` call or an
+  `ini_set()`, `ini_alter()` or `ini_restore()` of `zend.assertions` or an `assert.*`
+  directive (#2875).
+- `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
+  exception report (#2785).
 
 ### Availability
 

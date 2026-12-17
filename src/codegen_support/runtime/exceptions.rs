@@ -61,4 +61,4 @@ pub use throw_current::emit_throw_current_for;
 pub use uncaught_report::emit_report_uncaught_exception;
 pub use fatal_route::emit_fatal_route;
 pub use memory_fatal::emit_memory_fatal_report;
-pub(crate) use uncaught_report::UNCAUGHT_EXIT_STATUS;
+pub(crate) use uncaught_report::{UNCAUGHT_EXIT_STATUS, UNCAUGHT_WARNING_MODE};
