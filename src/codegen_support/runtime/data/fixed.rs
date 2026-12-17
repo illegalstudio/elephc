@@ -535,6 +535,8 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
+    // -- the ini parser's scanner classes, bison tables and diagnostic texts --
+    out.push_str(&crate::codegen_support::runtime::system::emit_ini_parse_data());
     // -- the live max_execution_time, the timer selection and the timeout fatal error texts --
     crate::codegen_support::runtime::system::emit_time_limit_data(&mut out, target);
     // -- the assertion directives: their values, owned texts, callback and diagnostic texts --

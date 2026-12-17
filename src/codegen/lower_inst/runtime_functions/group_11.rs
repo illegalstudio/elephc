@@ -76,6 +76,9 @@ pub(super) fn lower(
         RuntimeFnId::IniParseQuantity => Some({
             crate::codegen::lower_inst::builtins::ini_config::lower_ini_parse_quantity(ctx, inst)
         }),
+        RuntimeFnId::ParseIniString => Some({
+            crate::codegen::lower_inst::builtins::parse_ini::lower_parse_ini_string(ctx, inst)
+        }),
         RuntimeFnId::PhpIniLoadedFile => Some({
             crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_loaded_file(ctx, inst)
         }),

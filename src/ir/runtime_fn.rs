@@ -1005,6 +1005,9 @@ pub enum RuntimeFnId {
     GetCfgVar,
     GetIncludePath,
     IniParseQuantity,
+    /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
+    /// array it builds, or `false`.
+    ParseIniString,
     PhpIniLoadedFile,
     PhpIniScannedFiles,
     SetIncludePath,
@@ -1559,6 +1562,8 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
+            // `parse_ini_string()` boxes its `array|false`.
+            RuntimeFnId::ParseIniString => sig.return_type = PhpType::Mixed,
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -2352,8 +2357,11 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             // The fallback notice can run a user error handler that writes globals, and so can
-            // the "Invalid quantity" warning of `ini_parse_quantity()`.
-            RuntimeFnId::Tempnam | RuntimeFnId::IniParseQuantity => crate::ir::Effects::from_bits_retain(
+            // the "Invalid quantity" warning of `ini_parse_quantity()` and the syntax error and
+            // "Array to string conversion" warnings of `parse_ini_string()`.
+            RuntimeFnId::Tempnam
+            | RuntimeFnId::IniParseQuantity
+            | RuntimeFnId::ParseIniString => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -3018,6 +3026,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCfgVar
                 | RuntimeFnId::GetIncludePath
                 | RuntimeFnId::IniParseQuantity
+                | RuntimeFnId::ParseIniString
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
@@ -3098,6 +3107,7 @@ impl RuntimeFnId {
             | RuntimeFnId::Dl
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
+            | RuntimeFnId::ParseIniString
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // The wrapper takes `$seconds` as `mixed` and binds it like php's `int` parameter,
             // so a dynamically selected source of any type fits.
@@ -3705,6 +3715,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::ErrorGetLast
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
+                // `parse_ini_string()` boxes a newly built hash of persisted values, or `false`.
+                | RuntimeFnId::ParseIniString
                 // The ini configuration functions box a copy of a runtime or data string, or
                 // `false`, and never hand back an argument.
                 | RuntimeFnId::GetCfgVar
@@ -4670,6 +4682,7 @@ impl RuntimeFnId {
             RuntimeFnId::GetCfgVar => "get_cfg_var",
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
+            RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
             RuntimeFnId::SetIncludePath => "set_include_path",

@@ -6,7 +6,7 @@
 - [x] Step 2c (done except `strpbrk`, owned by PR #2670, and `localeconv` / `crypt`, moved to step 4b): strings: `strtok`, `strspn`, `strcspn`, `strpbrk`, `strrchr`, `strcoll`, `strnatcmp`, `strnatcasecmp`, `substr_compare`, `similar_text`, `levenshtein`, `soundex`, `metaphone`, `str_shuffle`, `str_increment`, `str_decrement`, `stripcslashes`, `hebrev`, `quoted_printable_decode`, `convert_uuencode`, `convert_uudecode`, `utf8_encode`, `utf8_decode`, `htmlspecialchars_decode`, `get_html_translation_table`, `localeconv`, `crypt`, `unpack`, `version_compare`, `http_build_query`, with their constants.
 - [x] Step 2d: every function of the former `src/standard_prelude/functions.php` is a native runtime routine (decision of 2026-12-06, see "Native port"); the PHP-source prelude is deleted.
 - [x] Step 3 (done except the `nl_langinfo()` items and `CRYPT_*`, moved to step 4b): the remaining pure-value constants (langinfo and locale items, `LOG_*`, `STREAM_CRYPTO_*`, `STREAM_PF_INET6`, `PATH_SEPARATOR`, `ENT_DISALLOWED`, `HTML_ENTITIES`, `HTML_SPECIALCHARS`, `FILE_BINARY`, `FILE_TEXT`, `SCANDIR_SORT_*`, `GLOB_AVAILABLE_FLAGS`, `IMAGETYPE_HEIF`, `IMAGETYPE_JPEG2000`, `IMAGETYPE_SVG`, `CHAR_MAX`, `INI_*`, `INFO_*`, `CREDITS_*`).
-- [ ] Step 4a (`error_get_last`, `error_clear_last`, `dl`, `register_shutdown_function`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `set_time_limit`, `debug_zval_dump`, `register_tick_function`, `unregister_tick_function`, `getopt`, `forward_static_call`, `forward_static_call_array` and `phpcredits` done): engine, ini and CLI: `assert`, `assert_options`, `error_get_last`, `error_clear_last`, `register_shutdown_function`, `register_tick_function`, `unregister_tick_function`, `forward_static_call`, `forward_static_call_array`, `debug_zval_dump`, `set_time_limit`, `dl`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `parse_ini_file`, `parse_ini_string`, `getopt`, `phpcredits`, `highlight_string`, `highlight_file`, `show_source`, `php_strip_whitespace`, `get_browser`.
+- [ ] Step 4a (`error_get_last`, `error_clear_last`, `dl`, `register_shutdown_function`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `set_time_limit`, `debug_zval_dump`, `register_tick_function`, `unregister_tick_function`, `getopt`, `forward_static_call`, `forward_static_call_array`, `phpcredits` and `parse_ini_string` done): engine, ini and CLI: `assert`, `assert_options`, `error_get_last`, `error_clear_last`, `register_shutdown_function`, `register_tick_function`, `unregister_tick_function`, `forward_static_call`, `forward_static_call_array`, `debug_zval_dump`, `set_time_limit`, `dl`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `parse_ini_file`, `parse_ini_string`, `getopt`, `phpcredits`, `highlight_string`, `highlight_file`, `show_source`, `php_strip_whitespace`, `get_browser`.
 - [ ] Step 4b (`escapeshellarg` and `escapeshellcmd` done on `feat/startup-locale-escapeshell`, see "Startup locale"): operating system: `escapeshellarg`, `escapeshellcmd`, `getmyuid`, `getmygid`, `getmyinode`, `getlastmod`, `get_current_user`, `getrusage`, `sys_getloadavg`, `chroot`, `cli_get_process_title`, `cli_set_process_title`, `time_nanosleep`, `time_sleep_until`, `openlog`, `syslog`, `closelog`, `mail`, `dir` with the `Directory` class.
 - [ ] Step 4c: network: `checkdnsrr`, `dns_check_record`, `dns_get_record`, `dns_get_mx`, `getmxrr`, `gethostbynamel`, `net_get_interfaces`, `get_headers`, `get_meta_tags`, `http_get_last_response_headers`, `http_clear_last_response_headers`, `stream_context_set_options`.
 - [ ] Step 4d: web and SAPI: `header_remove`, `headers_list`, `headers_sent`, `header_register_callback`, `is_uploaded_file`, `move_uploaded_file`, `request_parse_body`, `output_add_rewrite_var`, `output_reset_rewrite_vars`, `ignore_user_abort`, `connection_aborted`, `connection_status`, `flush`.
@@ -213,6 +213,20 @@ before recomputing.
   by-value parameter owner, strings copied into containers). An empty array prints `interned`,
   a list-shaped hash prints `packed`. Nested resources now render in `var_dump()` too. Pending
   in `eval()`.
+- 4a.6a `parse_ini_string`: a native port of php-src's ini engine under
+  `src/codegen_support/runtime/system/ini_parse/` (decision of 2026-12-17: one Pull Request
+  for the engine and `parse_ini_string`, then `parse_ini_file` on top of it). The scanner
+  reproduces `zend_ini_scanner.l` rule by rule (re2c longest match, first rule on a tie, its
+  states and `YYFILL` end), the driver is bison's `yyparse()` over the tables of
+  `zend_ini_parser.y` with `yysyntax_error()`'s message, and the actions port
+  `zend_ini_get_constant()`, `zend_ini_get_var()`, `zend_ini_do_op()`, `normalize_value()` and
+  the two callbacks of `basic_functions.c`. A parse owns one heap context (input copy, state
+  stack, parser stacks sized `min(YYMAXDEPTH, 4 * len + 16)`, a string arena, the result),
+  released in one place, and a cleanup record covers the parse because an array constant's
+  warning can run a throwing handler. The constants are a table the lowering emits from
+  `Module::global_constants`, so run-time-only `define()`s read as their name (documented);
+  `${name}` reads the `get_cfg_var()` table, then the environment. Eval home: the runtime
+  bridge.
 
 ## Decisions for steps 4a to 5
 
