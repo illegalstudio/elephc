@@ -1001,8 +1001,12 @@ with a diagnostic naming the reason, when:
 - the function already declares its own variadic parameter — read that parameter instead;
 - the method overrides a parent method or implements an interface method — the inherited
   signature has no slot for the collected arguments;
-- the call is dynamic (`func_num_args(...)`, `$f = "func_num_args"; $f()`), which PHP also
-  rejects with "Cannot call func_num_args() dynamically".
+- the call is a first-class callable (`func_num_args(...)`), which PHP also rejects with
+  "Cannot call func_num_args() dynamically".
+
+A name held in a local and called dynamically (`$f = "func_num_args"; $f()`,
+`call_user_func($cb)`) compiles, evaluates its arguments and then throws PHP's
+`Error: Cannot call func_num_args() dynamically`.
 
 Surplus *positional* arguments are only accepted by functions that use one of these three
 constructs; every other function keeps elephc's compile-time arity check. Surplus *named*
