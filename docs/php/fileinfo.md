@@ -125,11 +125,6 @@ a particular PHP release.
   compile errors where PHP's weak argument handling coerces the value to `""`;
   pass an explicit string. `$flags` and `$context` slots are widened and follow
   PHP's coercions.
-- `finfo` declares `__clone`, `__serialize`, `__unserialize` and `__debugInfo` to
-  reproduce PHP's clone/serialization errors and `var_dump()` output, so
-  `get_class_methods('finfo')` returns those four names in addition to PHP's
-  `__construct`, `file`, `buffer` and `set_flags`. The internal `__elephc_*`
-  helpers are excluded from introspection.
 - `finfo::file("")` names `Argument #1 ($filename) must not be empty`; PHP
   8.5.10's own check mislabels that argument as `$flags`. The elephc message is
   the one its declared signature implies.
