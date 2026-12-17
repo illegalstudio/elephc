@@ -180,6 +180,7 @@ pub mod pcntl_wtermsig;
 pub mod php_ini_loaded_file;
 pub mod php_ini_scanned_files;
 pub mod php_uname;
+pub mod phpcredits;
 pub mod phpinfo;
 
 /// The prelude helpers a compiled builtin's EIR lowering calls directly.

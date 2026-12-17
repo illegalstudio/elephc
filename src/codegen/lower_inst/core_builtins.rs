@@ -22,6 +22,7 @@ mod backtrace_sensitive;
 mod constants;
 mod handlers;
 mod introspection;
+mod output;
 mod resources;
 mod shutdown;
 mod ticks;
@@ -91,6 +92,7 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::AssertCallbackBind => assert_callback::lower_assert_callback_bind(ctx, inst)?,
         CoreBuiltinOp::AssertCallbackRefuse => assert_callback::lower_assert_callback_refuse(ctx, inst)?,
         CoreBuiltinOp::AssertCallbackSettle => assert_callback::lower_assert_callback_settle(ctx),
+        CoreBuiltinOp::EchoIfFlagSet => output::lower_echo_if_flag_set(ctx, inst)?,
         CoreBuiltinOp::DiagnosticCallerLine => backtrace::lower_diagnostic_caller_line(ctx),
         CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
         CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,

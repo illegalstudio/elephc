@@ -24,6 +24,7 @@ sidebar:
 | `constant()` | `constant($name): mixed` | Value of a global constant named by a string literal. AOT has no runtime constant table, so a dynamic name, a `Foo::BAR` class constant, and an unknown name are compile errors |
 | `php_uname()` | `php_uname($mode = "a"): string` | Get system information from the target runtime |
 | `getmypid()` | `getmypid(): int` | The current process ID, read from `getpid()` on every call, so a `pcntl_fork()` child reports its own id |
+| `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
@@ -61,6 +62,15 @@ macOS, as for PHP there, `mblen()` keeps a sequence that a string ends in the mi
 joins it with the first bytes the next call classifies; glibc starts every call afresh. Both
 throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
 `ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
+
+`phpcredits()` prints the text `php -r 'phpcredits();'` prints. Combine the `CREDITS_*`
+flags to print only some sections:
+
+```php
+<?php
+// "PHP Credits", then the PHP Group and the Quality Assurance team.
+phpcredits(CREDITS_GROUP | CREDITS_QA);
+```
 
 ## The environment and the CLI superglobals
 

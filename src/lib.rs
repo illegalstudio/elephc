@@ -159,6 +159,7 @@ pub mod ftp_prelude;
 pub mod readline_prelude;
 pub mod zip_prelude;
 pub mod pgsql_prelude;
+mod phpcredits_text;
 mod phpinfo_table;
 pub mod pack_prelude;
 pub mod ffi_prelude;
