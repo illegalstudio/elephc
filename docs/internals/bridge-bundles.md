@@ -104,7 +104,8 @@ version's GitHub release; `https://` and `file://` locations are accepted.
 3. Otherwise, under an advisory lock (`<cache>/locks/v<version>-<target>.lock`), the
    compiler reads the release index: the one embedded in the build when the release
    provides `release/bridge-bundles.json` before publishing the crate (`build.rs`), else
-   the index downloaded next to the bundles. An index naming another version or build id
+   the index downloaded next to the bundles. An embedded index that does not parse is an
+   error, not a reason to trust the downloaded one. An index naming another version or build id
    stops here, before the large download: the compiler was built from other sources than
    the release. So does an entry whose file is not the target's bundle name, since that
    name becomes a path in the cache and part of the download URL.
@@ -116,8 +117,9 @@ version's GitHub release; `https://` and `file://` locations are accepted.
 6. The receipt is written last and the staging directory renamed into place. An earlier,
    unusable installation is moved aside and removed.
 
-`elephc bridges prune` removes other versions' directories, `downloads/` and interrupted
-staging directories. Every installation holds `<cache>/locks/cache.lock` shared and prune
+`elephc bridges prune` removes other versions' directories (`v` and a version number),
+`downloads/` and interrupted staging directories, and leaves every other entry of the cache
+root alone, since that root may be a shared directory. Every installation holds `<cache>/locks/cache.lock` shared and prune
 holds it exclusively, so prune waits (up to a minute) for installations in other processes
 instead of removing their download or staging directory.
 

@@ -186,7 +186,7 @@ fn install_from(download: &Path, entry: &IndexEntry, target: Target, settings: &
 /// one, else from the release index next to the bundles. Refuses a release packed by another
 /// compiler build before anything large is downloaded.
 fn release_entry(target: Target, settings: &BundleSettings) -> Result<IndexEntry, BundleError> {
-    let index = match super::index::embedded() {
+    let index = match super::index::embedded()? {
         Some(index) => index,
         None => download_index(settings)?,
     };
@@ -266,15 +266,24 @@ pub(super) fn prune_within(settings: &BundleSettings, timeout: Duration) -> Resu
         Err(error) => return Err(BundleError::io("read", &settings.cache_root, error)),
     };
     for entry in entries.flatten() {
+        // Only directories this cache creates are removed: the root may be a shared directory
+        // (`ELEPHC_BRIDGE_CACHE=$HOME/.cache`) holding other programs' files. `file_type` does
+        // not follow links, so a link is never taken for a directory.
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let stale_version = name.starts_with('v') && name != current;
+        let stale_version = is_version_directory_name(&name) && name != current;
         if stale_version || name == "downloads" {
             fs::remove_dir_all(&path).map_err(|error| BundleError::io("remove", &path, error))?;
             removed.push(path);
         } else if name == current {
             for inner in fs::read_dir(&path).map_err(|error| BundleError::io("read", &path, error))?.flatten() {
-                if inner.file_name().to_string_lossy().starts_with('.') {
+                // Staging and replaced installations are dot directories; a dot file such as
+                // macOS's `.DS_Store` is not ours and would make `remove_dir_all` fail.
+                let is_dir = inner.file_type().is_ok_and(|kind| kind.is_dir());
+                if is_dir && inner.file_name().to_string_lossy().starts_with('.') {
                     let inner_path = inner.path();
                     fs::remove_dir_all(&inner_path).map_err(|error| BundleError::io("remove", &inner_path, error))?;
                     removed.push(inner_path);
@@ -283,6 +292,19 @@ pub(super) fn prune_within(settings: &BundleSettings, timeout: Duration) -> Resu
         }
     }
     Ok(removed)
+}
+
+/// Whether `name` is a version directory of this cache: `v` and a `major.minor.patch` version,
+/// optionally followed by a pre-release or build suffix (`v0.21.0`, `v1.0.0-rc.1`).
+pub(super) fn is_version_directory_name(name: &str) -> bool {
+    let Some(version) = name.strip_prefix('v') else {
+        return false;
+    };
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let numbers: Vec<&str> = core.split('.').collect();
+    numbers.len() == 3
+        && numbers.iter().all(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+        && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
 }
 
 /// Reads at most `limit` bytes of `path`, failing when it is larger.

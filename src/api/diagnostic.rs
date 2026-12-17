@@ -128,7 +128,8 @@ impl fmt::Display for Diagnostic {
 fn strip_severity_prefix(text: &str) -> &str {
     let trimmed = text.trim_start();
     for label in ["error:", "warning:", "note:"] {
-        if trimmed.len() >= label.len() && trimmed[..label.len()].eq_ignore_ascii_case(label) {
+        // `get` rather than slicing: a byte offset inside a multi-byte character is not a match.
+        if trimmed.get(..label.len()).is_some_and(|head| head.eq_ignore_ascii_case(label)) {
             return trimmed[label.len()..].trim_start();
         }
     }
@@ -246,6 +247,18 @@ mod tests {
         assert_eq!(diagnostic.rendered(), "error: cannot write 'a.s'");
         let note = Diagnostic::from_text(Severity::Note, "  note: profile pinned");
         assert_eq!(note.message, "profile pinned");
+    }
+
+    /// A line that starts with multi-byte characters keeps its text instead of panicking
+    /// where a label's length falls inside a character.
+    #[test]
+    fn lines_starting_with_multibyte_text_keep_their_message() {
+        for text in ["ééé", "/srv/über/a.o: undefined symbol", "日本語のエラー"] {
+            let diagnostic = Diagnostic::from_text(Severity::Error, text);
+            assert_eq!(diagnostic.message, text);
+        }
+        let labelled = Diagnostic::from_text(Severity::Warning, "WARNING: über");
+        assert_eq!(labelled.message, "über");
     }
 
     /// A positioned error keeps its location and the command line's plain rendering.

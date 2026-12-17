@@ -166,6 +166,55 @@ fn prune_keeps_only_this_version() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Prune in a cache root shared with other programs removes only its own directories: an
+/// entry that merely starts with `v`, a file named like a version and a dot file inside the
+/// current version survive, and none of them aborts the prune.
+#[test]
+fn prune_leaves_entries_it_did_not_create() {
+    let root = scratch("prune_shared");
+    let cache = root.join("cache");
+    let current = cache.join(format!("v{}", version()));
+    fs::create_dir_all(current.join(".staging-linux-x86_64-1")).expect("staging");
+    fs::write(current.join(".DS_Store"), b"finder").expect("dot file");
+    fs::create_dir_all(cache.join("v0.0.1")).expect("old version");
+    fs::create_dir_all(cache.join("vim").join("pack")).expect("vim");
+    fs::create_dir_all(cache.join("vscode-cpptools")).expect("vscode");
+    fs::write(cache.join("v9.9.9"), b"a file").expect("version-named file");
+    fs::write(cache.join("versions.txt"), b"a file").expect("v file");
+    let settings = settings(&cache, &root);
+    let removed = prune(&settings).expect("prune");
+    assert_eq!(removed.len(), 2, "{removed:?}");
+    assert!(!cache.join("v0.0.1").exists() && !current.join(".staging-linux-x86_64-1").exists());
+    assert!(cache.join("vim").join("pack").is_dir() && cache.join("vscode-cpptools").is_dir());
+    assert!(cache.join("v9.9.9").is_file() && cache.join("versions.txt").is_file());
+    assert!(current.join(".DS_Store").is_file());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Version directory names are `v` and a `major.minor.patch` version with an optional
+/// pre-release or build suffix, and nothing else.
+#[test]
+fn version_directory_names_need_a_full_version() {
+    for name in ["v0.21.0", "v1.0.0-rc.1", "v2.3.4+build.5"] {
+        assert!(fetch::is_version_directory_name(name), "{name}");
+    }
+    for name in ["v", "vim", "vscode-1.2.3", "v1.2", "v1..3", "v1.2.3/..", "0.21.0", "v1.2.3 x"] {
+        assert!(!fetch::is_version_directory_name(name), "{name}");
+    }
+}
+
+/// An embedded index that does not parse is an error naming the embedded index, so the
+/// compiler never falls back to a downloaded index; an empty embedding means none.
+#[test]
+fn unusable_embedded_index_is_an_error() {
+    assert!(index::embedded_from("").expect("empty").is_none());
+    assert!(index::embedded_from("  \n").expect("blank").is_none());
+    for text in ["{", "{\"format\": 1}", "[]"] {
+        let error = index::embedded_from(text).expect_err("not an index");
+        assert!(error.message.contains("embedded in this compiler"), "{error}");
+    }
+}
+
 /// Prune leaves a cache alone while an installation in another process holds it, and cleans
 /// it once the installation is over.
 #[test]
