@@ -1,7 +1,7 @@
 <?php
 // Reads an application configuration with parse_ini_string().
 //
-//   APP_ENV=staging ./parse-ini
+//   APP_ENV=staging ./examples/parse-ini/main
 //
 // The text uses what PHP's ini parser understands: sections, `name[]` arrays, constants,
 // `${VAR}` references to the environment (with a `:-` fallback), bitwise expressions on
