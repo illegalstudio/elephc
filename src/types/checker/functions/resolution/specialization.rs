@@ -249,6 +249,7 @@ impl Checker {
         let mut param_types = stored_sig.params.clone();
         let mut changed = false;
         let mut seen_idx = 0usize;
+        let mut variadic_tail_types = Vec::new();
 
         for arg in args {
             let supplied_reference = seen_idx < regular_param_count
@@ -270,6 +271,9 @@ impl Checker {
             };
             if matches!(arg.kind, ExprKind::Spread(_)) {
                 continue;
+            }
+            if seen_idx >= regular_param_count {
+                variadic_tail_types.push(actual_ty.clone());
             }
             if seen_idx < regular_param_count && actual_ty == PhpType::Callable {
                 if let Some((param_name, _)) = param_types.get(seen_idx) {
@@ -393,6 +397,14 @@ impl Checker {
             seen_idx += 1;
         }
 
+        changed |= self.widen_untyped_variadic_elem_for_call(
+            name,
+            stored_sig,
+            regular_param_count,
+            &variadic_tail_types,
+            &mut param_types,
+        );
+
         if !variadic_param_is_by_ref(stored_sig)
             && function_variadic_tail_needs_iterable(
             args,
@@ -417,6 +429,57 @@ impl Checker {
         }
 
         Ok(changed.then_some(param_types))
+    }
+}
+
+impl Checker {
+    /// Joins a call site's collected argument types into an untyped by-value variadic's
+    /// element type, and returns whether the element changed.
+    ///
+    /// The first call that collects arguments decides the element. Every later one joins its
+    /// own, so `take(1); take("a")` or `take(1, null)` widens to `Mixed` instead of storing a
+    /// string or PHP null in an `array<int>` slot. The `Int` the declaration starts from when
+    /// the first call collects nothing is discarded once, as for a regular parameter.
+    fn widen_untyped_variadic_elem_for_call(
+        &mut self,
+        name: &str,
+        stored_sig: &FunctionSig,
+        regular_param_count: usize,
+        tail_types: &[PhpType],
+        param_types: &mut [(String, PhpType)],
+    ) -> bool {
+        if tail_types.is_empty()
+            || stored_sig.variadic.is_none()
+            || variadic_param_is_by_ref(stored_sig)
+            || stored_sig
+                .declared_params
+                .get(regular_param_count)
+                .copied()
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        let Some((_, PhpType::Array(existing))) = param_types.get_mut(regular_param_count) else {
+            return false;
+        };
+        let key = (name.to_string(), regular_param_count);
+        let mut types = tail_types.iter().cloned();
+        let mut joined = if self.param_specialization_seen.insert(key) && **existing == PhpType::Int {
+            match types.next() {
+                Some(first) => Self::variadic_container_elem_ty(first),
+                None => return false,
+            }
+        } else {
+            (**existing).clone()
+        };
+        for ty in types {
+            joined = Self::join_untyped_variadic_elem_ty(&joined, ty);
+        }
+        if **existing == joined {
+            return false;
+        }
+        **existing = joined;
+        true
     }
 }
 
