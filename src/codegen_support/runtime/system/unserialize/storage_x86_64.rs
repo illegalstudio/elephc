@@ -375,7 +375,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("call __rt_unser_store_entry");                         // insert the property, reusing a duplicate key's box
     emitter.label("__rt_obj_store_prop_dyn_stored");
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the tail slot address
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the possibly grown hash
+    elephc_memoir::values::object_storage::emit_publish_dynamic_hash(emitter, "r10", "rax");                            // publish the possibly grown hash
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored in the dynamic-property hash
     emitter.label("__rt_obj_store_prop_ignore");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the ignored value box to the context owner

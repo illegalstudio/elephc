@@ -29,6 +29,12 @@ pub enum HeapMetric {
     LiveBytes,
     /// Peak live managed bytes.
     PeakBytes,
+    /// Highest heap-only watermark in completed bridge accounting epochs.
+    ClosedEpochPeakBytes,
+    /// Original configured ceiling recorded for the allocation failure report.
+    FailedAllocationLimit,
+    /// Attempted size recorded for the allocation failure report.
+    FailedAllocationRequest,
     /// Cumulative managed allocation count.
     Allocations,
     /// Cumulative managed release count.
@@ -62,6 +68,9 @@ impl HeapMetric {
         match self {
             Self::LiveBytes => "_gc_live",
             Self::PeakBytes => "_gc_peak",
+            Self::ClosedEpochPeakBytes => "_gc_peak_all",
+            Self::FailedAllocationLimit => "_heap_fail_limit",
+            Self::FailedAllocationRequest => "_heap_fail_request",
             Self::Allocations => "_gc_allocs",
             Self::Frees => "_gc_frees",
             Self::Capacity => "_heap_max",
@@ -171,9 +180,15 @@ pub fn emit_set_limit(
             abi::emit_load_symbol_to_reg(emitter, "x9", "_heap_max", 0);
             emitter.instruction("cmp x0, x9");                                  // compare the request against the reserved capacity
             emitter.instruction(&format!("b.hi {rejected}"));                   // a finite request above the arena cannot be honored
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_bridge_live", 0);
+            emitter.instruction("subs x0, x0, x9");                             // exclude the bytes held by Rust bridges
+            emitter.instruction(&format!("b.lo {rejected}"));                   // refuse a ceiling below the live charge
             emitter.instruction(&format!("b {publish}"));                       // publish an in-arena ceiling
             emitter.label(unlimited);
             abi::emit_load_symbol_to_reg(emitter, "x0", "_heap_max", 0);   // unlimited is the whole reserved arena
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_bridge_live", 0);
+            emitter.instruction("subs x0, x0, x9");                             // clamp unlimited capacity net of bridge charges at zero
+            emitter.instruction("csel x0, xzr, x0, lo");                        // clamp unlimited capacity net of bridge charges at zero
             emitter.label(publish);
             abi::emit_store_reg_to_symbol(emitter, "x0", "_heap_limit", 0);
             emitter.instruction("mov x0, #0");                                  // report a successful installation
@@ -188,9 +203,16 @@ pub fn emit_set_limit(
             abi::emit_load_symbol_to_reg(emitter, "r10", "_heap_max", 0);
             emitter.instruction("cmp rax, r10");                                // compare the request against the reserved capacity
             emitter.instruction(&format!("ja {rejected}"));                     // a finite request above the arena cannot be honored
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_bridge_live", 0);
+            emitter.instruction("sub rax, r10");                                // exclude the bytes held by Rust bridges
+            emitter.instruction(&format!("jb {rejected}"));                     // refuse a ceiling below the live charge
             emitter.instruction(&format!("jmp {publish}"));                     // publish an in-arena ceiling
             emitter.label(unlimited);
             abi::emit_load_symbol_to_reg(emitter, "rax", "_heap_max", 0);  // unlimited is the whole reserved arena
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_bridge_live", 0);
+            emitter.instruction("xor r11d, r11d");                              // clamp unlimited capacity net of bridge charges at zero
+            emitter.instruction("sub rax, r10");                                // clamp unlimited capacity net of bridge charges at zero
+            emitter.instruction("cmovb rax, r11");                              // clamp unlimited capacity net of bridge charges at zero
             emitter.label(publish);
             abi::emit_store_reg_to_symbol(emitter, "rax", "_heap_limit", 0);
             emitter.instruction("xor eax, eax");                                // report a successful installation
@@ -200,4 +222,23 @@ pub fn emit_set_limit(
             emitter.label(done);
         }
     }
+}
+
+/// Preserves the failed request and configured ceiling before lifting the cap for diagnostics.
+pub fn emit_begin_allocation_failure_report(emitter: &mut impl Emitter) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_store_reg_to_symbol(emitter, result, "_heap_fail_request", 0);
+    let (ceiling, charged) = match emitter.arch() {
+        Arch::AArch64 => ("x10", "x11"),
+        Arch::X86_64 => ("r10", "r11"),
+    };
+    abi::emit_load_symbol_to_reg(emitter, ceiling, "_heap_limit", 0);
+    abi::emit_load_symbol_to_reg(emitter, charged, "_bridge_live", 0);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction("add x10, x10, x11"),              // recover the configured ceiling before bridge charges
+        Arch::X86_64 => emitter.instruction("add r10, r11"),                    // recover the configured ceiling before bridge charges
+    }
+    abi::emit_store_reg_to_symbol(emitter, ceiling, "_heap_fail_limit", 0);
+    abi::emit_load_symbol_to_reg(emitter, ceiling, "_heap_max", 0);
+    abi::emit_store_reg_to_symbol(emitter, ceiling, "_heap_limit", 0);
 }

@@ -1205,24 +1205,24 @@ fn emit_web_exit_handler_push(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x10");
             ctx.emitter.instruction("str x10, [x11]");                          // record.next = the handler chain head (empty at request start)
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_exc_call_frame_top", 0);
+            elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(ctx.emitter, "x10");
             ctx.emitter.instruction("str x10, [x11, #8]");                      // record.activation = this handler's frame survives a landing
             abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_rt_diag_suppression", 0);
             ctx.emitter.instruction("str x10, [x11, #16]");                     // record.diag depth = the depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x11", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, "x11");
             ctx.emitter.instruction("add x0, x11, #24");                        // x0 = the jmp_buf inside the record
         }
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("mov QWORD PTR [r11], r10");                // record.next = the handler chain head (empty at request start)
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_call_frame_top", 0);
+            elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("mov QWORD PTR [r11 + 8], r10");            // record.activation = this handler's frame survives a landing
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_rt_diag_suppression", 0);
             ctx.emitter.instruction("mov QWORD PTR [r11 + 16], r10");           // record.diag depth = the depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r11", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, "r11");
             ctx.emitter.instruction("lea rdi, [r11 + 24]");                     // rdi = the jmp_buf inside the record
         }
     }
@@ -1272,7 +1272,7 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x11", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, "x11");
             ctx.emitter.instruction("ldr x10, [x11, #16]");                     // x10 = the diagnostic-suppression depth at request start
             abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_rt_diag_suppression", 0);
             abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_web_shutdown_phase", 0);
@@ -1282,7 +1282,7 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
         }
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r11", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, "r11");
             ctx.emitter.instruction("mov r10, QWORD PTR [r11 + 16]");           // r10 = the diagnostic-suppression depth at request start
             abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_rt_diag_suppression", 0);
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_web_shutdown_phase", 0);
@@ -1307,21 +1307,21 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
 fn emit_web_exit_drop_error(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x0", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, "x0");
             ctx.emitter.instruction("cbz x0, 1f");                              // nothing was thrown: nothing to release
             ctx.emitter.instruction("bl __rt_decref_any");                      // release the Error an exit() raised
             ctx.emitter.label("1");
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "rax", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, "rax");
             ctx.emitter.instruction("test rax, rax");                           // was an exception value left behind?
             ctx.emitter.instruction("jz 1f");                                   // nothing was thrown: nothing to release
             ctx.emitter.instruction("call __rt_decref_any");                    // release the Error an exit() raised
             ctx.emitter.label("1");
         }
     }
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(ctx.emitter);
+    elephc_memoir::buffers::output::emit_clear_control(ctx.emitter, elephc_memoir::buffers::output::ControlField::Flushing);
 }
 
 /// Pops the request-wide exit handler: the chain head and the diagnostic depth go back to what
@@ -1331,7 +1331,7 @@ fn emit_web_exit_pop(ctx: &mut FunctionContext<'_>) {
         Arch::AArch64 => {
             abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
             ctx.emitter.instruction("ldr x10, [x11]");                          // x10 = the handler that was current before the request
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, "x10");
             ctx.emitter.instruction("ldr x10, [x11, #16]");                     // x10 = the diagnostic-suppression depth at request start
             abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_rt_diag_suppression", 0);
             ctx.emitter.instruction("str xzr, [x11, #8]");                      // retire the record: its handler frame is about to return, no exit may land in it
@@ -1339,7 +1339,7 @@ fn emit_web_exit_pop(ctx: &mut FunctionContext<'_>) {
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
             ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // r10 = the handler that was current before the request
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, "r10");
             ctx.emitter.instruction("mov r10, QWORD PTR [r11 + 16]");           // r10 = the diagnostic-suppression depth at request start
             abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_rt_diag_suppression", 0);
             ctx.emitter.instruction("mov QWORD PTR [r11 + 8], 0");              // retire the record: its handler frame is about to return, no exit may land in it
@@ -1550,7 +1550,7 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // The drain's re-entry guard stays set after it finishes (a process exit never needs it
     // back). A handler that returns to a longer-lived loop must clear it, or the application
     // lifecycle's first request, whose own end-of-request drain follows, would drain nothing.
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
+    elephc_memoir::buffers::output::emit_clear_control(ctx.emitter, elephc_memoir::buffers::output::ControlField::Flushing);
     // Per-request local teardown may run PHP destructors, so it belongs inside
     // the request's `{main}` frame just like process-exit teardown does.
     if ctx.module.extern_decls.iter().any(|d| d.name == "elephc_pg_ini_boot") {

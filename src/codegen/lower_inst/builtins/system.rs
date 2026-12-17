@@ -1331,7 +1331,7 @@ fn emit_web_exit_unwind(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x19, x0");                             // keep the exit status in a callee-saved register across the checks
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbz x9, {fallback}"));            // no handler to land in: exit the process as before
             ctx.emitter.instruction("mov x0, x19");                             // the bridge is told the exit status
             ctx.emitter.bl_c("elephc_web_exit_begin");
@@ -1339,7 +1339,7 @@ fn emit_web_exit_unwind(ctx: &mut FunctionContext<'_>) {
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rbx, rax");                            // keep the exit status in a callee-saved register across the checks
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // is any exception handler active?
             ctx.emitter.instruction(&format!("jz {fallback}"));                 // no handler to land in: exit the process as before
             ctx.emitter.instruction("mov rdi, rbx");                            // the bridge is told the exit status

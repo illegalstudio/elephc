@@ -1,18 +1,18 @@
 ---
 title: "rewinddir()"
-description: "Rewinds a directory handle, defaulting to the last directory opened."
+description: "Rewind directory handle."
 ---
 
 ## rewinddir()
 
 ```php
-function rewinddir(resource $dir_handle = null): void
+function rewinddir(resource $dir_handle): void
 ```
 
-Rewinds a directory handle, defaulting to the last directory opened.
+Rewind directory handle.
 
 **Parameters**:
-- `$dir_handle` (`resource`), default `null`, optional
+- `$dir_handle` (`resource`)
 
 **Returns**: `void`
 

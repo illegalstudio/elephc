@@ -545,6 +545,19 @@ pub fn emit_packed_payload(emitter: &mut impl Emitter, destination: &str, array:
     }
 }
 
+/// Supplies the contiguous payload address and byte count for an indexed array sort.
+pub fn emit_packed_sort_range(
+    emitter: &mut impl Emitter, base: &str, bytes: &str, array: &str, width: PackedSlotWidth,
+) {
+    emit_load_length(emitter, bytes, array);
+    let shift = match width { PackedSlotWidth::Word => 3, PackedSlotWidth::Pair => 4 };
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("lsl {bytes}, {bytes}, #{shift}")), // turn the slot count into a byte length
+        Arch::X86_64 => emitter.instruction(&format!("shl {bytes}, {shift}")),  // turn the slot count into a byte length
+    }
+    emit_packed_payload(emitter, base, array);
+}
+
 /// Forms the address of a packed slot selected by a caller-computed byte offset.
 pub fn emit_packed_byte_offset_address(
     emitter: &mut impl Emitter,
