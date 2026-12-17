@@ -289,6 +289,10 @@ pub(crate) fn assemble_runtime_file(
             )
         })?;
         if status.success() {
+            // Collected output of a successful run is a warning, as for every other tool.
+            if !output.is_empty() {
+                crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, output);
+            }
             Ok(())
         } else if output.is_empty() {
             Err("runtime assembler failed".to_string())
@@ -395,15 +399,9 @@ pub(crate) fn link_with_plan_and_inputs(
         }
         _ => None,
     }).collect();
-    let prepared = (target.platform == Platform::MacOS)
-        .then(|| archive_dedup::prepare(&resolved.plan));
-    let render_plan = prepared
-        .as_ref()
-        .map(|prepared| &prepared.plan)
-        .unwrap_or(&resolved.plan);
-
     // The SDK is selected by the target's Apple variant, not by the host: an
-    // iOS build resolves the iOS SDK even though it runs on macOS.
+    // iOS build resolves the iOS SDK even though it runs on macOS. It is resolved
+    // before the dedup scratch exists, so a missing SDK leaves nothing behind.
     let apple_sdk = target.apple_sdk_name();
     let sdk_path = match (target.platform == Platform::MacOS)
         .then(|| sdk::macos_sdk_path(apple_sdk))
@@ -412,6 +410,12 @@ pub(crate) fn link_with_plan_and_inputs(
         Ok(path) => path,
         Err(message) => return Err(LinkError::Tool { message }),
     };
+    let prepared = (target.platform == Platform::MacOS)
+        .then(|| archive_dedup::prepare(&resolved.plan));
+    let render_plan = prepared
+        .as_ref()
+        .map(|prepared| &prepared.plan)
+        .unwrap_or(&resolved.plan);
     let sdk_version = sdk_path
         .as_deref()
         .map(|path| sdk::macos_sdk_version(apple_sdk, path));

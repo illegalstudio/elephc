@@ -1057,6 +1057,40 @@ fn test_ios_targets_reject_executable_output_with_library_guidance() {
     );
 }
 
+/// Verifies a host without the iOS SDK reports the SDK's install hint alone when the iOS
+/// runtime cannot be assembled, not wrapped as a runtime-cache failure. Skipped on a host
+/// where `xcrun` resolves the iOS SDK; Linux hosts always exercise it.
+#[test]
+fn test_missing_ios_sdk_is_reported_by_its_own_diagnostic() {
+    let installed = Command::new("xcrun")
+        .args(["--sdk", "iphoneos", "--show-sdk-path"])
+        .output()
+        .map(|output| output.status.success() && !output.stdout.trim_ascii().is_empty())
+        .unwrap_or(false);
+    if installed {
+        eprintln!("skipped: this host has the iOS SDK");
+        return;
+    }
+    let dir = make_test_dir("elephc_ios_missing_sdk");
+    fs::write(dir.join("main.php"), "<?php\n#[Export]\nfunction answer(): int { return 42; }\n").unwrap();
+
+    let output = elephc_command(&dir)
+        // A private runtime cache, so the iOS runtime is assembled here and fails on the SDK.
+        .env("ELEPHC_RUNTIME_CACHE_DIR", dir.join("runtime-cache"))
+        .args(["--target", "ios-arm64", "--emit", "staticlib", "main.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert_eq!(output.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.trim_end().ends_with("then fetch the platform with `xcodebuild -downloadPlatform iOS`.")
+            && message.contains("Could not locate the 'iphoneos' SDK.")
+            && !message.contains("Runtime cache error")
+            && !message.contains("runtime assembler failed"),
+        "missing SDK diagnostic: {message}"
+    );
+}
+
 /// Cross-emits an iOS AArch64 static-library boundary and pins both zero-input
 /// and mixed-input string-return shapes without relying on the CI host ABI.
 #[test]

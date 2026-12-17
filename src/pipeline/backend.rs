@@ -384,7 +384,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         Err(err) => {
             return Err(PipelineFailure::message(
                 FailureKind::Toolchain,
-                format!("Runtime cache error: {}", err),
+                runtime_cache_failure_message(target, err),
             ));
         }
     };
@@ -615,6 +615,21 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         );
     }
     Ok(PipelineOutcome::new(OutcomeMode::Artifact, files, timings))
+}
+
+/// The diagnostic for a runtime object that could not be prepared. An Apple target whose SDK
+/// cannot be located fails while assembling its runtime; that is reported by the SDK's own
+/// install hint alone, as the link reports it, rather than as a runtime-cache failure. The SDK
+/// is looked up again only on this failure path, and only its exact diagnostic is unwrapped.
+fn runtime_cache_failure_message(target: Target, error: String) -> String {
+    if target.platform == crate::codegen_support::platform::Platform::MacOS {
+        if let Err(sdk_error) = crate::linker::apple_sdk_path(target) {
+            if error.ends_with(&sdk_error) {
+                return sdk_error;
+            }
+        }
+    }
+    format!("Runtime cache error: {error}")
 }
 
 /// Appends each hosted PHP extension's archive to the link, then the engine
