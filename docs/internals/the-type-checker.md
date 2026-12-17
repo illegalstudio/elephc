@@ -310,7 +310,7 @@ environment, and EIR lowering consumes the recorded contract instead of
 re-inferring, which keeps non-literal right-hand sides aligned across the two
 layers.
 
-Only locals that need an up-front representation are reported. Three entry shapes
+Only locals that need an up-front representation are reported. Four entry shapes
 qualify:
 
 - **Array locals** whose stable form needs boxed payloads (`array<int>` that
@@ -320,6 +320,14 @@ qualify:
   else inside the body becomes boxed `Mixed`.
 - **Tagged nullable integers** whose loop writes can produce a float or boxed value
   need a boxed contract. Externally shared tagged references retain their fixed layout.
+- **Raw scalars set to null** — an `int`, `float`, `bool` or `string` local that the
+  body may store a value typed to admit `null` (a ternary with a `null` arm, a `?int`
+  call, a `??` with a `null` fallback) becomes boxed `Mixed`; otherwise the `null` a
+  later iteration reads back is `int(0)`. A store typed `mixed` does not count: an
+  untyped closure result is `mixed`, and boxing every local it reaches measured 3x
+  slower on loops whose values are never `null`. A reference-bound local keeps its
+  cell (`stabilize_loop_storage()`), and tagged `?int` storage already holds `null`. A literal `null` store is boxed in EIR lowering as
+  well (`apply_null_store_boxing()`).
 
 The null contract is boxed `Mixed` rather than the fixed point's own join. The
 join of `null` and `int` is already `Mixed`, but the join of `null` and `array`
