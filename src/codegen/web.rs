@@ -233,7 +233,8 @@ fn emit_web_roots_routine(
     emitter.label_global(name);
     abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
     for record in data.static_locals() {
-        emit_static_local_reset(emitter, record, labels, forget);
+        emit_static_local_reset(emitter, record, labels, forget,
+            module.required_runtime_features.native_reference_validation);
     }
     for name in &module.data.global_names {
         if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
@@ -725,6 +726,7 @@ fn emit_static_local_reset(
     record: &StaticLocalRecord,
     labels: &mut LabelGen,
     forget: bool,
+    native_validation: bool,
 ) {
     let ty = record.php_type.codegen_repr();
     let skip_label = labels.next("skip_static");
@@ -735,6 +737,12 @@ fn emit_static_local_reset(
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.init_symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
 
+    if record.managed_reference && !forget {
+        crate::codegen_support::runtime::reference_cells::detach_function_static(emitter, record, native_validation);
+        abi::emit_call_label(emitter, "__rt_reference_cell_release");
+        emitter.label(&skip_label);
+        return;
+    }
     if !forget {
         emit_release_symbol_value(emitter, &record.symbol, &ty);
     }

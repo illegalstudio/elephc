@@ -56,6 +56,8 @@ fn test_literal_path_without_nul_byte_adds_no_throw() {
         args: &literal,
         arg_types: &[crate::types::PhpType::Str],
         span: Span::dummy(),
+        semantic_profile: elephc_semantics::SemanticProfile::PERMISSIVE,
+        source_mode: crate::source::SourceMode::Php,
     };
     let nul_literal = [string("a\0b")];
     let nul_input = BuiltinSemanticInput {
@@ -63,6 +65,8 @@ fn test_literal_path_without_nul_byte_adds_no_throw() {
         args: &nul_literal,
         arg_types: &[crate::types::PhpType::Str],
         span: Span::dummy(),
+        semantic_profile: elephc_semantics::SemanticProfile::PERMISSIVE,
+        source_mode: crate::source::SourceMode::Php,
     };
     let crate::builtins::semantics::BuiltinEffects::Static(declared) = def.spec.semantics.effects
     else {

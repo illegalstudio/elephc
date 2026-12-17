@@ -135,7 +135,7 @@ fn secretstream_pull() -> Stmt {
         .param_by_ref("state", None)
         .param("ciphertext", TypeExpr::Str)
         .param_default("additional_data", TypeExpr::Str, s(""))
-        .returns(t_union(vec![t_array(), TypeExpr::Bool]))
+        .returns(t_union(vec![packed_mixed_array_type(), TypeExpr::Bool]))
         .body(vec![
             assign(
                 "raw",

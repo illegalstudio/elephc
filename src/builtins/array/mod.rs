@@ -87,6 +87,7 @@ pub mod krsort;
 pub mod ksort;
 pub mod natcasesort;
 pub mod natsort;
+mod numeric_aggregate;
 pub mod next;
 pub mod pos;
 pub mod prev;

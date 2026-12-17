@@ -282,8 +282,10 @@ Modes:
   --web                   Compile as a prefork HTTP server
   --web-isolation MODE    worker (default) | pool | request; requires --web
   --web-lifecycle MODE    request (default) | application; application requires worker isolation
-  --strict-php            Reject elephc extensions in tagged PHP source; .lfc remains extension-enabled
-  --strict-locals         Make an incompatible local retype (e.g. int then string) a compile error instead of a warning
+  --php-only              Reject elephc extensions in tagged PHP source; .lfc remains extension-enabled
+  --strict                Enable every strict semantic guarantee
+{STRICT_FEATURES}
+  --no-strict-<feature>   Override a guarantee enabled by --strict
 
 Output:
   --check                 Type-check only, no codegen; `elephc check` is the same
@@ -336,7 +338,6 @@ Codegen:
   --heap-debug            Enable heap debug instrumentation
   --define SYMBOL         Define a symbol for `ifdef` conditional compilation (also -D SYMBOL, -DSYMBOL)
   --ini KEY=VALUE         Bake an INI directive override (memory_limit, OPcache, mbstring startup)
-  --strict-opcache        Throw when opcache_invalidate() targets AOT-frozen code
 
 Linking:
   --link LIB, -l LIB      Extra library to link
@@ -381,13 +382,6 @@ pub(crate) struct CliConfig {
     /// their caller, exactly as with `--counters`.
     pub(crate) instrument: crate::codegen::Instrumentation,
     pub(crate) heap_debug: bool,
-    /// Opt-in: make the one documented OPcache divergence (D5) LOUD instead of silent.
-    ///
-    /// Code compiled into the binary cannot be evicted, so `opcache_invalidate()` on a
-    /// manifest member can never do what the caller is asking for. Off (the default) it
-    /// reports success exactly as reference PHP does; on, it throws so a program that
-    /// RELIES on invalidation fails loudly rather than silently running stale code.
-    pub(crate) strict_opcache: bool,
     pub(crate) emit_ir: bool,
     pub(crate) null_repr: crate::codegen::NullRepr,
     pub(crate) emit_asm: bool,
@@ -419,10 +413,9 @@ pub(crate) struct CliConfig {
     pub(crate) defines: HashSet<String>,
     /// Accept only PHP-compatible constructs: elephc extensions (`ptr`, `buffer<T>`,
     /// `packed class`, `extern`, `ifdef`, extension builtins) become compile errors.
-    pub(crate) strict_php: bool,
-    /// Make an incompatible local retype (e.g. a variable assigned `int` then
-    /// later `string`) a compile error instead of a warning.
-    pub(crate) strict_locals: bool,
+    pub(crate) php_only: bool,
+    /// Resolved independently selectable strict guarantees.
+    pub(crate) semantic_profile: elephc_semantics::SemanticProfile,
     pub(crate) web: bool,
     /// Process-isolation architecture baked into a `--web` executable.
     pub(crate) web_isolation: WebIsolation,
@@ -800,7 +793,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut apm_collector: Option<String> = None;
     let mut apm_transactions: Vec<String> = Vec::new();
     let mut heap_debug = false;
-    let mut strict_opcache = false;
+    let mut strict_requests = crate::semantics::StrictRequests::default();
     let mut emit_ir = false;
     let mut emit_asm = false;
     let mut emit = Emit::Executable;
@@ -820,8 +813,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut extra_link_paths: Vec<String> = Vec::new();
     let mut extra_frameworks: Vec<String> = Vec::new();
     let mut defines: HashSet<String> = HashSet::new();
-    let mut strict_php = false;
-    let mut strict_locals = false;
+    let mut php_only = false;
     let mut web = false;
     let mut web_isolation = WebIsolation::default();
     let mut web_isolation_explicit = false;
@@ -853,7 +845,9 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
-        if arg == "--heap-size" {
+        if strict_requests.apply_arg(arg) {
+            // The shared catalog owns strict options and umbrella precedence.
+        } else if arg == "--heap-size" {
             i += 1;
             heap_size = parse_heap_size(&required_value(args, i, "Missing bytes after --heap-size"));
             heap_size_explicit = true;
@@ -911,8 +905,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             apm_transactions.push(value);
         } else if arg == "--heap-debug" {
             heap_debug = true;
-        } else if arg == "--strict-opcache" {
-            strict_opcache = true;
+
         } else if arg == "--emit-ir" {
             emit_ir = true;
         } else if arg == "--emit-asm" {
@@ -1042,10 +1035,9 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
                 i,
                 "Missing framework name after --framework",
             ));
-        } else if arg == "--strict-php" {
-            strict_php = true;
-        } else if arg == "--strict-locals" {
-            strict_locals = true;
+        } else if arg == "--php-only" {
+            php_only = true;
+
         } else if arg == "--web" {
             web = true;
         } else if arg == "--web-lifecycle" {
@@ -1186,7 +1178,6 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         counters,
         instrument,
         heap_debug,
-        strict_opcache,
         emit_ir,
         null_repr,
         emit_asm,
@@ -1208,8 +1199,8 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         extra_link_paths,
         extra_frameworks,
         defines,
-        strict_php,
-        strict_locals,
+        php_only,
+        semantic_profile: strict_requests.resolve(),
         web,
         web_isolation,
         web_application,
@@ -1453,7 +1444,11 @@ pub(crate) fn help_text() -> String {
 /// Renders the full build/check reference with the accepted `--with-<name>`
 /// list substituted in.
 pub(crate) fn compile_help_text() -> String {
+    let strict_help = crate::semantics::FEATURES.iter()
+        .map(|spec| format!("  --{:<22}{}", spec.flag, spec.help))
+        .collect::<Vec<_>>().join("\n");
     COMPILE_HELP.replace("{CAPABILITIES}", &wrap_capability_names(&with_flag_names()))
+        .replace("{STRICT_FEATURES}", &strict_help)
 }
 
 /// Renders the full build/check reference plus the advanced appendix.

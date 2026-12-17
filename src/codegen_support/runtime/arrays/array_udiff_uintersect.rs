@@ -13,7 +13,8 @@
 //! - A pair is tested cheapest first: identical keys, then values, then the key comparator,
 //!   which therefore only runs for a pair whose values already matched.
 //! - The fifth ABI argument carries the invocation-site lexical class id to nested callbacks,
-//!   the sixth the key comparator descriptor, or zero.
+//!   the sixth the key comparator descriptor, or zero. The mode also carries the
+//!   invocation-site comparison policy.
 //! - Independent payload snapshots preserve iteration across callback mutation.
 //! - The O(n*m) scan preserves first-array keys, duplicate values and value ownership.
 //! - A resumable native exception boundary owns all intermediate cells.
@@ -68,6 +69,8 @@ pub const SET_VALUES_AS_STRINGS: i64 = 4;
 pub const SET_KEYS_IDENTICAL: i64 = 8;
 /// Mode bit: keys match when the key comparator returns zero.
 pub const SET_KEYS_BY_CALLBACK: i64 = 16;
+/// Requires an exact integer result at the comparator boundary.
+pub const SET_CHECKED_COMPARISON: i64 = 32;
 
 /// Takes descriptor/first/second/mode/scope/key-descriptor in C arguments and returns an
 /// owned boxed keyed array. The mode is a combination of the `SET_*` bits; zero is
@@ -270,7 +273,20 @@ fn invoke(emitter: &mut Emitter, descriptor: usize, left: usize, right: usize) {
     clear_slot(emitter, ARGUMENTS);
     abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
     abi::store_at_offset(emitter, result, NEXT);
-    abi::emit_call_label(emitter, "__rt_mixed_cast_int");
+    if emitter.semantic_profile.contains(elephc_semantics::StrictFeature::Comparisons) {
+        let cast = format!("__rt_array_udiff_uintersect_cast_result_{descriptor}");
+        let ready = format!("__rt_array_udiff_uintersect_have_result_{descriptor}");
+        branch_on_mode(emitter, SET_CHECKED_COMPARISON, false, &cast);
+        abi::load_at_offset(emitter, result, NEXT);
+        abi::emit_call_label(emitter, "__rt_strict_comparator");
+        abi::emit_jump(emitter, &ready);
+        emitter.label(&cast);
+        abi::load_at_offset(emitter, result, NEXT);
+        abi::emit_call_label(emitter, "__rt_mixed_cast_int");
+        emitter.label(&ready);
+    } else {
+        abi::emit_call_label(emitter, "__rt_mixed_cast_int");
+    }
     abi::store_at_offset(emitter, result, COMPARISON);
     release_slot(emitter, NEXT, "__rt_decref_mixed");
     abi::load_at_offset(emitter, result, COMPARISON);

@@ -167,6 +167,7 @@ impl Printer {
                 }
             }
             ExprKind::Runtime(runtime) => self.runtime(runtime, priority, indent),
+            ExprKind::UnaryPlus(inner) => self.prefix("+", inner, priority, indent),
             ExprKind::Negate(inner) => self.prefix("-", inner, priority, indent),
             ExprKind::Not(inner) => self.prefix("!", inner, priority, indent),
             ExprKind::BitNot(inner) => self.prefix("~", inner, priority, indent),
@@ -315,7 +316,7 @@ impl Printer {
                 let cast = match target {
                     CastType::Int => "(int)",
                     CastType::Float => "(float)",
-                    CastType::String => "(string)",
+                    CastType::String | CastType::StringFormat => "(string)",
                     CastType::Bool => "(bool)",
                     CastType::Array => "(array)",
                     CastType::Object => "(object)",

@@ -126,7 +126,6 @@ fn helper_result_type(spec: &Spec) -> TypeExpr {
         | Shape::GenerichashUpdate
         | Shape::GenerichashFinal => return TypeExpr::Str,
         Shape::SecretstreamPull => return t_union(vec![TypeExpr::Str, TypeExpr::Bool]),
-        Shape::SecretstreamInitPush | Shape::KxSessionKeys => return t_array(),
         _ => {}
     }
     match spec.result {
@@ -135,7 +134,7 @@ fn helper_result_type(spec: &Spec) -> TypeExpr {
         ResultKind::Bool => TypeExpr::Bool,
         ResultKind::Int => TypeExpr::Int,
         ResultKind::Void => TypeExpr::Void,
-        ResultKind::Array => t_array(),
+        ResultKind::Array => packed_mixed_array_type(),
     }
 }
 
@@ -1063,7 +1062,7 @@ pub(super) fn framing_helpers() -> Vec<Stmt> {
             ]),
         function("__elephc_sodium_pull_result")
             .param("raw", t_union(vec![TypeExpr::Str, TypeExpr::Bool]))
-            .returns(t_union(vec![t_array(), TypeExpr::Bool]))
+            .returns(t_union(vec![packed_mixed_array_type(), TypeExpr::Bool]))
             .body(vec![
                 if_then(bin(v("raw"), BinOp::StrictEq, e_bool(false)), vec![ret(e_bool(false))]),
                 ret(array(vec![
