@@ -1930,8 +1930,8 @@ pub(super) fn check_static_var(
                 .loop_storage_types
                 .entry((scope, span))
                 .or_default()
-                .insert(name.to_string(), storage.clone());
-            storage
+                .insert(name.to_string(), storage.slot);
+            storage.flow
         }
         None => ty,
     };
