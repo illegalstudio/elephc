@@ -57,6 +57,50 @@ pub(crate) fn type_satisfies_array_access_for_ir(
     }
 }
 
+/// Returns true when every possible object arm reads a dimension in `BP_VAR_IS` mode through
+/// php's standard handler, which asks `offsetExists` before `offsetGet`. Internal classes with
+/// their own `read_dimension` (SimpleXML, ResourceBundle) answer silent reads themselves.
+pub(crate) fn type_probes_offset_exists_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    ty: &PhpType,
+) -> bool {
+    match ty {
+        PhpType::Object(class_name) => {
+            !crate::types::builtin_classes::has_native_dimensions(class_name, ctx.classes)
+                && !has_own_silent_read_dimension(ctx, class_name)
+                && object_name_satisfies_interface_for_ir(ctx, class_name, "ArrayAccess")
+        }
+        PhpType::Union(members) => {
+            let mut saw_object = false;
+            for member in members {
+                match member {
+                    PhpType::Void | PhpType::Never => {}
+                    other if type_probes_offset_exists_for_ir(ctx, other) => saw_object = true,
+                    _ => return false,
+                }
+            }
+            saw_object
+        }
+        _ => false,
+    }
+}
+
+/// Recognizes internal classes (and their subclasses) whose php `read_dimension` handler
+/// ignores `BP_VAR_IS` and never consults `has_dimension`: `$bundle[$k] ?? $d` reads the
+/// element directly, while `isset($bundle[$k])` throws.
+fn has_own_silent_read_dimension(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    let mut current = Some(name.trim_start_matches('\\'));
+    for _ in 0..=ctx.classes.len() {
+        let Some(name) = current else { return false; };
+        let Some(info) = ctx.classes.get(name) else { return false; };
+        if info.is_internal && php_symbol_key(name) == php_symbol_key("ResourceBundle") {
+            return true;
+        }
+        current = info.parent.as_deref();
+    }
+    false
+}
+
 /// Resolves array syntax independently of PHP-visible interface membership.
 pub(super) fn object_name_supports_dimensions_for_ir(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
     crate::types::builtin_classes::has_native_dimensions(name, ctx.classes)

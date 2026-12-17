@@ -290,7 +290,7 @@ pub(super) fn lower_subscript_receiver_silently(
     array: &Expr,
 ) -> LoweredValue {
     if let ExprKind::ArrayAccess { array: inner_array, index: inner_index } = &array.kind {
-        if array_access_expr_satisfies_array_access(ctx, inner_array) {
+        if array_access_expr_probes_offset_exists(ctx, inner_array) {
             return lower_array_access_object_probe(ctx, inner_array, inner_index, array);
         }
         return lower_array_access_with_missing_warning(ctx, inner_array, inner_index, array, false);
@@ -1052,6 +1052,16 @@ pub(super) fn array_access_offset_get_return_type(
     class_method_return_type_for_ir(ctx, class_name, &method_key)
         .or_else(|| interface_method_return_type_for_ir(ctx, "ArrayAccess", &method_key))
         .map(normalize_value_php_type)
+}
+
+/// Returns true when a silent (`BP_VAR_IS`) read of a syntactic array receiver must ask
+/// `offsetExists` before `offsetGet`, as php's standard dimension handler does.
+pub(super) fn array_access_expr_probes_offset_exists(
+    ctx: &LoweringContext<'_, '_>,
+    array: &Expr,
+) -> bool {
+    let ty = super::array_cast_source::array_cast_source_type_for_ir(ctx, array);
+    type_probes_offset_exists_for_ir(ctx, &ty)
 }
 
 /// Returns true when a syntactic array receiver is statically known as `ArrayAccess`.
