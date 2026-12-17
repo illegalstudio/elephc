@@ -585,6 +585,37 @@ show($typed("n = 5", false, INI_SCANNER_TYPED));
     );
 }
 
+/// The function resolves from a namespace in any case, fully qualified or not, and takes named
+/// arguments in any order.
+#[test]
+fn test_parse_ini_string_resolves_from_a_namespace() {
+    let output = compile_and_run(
+        r##"<?php
+namespace App;
+
+var_dump(PARSE_INI_STRING("a = 1"));
+var_dump(\parse_ini_string("b = 2", false, \INI_SCANNER_TYPED));
+var_dump(parse_ini_string(ini_string: "c = on", scanner_mode: INI_SCANNER_RAW));
+"##,
+    );
+    assert_eq!(
+        output,
+        r##"array(1) {
+  ["a"]=>
+  string(1) "1"
+}
+array(1) {
+  ["b"]=>
+  int(2)
+}
+array(1) {
+  ["c"]=>
+  string(2) "on"
+}
+"##,
+    );
+}
+
 /// `eval()` code runs the compiled routine through the runtime bridge.
 #[test]
 fn test_parse_ini_string_inside_eval() {
