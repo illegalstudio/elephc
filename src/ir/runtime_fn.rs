@@ -255,6 +255,7 @@ pub enum RuntimeFnId {
     Fdatasync,
     Feof,
     Fflush,
+    Flush,
     Fgetc,
     Fgetcsv,
     Fgets,
@@ -2987,6 +2988,7 @@ impl RuntimeFnId {
     ///
     /// `Getmypid` qualifies because its wrapper has no parameters to adapt and returns a plain
     /// integer: `$name = "getmypid"; $name()` and `call_user_func($name)` must reach it like PHP.
+    /// `Flush` likewise takes nothing and returns null.
     /// The escapers take one string and throw only `ValueError`s their wrapper already raises,
     /// so `foreach (['escapeshellarg', 'escapeshellcmd'] as $f) { $f($s); }` reaches them too.
     pub const fn runtime_callable_supported(self) -> bool {
@@ -3022,6 +3024,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::SetTimeLimit
                 | RuntimeFnId::Assert
                 | RuntimeFnId::AssertOptions
+                | RuntimeFnId::Flush
                 | RuntimeFnId::Getmypid
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
@@ -3077,7 +3080,7 @@ impl RuntimeFnId {
                         | PhpType::Void
                 )
             }),
-            RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Getmypid
+            RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Flush | RuntimeFnId::Getmypid
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::GetIncludePath
             | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
@@ -4066,6 +4069,7 @@ impl RuntimeFnId {
             RuntimeFnId::Fdatasync => "fdatasync",
             RuntimeFnId::Feof => "feof",
             RuntimeFnId::Fflush => "fflush",
+            RuntimeFnId::Flush => "flush",
             RuntimeFnId::Fgetc => "fgetc",
             RuntimeFnId::Fgetcsv => "fgetcsv",
             RuntimeFnId::Fgets => "fgets",
