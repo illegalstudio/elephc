@@ -869,12 +869,16 @@ pub(super) fn take_prepublished_call_result(
 /// A container built element by element is the only owner of everything already inserted, so it
 /// has to be reachable from exception cleanup for the whole construction, not just at the call
 /// that finally consumes it.
+///
+/// The container is always a fresh owning temporary, even when it is built while lowering a
+/// borrowed container-write operand (a variadic call inside a SimpleXML property write), so
+/// its ownership is classified independently of that write.
 pub(super) fn publish_constructed_container(
     ctx: &mut LoweringContext<'_, '_>,
     container: LoweredValue,
     span: Span,
 ) -> crate::ir::LocalSlotId {
-    let (_, owner) = root_owned_call_operand(ctx, container, span);
+    let (_, owner) = ctx.with_independent_write_receiver(|ctx| root_owned_call_operand(ctx, container, span));
     owner.expect("a fresh container must have a managed owner")
 }
 
