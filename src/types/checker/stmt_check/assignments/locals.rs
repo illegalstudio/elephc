@@ -1920,7 +1920,7 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
-    let ty = match super::super::super::static_reentry::static_reentry_storage(checker, name, &ty, env) {
+    let ty = match super::super::super::static_reentry::static_reentry_storage(checker, name, &ty, span, env) {
         Some(storage) => {
             let scope = checker.current_loop_storage_scope.clone();
             if !checker.loop_storage_types.contains_key(&(scope.clone(), span)) {

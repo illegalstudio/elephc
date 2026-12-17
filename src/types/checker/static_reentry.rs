@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use crate::span::Span;
 use crate::parser::ast::{BinOp, Expr, ExprKind, Stmt, StmtKind};
 use crate::types::{PhpType, TypeEnv};
 
@@ -74,13 +75,22 @@ pub(super) fn static_reentry_storage(
     checker: &mut Checker,
     name: &str,
     init_ty: &PhpType,
+    span: Span,
     env: &TypeEnv,
 ) -> Option<ReentryStorage> {
-    let body = checker.static_reentry_body.clone()?;
+    let full_body = checker.static_reentry_body.clone()?;
+    // A store written before a top-level declaration writes the plain local of that call, not
+    // the static (`$v ??= x; static $v = null;`), so only the statements after it reach the
+    // slot. A declaration nested in a loop or branch keeps the whole body: conservative.
+    let start = full_body
+        .iter()
+        .position(|stmt| stmt.span == span && matches!(&stmt.kind, StmtKind::StaticVar { name: decl, .. } if decl == name))
+        .map_or(0, |index| index + 1);
+    let body = &full_body[start..];
     let mut snapshot = env.clone();
     snapshot.insert(name.to_string(), init_ty.clone());
     let mut evidence = LoopWrites::default();
-    collect_value_assignments(&body, &mut evidence);
+    collect_value_assignments(body, &mut evidence);
 
     // Speculative inference must not leave guard, capture or binding facts behind; the same
     // state `stabilize_loop_storage` restores after its own fixed point.
@@ -110,7 +120,7 @@ pub(super) fn static_reentry_storage(
     };
     let objects = ObjectRelations { is_a: &object_is_a, common: &object_common };
     let analysis = analyze_loop_storage(
-        &body,
+        body,
         None,
         None,
         &snapshot,
@@ -168,7 +178,19 @@ pub(super) fn static_reentry_storage(
             };
             !storage_holds(&storage, &stored)
         });
-    if stores_unrepresentable {
+    // `++` / `--` on an object static goes through the object's native operator, which only a
+    // flow-typed object reaches; a boxed slot's `mixed` flow would bypass it, so such a static
+    // keeps the old handling and its diagnostic (`reject_unboxable_native_incdec`).
+    let increments_object = evidence.values.iter().any(|(target, value)| {
+        *target == name && matches!(value, AssignedValue::Increment(_))
+    }) && evidence.values.iter().filter(|(target, _)| *target == name).any(|(_, value)| {
+        matches!(value, AssignedValue::Expr(expr)
+            if matches!(infer(expr, &analysis.fixed), Some(PhpType::Object(_))))
+    });
+    if increments_object {
+        storage = init_ty.clone();
+    }
+    if stores_unrepresentable && !increments_object {
         storage = PhpType::Mixed;
         array_flow = None;
     }
