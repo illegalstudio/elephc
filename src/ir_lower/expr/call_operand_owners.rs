@@ -172,6 +172,7 @@ fn root_call_argument(
     span: Span,
     pin_borrowed: bool,
 ) -> LoweredValue {
+    let pin_borrowed = pin_borrowed || is_borrowed_mixed_local_load(ctx, value);
     let php_type = ctx.builder.value_php_type(value.value);
     let borrowed_ref_cell_value = ctx.builder.value_defining_op(value.value) == Some(Op::LoadRefCell)
         && Ownership::php_type_needs_lifetime_tracking(&php_type);
@@ -231,6 +232,27 @@ fn root_call_argument(
         value: borrowed,
         ir_type: rooted.ir_type,
     }
+}
+
+/// Returns whether `value` borrows the boxed payload of a PHP or static `mixed` local.
+///
+/// `value_needs_release_after_use` leaves such a load unrooted because the call borrows the
+/// local's box. A later argument that assigns the local (`f($x, $x = 7)`) releases that box
+/// before the call reads it, so the load is pinned like a string local load.
+fn is_borrowed_mixed_local_load(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    if ctx.builder.value_php_type(value.value).codegen_repr() != PhpType::Mixed {
+        return false;
+    }
+    let Some(inst) = ctx.builder.value_defining_instruction(value.value) else {
+        return false;
+    };
+    if !matches!(inst.op, Op::LoadLocal | Op::LoadStaticLocal) {
+        return false;
+    }
+    let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
+        return false;
+    };
+    matches!(ctx.builder.local_kind(slot), LocalKind::PhpLocal | LocalKind::StaticLocal)
 }
 
 /// Moves an owned boxed temporary into an unwind-visible slot that retires after the call.
