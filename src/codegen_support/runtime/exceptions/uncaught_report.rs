@@ -571,7 +571,6 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: report_debuginfo_exception ---");
     emitter.label_global("__rt_report_debuginfo_exception");
-    emitter.instruction("bl __rt_debuginfo_pre_report");                        // var_dump: PHP has already printed the nested value's indent
     abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
     emitter.instruction("cbz x9, __rt_debuginfo_report_value_ready");           // keep the existing null fallback for an absent thrown value
     emitter.instruction("ldr x9, [x9]");                                        // inspect only the class word of the private eight-byte marker
@@ -581,20 +580,6 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("mov x10, #1");                                         // select the `Warning: Uncaught ...` + fatal report flavour
     abi::emit_store_reg_to_symbol(emitter, "x10", "_uncaught_report_mode", 0);
     emitter.instruction("b __rt_report_uncaught_exception");                    // share the class/message/location/trace writer
-
-    emitter.blank();
-    emitter.comment("--- runtime: debuginfo_pre_report ---");
-    emitter.label_global("__rt_debuginfo_pre_report");
-    emitter.instruction("sub sp, sp, #16");                                     // reserve the linkage frame
-    emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_pad", 0);
-    emitter.instruction("cbz x10, __rt_debuginfo_pre_report_done");             // print_r (or no dump): nothing was written ahead of the value
-    emitter.instruction("bl __rt_vd_pad");                                      // write the indent PHP's var_dump prints before the nested value
-    emitter.label("__rt_debuginfo_pre_report_done");
-    emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the linkage frame
-    emitter.instruction("ret");                                                 // back to the report entry
 }
 
 /// Emits `__rt_report_uncaught_exception` and its helpers for Linux x86_64 (System V AMD64).
@@ -1038,8 +1023,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: report_debuginfo_exception ---");
     emitter.label_global("__rt_report_debuginfo_exception");
-    emitter.instruction("and rsp, -16");                                        // the tail jump from __rt_throw_current may arrive 8-off: realign before the call
-    emitter.instruction("call __rt_debuginfo_pre_report");                      // var_dump: PHP has already printed the nested value's indent
+    emitter.instruction("and rsp, -16");                                        // the tail jump from __rt_throw_current may arrive 8-off: realign for the report calls
     abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);
     emitter.instruction("test r10, r10");                                       // keep the existing null fallback for an absent thrown value
     emitter.instruction("jz __rt_debuginfo_report_value_ready");                // no object header is available to inspect
@@ -1049,21 +1033,6 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, 1");                                          // select the `Warning: Uncaught ...` + fatal report flavour
     abi::emit_store_reg_to_symbol(emitter, "r10", "_uncaught_report_mode", 0);
     emitter.instruction("jmp __rt_report_uncaught_exception");                  // share the class/message/location/trace writer
-
-    emitter.blank();
-    emitter.comment("--- runtime: debuginfo_pre_report ---");
-    emitter.label_global("__rt_debuginfo_pre_report");
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame
-    emitter.instruction("and rsp, -16");                                        // realign for the var_dump writers
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_pad", 0);
-    emitter.instruction("test r10, r10");                                       // print_r (or no dump): nothing was written ahead of the value
-    emitter.instruction("jz __rt_debuginfo_pre_report_done");                   // skip the indent
-    emitter.instruction("call __rt_vd_pad");                                    // write the indent PHP's var_dump prints before the nested value
-    emitter.label("__rt_debuginfo_pre_report_done");
-    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // back to the report entry
 }
 
 #[cfg(test)]
@@ -1086,7 +1055,6 @@ mod tests {
                 let assembly = emitter.output();
                 let start = assembly.find("__rt_report_debuginfo_exception:\n").unwrap();
                 let entry = &assembly[start..];
-                let pre_report = entry.find("__rt_debuginfo_pre_report").unwrap();
                 let (marker, fatal, report) = if target.arch == Arch::AArch64 {
                     ("cmn x9, #3", "b __rt_debuginfo_fatal", "b __rt_report_uncaught_exception")
                 } else {
@@ -1095,7 +1063,7 @@ mod tests {
                 let marker = entry.find(marker).unwrap();
                 let fatal = entry.find(fatal).unwrap();
                 let report = entry.find(report).unwrap();
-                assert!(pre_report < marker && marker < fatal && fatal < report, "{name}, PIC {pic}: {entry}");
+                assert!(marker < fatal && fatal < report, "{name}, PIC {pic}: {entry}");
             }
         }
     }
