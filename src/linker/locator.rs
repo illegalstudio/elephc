@@ -104,15 +104,36 @@ pub(crate) fn source_tree_has_bridges() -> bool {
     compiler_source_tree().join("crates").join("elephc-crypto").join("Cargo.toml").is_file()
 }
 
-/// The Cargo output directories of `tree`, debug first: where a source build leaves its
-/// bridge archives. `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET` are honoured because the
-/// `cargo build` that fills them inherits both.
+/// The Cargo target directory a library compilation builds a missing or stale bridge in.
+///
+/// It is never the target directory of a Cargo build running the library: a `build.rs` that
+/// compiles PHP runs while its own build holds the lock of that build's target directory, which
+/// the environment (`CARGO_TARGET_DIR`) or a shared Cargo configuration can make this tree's
+/// too, and a nested `cargo build` there would wait for that lock forever.
+pub(crate) fn library_bridge_target_dir(tree: &Path) -> PathBuf {
+    tree.join("target").join("elephc-library-bridges")
+}
+
+/// Where a library compilation looks for the bridge archives of `tree`: first the directory it
+/// builds them in, then the tree's own Cargo output, debug before release, so archives a
+/// `cargo build` of the checkout left are linked without building them again.
+/// `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET` are honoured as a `cargo build` run in the tree
+/// would: the nested build inherits `CARGO_BUILD_TARGET`, and its target directory is set.
 pub(crate) fn source_tree_output_dirs(tree: &Path) -> Vec<PathBuf> {
-    source_tree_output_dirs_with(
+    let build_target = std::env::var_os("CARGO_BUILD_TARGET");
+    let library = library_bridge_target_dir(tree);
+    let mut directories = vec![super::bridges::cargo_output_dir(
+        tree,
+        Some(library.as_os_str()),
+        build_target.as_deref(),
+        false,
+    )];
+    directories.extend(source_tree_output_dirs_with(
         tree,
         std::env::var_os("CARGO_TARGET_DIR").as_deref(),
-        std::env::var_os("CARGO_BUILD_TARGET").as_deref(),
-    )
+        build_target.as_deref(),
+    ));
+    directories
 }
 
 /// [`source_tree_output_dirs`] for an explicit target directory and build target.
@@ -141,12 +162,16 @@ mod tests {
         set_active(BridgeLocator::Discover);
     }
 
-    /// A source tree's bridge archives are looked for in its debug, then release output.
+    /// A source tree's bridge archives are looked for where a library compilation builds them,
+    /// then in the tree's debug and release output.
     #[test]
-    fn source_tree_output_is_debug_then_release() {
-        let dirs = source_tree_output_dirs(Path::new("/src/elephc"));
-        assert_eq!(dirs.len(), 2);
-        assert!(dirs[0].ends_with("debug") && dirs[1].ends_with("release"));
+    fn source_tree_output_is_the_library_build_then_debug_then_release() {
+        let tree = Path::new("/src/elephc");
+        let dirs = source_tree_output_dirs(tree);
+        assert_eq!(dirs.len(), 3);
+        assert!(dirs[0].starts_with(library_bridge_target_dir(tree)) && dirs[0].ends_with("debug"));
+        assert!(!dirs[1].starts_with(library_bridge_target_dir(tree)) && dirs[1].ends_with("debug"));
+        assert!(dirs[2].ends_with("release"));
     }
 
     /// The lookup follows the directories the inherited `cargo build` writes: under the

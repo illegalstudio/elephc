@@ -153,7 +153,7 @@ the compiler, and what it links must not depend on where it runs from. Instead
 
 | Choice | Where archives come from |
 |---|---|
-| `Bridges::Auto` (default) | When the compiler was built from its source tree (a git or path dependency) and the target is the host: that tree's Cargo output, built on demand like the command line does in a checkout. Otherwise `Bridges::Release`. |
+| `Bridges::Auto` (default) | When the compiler was built from its source tree (a git or path dependency) and the target is the host: that tree's Cargo output, built on demand like the command line does in a checkout. A missing or stale bridge is built in the tree's `target/elephc-library-bridges`, never in the target directory of a Cargo build that runs the library from a `build.rs`, whose lock that build holds. Otherwise `Bridges::Release`. |
 | `Bridges::Release` | The [bridge bundle](../internals/bridge-bundles.md) published with this compiler's release for the target: from the bundle cache, downloaded and verified the first time a program needs it. |
 | `Bridges::Offline` | The same bundle, from the cache only. |
 | `Bridges::directory(dir)`, `Bridges::Directories(dirs)` | Only these directories, in order. They hold the archives for the compilation's target; nothing is built. |

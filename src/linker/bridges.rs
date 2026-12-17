@@ -1331,9 +1331,10 @@ impl BridgeStaticlib {
     /// tree's Cargo output, so the copy goes to the directory of the profile it built there.
     fn magician_curl_destination_dir(&self, workspace: &Path, release: bool) -> PathBuf {
         if locator::active() == BridgeLocator::SourceTree {
+            let tree = locator::compiler_source_tree();
             return cargo_output_dir(
-                &locator::compiler_source_tree(),
-                std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+                &tree,
+                Some(locator::library_bridge_target_dir(&tree).as_os_str()),
                 std::env::var_os("CARGO_BUILD_TARGET").as_deref(),
                 release,
             );
@@ -1722,9 +1723,22 @@ impl BridgeStaticlib {
 
     /// Best-effort builds this bridge in the active debug or release profile.
     fn build_staticlib(&self, workspace: &Path) {
+        // Best effort: a failed build leaves the lookup to report the missing archive, after
+        // cargo's own explanation.
+        let _ = run_bridge_cargo(&mut self.staticlib_command(workspace));
+    }
+
+    /// The `cargo build` that [`Self::build_staticlib`] runs in `workspace`.
+    ///
+    /// A library compilation builds in its own target directory, never the one a `build.rs`
+    /// calling the library may be building in (see [`locator::library_bridge_target_dir`]).
+    fn staticlib_command(&self, workspace: &Path) -> Command {
         let release = compiler_runs_from_release_profile();
         let mut command = Command::new("cargo");
         command.args(["build", "-p", self.crate_name]);
+        if locator::active() == BridgeLocator::SourceTree {
+            command.arg("--target-dir").arg(locator::library_bridge_target_dir(workspace));
+        }
         if self.lib_name == "elephc_pdo" {
             let features = super::pdo::cargo_features();
             if !features.is_empty() {
@@ -1734,9 +1748,8 @@ impl BridgeStaticlib {
         if release {
             command.arg("--release");
         }
-        // Best effort: a failed build leaves the lookup to report the missing archive, after
-        // cargo's own explanation.
-        let _ = run_bridge_cargo(command.current_dir(workspace));
+        command.current_dir(workspace);
+        command
     }
 }
 
@@ -1808,11 +1821,15 @@ fn compiler_runs_from_release_profile() -> bool {
 /// Returns the directory `build_staticlib` writes its archive to.
 ///
 /// That is Cargo's own choice for a `cargo build` run in `workspace`, which inherits this
-/// process's environment, under the profile `build_staticlib` selects.
+/// process's environment, under the profile `build_staticlib` selects; a library compilation
+/// names the target directory itself.
 fn rebuild_output_dir(workspace: &Path) -> PathBuf {
+    let library = (locator::active() == BridgeLocator::SourceTree)
+        .then(|| locator::library_bridge_target_dir(workspace));
+    let inherited = std::env::var_os("CARGO_TARGET_DIR");
     cargo_output_dir(
         workspace,
-        std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+        library.as_deref().map(Path::as_os_str).or(inherited.as_deref()),
         std::env::var_os("CARGO_BUILD_TARGET").as_deref(),
         compiler_runs_from_release_profile(),
     )
@@ -2208,6 +2225,37 @@ mod tests {
             .expect("the magician bridge is in the table");
         let destination = magician.magician_curl_destination_dir(Path::new("/elsewhere"), false);
         assert_eq!(destination, magician.archive_search_dirs()[0]);
+    }
+
+    /// A library compilation builds a bridge in its own target directory, searched first and
+    /// written by the rebuild, so a `build.rs` calling the library never runs a nested `cargo
+    /// build` that waits for the lock its own build holds. The command line keeps Cargo's
+    /// inherited target directory.
+    #[test]
+    fn library_compilations_build_bridges_in_their_own_target_dir() {
+        let crypto = BRIDGES
+            .iter()
+            .find(|bridge| bridge.lib_name == "elephc_crypto")
+            .expect("the crypto bridge is in the table");
+        let tree = locator::compiler_source_tree();
+        let library = locator::library_bridge_target_dir(&tree);
+        let arguments = |command: &Command| -> Vec<String> {
+            command.get_args().map(|argument| argument.to_string_lossy().into_owned()).collect()
+        };
+
+        let source_tree = ActiveLocator::install(BridgeLocator::SourceTree);
+        let command = crypto.staticlib_command(&tree);
+        let built = arguments(&command);
+        let position = built.iter().position(|argument| argument == "--target-dir")
+            .expect("a library build names its target directory");
+        assert_eq!(Path::new(&built[position + 1]), library);
+        assert!(rebuild_output_dir(&tree).starts_with(&library));
+        assert_eq!(crypto.archive_search_dirs()[0], rebuild_output_dir(&tree));
+        drop(source_tree);
+
+        let _discover = ActiveLocator::install(BridgeLocator::Discover);
+        assert!(!arguments(&crypto.staticlib_command(&tree)).iter().any(|argument| argument == "--target-dir"));
+        assert!(!rebuild_output_dir(&tree).starts_with(&library));
     }
 
     /// A compilation that needs an archive another thread is rebuilding waits for that rebuild,
