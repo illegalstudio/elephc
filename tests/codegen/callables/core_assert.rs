@@ -1341,6 +1341,44 @@ var_dump(assert(false, "string callee"));
     );
 }
 
+/// `forward_static_call()` and `forward_static_call_array()` of `ini_set()`, `ini_alter()` or
+/// `assert_options()` store `assert.callback` as `call_user_func*()` does, so callbacks named
+/// only there stay in the program and a failed assertion calls them as PHP 8.5.12 does (the
+/// `assert_options()` ones once a later ini change binds them).
+#[test]
+fn test_core_assert_callback_installed_through_forward_static_call_is_kept() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function f_cb($file, $line, $code, $description = "none") { echo "f_cb ", $description, "\n"; }
+function g_cb($file, $line, $code, $description = "none") { echo "g_cb ", $description, "\n"; }
+function h_cb($file, $line, $code, $description = "none") { echo "h_cb ", $description, "\n"; }
+function k_cb($file, $line, $code, $description = "none") { echo "k_cb ", $description, "\n"; }
+ini_set("assert.exception", "0");
+class K {
+    public static function install(): void {
+        forward_static_call('ini_set', 'assert.callback', 'f_cb');
+        var_dump(assert(false, "forward ini_set"));
+        forward_static_call('assert_options', ASSERT_CALLBACK, 'g_cb');
+        ini_set("assert.warning", "1");
+        var_dump(assert(false, "forward assert_options"));
+        forward_static_call_array('ini_alter', ['assert.callback', 'h_cb']);
+        var_dump(assert(false, "forward_array ini_alter"));
+        forward_static_call_array('assert_options', ['option' => ASSERT_CALLBACK, 'value' => 'k_cb']);
+        ini_set("assert.warning", "1");
+        var_dump(assert(false, "forward_array named"));
+    }
+}
+K::install();
+"##,
+    );
+    assert_eq!(
+        out,
+        "f_cb forward ini_set\nbool(false)\ng_cb forward assert_options\nbool(false)\n\
+         h_cb forward_array ini_alter\nbool(false)\nk_cb forward_array named\nbool(false)\n"
+    );
+}
+
 /// An `ini_set()` given its arguments through a spread known only at run time may store
 /// `assert.callback`, so every callable stays in the program and the failed assertion calls
 /// the one it names, as PHP 8.5.12 does.
