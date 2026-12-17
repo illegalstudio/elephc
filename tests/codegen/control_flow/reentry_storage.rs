@@ -265,6 +265,15 @@ function reentry_null_pointer() { static $p = null; if ($p === null) { $p = ptr_
 var_dump(reentry_null_pointer() === null); var_dump(reentry_null_pointer() === null);"#,
             expected: "bool(true)\nbool(true)\n",
         },
+        BundleCase {
+            name: "static_unset_rebind_and_string_increment",
+            source: r#"<?php
+function reentry_unset_rebind() { static $a = 1; unset($a); $a = "x"; var_dump($a); }
+reentry_unset_rebind(); reentry_unset_rebind();
+function reentry_string_increment(): string { static $s = "aa"; $s++; return $s; }
+echo reentry_string_increment(), reentry_string_increment(), "\n";"#,
+            expected: "string(1) \"x\"\nstring(1) \"x\"\nabac\n",
+        },
     ];
     assert_bundle(&cases);
     without_ir_opt(|| assert_bundle(&cases));

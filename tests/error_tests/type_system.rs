@@ -699,19 +699,14 @@ fn test_error_wrong_arg_count() {
     );
 }
 
-/// Verifies the two `string` storage shapes that cannot take the boxed `mixed` contract
-/// PHP's string increment needs: a by-reference parameter aliases a caller slot whose
-/// declared `string` type must not change, and a `static` local's initializer writes its
-/// symbol with the declared `string` representation. Both must be source-level errors.
+/// Verifies that a by-reference `string` parameter cannot take the boxed `mixed` contract
+/// PHP's string increment needs: it aliases a caller slot whose declared `string` type must
+/// not change. (A `static` string now gets boxed re-entry storage and is accepted.)
 #[test]
 fn test_error_increment_string_in_unboxable_storage() {
     expect_error(
         "<?php function f(string &$r): void { $r++; } $v = \"az\"; f($v);",
         "it is a by-reference parameter",
-    );
-    expect_error(
-        "<?php function g(): string { static $s = \"aa\"; $s++; return $s; } g();",
-        "it is a static local",
     );
 }
 
@@ -2148,10 +2143,11 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
     expect_no_error("<?php $a = 1; $r =& $a; unset($a); $a = \"x\";");
 }
 
-/// Static locals are never killable.
+/// A static local that is unset and rebound to another type is accepted: its re-entry storage
+/// is boxed (`static_reentry`), and the runtime result is covered by the codegen bundle.
 #[test]
-fn test_static_local_not_killable() {
-    expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "cannot reassign");
+fn test_static_local_unset_and_rebind_is_accepted() {
+    expect_no_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();");
 }
 
 /// Global-bound locals are never killable.
