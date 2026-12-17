@@ -861,6 +861,55 @@ parse_ini_string(): Argument #1 ($ini_string) must be of type string, Text given
     );
 }
 
+/// An unpacked call binds only the arguments it passes: an omitted optional parameter keeps its
+/// default without a deprecation, positionally or by name, from a literal or a run-time array,
+/// while a `null` the array does pass is deprecated as PHP does.
+#[test]
+fn test_parse_ini_string_unpacked_arguments_keep_their_defaults() {
+    let output = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $level, string $message) {
+    echo "deprecated: ", $message, "\n";
+    return true;
+});
+echo json_encode(parse_ini_string(...["a = 1"])), "\n";
+echo json_encode(parse_ini_string(...["ini_string" => "a = on", "scanner_mode" => INI_SCANNER_RAW])), "\n";
+echo json_encode(parse_ini_string(...["a = 1", null])), "\n";
+echo json_encode(parse_ini_string(...["[s]\na = 1", true])), "\n";
+$args = ["[s]\na = on", true, INI_SCANNER_RAW];
+echo json_encode(parse_ini_string(...$args)), "\n";
+$named = ["scanner_mode" => INI_SCANNER_TYPED, "ini_string" => "a = on"];
+echo json_encode(parse_ini_string(...$named)), "\n";
+function mixedArgs(mixed $args) {
+    echo json_encode(parse_ini_string(...$args)), "\n";
+}
+mixedArgs(["a = yes"]);
+mixedArgs(["a = yes", null, null]);
+mixedArgs(["ini_string" => "a = on", "scanner_mode" => INI_SCANNER_RAW]);
+echo json_encode(call_user_func_array("parse_ini_string", ["a = off"])), "\n";
+echo json_encode(call_user_func_array("parse_ini_string", ["ini_string" => "a = off", "scanner_mode" => INI_SCANNER_RAW])), "\n";
+"##,
+    );
+    assert_eq!(
+        output,
+        r##"{"a":"1"}
+{"a":"on"}
+deprecated: parse_ini_string(): Passing null to parameter #2 ($process_sections) of type bool is deprecated
+{"a":"1"}
+{"s":{"a":"1"}}
+{"s":{"a":"on"}}
+{"a":true}
+{"a":"1"}
+deprecated: parse_ini_string(): Passing null to parameter #2 ($process_sections) of type bool is deprecated
+deprecated: parse_ini_string(): Passing null to parameter #3 ($scanner_mode) of type int is deprecated
+{"a":"1"}
+{"a":"on"}
+{"a":""}
+{"a":"off"}
+"##
+    );
+}
+
 /// The text a `Stringable` argument converts to is released when a later argument throws, when
 /// the invalid-mode warning's handler throws, and after a successful parse; diagnostics raised
 /// after `__toString()` still name the call's line.
