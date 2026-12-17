@@ -1986,8 +1986,8 @@ pub(super) fn check_static_var(
                 .entry((scope, span))
                 .or_default()
                 .types
-                .insert(name.to_string(), storage.clone());
-            storage
+                .insert(name.to_string(), storage.slot);
+            storage.flow
         }
         None => ty,
     };

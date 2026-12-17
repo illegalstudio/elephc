@@ -75,7 +75,7 @@ pub(super) fn static_reentry_storage(
     name: &str,
     init_ty: &PhpType,
     env: &TypeEnv,
-) -> Option<PhpType> {
+) -> Option<ReentryStorage> {
     let body = checker.static_reentry_body.clone()?;
     let mut snapshot = env.clone();
     snapshot.insert(name.to_string(), init_ty.clone());
@@ -131,8 +131,17 @@ pub(super) fn static_reentry_storage(
     // fixed point does not predict exactly (a string key EIR lowering turns into a hash, a
     // `mixed` key or value). The next call reads the result with no flow fact, so a static
     // array the body changes at all keeps the one representation every layout fits: `Mixed`.
+    // The checker keeps seeing such a static as the array the fixed point found, so array-only
+    // contexts (`: array`, `array_push`, `ksort`) still accept it; only its slot is boxed.
+    let mut array_flow = None;
     if let Some(fixed) = analysis.fixed.get(name) {
-        if is_array_layout(init_ty) && (fixed != init_ty || storage != *init_ty) {
+        if is_array_layout(init_ty)
+            && (fixed != init_ty || storage != *init_ty)
+            && !passed_by_reference(&shared.borrow(), &evidence, name)
+        {
+            if is_array_layout(fixed) {
+                array_flow = Some(fixed.clone());
+            }
             storage = PhpType::Mixed;
         }
     }
@@ -141,10 +150,11 @@ pub(super) fn static_reentry_storage(
         || evidence.values.iter().filter(|(target, _)| *target == name).any(|(_, value)| {
             let stored = match value {
                 // `+`, `-` or `*` of two integers, typed against the declaration's own facts,
-                // is checked integer arithmetic even where the checker types its result
-                // `mixed`; see `storage_holds`.
+                // keeps an `int` static native as before this analysis: boxing every such
+                // counter measured 27% slower per call. Its overflow to float is not carried
+                // across calls (nor is `$n++`'s), a gap that predates this analysis.
                 AssignedValue::Expr(expr) if is_integer_arithmetic(expr, &snapshot, &mut infer) => {
-                    PhpType::Union(vec![PhpType::Int, PhpType::Float])
+                    PhpType::Int
                 }
                 AssignedValue::Expr(expr) => infer(expr, &analysis.fixed).unwrap_or(PhpType::Mixed),
                 AssignedValue::Known(ty) => ty.clone(),
@@ -157,6 +167,7 @@ pub(super) fn static_reentry_storage(
         });
     if stores_unrepresentable {
         storage = PhpType::Mixed;
+        array_flow = None;
     }
 
     let checker = shared.into_inner();
@@ -167,19 +178,24 @@ pub(super) fn static_reentry_storage(
     checker.definitely_bound_locals = entry_bound;
     checker.pending_null_probe_roots.truncate(entry_pending_probes);
 
-    (storage != *init_ty).then_some(storage)
+    (storage != *init_ty).then(|| ReentryStorage {
+        flow: array_flow.unwrap_or_else(|| storage.clone()),
+        slot: storage,
+    })
+}
+
+/// The storage a static local's re-entry edge needs, and the type the checker sees it as.
+pub(super) struct ReentryStorage {
+    /// The slot's storage type, recorded for EIR lowering.
+    pub slot: PhpType,
+    /// The declaration-point flow type: the fixed-point array for a boxed static array, else
+    /// the slot type.
+    pub flow: PhpType,
 }
 
 /// Returns whether a static slot of `storage` can hold `stored` and still be read back
 /// correctly by a later call that has no flow fact about which shape it holds.
 fn storage_holds(storage: &PhpType, stored: &PhpType) -> bool {
-    // `int|float` into an `int` static is checked integer arithmetic (`$n = $n + 1`): its
-    // overflow path already widens the slot the way it did before this analysis existed
-    // (`PHP_INT_MAX` + 1 still reads back as a float), and boxing every such counter from
-    // its declaration on measured 27% slower per call.
-    if storage.codegen_repr() == PhpType::Int && is_checked_integer_result(stored) {
-        return true;
-    }
     let storage = storage.codegen_repr();
     let stored = stored.codegen_repr();
     if storage == PhpType::Mixed || storage == stored || matches!(stored, PhpType::Never) {
@@ -208,13 +224,6 @@ fn is_array_layout(ty: &PhpType) -> bool {
     matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
 }
 
-/// Returns whether a type is the `int|float` result of checked integer arithmetic.
-fn is_checked_integer_result(ty: &PhpType) -> bool {
-    matches!(ty, PhpType::Union(members)
-        if members.iter().all(|member| matches!(member, PhpType::Int | PhpType::Float))
-            && members.contains(&PhpType::Int))
-}
-
 /// Returns whether `expr` is `+`, `-` or `*` of two operands the checker types `int`.
 fn is_integer_arithmetic(
     expr: &Expr,
@@ -227,4 +236,34 @@ fn is_integer_arithmetic(
         }
         _ => false,
     }
+}
+
+/// Returns whether the body passes `$name` itself to a by-reference parameter of a function
+/// or builtin.
+///
+/// A by-reference container builtin (`array_push`, `ksort`, `array_shift`) writes its
+/// relocated receiver back only into a plain local slot, so such a static array keeps its own
+/// layout as before instead of a boxed `mixed` slot the backend cannot write back to.
+fn passed_by_reference(checker: &Checker, evidence: &LoopWrites<'_>, name: &str) -> bool {
+    evidence.calls.iter().any(|call| {
+        let ExprKind::FunctionCall { name: callee, args } = &call.kind else {
+            return false;
+        };
+        let raw = callee.as_str();
+        let trimmed = raw.trim_start_matches('\\');
+        let Some(sig) = checker
+            .functions
+            .get(raw)
+            .or_else(|| checker.functions.get(trimmed))
+            .cloned()
+            .or_else(|| crate::types::builtin_call_sig(trimmed))
+        else {
+            return false;
+        };
+        args.iter().enumerate().any(|(index, arg)| {
+            matches!(&arg.kind, ExprKind::Variable(arg_name) if arg_name == name)
+                && sig.ref_params.get(index.min(sig.ref_params.len().saturating_sub(1))).copied().unwrap_or(false)
+                && (index < sig.params.len() || sig.variadic.is_some())
+        })
+    })
 }
