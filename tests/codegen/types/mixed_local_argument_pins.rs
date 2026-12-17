@@ -48,3 +48,28 @@ f($k, 2);
         "t\nb\nc\n'hello1'\np\ns\nk\nk\n",
     );
 }
+
+/// Builtin and method calls: a later write still reads the earlier value, and `mixed` locals
+/// no later argument writes (the `var_export` helpers' pattern) stay borrowed without leaking.
+#[test]
+fn test_mixed_local_argument_pins_balance_builtin_and_method_calls() {
+    assert_clean(
+        compile_and_run_with_heap_debug(
+            r#"<?php
+final class Foo { public $a = 1; public $arr = [1, 2]; }
+final class Sink { public function take(mixed $a, int $n): string { return gettype($a) . $n; } }
+function getMixed(mixed $v): mixed { return $v; }
+$sink = new Sink();
+for ($i = 0; $i < 3; $i++) {
+    $x = getMixed([1, [2]]);
+    echo json_encode($x, ($x = 0)), "\n";
+    $o = getMixed(new Foo());
+    echo $sink->take($o, ($o = 7)), "\n";
+    $p = getMixed(new Foo());
+    echo strlen(var_export($p, true)), " ", $sink->take($p, $i), "\n";
+}
+"#,
+        ),
+        &"[1,[2]]\nobject7\n92 object0\n[1,[2]]\nobject7\n92 object1\n[1,[2]]\nobject7\n92 object2\n",
+    );
+}
