@@ -154,3 +154,63 @@ f(...[10], ...["b" => 7, "x" => 30, "y" => 40]);
     );
     assert_eq!(out, "10:7:{\"x\":30,\"y\":40}");
 }
+
+/// Regression for #2447: a variadic that collects an extra named argument is still an array, so
+/// `is_array()`, `count()`, string-key reads and array builtins accept it like PHP does.
+#[test]
+fn test_named_extra_collected_by_variadic_is_an_array() {
+    let out = compile_and_run(
+        r#"<?php
+function h(string $s, ...$rest) {
+    var_dump(is_array($rest), count($rest));
+    echo $s, ":", $rest["extra"] ?? "-", ":", implode(",", array_keys($rest)), "\n";
+}
+h(s: "a", extra: "x");
+h("b", extra: 1);
+h("c", 2, extra: 3);
+h("d", 4, 5);
+function t(string $s, int ...$rest) { echo $s, count($rest), json_encode($rest), "\n"; }
+t("e", extra: 6);
+class C { public function m($a, ...$rest) { echo $a, count($rest), json_encode($rest), "\n"; } }
+(new C)->m("f", extra: 7);
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nint(1)\na:x:extra\nbool(true)\nint(1)\nb:1:extra\nbool(true)\nint(2)\nc:3:0,extra\nbool(true)\nint(2)\nd:-:0,1\ne1{\"extra\":6}\nf1{\"extra\":7}\n"
+    );
+}
+
+/// Regression for #2386: a spread plus a named argument fills the variadic with both entries,
+/// and the collector stays countable.
+#[test]
+fn test_spread_plus_named_arg_fills_variadic_rest_array() {
+    let out = compile_and_run(
+        r#"<?php
+function f($a, ...$rest) { var_dump($rest); echo count($rest), "\n"; print_r($rest); }
+f(...[1, 2], x: 3);
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(2) {\n  [0]=>\n  int(2)\n  [\"x\"]=>\n  int(3)\n}\n2\nArray\n(\n    [0] => 2\n    [x] => 3\n)\n"
+    );
+}
+
+/// A function filled both by a direct named call and by `call_user_func_array()` with string
+/// keys reads one collector layout from every caller.
+#[test]
+fn test_named_variadic_tail_shared_with_call_user_func_array() {
+    let out = compile_and_run(
+        r#"<?php
+function h($a, ...$rest) { echo is_array($rest) ? "A" : "N", count($rest), json_encode($rest), "\n"; }
+h(1, extra: 5);
+$args = ["a" => 1, "x" => 2];
+call_user_func_array('h', $args);
+call_user_func_array('h', [1, 2, 3]);
+$g = h(...);
+$g(1, y: 7);
+"#,
+    );
+    assert_eq!(out, "A1{\"extra\":5}\nA1{\"x\":2}\nA2[2,3]\nA1{\"y\":7}\n");
+}

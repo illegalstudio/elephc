@@ -898,7 +898,7 @@ impl Checker {
                     && !method_variadic_param_is_by_ref(sig)
                 {
                     if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
+                        *variadic_ty = crate::types::signatures::descriptor_variadic_container();
                     }
                 } else if !variadic_is_declared
                     && sig.variadic.is_some()
@@ -1665,7 +1665,7 @@ impl Checker {
                     && !method_variadic_param_is_by_ref(sig)
                 {
                     if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
+                        *variadic_ty = crate::types::signatures::descriptor_variadic_container();
                     }
                 } else if !variadic_is_declared
                     && sig.variadic.is_some()

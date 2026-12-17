@@ -56,9 +56,9 @@ impl Checker {
     /// Returns true if any named argument in `args` does not correspond to a
     /// declared regular (non-variadic) parameter in `regular_params`.
     ///
-    /// Used to decide whether a variadic parameter should receive type `Iterable`
-    /// (when unknown named args may flow into it) or `Array<elem>` (when all
-    /// named args are known).
+    /// Used to decide whether a variadic parameter should receive the descriptor
+    /// container `array<mixed>` (when unknown named args may flow into it, so its
+    /// storage may be a hash) or `Array<elem>` (when all named args are known).
     pub(super) fn has_unknown_named_variadic_arg(args: &[Expr], regular_params: &[String]) -> bool {
         args.iter().any(|arg| {
             matches!(
@@ -873,7 +873,7 @@ impl Checker {
                 )?;
                 param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
             } else if Self::has_unknown_named_variadic_arg(args, &decl.params) {
-                param_types.push((vp.clone(), PhpType::Iterable));
+                param_types.push((vp.clone(), crate::types::signatures::descriptor_variadic_container()));
             } else {
                 let variadic_elem_ty = if args.len() > decl.params.len() {
                     let first = &args[decl.params.len()];
