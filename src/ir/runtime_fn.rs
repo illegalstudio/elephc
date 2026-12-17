@@ -1562,8 +1562,18 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
-            // `parse_ini_string()` boxes its `array|false`.
-            RuntimeFnId::ParseIniString => sig.return_type = PhpType::Mixed,
+            // `parse_ini_string()` boxes its `array|false`, and its wrapper binds
+            // `$process_sections` and `$scanner_mode` itself, by the caller's `strict_types`,
+            // as `set_time_limit()`'s does below.
+            RuntimeFnId::ParseIniString => {
+                sig.return_type = PhpType::Mixed;
+                for index in [1, 2] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -1603,7 +1613,7 @@ impl RuntimeFnId {
     /// like PHP, while a callback an internal function such as `array_map()` invokes stays
     /// coercive, because those runtimes pass a weak scope.
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
-        matches!(self, RuntimeFnId::SetTimeLimit)
+        matches!(self, RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString)
     }
 
     /// Returns the conservative observable effects for this typed backend operation.

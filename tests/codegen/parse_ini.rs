@@ -587,6 +587,132 @@ show($typed("n = 5", false, INI_SCANNER_TYPED));
 
 /// The function resolves from a namespace in any case, fully qualified or not, and takes named
 /// arguments in any order.
+/// `$process_sections` and `$scanner_mode` bind by PHP's coercive rules even when the value is
+/// only known at run time: a scalar converts (null after the deprecation), while an array, an
+/// object, a closure or a resource throws `TypeError` instead of being cast, through a string
+/// callable too.
+#[test]
+fn test_parse_ini_string_binds_runtime_flags_like_php() {
+    let output = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $level, string $message) {
+    echo "deprecated: ", $message, "\n";
+    return true;
+});
+function sections(mixed $value) {
+    try {
+        echo json_encode(parse_ini_string("[s]\nx=1", $value)), "\n";
+    } catch (\TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+function mode(mixed $value) {
+    try {
+        echo json_encode(parse_ini_string("x=on", false, $value)), "\n";
+    } catch (\TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+foreach ([null, "0", "", "a", 1.5, 0, [], new \stdClass(), fn() => 1] as $value) {
+    sections($value);
+}
+sections(STDIN);
+foreach ([null, "1", "x", 1.0, 1.5, [], true] as $value) {
+    mode($value);
+}
+$callable = "parse_ini_string";
+try {
+    $callable("x=1", []);
+} catch (\TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+echo json_encode($callable("[s]\nx=on", "yes", INI_SCANNER_RAW)), "\n";
+"##,
+    );
+    assert_eq!(
+        output,
+        r##"deprecated: parse_ini_string(): Passing null to parameter #2 ($process_sections) of type bool is deprecated
+{"x":"1"}
+{"x":"1"}
+{"x":"1"}
+{"s":{"x":"1"}}
+{"s":{"x":"1"}}
+{"x":"1"}
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, array given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, stdClass given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, Closure given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, resource given
+deprecated: parse_ini_string(): Passing null to parameter #3 ($scanner_mode) of type int is deprecated
+{"x":"1"}
+{"x":"on"}
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, string given
+{"x":"on"}
+deprecated: Implicit conversion from float 1.5 to int loses precision
+{"x":"on"}
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, array given
+{"x":"on"}
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, array given
+{"s":{"x":"on"}}
+"##
+    );
+}
+
+/// Under `strict_types=1` only a bool binds to `$process_sections` and only an int to
+/// `$scanner_mode`, for a direct call and for a string callable called from the strict file.
+#[test]
+fn test_parse_ini_string_binds_flags_strictly() {
+    let output = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+
+function sections(mixed $value) {
+    try {
+        echo json_encode(parse_ini_string("[s]\nx=1", $value)), "\n";
+    } catch (\TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+function mode(mixed $value) {
+    try {
+        echo json_encode(parse_ini_string("x=on", false, $value)), "\n";
+    } catch (\TypeError $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+foreach ([null, "0", 1, 1.5, [], true] as $value) {
+    sections($value);
+}
+foreach ([null, "1", 1.0, true, 2] as $value) {
+    mode($value);
+}
+$callable = "parse_ini_string";
+try {
+    $callable("x=1", 1);
+} catch (\TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+echo json_encode($callable("[s]\nx=1", true)), "\n";
+"##,
+    );
+    assert_eq!(
+        output,
+        r##"parse_ini_string(): Argument #2 ($process_sections) must be of type bool, null given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, string given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, int given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, float given
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, array given
+{"s":{"x":"1"}}
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, null given
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, string given
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, float given
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, true given
+{"x":true}
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, int given
+{"s":{"x":"1"}}
+"##
+    );
+}
+
 /// A chain of adjacent quoted pieces grows one string instead of keeping a copy per piece: 20000
 /// pieces used to retain about 200 MB of intermediate text.
 #[test]

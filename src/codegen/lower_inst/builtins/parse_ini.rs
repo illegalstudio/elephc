@@ -18,6 +18,9 @@
 //!   name stays as text.
 //! - The diagnostic site is published before the operands are loaded, as for the other
 //!   helpers that warn, because publishing it clobbers the integer result register.
+//! - `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, in argument order
+//!   and by the caller's `strict_types`: a value only known at run time to be an array, an
+//!   object or (strictly) the wrong scalar throws `TypeError` instead of being cast.
 
 use crate::codegen::context::FunctionContext;
 use crate::codegen::{abi, CodegenIrError, Result};
@@ -26,10 +29,13 @@ use crate::codegen::const_default_values::{
 };
 use crate::codegen_support::data_section::DataWord;
 use crate::codegen_support::runtime::ini_parse_env::{K_ARRAY, K_BINARY, K_FLOAT, K_STRING};
-use crate::ir::Instruction;
+use crate::codegen::lower_inst::scalar_param_guard::{
+    emit_builtin_bool_argument, emit_builtin_int_argument, BuiltinScalarParam,
+};
+use crate::ir::{Immediate, Instruction, RuntimeCallTarget};
 use crate::parser::ast::{Expr, ExprKind};
 
-use super::strings::{load_as_int, load_value_as_string_to_regs, materialize_truthy_flag};
+use super::strings::load_value_as_string_to_regs;
 use super::{expect_operand, store_if_result};
 
 /// What a constant reads as inside an ini value.
@@ -61,19 +67,33 @@ pub(crate) fn lower_parse_ini_string(ctx: &mut FunctionContext<'_>, inst: &Instr
     crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     let target = ctx.emitter.target;
     let result = abi::int_result_reg(ctx.emitter);
-    match inst.operands.get(2).copied() {
-        Some(mode) => load_as_int(ctx, mode, name)?,
+    // A direct call carries its file's `strict_types`; a callable wrapper reads its caller's.
+    let strict = matches!(
+        inst.immediate,
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
+    );
+    match inst.operands.get(1).copied() {
+        Some(sections) => {
+            let param = BuiltinScalarParam { function: name, position: 2, name: "process_sections", strict };
+            emit_builtin_bool_argument(ctx, sections, &param)?;
+        }
         None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
     }
     abi::emit_push_reg(ctx.emitter, result);
-    materialize_truthy_flag(ctx, inst, 1, name)?;
+    match inst.operands.get(2).copied() {
+        Some(mode) => {
+            let param = BuiltinScalarParam { function: name, position: 3, name: "scanner_mode", strict };
+            emit_builtin_int_argument(ctx, mode, &param)?;
+        }
+        None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
+    }
     abi::emit_push_reg(ctx.emitter, result);
     let (pointer, length) = abi::string_result_regs(ctx.emitter);
     load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 0), pointer);
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 1), length);
-    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 3));
     abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 2));
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 3));
     abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 4), &env);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 5), 0);
     abi::emit_call_label(ctx.emitter, crate::codegen_support::runtime::PARSE_INI_CORE);
