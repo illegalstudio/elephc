@@ -13,6 +13,7 @@ use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{PhpType, TypeEnv};
 
 use super::buffer_merges::buffer_merge_result_type;
+use super::match_true_guards::MatchTrueGuards;
 use super::merge_match_arm_result_type;
 use super::super::super::{stmt_check::type_is_definitely_non_null, Checker};
 
@@ -59,6 +60,7 @@ impl Checker {
         let scope = self.snapshot_flow_exit(env);
         let mut missed = scope.clone();
         let mut typed_arms = Vec::new();
+        let mut guards = MatchTrueGuards::new(subject);
         for (conditions, result) in arms {
             let input = self.join_scoped_flow_snapshots(std::slice::from_ref(&missed), &scope)
                 .expect("match label input");
@@ -66,16 +68,19 @@ impl Checker {
             self.restore_flow_snapshot(&input, &mut label_env);
             let mut entries = Vec::new();
             for condition in conditions {
-                self.infer_type_with_assignment_effects(condition, &mut label_env)?;
+                let condition_ty = self.infer_type_with_assignment_effects(condition, &mut label_env)?;
+                guards.label(condition, &condition_ty);
                 entries.push(self.snapshot_flow_exit(&label_env));
             }
             missed = self.snapshot_flow_exit(&label_env);
             self.observe_flow_snapshot(&mut flow, &missed, false);
             let entry = self.join_scoped_flow_snapshots(&entries, &scope).unwrap_or(input);
             let mut arm_env = entry.views.clone();
+            let guard = guards.arm(conditions.len());
             let ty = self.with_conditional_flow_arm(&mut flow, &mut arm_env, |checker, env| {
                 checker.restore_flow_snapshot(&entry, env);
-                checker.infer_type_with_assignment_effects(result, env)
+                checker.with_match_true_guard(guard.as_ref(), env,
+                    |checker, env| checker.infer_type_with_assignment_effects(result, env))
             })?;
             Self::merge_short_circuit_storage_effects(env, &arm_env);
             typed_arms.push((result, if matches!(result.kind, ExprKind::Throw(_)) { PhpType::Never } else { ty }));
@@ -84,9 +89,11 @@ impl Checker {
             let entry = self.join_scoped_flow_snapshots(std::slice::from_ref(&missed), &scope)
                 .expect("match default input");
             let mut arm_env = entry.views.clone();
+            let guard = guards.arm(0);
             let ty = self.with_conditional_flow_arm(&mut flow, &mut arm_env, |checker, env| {
                 checker.restore_flow_snapshot(&entry, env);
-                checker.infer_type_with_assignment_effects(result, env)
+                checker.with_match_true_guard(guard.as_ref(), env,
+                    |checker, env| checker.infer_type_with_assignment_effects(result, env))
             })?;
             Self::merge_short_circuit_storage_effects(env, &arm_env);
             typed_arms.push((result.as_ref(), if matches!(result.kind, ExprKind::Throw(_)) { PhpType::Never } else { ty }));
