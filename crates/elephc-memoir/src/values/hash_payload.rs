@@ -318,6 +318,24 @@ pub fn emit_persist_indexed_string_to_slots(emitter: &mut impl Emitter, low: usi
     emit_writeback_string(emitter, low, StringSlotStore::Separate);
 }
 
+/// Acquires independent string bytes when the entry address and pointer are spilled separately.
+pub fn emit_persist_indexed_string_from_saved_entry(
+    emitter: &mut impl Emitter,
+    entry: usize,
+    low: usize,
+) {
+    let address = match emitter.arch() {
+        Arch::AArch64 => "x14",
+        Arch::X86_64 => "r11",
+    };
+    let (pointer, length) = emitter.string_result_regs();
+    crate::frame_owners::emit_load_runtime_slot(emitter, address, entry);
+    super::packed_slots::emit_load_slot_pair(emitter, pointer, length, address);
+    crate::frame_owners::emit_load_runtime_slot(emitter, pointer, low);
+    emitter.emit_call_label("__rt_str_persist");
+    emit_writeback_string(emitter, low, StringSlotStore::Separate);
+}
+
 /// Retains an indexed payload already in the insertion low register and restores its staged tag.
 pub fn emit_retain_indexed_pointer_for_insert(emitter: &mut impl Emitter, low: usize, tag: usize) {
     // -- indexed pointer values own only their low word --

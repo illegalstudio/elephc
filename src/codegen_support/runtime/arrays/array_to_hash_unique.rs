@@ -16,7 +16,7 @@
 //! - Payload handling is `__rt_array_to_hash_reverse`'s, slot for slot: strings are persisted
 //!   into independent copies and heap-backed values retained, so the result owns its payloads.
 
-use elephc_memoir::values::packed_slots;
+use elephc_memoir::values::{hash_payload, packed_slots};
 
 use elephc_memoir::incref;
 use crate::codegen_support::emit::Emitter;
@@ -113,12 +113,7 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     incref::emit_retain_staged_pointer(emitter, 48);
     emitter.instruction("b __rt_array_to_hash_uniq_set");                       // continue to insertion
     emitter.label("__rt_array_to_hash_uniq_string");
-    emitter.instruction("ldr x14, [sp, #56]");                                  // reload the candidate slot address
-    packed_slots::emit_load_slot_pair(emitter, "x1", "x2", "x14");
-    emitter.instruction("ldr x1, [sp, #48]");                                   // load the string pointer
-    emitter.instruction("bl __rt_str_persist");                                 // copy the string into an independent heap block, x1 = new pointer
-    emitter.instruction("str x1, [sp, #48]");                                   // save the persisted string pointer
-    emitter.instruction("str x2, [sp, #56]");                                   // save the string length
+    hash_payload::emit_persist_indexed_string_from_saved_entry(emitter, 56, 48);
 
     emitter.label("__rt_array_to_hash_uniq_set");
     emitter.instruction("ldr x0, [sp, #8]");                                    // result hash pointer
@@ -225,12 +220,7 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
     incref::emit_retain_staged_pointer(emitter, 56);
     emitter.instruction("jmp __rt_array_to_hash_uniq_set");                     // continue to insertion
     emitter.label("__rt_array_to_hash_uniq_string");
-    emitter.instruction("mov r11, QWORD PTR [rbp - 72]");                       // reload the candidate slot address
-    packed_slots::emit_load_slot_pair(emitter, "rax", "rdx", "r11");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the string pointer
-    emitter.instruction("call __rt_str_persist");                               // copy the string into an independent heap block, rax = new pointer
-    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the persisted string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 64], rdx");                       // save the string length
+    hash_payload::emit_persist_indexed_string_from_saved_entry(emitter, 72, 56);
 
     emitter.label("__rt_array_to_hash_uniq_set");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // result hash pointer

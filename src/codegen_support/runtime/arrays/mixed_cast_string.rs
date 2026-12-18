@@ -33,6 +33,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::owned_handoff::{self, CastStringOwnership};
 
 /// Converts a boxed Mixed value to a string by dispatching on the unboxed tag.
 /// Input: x0 = boxed mixed pointer. Output: x1 = string pointer, x2 = string length (ARM64).
@@ -81,7 +82,7 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_cast_string_borrowed");                   // publish borrowed ownership for concat scratch
 
     emitter.label("__rt_mixed_cast_string_from_string");
-    emitter.instruction("bl __rt_str_persist");                                 // detach the string payload from the source mixed owner
+    owned_handoff::emit_persist_unboxed_string(emitter);
     emitter.instruction("b __rt_mixed_cast_string_owned");                      // publish the owner returned by string persistence
 
     emitter.label("__rt_mixed_cast_string_from_resource");
@@ -132,11 +133,11 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
     emitter.instruction("mov x2, xzr");                                         // false produces an empty string length
 
     emitter.label("__rt_mixed_cast_string_borrowed");
-    emitter.instruction("mov x15, xzr");                                        // publish a borrowed string result to compiled PHP callers
+    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Borrowed);
     emitter.instruction("b __rt_mixed_cast_string_done");                       // rejoin the shared helper epilogue
 
     emitter.label("__rt_mixed_cast_string_owned");
-    emitter.instruction("mov x15, #1");                                         // publish the persisted string owner to compiled PHP callers
+    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Owned);
 
     emitter.label("__rt_mixed_cast_string_done");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
@@ -185,8 +186,7 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_cast_string_borrowed");                 // publish borrowed ownership for concat scratch
 
     emitter.label("__rt_mixed_cast_string_from_string");
-    emitter.instruction("mov rax, rdi");                                        // move the unboxed string pointer into the ABI string result register
-    emitter.instruction("call __rt_str_persist");                               // detach the string payload from the source mixed owner
+    owned_handoff::emit_persist_unboxed_string(emitter);
     emitter.instruction("jmp __rt_mixed_cast_string_owned");                    // publish the owner returned by string persistence
 
     emitter.label("__rt_mixed_cast_string_from_resource");
@@ -238,11 +238,11 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor rdx, rdx");                                        // false produces an empty string length
 
     emitter.label("__rt_mixed_cast_string_borrowed");
-    emitter.instruction("xor r11d, r11d");                                      // publish a borrowed string result to compiled PHP callers
+    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Borrowed);
     emitter.instruction("jmp __rt_mixed_cast_string_done");                     // rejoin the shared helper epilogue
 
     emitter.label("__rt_mixed_cast_string_owned");
-    emitter.instruction("mov r11d, 1");                                         // publish the persisted string owner to compiled PHP callers
+    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Owned);
 
     emitter.label("__rt_mixed_cast_string_done");
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning

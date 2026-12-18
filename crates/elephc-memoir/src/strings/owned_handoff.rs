@@ -71,6 +71,36 @@ pub fn emit_publish_native_string_result(emitter: &mut impl Emitter, out: &str, 
     }
 }
 
+/// Describes who owns the byte pair returned by the native Mixed string cast.
+pub enum CastStringOwnership {
+    /// The caller can read the pair and has no cleanup obligation.
+    Borrowed,
+    /// The caller receives the owner and must release or transfer it.
+    Owned,
+}
+
+/// Publishes the string cast's cleanup obligation in the native flag register.
+pub fn emit_publish_cast_ownership(emitter: &mut impl Emitter, ownership: CastStringOwnership) {
+    let instruction = match (emitter.arch(), ownership) {
+        (Arch::AArch64, CastStringOwnership::Borrowed) => "mov x15, xzr",
+        (Arch::AArch64, CastStringOwnership::Owned) => "mov x15, #1",
+        (Arch::X86_64, CastStringOwnership::Borrowed) => "xor r11d, r11d",
+        (Arch::X86_64, CastStringOwnership::Owned) => "mov r11d, 1",
+    };
+    emitter.instruction(instruction);                                           // publish the cleanup obligation alongside the byte pair
+}
+
+/// Detaches a borrowed string from the Mixed box that supplied the unboxed pair.
+pub fn emit_persist_unboxed_string(emitter: &mut impl Emitter) {
+    let arch = emitter.arch();
+    let (pointer, _) = emitter.string_result_regs();
+    let payload = crate::values::mixed_unbox::payload_low_result_reg(arch);
+    if pointer != payload {
+        emitter.emit_reg_move(pointer, payload);
+    }
+    emitter.emit_call_label("__rt_str_persist");
+}
+
 /// Stores the text a string cast just returned in `owner` when the cast reports it as an
 /// owned copy, and zero otherwise. The text registers are left as the cast returned them.
 pub fn emit_stage_cast_owner(emitter: &mut impl Emitter, owner: FrameOffset) {
