@@ -51,10 +51,19 @@ pub(crate) fn build_method_sig(
                 // body runs. PHP's untyped parameter is `mixed`; `$f->new(...)` in ext/ffi's
                 // `addr_in_lval.phpt` depends on that runtime dispatch.
                 None if method_key == "__construct" => PhpType::Mixed,
-                None => default
-                    .as_ref()
-                    .map(super::super::infer_expr_type_syntactic)
-                    .unwrap_or(PhpType::Int),
+                // Stream-wrapper methods are called only by the runtime, which passes the
+                // URL, mode and data as strings (and `stream_metadata`'s value boxed), so no
+                // call site replaces the `Int` placeholder (issue #2669).
+                None => crate::codegen_support::runtime::user_wrapper_contract_param_type(
+                    &method_key,
+                    i,
+                )
+                .or_else(|| {
+                    default
+                        .as_ref()
+                        .map(super::super::infer_expr_type_syntactic)
+                })
+                .unwrap_or(PhpType::Int),
             };
             Ok((n.clone(), ty))
         })

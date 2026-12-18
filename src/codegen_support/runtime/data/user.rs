@@ -3504,6 +3504,29 @@ pub(crate) fn is_user_wrapper_contract_method(method_key: &str) -> bool {
     USER_WRAPPER_METHOD_NAMES.contains(&method_key)
 }
 
+/// Returns the `streamWrapper` prototype type of an UNTYPED by-value parameter of a
+/// wrapper contract method, when the runtime passes it as something other than an int.
+///
+/// The runtime is the only caller of these methods, so no call site specializes the
+/// checker's `Int` placeholder: a URL the runtime passes as a string pair read back as
+/// its pointer (issue #2669). Integer arguments (`$options`, `$count`, `$whence`, ...)
+/// already match the placeholder and are not listed.
+pub(crate) fn user_wrapper_contract_param_type(method_key: &str, index: usize) -> Option<PhpType> {
+    match (method_key, index) {
+        ("stream_open", 0 | 1)
+        | ("stream_write", 0)
+        | ("url_stat", 0)
+        | ("stream_metadata", 0)
+        | ("unlink", 0)
+        | ("rename", 0 | 1)
+        | ("mkdir", 0)
+        | ("rmdir", 0)
+        | ("dir_opendir", 0) => Some(PhpType::Str),
+        ("stream_metadata", 2) => Some(PhpType::Mixed),
+        _ => None,
+    }
+}
+
 /// Returns true when a method key belongs to the fixed-ABI user-filter
 /// vtable surface dispatched by the runtime with raw arguments.
 pub(crate) fn is_user_filter_contract_method(method_key: &str) -> bool {
