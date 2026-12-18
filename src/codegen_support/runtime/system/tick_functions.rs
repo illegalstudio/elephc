@@ -288,7 +288,7 @@ fn emit_unregister(emitter: &mut Emitter) {
     a.load_word(t0, node, NODE_DESCRIPTOR);
     a.store(t0, U_CALLBACK);
     a.mov(ret, node);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     UNREGISTER_CLEANUP.begin(a.e);
     emit_release_owners(&mut a, UNREGISTER_CLEANUP, U_ARGUMENTS, U_CALLBACK);
     UNREGISTER_CLEANUP.finish(a.e);
@@ -466,7 +466,7 @@ fn emit_release(emitter: &mut Emitter) {
     a.load_word(t1, t0, NODE_DESCRIPTOR);
     a.store(t1, RELEASE_DESCRIPTOR);
     a.mov(ret, t0);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     emit_release_owners(&mut a, RELEASE_CLEANUP, RELEASE_ARGUMENTS, RELEASE_DESCRIPTOR);
     a.jmp("next");
     a.label("done");

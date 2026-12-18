@@ -320,7 +320,7 @@ pub fn emit_user_wrapper_dir_readdir(emitter: &mut Emitter) {
     abi::emit_jump(emitter, done);
     emitter.label(discard);
     abi::emit_reg_move(emitter, abi::int_result_reg(emitter), pointer);
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);
     abi::emit_jump(emitter, empty);
     emitter.label(no_method);
     owners.emit_retire(emitter);

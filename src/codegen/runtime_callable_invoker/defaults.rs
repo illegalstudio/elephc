@@ -599,7 +599,7 @@ fn release_pushed_string_after_array_push(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     abi::emit_push_reg(emitter, result);
     abi::emit_load_temporary_stack_slot(emitter, result, 16);
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);
     abi::emit_pop_reg(emitter, result);
     abi::emit_release_temporary_stack(emitter, 16);
 }

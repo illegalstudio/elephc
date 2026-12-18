@@ -45,6 +45,11 @@ pub fn emit_release(emitter: &mut impl TargetAbi, offset: FrameOffset, entry: &s
     emitter.emit_call_label(entry);
 }
 
+/// Takes and retires a frame-owned raw byte allocation.
+pub fn emit_release_raw_bytes(emitter: &mut impl TargetAbi, offset: FrameOffset) {
+    emit_release(emitter, offset, "__rt_heap_free");
+}
+
 /// Takes and retires a typed owner from a frame slot under the current handler.
 pub fn emit_retire_local(
     emitter: &mut impl TargetAbi,

@@ -475,7 +475,7 @@ pub(super) fn release_loaded_string(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(                                            // pass the loaded string pointer to validated heap release
                 &format!("mov {}, {}", result_reg, ptr_reg)
             );
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         }
         Arch::X86_64 => {
             if ptr_reg != result_reg {
@@ -483,7 +483,7 @@ pub(super) fn release_loaded_string(ctx: &mut FunctionContext<'_>) {
                     &format!("mov {}, {}", result_reg, ptr_reg)
                 );
             }
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         }
     }
 }

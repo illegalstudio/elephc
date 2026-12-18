@@ -964,7 +964,7 @@ fn release_json_source_temp(ctx: &mut FunctionContext<'_>, reserved: bool) {
             ctx.emitter.instruction(&format!("jz {}", skip));                   // skip the free when the source was borrowed
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     ctx.emitter.label(&skip);
     abi::emit_pop_reg(ctx.emitter, result);
     abi::emit_release_temporary_stack(ctx.emitter, 16);

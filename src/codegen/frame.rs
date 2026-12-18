@@ -2128,14 +2128,14 @@ pub(super) fn emit_main_string_cleanup(ctx: &mut FunctionContext<'_>, offset: us
         Arch::AArch64 => {
             ctx.emitter
                 .instruction(&format!("mov {}, {}", result_reg, ptr_reg));      // pass the local string pointer to the validating heap-free helper
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         }
         Arch::X86_64 => {
             if ptr_reg != result_reg {
                 ctx.emitter
                     .instruction(&format!("mov {}, {}", result_reg, ptr_reg));  // pass the local string pointer to the validating heap-free helper
             }
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         }
     }
 }

@@ -1180,7 +1180,7 @@ fn emit_getenv_named_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         let result = abi::int_result_reg(ctx.emitter);
         emit_store_result_to_scratch(ctx, 8);
         emit_load_scratch_to_reg(ctx, result, 0);
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         emit_load_scratch_to_reg(ctx, result, 8);
         emit_scratch_release(ctx, 16);
     }

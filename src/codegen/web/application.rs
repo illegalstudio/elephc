@@ -122,11 +122,11 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
             &format!("__rt_web_application_cstr_scratch_{index}"),
             elephc_memoir::symbol_owners::PublishedDestructor::None,
             |emitter| abi::emit_store_zero_to_symbol(emitter, symbol, 0),
-            |emitter| cleanup.call(emitter, "__rt_heap_free_safe", false),
+            |emitter| cleanup.call(emitter, elephc_memoir::buffers::owned_bytes::SAFE_RELEASE_SYMBOL, false),
         );
     }
     elephc_memoir::strings::capture_buffer::emit_take_raw_buffer(emitter);
-    cleanup.call(emitter, "__rt_heap_free_safe", false);
+    cleanup.call(emitter, elephc_memoir::buffers::owned_bytes::SAFE_RELEASE_SYMBOL, false);
     emit_cstr_buffer_reset(emitter);
     emit_print_r_capture_reset(emitter);
     if module.required_runtime_features.eval_bridge {

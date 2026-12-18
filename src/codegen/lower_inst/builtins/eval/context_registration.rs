@@ -113,7 +113,7 @@ fn register_eval_executable_constant(
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
 }
 
 /// Registers the AOT user-declared constant inventory with a newly allocated eval context.

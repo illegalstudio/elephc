@@ -15,7 +15,6 @@
 
 use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
-use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 
 const FILTER_BUF_SIZE: i64 = elephc_memoir::buffers::stream_scratch::CAPACITY;
@@ -134,7 +133,7 @@ where
     emitter.label(&decompress_fail);
     emitter.label(&common_done);
     emitter.instruction("ldr x0, [sp, #16]");                                   // release the transform buffer on every exit
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);
     emitter.instruction("ldr x0, [sp, #0]");                                    // return source fd
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the bzip2 scratch frame
@@ -239,7 +238,7 @@ where
     emitter.label(&decompress_fail);
     emitter.label(&common_done);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // release the transform buffer on every exit
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return source fd
     emitter.instruction("add rsp, 88");                                         // release the 88-byte frame (matches the aligned sub rsp, 88)
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

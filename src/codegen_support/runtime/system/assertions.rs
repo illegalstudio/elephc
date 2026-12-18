@@ -329,7 +329,7 @@ fn emit_reset(emitter: &mut Emitter) {
         a.li(t0, 0);
         a.store_word(t0, t1, 16 * index);
         a.store_word(t0, t1, 16 * index + 8);
-        a.call("__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     }
     a.note("-- RSHUTDOWN drops the callback --");
     a.symbol(t1, "_assert_callback");
@@ -645,7 +645,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     box_text(&mut a, "__rt_ini_assert_set_old");
     a.store(ret, S_RESULT);
     a.load(ret, S_OLD);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.load(ret, S_RESULT);
     a.jmp("done");
     a.label("answer_startup");
@@ -819,7 +819,7 @@ fn release_description(a: &mut Asm<'_>) {
     a.load(t0, A_MESSAGE_OWNED);
     a.branch_const(Cond::Eq, t0, 0, &kept);
     a.load(ret, A_MESSAGE);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.li(t0, 0);
     a.store(t0, A_MESSAGE_OWNED);
     a.bind(&kept);
@@ -1407,7 +1407,7 @@ fn emit_assert_options(emitter: &mut Emitter) {
     a.bri(Cond::Ne, t0, TAG_OBJECT, "release_value");
     a.label("free_text");
     a.load(ret, O_TEXT);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.label("release_value");
     a.load(ret, O_CELL);
     a.call("__rt_decref_mixed");
@@ -1512,7 +1512,7 @@ fn emit_callback_bindings(emitter: &mut Emitter) {
     a.li(t0, 0);
     a.store_word(t0, t1, BINDING_ERROR);
     a.store_word(t0, t1, BINDING_ERROR_LEN);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     abi::emit_frame_restore(a.e, B_FRAME);
     abi::emit_return(a.e);
 

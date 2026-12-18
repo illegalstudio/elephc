@@ -97,7 +97,7 @@ fn emit_reference_cleanup(ctx: &mut FunctionContext<'_>, ty: &PhpType, offset: u
 /// Releases one borrowed raw reference cell's payload using the authoritative target-aware value ABI.
 fn emit_reference_payload(emitter: &mut Emitter, ty: &PhpType, symbol: &str) {
     emit_raw_ref_payload_callback(emitter, symbol, |emitter| match ty.codegen_repr() {
-        PhpType::Str => abi::emit_call_label(emitter, "__rt_heap_free_safe"),
+        PhpType::Str => elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter),
         other => abi::emit_decref_if_refcounted(emitter, &other),
     });
 }

@@ -1462,7 +1462,7 @@ impl<'a> FunctionContext<'a> {
         abi::emit_store_zero_to_address(self.emitter, cell_reg, 0);
         if *ty == PhpType::Str {
             abi::emit_store_zero_to_address(self.emitter, cell_reg, 8);
-            abi::emit_call_label(self.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(self.emitter);
         } else if *ty == PhpType::Callable {
             abi::emit_call_label(self.emitter, "__rt_callable_descriptor_release");
         } else {
