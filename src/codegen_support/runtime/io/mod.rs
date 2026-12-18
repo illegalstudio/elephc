@@ -92,7 +92,13 @@ mod opendir_glob;
 mod socket_scheme;
 mod format_sockaddr;
 mod data_stream;
+mod stream_bunzip;
+mod stream_decode_buffer;
 mod stream_filter;
+mod stream_inflate;
+mod stream_inner_sources;
+mod stream_php_filter;
+mod stream_url_contents;
 mod fsockopen;
 mod ftp;
 mod http;
@@ -224,7 +230,13 @@ pub(crate) use format_sockaddr::{
     emit_format_sockaddr_in, emit_format_sockaddr_in6, emit_format_sockaddr_unix,
 };
 pub(crate) use data_stream::emit_data_stream;
+pub(crate) use stream_bunzip::emit_stream_bunzip;
+pub(crate) use stream_decode_buffer::emit_stream_decode_buffer;
 pub(crate) use stream_filter::emit_apply_stream_filter;
+pub(crate) use stream_inflate::emit_stream_inflate;
+pub(crate) use stream_inner_sources::emit_stream_inner_sources;
+pub(crate) use stream_php_filter::emit_stream_php_filter;
+pub(crate) use stream_url_contents::{emit_stream_url_contents, emit_stream_url_data};
 pub(crate) use fsockopen::emit_fsockopen;
 pub(crate) use ftp::emit_ftp;
 pub(crate) use http::emit_http;

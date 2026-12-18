@@ -8,8 +8,8 @@
 //! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` detects the URL scheme from a string-literal first argument and links
 //!   the appropriate runtime libraries (`elephc_tls`, `z`, `bz2`, `elephc_phar`,
-//!   `elephc_crypto`) at compile time. Non-literal paths conservatively link all
-//!   PHAR and decompression libraries.
+//!   `elephc_crypto`) at compile time. Non-literal paths conservatively link the
+//!   TLS, PHAR and decompression libraries.
 //! - Returns `Union(stream_resource, Bool)` via `returns: Mixed` because the union
 //!   involves a resource type that the scalar `returns:` field cannot express.
 //! - Arguments are pre-inferred by the registry before the hook runs; the hook does
@@ -33,7 +33,8 @@ builtin! {
 /// A literal `https://` or `ftps://` URL links `elephc_tls`. A `compress.zlib://` scheme
 /// links `z`. A `compress.bzip2://` scheme links `bz2`. A `phar://` URL in write mode
 /// links `elephc_phar` and `elephc_crypto`. A non-literal path conservatively links
-/// `elephc_phar`, `z`, and `bz2` because the scheme is unknown until run time.
+/// `elephc_tls`, `elephc_phar`, `z`, and `bz2` because the scheme (and the resource a
+/// wrapper URL nests) is unknown until run time.
 /// Returns `Union(stream_resource, Bool)` for the success/false-on-failure PHP pattern.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     Ok(cx.checker.normalize_union_type(vec![
