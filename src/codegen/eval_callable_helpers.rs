@@ -827,6 +827,7 @@ fn emit_eval_runtime_callable_invoker_inline(
         php_return_status: true,
         defaults: &defaults,
         scalar_guards: None,
+        reject_surplus_args: false,
     };
     // Owner callbacks outlive this placeholder body, including when an identical body is dropped.
     // Allocate their real label before detaching so body renaming cannot invalidate the cache.
