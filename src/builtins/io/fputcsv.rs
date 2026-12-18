@@ -36,7 +36,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         &cx.args[0],
         cx.env,
     )?;
-    crate::types::checker::builtins::reject_hooked_array_args_at_string_params(cx)?;
+    crate::types::checker::builtins::reject_hooked_array_args_at_scalar_params(cx)?;
     crate::types::checker::builtins::reject_hooked_arg_type(cx, 1, "array", |arg, ty| {
         !matches!(arg.kind, ExprKind::Null)
             && !matches!(

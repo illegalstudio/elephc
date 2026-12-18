@@ -3,7 +3,7 @@
 //! own parameter checks.
 //!
 //! Called from:
-//! - Builtin `check:` hooks (`fgetcsv`, `fputcsv`, `str_getcsv`).
+//! - Builtin `check:` hooks (`fgetcsv`, `fputcsv`, `str_getcsv`, `in_array`).
 //!
 //! Key details:
 //! - Arguments are resolved through the shared call-argument plan, so a named argument and a
@@ -15,12 +15,14 @@ use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::PhpType;
 
-/// Refuses a statically-known array at a `string` parameter of a builtin with a checker hook.
+/// Refuses a statically-known array at a `string`, `int`, `float` or `bool` parameter of a
+/// builtin with a checker hook.
 ///
-/// Hooked builtins skip the registry's own pass of [`super::reject_array_at_string_param`], so
-/// a hook that otherwise ignores its argument types calls this to give `str_getcsv([1, 2])`
-/// php's `TypeError` wording instead of reaching EIR lowering with an array operand.
-pub(crate) fn reject_hooked_array_args_at_string_params(
+/// Hooked builtins skip the registry's own pass of [`super::reject_array_at_scalar_param`], so
+/// a hook that otherwise ignores its argument types calls this to give `str_getcsv([1, 2])` or
+/// `in_array(1, [1], [])` php's `TypeError` wording instead of reaching EIR lowering with an
+/// array operand.
+pub(crate) fn reject_hooked_array_args_at_scalar_params(
     cx: &mut BuiltinCheckCtx,
 ) -> Result<(), CompileError> {
     let Some(def) = crate::builtins::registry::lookup(cx.name) else {
@@ -30,7 +32,7 @@ pub(crate) fn reject_hooked_array_args_at_string_params(
     for arg in cx.args {
         arg_types.push(cx.checker.infer_type(arg, cx.env)?);
     }
-    super::reject_array_at_string_param(cx.name, &def.params, def.variadic.is_some(), cx.args, &arg_types)
+    super::reject_array_at_scalar_param(def, cx.args, &arg_types)
 }
 
 /// Refuses an argument that php's declared parameter type rejects, for a hooked builtin whose

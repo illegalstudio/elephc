@@ -146,16 +146,16 @@ fn test_error_pcntl_setqos_class_requires_enum() {
 fn test_error_pcntl_status_requires_int() {
     expect_error(
         "<?php pcntl_wifexited([]);",
-        "pcntl_wifexited() argument 1 must be int-compatible",
+        "pcntl_wifexited(): Argument #1 ($status) must be of type int, array given",
     );
 }
 
-/// Verifies `posix_kill()` rejects non-integer operands through the shared PCNTL validator.
+/// Verifies `posix_kill()` rejects an array operand with php's `TypeError` wording.
 #[test]
 fn test_error_posix_kill_requires_int() {
     expect_error(
         "<?php posix_kill([], 0);",
-        "posix_kill() argument 1 must be int-compatible",
+        "posix_kill(): Argument #1 ($process_id) must be of type int, array given",
     );
 }
 
