@@ -11,7 +11,7 @@
 use elephc_memoir::{owner_layout::InvokerSlotWords, runtime_invoker_slots::InvokerSlot};
 use super::super::*;
 use super::support::*;
-use crate::runtime_hooks::owner_frames::RuntimeOwners;
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, RuntimeOwners};
 use elephc_memoir::runtime_invoker_slots::{InvokerMixedSlot, InvokerValidationPin};
 
 /// Native entry replaces exact source leases once and retires every root despite cleanup throws.
@@ -186,7 +186,7 @@ fn native_nullable_integer_reference_staging_preserves_payload_and_tag() {
         write_back_native_function_ref_args(&bound, &mut context, &mut values).unwrap();
         assert_eq!(values.get(scope.visible_cell("value").unwrap()), after.map_or(FakeValue::Null, FakeValue::Int));
         assert!(scope.entry("value").unwrap().flags().dirty);
-        for marker in bound.values { values.release(marker).unwrap(); }
+        for marker in bound.values { values.release(marker.take()).unwrap(); }
         let current = scope.visible_cell("value").unwrap();
         values.release(current).unwrap();
         assert_eq!(values.cell_owners.values().sum::<usize>(), 0);
@@ -228,7 +228,7 @@ fn native_scalar_reference_staging_reserves_a_full_marker_slot() {
     unsafe { slot.as_ref().as_ptr().write(InvokerSlotWords::new(7, u64::MAX)); }
     write_back_native_function_ref_args(&bound, &mut context, &mut values).unwrap();
     assert_eq!(values.get(scope.visible_cell("value").unwrap()), FakeValue::Int(7));
-    for marker in bound.values { values.release(marker).unwrap(); }
+    for marker in bound.values { values.release(marker.take()).unwrap(); }
     let current = scope.visible_cell("value").unwrap();
     values.release(current).unwrap();
     assert_eq!(values.cell_owners.values().sum::<usize>(), 0);
@@ -268,7 +268,7 @@ fn native_iterable_reference_staging_reserves_a_full_marker_slot() {
     assert_eq!(slot.as_ref().snapshot(), InvokerSlotWords::new(original.as_ptr() as u64, 0));
     unsafe { slot.as_ref().as_ptr().write(InvokerSlotWords::new(original.as_ptr() as u64, u64::MAX)); }
     write_back_native_function_ref_args(&bound, &mut context, &mut values).unwrap();
-    for marker in bound.values { values.release(marker).unwrap(); }
+    for marker in bound.values { values.release(marker.take()).unwrap(); }
     let current = scope.visible_cell("value").unwrap();
     values.release(current).unwrap();
     assert_eq!(values.cell_owners.values().sum::<usize>(), 0);
@@ -332,7 +332,7 @@ fn native_array_reference_staging_owns_a_boxed_slot() {
     assert_eq!(unsafe { slot.as_ptr().read() }, array.as_ptr());
     assert_eq!(values.cell_owners[&(array.as_ptr() as usize)], 2);
     write_back_native_function_ref_args(&bound, &mut context, &mut values).unwrap();
-    for marker in bound.values { values.release(marker).unwrap(); }
+    for marker in bound.values { values.release(marker.take()).unwrap(); }
     assert_eq!(values.cell_owners[&(array.as_ptr() as usize)], 1);
     assert_eq!(values.cell_owners.values().sum::<usize>(), 1);
 }
@@ -353,7 +353,7 @@ fn native_function_retires_bound_cell_owners_on_every_dispatch_exit() {
         if exit == "array failure" { values.fail_array_set_call(0); }
         let bound = BoundNativeFunctionArgs {
             evaluation_owners: Vec::new(),
-            values: vec![owned, caller.borrowed()], ref_slots: Vec::new(),
+            values: vec![RuntimeOwnerSlot::new(owned), RuntimeOwnerSlot::new(caller.borrowed())], ref_slots: Vec::new(),
             named_keys: vec![None, None],
         };
         let outcome = eval_native_function_with_values(function, bound, &mut context, &mut values);
@@ -379,7 +379,7 @@ fn native_function_binding_releases_defaults_and_coercions_after_dispatch() {
         &function, vec![EvaluatedCallArg { evaluation_owner: None, name: None, value: caller, ref_target: None }],
         &mut context, &mut values,
     ).unwrap();
-    assert!(bound.values.iter().all(|value| !value.is_borrowed()));
+    assert!(bound.values.iter().all(|value| value.ownership() == elephc_memoir::runtime_owners::RuntimeCellOwnership::Owned));
     let outcome = eval_native_function_with_values(function, bound, &mut context, &mut values).unwrap();
     assert_eq!(outcome, result);
     assert_eq!(values.cell_owners[&(caller.as_ptr() as usize)], 1);
@@ -738,7 +738,7 @@ fn native_reference_staging_preserves_typed_alias_on_rejection() {
     assert_eq!(values.cell_owners[&(replacement.as_ptr() as usize)], 0);
     let error = context.take_pending_throw().unwrap();
     eval_release_value(&mut context, &mut values, error).unwrap();
-    for marker in bound.values { values.release(marker).unwrap(); }
+    for marker in bound.values { values.release(marker.take()).unwrap(); }
 }
 
 /// Aliases passed to two native boxed reference parameters share one writeback owner.
@@ -764,7 +764,7 @@ fn native_reference_staging_keeps_duplicate_persistent_aliases_shared() {
     }
     let mut bound = bind_evaluated_native_function_args(&function, arguments, &mut context, &mut values).unwrap();
     assert_eq!(bound.ref_slots.len(), 1, "one owner and one writeback for the shared binding");
-    assert_eq!(values.raw_value_word(bound.values[0]).unwrap(), values.raw_value_word(bound.values[1]).unwrap());
+    assert_eq!(values.raw_value_word(bound.values[0].borrowed()).unwrap(), values.raw_value_word(bound.values[1].borrowed()).unwrap());
     let BoundNativeFunctionRefSlot::Mixed { slot, .. } = &mut bound.ref_slots[0] else {
         panic!("array reference must use boxed staging");
     };
@@ -773,14 +773,14 @@ fn native_reference_staging_keeps_duplicate_persistent_aliases_shared() {
     let replacement = values.alloc(FakeValue::Array(vec![item]));
     unsafe { slot.as_ptr().write(replacement.as_ptr()); }
     values.release(staged).unwrap();
-    let peer = eval_invoker_slot_ref_target_value(values.raw_value_word(bound.values[1]).unwrap() as usize,
+    let peer = eval_invoker_slot_ref_target_value(values.raw_value_word(bound.values[1].borrowed()).unwrap() as usize,
         EVAL_TAG_MIXED, &mut values).unwrap();
     assert_eq!(values.get(peer), FakeValue::Array(vec![item]));
     values.release(peer).unwrap();
     write_back_native_function_ref_args(&bound, &mut context, &mut values).unwrap();
     assert_eq!(values.get(scope.visible_cell("a").unwrap()), FakeValue::Array(vec![item]));
     assert_eq!(scope.visible_cell("a"), scope.visible_cell("b"));
-    for marker in bound.values { values.release(marker).unwrap(); }
+    for marker in bound.values { values.release(marker.take()).unwrap(); }
 }
 
 /// By-value callback degradation cannot retain a caller's writable persistent wrapper.
@@ -807,7 +807,7 @@ fn native_by_value_reference_staging_detaches_persistent_caller() {
     write_back_native_function_ref_args(&bound, &mut context, &mut values).unwrap();
     assert_eq!(values.get(reference), FakeValue::Int(7));
     assert_eq!(values.cell_owners[&(replacement.as_ptr() as usize)], 0);
-    for marker in bound.values { values.release(marker).unwrap(); }
+    for marker in bound.values { values.release(marker.take()).unwrap(); }
     values.release(reference).unwrap();
     values.release(original).unwrap();
 }

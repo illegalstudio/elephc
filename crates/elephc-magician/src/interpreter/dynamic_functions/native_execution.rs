@@ -19,7 +19,9 @@ use super::*;
 use crate::context::push_native_frame_context;
 use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
 use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
-use elephc_memoir::runtime_owners::{CleanupErrorPolicy, release_in_order};
+use elephc_memoir::runtime_owners::{
+    CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch, release_in_order, with_runtime_operand_slots,
+};
 
 /// Evaluates a registered AOT function through its descriptor-compatible invoker.
 pub(in crate::interpreter) fn eval_native_function(
@@ -46,7 +48,40 @@ pub(in crate::interpreter) fn eval_native_function_with_values(
     let _native_context = push_native_frame_context(context);
     let result = with_runtime_owners(&(&bound_args.values, &bound_args.ref_slots), ||
         invoke_native_function_with_staged_args(&function, &bound_args, context, values));
-    finish_eval_argument_values(result, bound_args.values, context, values)
+    finish_staged_native_arguments(result, &bound_args, context, values)
+}
+
+/// Transfers a surviving result only after the rooted native argument slots have retired.
+pub(in crate::interpreter) fn finish_staged_native_arguments(
+    result: Result<RuntimeCellHandle, EvalStatus>,
+    staged: &BoundNativeFunctionArgs,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let result = with_runtime_owners(&staged.values, || {
+        result.and_then(|value| promote_borrowed_result(value, values))
+            .map(RuntimeOwnerSlot::new)
+    });
+    super::super::operands::finish_eval_argument_slots(
+        result, &staged.values, context, values,
+        |owner, context, values| release_expr_result(owner.take(), context, values),
+    )
+}
+
+/// Retires partial native staging without hiding later slots from collection or replacing the binding error.
+pub(in crate::interpreter) fn retire_failed_native_staging(
+    staged: &BoundNativeFunctionArgs,
+    pending: &RuntimeOwnerBatch,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) {
+    with_runtime_owners(&(staged, pending), || {
+        let _ = cleanup_native_function_ref_args(staged, values);
+        let _ = release_in_order(&staged.values, CleanupErrorPolicy::Ignore,
+            |owner| release_expr_result(owner.take(), context, values));
+        let _ = pending.release(ReleaseOrder::Forward, CleanupErrorPolicy::Ignore,
+            |owner| release_expr_result(owner, context, values));
+    });
 }
 
 /// Invokes the native descriptor while keeping binder-owned cells alive through writeback.
@@ -67,7 +102,13 @@ fn invoke_native_function_with_staged_args(
         return Err(EvalStatus::RuntimeFatal);
     }
     if function.name().eq_ignore_ascii_case("pg_fetch_object") && context.native_function("pg_connect").is_some() {
-        if let Some(result) = eval_pgsql_fetch_object(&bound_args.values, context, values)? {
+        let hydrated = with_runtime_operand_slots(bound_args.values.len(), |arguments| {
+            for (argument, owner) in arguments.iter_mut().zip(&bound_args.values) {
+                *argument = owner.borrowed();
+            }
+            eval_pgsql_fetch_object(arguments, context, values)
+        })?;
+        if let Some(result) = hydrated {
             return Ok(result);
         }
     }
@@ -132,7 +173,7 @@ pub(in crate::interpreter) fn build_native_function_arg_array(
     } else {
         EvalArrayBuilder::indexed(values, capacity)?
     };
-    for (index, value) in bound_args.values.iter().copied().enumerate() {
+    for (index, value) in bound_args.values.iter().enumerate() {
         let inserted = arg_array.entry_key_first(
             |values| match bound_args.named_keys.get(index).and_then(Option::as_deref) {
                 Some(name) => values.string(name),

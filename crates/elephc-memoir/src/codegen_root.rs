@@ -26,6 +26,7 @@ pub mod decref_mixed;
 pub mod decref_object;
 pub mod eval_array_references;
 pub mod eval_context_slot;
+pub mod eval_registration_rows;
 pub mod gc_callable_children;
 pub mod gc_candidates;
 pub mod gc_collect_budget;
