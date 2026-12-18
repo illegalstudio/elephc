@@ -1186,8 +1186,22 @@ MIGRATED_SOURCE_CONTRACTS = {
             "NativeFdOwner::emit_adopt(",
             "NativeFdOwner::emit_load_fd(",
             "NativeFdOwner::emit_close",
+            "NativeTlsFdOwner::emit_adopt(",
+            "NativeTlsFdOwner::emit_load_fd(",
+            "NativeTlsFdOwner::emit_close",
         ),
-        "production_forbidden": ('instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"'),
+        "production_forbidden": (
+            'instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"',
+            'instruction("call close"', 'emitter.syscall(6)', "_elephc_tls_close_fn",
+        ),
+    },
+    "src/codegen_support/runtime/io/ftp.rs": {
+        "required": (
+            "NativeTlsFdOwner::emit_adopt_at(",
+            "NativeTlsFdOwner::emit_close_at(",
+            "NativeTlsFdOwner::emit_transfer_at(",
+        ),
+        "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
     },
     "src/codegen_support/runtime/io/readfile_wrapper.rs": {
         "required": (
@@ -1201,6 +1215,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "NativeFdOwner::emit_adopt(", "NativeFdOwner::emit_load_fd(",
             "NativeFdOwner::emit_close(", "NativeFdOwner::emit_cleanup(",
+            "NativeTlsFdOwner::emit_cleanup(",
         ),
         "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
     },
