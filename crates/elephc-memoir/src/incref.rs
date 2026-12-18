@@ -37,23 +37,14 @@ pub fn emit_retain_staged_pointer(emitter: &mut impl Emitter, slot: usize) {
 
 /// Saves the borrowed pointer and acquires an owner while keeping the pointer available for storage.
 pub fn emit_stage_retained_pointer(emitter: &mut impl Emitter, pointer: &str, slot: usize) {
-    match emitter.arch() {
-        Arch::AArch64 => emitter.emit_store_to_sp(pointer, slot),
-        Arch::X86_64 => emitter.store_at_offset(pointer, slot),
-    }
+    crate::frame_owners::emit_store_runtime_slot(emitter, pointer, slot);
     emit_retain_pointer(emitter, pointer);
 }
 
 /// Reads a staged owner from the native runtime frame into the result register.
 pub(crate) fn load_staged_pointer(emitter: &mut impl Emitter, slot: usize) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x0, [sp, #{slot}]"));             // load the staged owner before acquiring a lease
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {slot}]")); // load the staged owner before acquiring a lease
-        }
-    }
+    let result = emitter.int_result_reg();
+    crate::frame_owners::emit_load_runtime_slot(emitter, result, slot);
 }
 
 /// Emits the `__rt_incref` runtime helper.
