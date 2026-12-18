@@ -357,7 +357,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ("finish_eval_argument_values(result, bound_args.values,",),
     },
     "crates/elephc-magician/src/ffi/native_catalog.rs": {
-        "required": ("load_or_initialize_atomic_u64(token, ||",),
+        "required": ("load_or_initialize_atomic_u64(token, ||", "ForeignOpaqueOwner::new("),
         "forbidden": ("token.cast::<AtomicU64>()",),
     },
     "crates/elephc-memoir/src/interop/raw_pointers.rs": {
@@ -1216,6 +1216,10 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/interpreter/builtins/string/hash_support.rs": {
         "required": ("EvalHashContext::from_spec(",),
         "production_forbidden": ("elephc_crypto::elephc_crypto_free(", "elephc_crypto::elephc_crypto_init_spec("),
+    },
+    "crates/elephc-magician/src/ffi/reflection_classes.rs": {
+        "required": ("transient_reflection_context(catalog_token)", "build_in_context(transient.as_ptr(),"),
+        "production_forbidden": ("__elephc_eval_context_free(transient)",),
     },
     "src/codegen/lower_inst/builtins/arrays/callback_wrapper_frame.rs": {
         "required": ("MethodCallbackFrame::new(", "frame.emit_retire_boxed_arguments("),
