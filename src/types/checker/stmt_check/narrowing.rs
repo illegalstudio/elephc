@@ -56,6 +56,7 @@ pub(crate) struct GuardNarrowing {
 }
 
 /// Describes an exact guard type or a family of types matched by one predicate.
+#[derive(Clone)]
 enum GuardTarget {
     /// An exact scalar, null, callable, or object target.
     Exact(PhpType),
@@ -171,6 +172,19 @@ impl Checker {
             }
             None => return Ok(None),
         };
+        // A compiled Closure is a callable cell, not an object, so where `instanceof Closure`
+        // holds on a value that is not already an object, it reads as `callable`, the type a
+        // `Closure` declaration has. The false branch keeps every callable member: a `callable`
+        // may also hold a function name, a method array or an invokable object.
+        let matched_target = match &target {
+            GuardTarget::Exact(PhpType::Object(class))
+                if class.trim_start_matches('\\').eq_ignore_ascii_case("Closure")
+                    && !matches!(current, PhpType::Object(_)) =>
+            {
+                GuardTarget::Exact(PhpType::Callable)
+            }
+            _ => target.clone(),
+        };
         let (matched, complement) = if template_guard {
             (template_guard_narrowing(&current), current.clone())
         } else if current == PhpType::Iterable && self.local_slot_is_boxed_union(receiver, env) {
@@ -179,11 +193,14 @@ impl Checker {
             // a local typed plain `iterable` cannot, because its raw slot is not read per member.
             let member = PhpType::Union(vec![current.clone()]);
             (
-                self.normalize_union_type(vec![self.narrow_to(&member, &target)]),
+                self.normalize_union_type(vec![self.narrow_to(&member, &matched_target)]),
                 self.normalize_union_type(vec![self.narrow_complement(&member, &target)]),
             )
         } else {
-            (self.narrow_to(&current, &target), self.narrow_complement(&current, &target))
+            (
+                self.narrow_to(&current, &matched_target),
+                self.narrow_complement(&current, &target),
+            )
         };
         let matched = preserve_boxed_resource_view(&current, matched);
         let complement = preserve_boxed_resource_view(&current, complement);
