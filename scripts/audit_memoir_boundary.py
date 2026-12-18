@@ -1258,8 +1258,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "NativeFdOwner::emit_adopt_at(",
             "NativeFdOwner::emit_transfer_at(",
         ),
-        "required_before_each": (
-            ("NativeFdOwner::emit_adopt_at(", "fd_tables::emit_publish_fd_byte(emitter, FdTable::StreamOrigin"),
+        "required_regex": (
+            r"(?s)NativeFdOwner::emit_adopt_at\(emitter, 80\);(?:(?!NativeFdOwner::emit_transfer_at).)*fd_tables::emit_publish_fd_byte_immediate\(emitter, FdTable::PhpWrapperFds",
+            r"(?s)NativeFdOwner::emit_adopt_at\(emitter, 80\);(?:(?!NativeFdOwner::emit_transfer_at).)*fd_tables::emit_publish_fd_byte\(emitter, FdTable::StreamOrigin",
+            r"(?s)NativeFdOwner::emit_adopt_at\(emitter, 0\);(?:(?!NativeFdOwner::emit_transfer_at).)*fd_tables::emit_publish_fd_byte_immediate\(emitter, FdTable::PhpWrapperFds",
+            r"(?s)NativeFdOwner::emit_adopt_at\(emitter, 0\);(?:(?!NativeFdOwner::emit_transfer_at).)*fd_tables::emit_publish_fd_byte\(emitter, FdTable::StreamOrigin",
         ),
     },
     "src/codegen/lower_inst/builtins/io/close_crypto_arch.rs": {
