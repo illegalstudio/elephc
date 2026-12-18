@@ -63,7 +63,10 @@ pub(in crate::interpreter) use function_exists::{
 };
 pub(in crate::interpreter) use get_class::eval_get_class_result;
 pub(in crate::interpreter) use get_parent_class::eval_get_parent_class_result;
-pub(in crate::interpreter) use is_a::{dynamic_object_is_a, eval_is_a_relation_result};
+pub(in crate::interpreter) use is_a::{
+    dynamic_object_is_a, eval_class_runtime_interface_names, eval_is_a_relation_result,
+    eval_runtime_class_interface_names,
+};
 /// Gated with its only consumer: `curl_setopt()`'s KIND 8 options are the sole caller
 /// outside `is_callable()` itself, and this whole crate compiles curl-free by default.
 #[cfg(feature = "curl")]
