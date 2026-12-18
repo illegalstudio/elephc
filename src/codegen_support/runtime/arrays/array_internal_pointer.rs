@@ -33,7 +33,7 @@ pub(super) use elephc_memoir::values::boxed_array::{
     emit_normalize_array_x86_64 as emit_normalize_x86_64,
 };
 use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
-use elephc_memoir::hash_layout;
+use elephc_memoir::{hash_layout, incref};
 use elephc_memoir::values::hash_iter::{emit_hash_ordinal_aarch64, emit_hash_ordinal_x86_64};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -256,8 +256,7 @@ pub fn emit_array_ptr_value(emitter: &mut Emitter) {
     // Retain/persist the payload and return the box
     mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_aptr_val_hash_boxed");
-    emitter.instruction("mov x0, x9");                                          // the entry payload IS the Mixed cell the caller wants
-    emitter.instruction("b __rt_incref");                                       // retain it and return it; incref preserves x0
+    incref::emit_tail_retain_pointer(emitter, "x9");
     emitter.label("__rt_aptr_val_false");
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // value_tag = 3 (bool)
     emitter.instruction("mov x1, #0");                                          // value_lo = 0 (false)
@@ -295,8 +294,7 @@ fn emit_array_ptr_value_linux_x86_64(emitter: &mut Emitter) {
     // Retain/persist the payload and return the box
     mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_aptr_val_hash_boxed");
-    emitter.instruction("mov rax, r8");                                         // the entry payload IS the Mixed cell the caller wants
-    emitter.instruction("jmp __rt_incref");                                     // retain it and return it; incref preserves rax
+    incref::emit_tail_retain_pointer(emitter, "r8");
     emitter.label("__rt_aptr_val_false");
     emitter.instruction("xor edi, edi");                                        // value_lo = 0 (false)
     emitter.instruction("xor esi, esi");                                        // value_hi unused

@@ -20,6 +20,7 @@
 
 use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::values::packed_slots;
+use elephc_memoir::incref;
 
 use crate::codegen_support::{abi, emit::Emitter};
 use crate::codegen_support::platform::Arch;
@@ -215,8 +216,7 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         // Box the raw seed and return
         mixed_boxing::emit_tail_prepared(emitter);
     } else {
-        emitter.instruction("mov x0, x3");                                      // return the seed cell itself
-        emitter.instruction("b __rt_incref");                                   // add the reference consumed by the replacing store
+        incref::emit_tail_retain_pointer(emitter, "x3");
     }
 }
 
@@ -410,8 +410,7 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         // Box the raw seed and return
         mixed_boxing::emit_tail_prepared(emitter);
     } else {
-        emitter.instruction("mov rax, rcx");                                    // return the seed cell itself
-        emitter.instruction("jmp __rt_incref");                                 // add the reference consumed by the replacing store
+        incref::emit_tail_retain_pointer(emitter, "rcx");
     }
 }
 

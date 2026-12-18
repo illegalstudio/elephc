@@ -28,6 +28,15 @@ pub fn emit_retain_pointer(emitter: &mut impl TargetAbi, source: &str) {
     emitter.emit_call_label("__rt_incref");
 }
 
+/// Returns a retained pointer through the existing caller linkage of a leaf helper.
+pub fn emit_tail_retain_pointer(emitter: &mut impl TargetAbi, source: &str) {
+    let result = emitter.int_result_reg();
+    if source != result {
+        emitter.emit_reg_move(result, source);
+    }
+    emitter.emit_jump("__rt_incref");
+}
+
 /// Acquires the borrowed owner saved in the native runtime frame.
 pub fn emit_retain_staged_pointer(emitter: &mut impl Emitter, slot: usize) {
     load_staged_pointer(emitter, slot);
