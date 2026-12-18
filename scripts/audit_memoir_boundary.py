@@ -1181,7 +1181,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ('instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"'),
     },
     "src/codegen_support/runtime/io/file_get_contents_url.rs": {
-        "required": ("str_persist::emit_persist_result_after(",),
+        "required": (
+            "str_persist::emit_persist_result_after(",
+            "NativeFdOwner::emit_adopt(",
+            "NativeFdOwner::emit_load_fd(",
+            "NativeFdOwner::emit_close",
+        ),
         "production_forbidden": ('instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"'),
     },
     "src/codegen_support/runtime/io/readfile_wrapper.rs": {
