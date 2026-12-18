@@ -431,6 +431,20 @@ pub fn emit_publish_fd_word(
     emitter.emit_store_to_address(source, address, 0);
 }
 
+/// Reserves an fd-indexed word before constructing an owner that will be published there.
+///
+/// This moves a possible metadata allocation failure before the foreign owner exists. The
+/// subsequent `emit_publish_fd_word` will find the slot already within capacity.
+pub fn emit_reserve_fd_word(
+    emitter: &mut impl Emitter,
+    table: FdTable,
+    fd: &str,
+    address: &str,
+) {
+    assert_word_table(table);
+    emit_fd_slot_grow_address(emitter, table, fd, address);
+}
+
 /// Clears one opaque word in an fd-indexed owner table without growing it.
 ///
 /// `fd`, `address` and `scratch` must be distinct registers.

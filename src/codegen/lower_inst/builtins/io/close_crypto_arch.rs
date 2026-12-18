@@ -171,6 +171,8 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_aarch64(
     ctx.emitter.instruction("add x5, sp, #40");                                 // pass local_pk out_len address
     abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");
 
+    ctx.emitter.instruction("ldr x10, [sp, #64]");                              // descriptor for TLS session storage
+    fd_tables::emit_reserve_fd_word(ctx.emitter, FdTable::TlsSessions, "x10", "x11");
     ctx.emitter.instruction("ldr x0, [sp, #64]");                               // reload fd as the first TLS attach argument
     ctx.emitter.instruction("ldr x1, [sp, #0]");                                // pass peer_name pointer
     ctx.emitter.instruction("ldr x2, [sp, #8]");                                // pass peer_name byte length
@@ -251,6 +253,8 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_x86_64(
     ctx.emitter.instruction("lea r9, [rsp + 40]");                              // pass local_pk out_len address
     abi::emit_call_label(ctx.emitter, "__rt_get_string_context_option");
 
+    ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 64]");                   // descriptor for TLS session storage
+    fd_tables::emit_reserve_fd_word(ctx.emitter, FdTable::TlsSessions, "r10", "r11");
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 64]");                   // reload fd as the first TLS attach argument
     ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 0]");                    // pass peer_name pointer
     ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                    // pass peer_name byte length
