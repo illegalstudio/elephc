@@ -422,11 +422,8 @@ pub(crate) fn retain_for_request_shutdown(context: &mut ElephcEvalContext) {
     let address = context as *mut ElephcEvalContext as usize;
     REQUEST_OWNERS.with(|owners| {
         let mut owners = owners.borrow_mut();
-        if !owners.shutting_down && !owners.contexts.contains(address)
-            && context.retain_abi_owner().is_ok()
-        {
-            let inserted = owners.contexts.insert_unique(address);
-            debug_assert!(inserted);
+        if !owners.shutting_down {
+            owners.contexts.try_acquire_unique(address, || context.retain_abi_owner().is_ok());
         }
     });
 }

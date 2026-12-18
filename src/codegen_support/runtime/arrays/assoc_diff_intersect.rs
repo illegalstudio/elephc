@@ -13,7 +13,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use elephc_memoir::{
     TargetAbi,
     hash_layout::{self, HeaderField},
-    values::{hash_comparison::HashComparisonOwners, hash_payload::{self, PayloadTagEncoding}},
+    values::hash_comparison::HashComparisonOwners,
 };
 
 const INPUTS: [usize; 2] = [HashComparisonOwners::BYTES, HashComparisonOwners::BYTES + 8];
@@ -31,16 +31,12 @@ const LOOP: &str = "__rt_assoc_diff_intersect_loop";
 const DONE: &str = "__rt_assoc_diff_intersect_done";
 const MISSING: &str = "__rt_assoc_diff_intersect_nomatch";
 const DECIDE: &str = "__rt_assoc_diff_intersect_decide";
-const PERSIST: &str = "__rt_assoc_diff_intersect_persist";
-const RETAIN: &str = "__rt_assoc_diff_intersect_retain";
-const INSERT: &str = "__rt_assoc_diff_intersect_insert";
 
 /// Emits the shared two-array operation and returns one owned hash.
 pub fn emit_assoc_diff_intersect(emitter: &mut Emitter) {
     let args: [_; 6] = std::array::from_fn(|index| abi::int_arg_reg_name(emitter.target, index));
     let result = abi::int_result_reg(emitter);
     let scratch = emitter.secondary_scratch_reg();
-    let tag_offset = emitter.tertiary_scratch_reg();
     emitter.blank();
     emitter.label_global("__rt_assoc_diff_intersect");
     abi::emit_frame_prologue(emitter, FRAME_BYTES);
@@ -93,7 +89,7 @@ pub fn emit_assoc_diff_intersect(emitter: &mut Emitter) {
             emitter.emit_load_temporary_stack_slot(reg, offset);
         }
         mixed_boxing::emit_prepared(emitter);
-        OWNERS.emit_cast_operand(emitter, operand, LENGTHS[operand], abi::emit_own_borrowed_string_return);
+        OWNERS.emit_cast_operand(emitter, operand, LENGTHS[operand]);
     }
     OWNERS.emit_compare(emitter, LENGTHS, EQUAL);
     abi::emit_jump(emitter, DECIDE);
@@ -113,30 +109,7 @@ pub fn emit_assoc_diff_intersect(emitter: &mut Emitter) {
         }
     }
     abi::emit_branch_if_not_equal_wide(emitter, LOOP);
-    emitter.emit_load_temporary_stack_slot(scratch, LEFT[2]);
-    hash_payload::emit_classify_for_copy(
-        emitter, PayloadTagEncoding::Value, scratch, tag_offset,
-        PERSIST, RETAIN, INSERT, true,
-    );
-    emitter.label(PERSIST);
-    let (pointer, length) = abi::string_result_regs(emitter);
-    emitter.emit_load_temporary_stack_slot(pointer, LEFT[0]);
-    emitter.emit_load_temporary_stack_slot(length, LEFT[1]);
-    abi::emit_call_label(emitter, "__rt_str_persist");
-    emitter.emit_store_to_sp(pointer, LEFT[0]);
-    emitter.emit_store_to_sp(length, LEFT[1]);
-    abi::emit_jump(emitter, INSERT);
-
-    emitter.label(RETAIN);
-    emitter.emit_load_temporary_stack_slot(result, LEFT[0]);
-    abi::emit_call_label(emitter, "__rt_incref");
-    emitter.label(INSERT);
-    OWNERS.emit_load_output(emitter);
-    for (reg, offset) in args[1..].iter().copied().zip(KEY.into_iter().chain(LEFT)) {
-        emitter.emit_load_temporary_stack_slot(reg, offset);
-    }
-    abi::emit_call_label(emitter, "__rt_hash_set");
-    OWNERS.emit_save_output(emitter);
+    OWNERS.emit_insert_selected(emitter, KEY, LEFT);
     abi::emit_jump(emitter, LOOP);
 
     emitter.label(DONE);

@@ -12,6 +12,7 @@
 //! - Array helpers operate on runtime array headers and element cells; mutations must respect capacity and COW contracts.
 
 use elephc_memoir::values::packed_slots;
+use elephc_memoir::{FrameOffset, cleanup::NativeOwnerRelease, frame_owners};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -88,11 +89,9 @@ pub fn emit_array_map(emitter: &mut Emitter) {
 
     // -- release the partial result, then rethrow the callback exception --
     emitter.label("__rt_array_map_throw");
-    abi::load_at_offset(emitter, result, RESULT);
-    abi::emit_reg_move(emitter, arg1, result);
-    abi::emit_symbol_address(emitter, arg0, "__rt_decref_any");
-    abi::emit_frame_slot_address(emitter, arg2, PENDING);
-    abi::emit_call_label(emitter, "__rt_cleanup_invoke");
+    frame_owners::emit_guarded_retire_spill(
+        emitter, FrameOffset::new(RESULT), NativeOwnerRelease::Dynamic, FrameOffset::new(PENDING),
+    );
     elephc_memoir::exception_state::emit_chain_pending_from_frame(
         emitter, elephc_memoir::FrameOffset::new(PENDING),
     );

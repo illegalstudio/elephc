@@ -7,7 +7,11 @@
 //! Key details:
 //! - The caller supplies field order, native labels and final exception policy.
 
-use crate::{Arch, Emitter, RecordOffset, abi, frame_owners, gc_frame_slots, owner_records};
+use crate::{
+    Arch, Emitter, RecordOffset, ValueTag, abi, cleanup::NativeOwnerRelease,
+    emit_load_value_tag, exception_state::ACTIVE_EXCEPTION, frame_owners, gc_frame_slots, owner_records,
+};
+use crate::callables::argument_storage;
 use crate::callables::storage::{self, CaptureSlot};
 
 /// Active error-handler fields in native saved-node order.
@@ -31,6 +35,87 @@ pub const EXCEPTION_FIELDS: [&str; 5] = [
 
 /// Frame offset of the pending exception owner shared with the host completion routine.
 pub const PENDING: usize = 8;
+
+/// Callee-saved owners carried through the terminal invocation of an exception handler.
+pub struct TerminalExceptionOwners {
+    /// Handler descriptor used by the native invoker.
+    pub descriptor: &'static str,
+    /// Boxed argument array used by the native invoker.
+    pub arguments: &'static str,
+    callback: &'static str,
+    throwable: &'static str,
+}
+
+impl TerminalExceptionOwners {
+    /// Selects the same callee-saved registers as the target's terminal dispatcher.
+    pub const fn new(arch: Arch) -> Self {
+        match arch {
+            Arch::AArch64 => Self {
+                descriptor: "x19", arguments: "x20", callback: "x22", throwable: "x21",
+            },
+            Arch::X86_64 => Self {
+                descriptor: "r12", arguments: "r14", callback: "r13", throwable: "r15",
+            },
+        }
+    }
+
+    /// Borrows the active descriptor while the dispatcher checks for a registered handler.
+    pub fn emit_load_descriptor(&self, emitter: &mut impl Emitter) {
+        emitter.emit_load_symbol_to_reg(self.descriptor, EXCEPTION_FIELDS[2], 0);
+    }
+
+    /// Takes the registration and builds the boxed argument owning a reference to the Throwable.
+    pub fn emit_take_and_box_arguments(&self, emitter: &mut impl Emitter) {
+        emitter.emit_store_zero_to_symbol(EXCEPTION_FIELDS[2], 0);
+        emitter.emit_load_symbol_to_reg(self.callback, EXCEPTION_FIELDS[1], 0);
+        emitter.emit_store_zero_to_symbol(EXCEPTION_FIELDS[1], 0);
+        ACTIVE_EXCEPTION.emit_load(emitter, self.throwable);
+
+        let result = emitter.int_result_reg();
+        emit_load_value_tag(emitter, result, ValueTag::OBJECT);
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.emit_reg_move("x1", self.throwable);
+                emitter.instruction("mov x2, #0");                              // object values have no high payload
+            }
+            Arch::X86_64 => {
+                emitter.emit_reg_move("rdi", self.throwable);
+                emitter.instruction("xor esi, esi");                            // object values have no high payload
+            }
+        }
+        crate::values::mixed_boxing::emit_prepared(emitter);
+        emitter.emit_reg_move(self.arguments, result);
+        match emitter.arch() {
+            Arch::AArch64 => emitter.instruction("mov x0, #1"),                 // reserve one visible handler argument
+            Arch::X86_64 => emitter.instruction("mov edi, 1"),                  // reserve one visible handler argument
+        }
+        argument_storage::emit_allocate_mixed_array(emitter);
+        argument_storage::emit_append_owned_cell_from_registers(
+            emitter, result, self.arguments, self.throwable,
+        );
+        argument_storage::emit_box_owned_container(
+            emitter, self.throwable, self.arguments, ValueTag::INDEXED_ARRAY,
+            |emitter| emitter.emit_call_label(NativeOwnerRelease::Dynamic.entry()),
+        );
+    }
+
+    /// Retires the ignored return, argument array, registration, and original Throwable in order.
+    pub fn emit_retire_after_call(&self, emitter: &mut impl Emitter) {
+        let result = emitter.int_result_reg();
+        emitter.emit_call_label(NativeOwnerRelease::Boxed.entry());
+        for (reg, release) in [
+            (self.arguments, NativeOwnerRelease::Boxed),
+            (self.descriptor, NativeOwnerRelease::Callable),
+            (self.callback, NativeOwnerRelease::Boxed),
+        ] {
+            emitter.emit_reg_move(result, reg);
+            emitter.emit_call_label(release.entry());
+        }
+        ACTIVE_EXCEPTION.emit_load(emitter, result);
+        emitter.emit_call_label(NativeOwnerRelease::Dynamic.entry());
+        ACTIVE_EXCEPTION.emit_clear(emitter);
+    }
+}
 
 /// Declares every active handler owner and saved-stack head managed by this module.
 pub fn append_storage(out: &mut String, target: &impl crate::data::DataTarget) {
