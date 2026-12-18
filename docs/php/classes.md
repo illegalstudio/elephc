@@ -1044,6 +1044,8 @@ Rules:
 
 Enum constants are readable both inside the enum (`self::CONST`) and from outside it (`EnumName::CONST`). Enum method bodies are type-checked like class method bodies, so a mismatched return type or an undefined variable inside an enum method is reported.
 
+Reading a case or constant the enum does not declare is a compile error (`Undefined enum case: E::Missing`) when the read always runs. In a branch PHP may skip (a ternary or `?:` alternative, the right side of `??`, `&&` or `||`, or a `match` arm), the read compiles and, as in PHP, throws `Error: Undefined constant E::Missing` only if that branch runs. This applies when the enum's traits and interfaces are all user declarations.
+
 ### Enum cases as defaults
 
 An enum case is a constant expression, so it may be the default of a property, a static property, a promoted constructor property, or a parameter:

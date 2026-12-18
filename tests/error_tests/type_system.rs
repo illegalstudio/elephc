@@ -953,6 +953,16 @@ function unused_enum_default(A $a = A::Nope): void {}
     );
 }
 
+/// An undefined enum case read that always runs, such as a ternary condition, stays a
+/// compile-time error; only skippable branches defer it to run time (issue #2387).
+#[test]
+fn test_error_undefined_enum_case_in_ternary_condition() {
+    expect_error(
+        "<?php enum E { case A; } function f() { return E::Missing ? 1 : 2; }",
+        "Undefined enum case: E::Missing",
+    );
+}
+
 /// Verifies a scalar class constant cannot default an object-typed parameter.
 #[test]
 fn test_error_object_parameter_default_rejects_scalar_class_constant() {

@@ -122,6 +122,7 @@ fn check_source_with_defines_and_options(
     let ast = elephc::func_args::desugar(ast).map_err(|e| e.message.clone())?;
     // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
     let ast = elephc::assertions::apply(ast);
+    let ast = elephc::lazy_enum_cases::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
     // Mirrors `pipeline::compile`: checking runs to a generic-instantiation fixpoint. A generic
     // CLASS is instantiated by that driver, not by the checker, so a plain `check_with_options`
@@ -164,6 +165,7 @@ fn check_source_full(src: &str) -> Result<elephc::types::CheckResult, elephc::er
     let ast = elephc::func_args::desugar(ast)?;
     // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
     let ast = elephc::assertions::apply(ast);
+    let ast = elephc::lazy_enum_cases::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
     let (_, result) = elephc::generics::monomorphize(ast, |program, bounds| {
         types::check_with_options_and_bounds(program, types::CheckOptions::default(), bounds)

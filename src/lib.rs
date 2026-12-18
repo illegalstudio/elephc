@@ -34,6 +34,8 @@ pub mod curl_prelude;
 pub mod dom_html_prelude;
 /// Applies `zend.assertions` to the direct `assert()` calls of a program.
 pub mod assertions;
+/// Turns undefined enum case reads in skippable branches into run-time `Error`s.
+pub mod lazy_enum_cases;
 /// Error and warning reporting.
 pub mod errors;
 mod eval_aot;

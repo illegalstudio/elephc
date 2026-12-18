@@ -1140,6 +1140,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // run-time `0` skips the call and its arguments. Call names are resolved by now.
     let ast = crate::assertions::apply(ast);
 
+    // PHP only throws for an undefined enum case when the expression runs, so a read in a
+    // branch that may be skipped (`$c ? E::A : E::Missing`) becomes that lazy `Error`.
+    let ast = crate::lazy_enum_cases::apply(ast);
+
     // Complete the OPcache script manifest now that all three groups exist, and re-render the
     // manifest-dependent functions injected above against it. This is a pure substitution of
     // already-declared, already-name-resolved top-level functions, so it cannot disturb the
