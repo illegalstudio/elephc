@@ -321,6 +321,12 @@ pub(crate) struct EvalHashContext {
 }
 
 impl EvalHashContext {
+    /// Opens an owned crypto context from a validated algorithm spec.
+    pub(crate) fn from_spec(spec: &[u8]) -> Option<Self> {
+        let handle = unsafe { elephc_crypto::elephc_crypto_init_spec(spec.as_ptr(), spec.len()) };
+        Self::new(handle)
+    }
+
     /// Adopts one unique crypto handle through Memoir's foreign-owner protocol.
     pub(super) fn new(handle: *mut c_void) -> Option<Self> {
         ForeignOpaqueOwner::new(handle, elephc_crypto::elephc_crypto_free)
@@ -328,7 +334,7 @@ impl EvalHashContext {
     }
 
     /// Borrows the live crypto handle for one bridge operation.
-    pub(super) fn as_ptr(&self) -> *mut c_void {
+    pub(crate) fn as_ptr(&self) -> *mut c_void {
         self.handle.as_ptr()
     }
 }

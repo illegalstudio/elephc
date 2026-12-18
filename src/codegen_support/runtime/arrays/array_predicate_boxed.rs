@@ -10,6 +10,7 @@
 //! - A separate payload snapshot keeps iteration stable across callback mutation.
 //! - Every temporary has an owner slot covered by a resumable native exception boundary.
 
+use elephc_memoir::{cleanup::NativeOwnerRelease, frame_owners};
 use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::callables::argument_storage::FramedArguments;
 use elephc_memoir::exception_state;
@@ -97,7 +98,7 @@ pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, result, NEXT);
     abi::emit_call_label(emitter, "__rt_mixed_cast_bool");
     abi::store_at_offset(emitter, result, TRUTH);
-    release_slot(emitter, NEXT, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(NEXT), NativeOwnerRelease::Boxed);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_decide");
     emitter.label("__rt_array_predicate_boxed_no_callback");
     abi::load_at_offset(emitter, result, INPUT);
@@ -107,34 +108,25 @@ pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     decide_match(emitter);
 
     emitter.label("__rt_array_predicate_boxed_next");
-    release_slot(emitter, INPUT, "__rt_decref_mixed");
-    release_slot(emitter, KEY, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(INPUT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(KEY), NativeOwnerRelease::Boxed);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_loop");
 
     // -- clear owners before release, including when a destructor interrupts cleanup --
     emitter.label("__rt_array_predicate_boxed_cleanup");
     for (offset, helper) in [
-        (INPUT, "__rt_decref_mixed"), (KEY, "__rt_decref_mixed"),
-        (ARGUMENTS, "__rt_decref_any"), (NEXT, "__rt_decref_mixed"),
-    ] { release_slot(emitter, offset, helper); }
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_predicate_boxed_release_source");
-    release_slot(emitter, ANSWER, "__rt_decref_mixed");
-    emitter.label("__rt_array_predicate_boxed_release_source");
-    release_slot(emitter, SOURCE, "__rt_decref_mixed");
-    release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_predicate_boxed_return");
-    exception_state::emit_resume_with_previous(
-        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+        (INPUT, NativeOwnerRelease::Boxed), (KEY, NativeOwnerRelease::Boxed),
+        (ARGUMENTS, NativeOwnerRelease::Dynamic), (NEXT, NativeOwnerRelease::Boxed),
+    ] { frame_owners::emit_retire_local(emitter, FrameOffset::new(offset), helper); }
+    frame_owners::emit_retire_local_if_nonzero(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(ANSWER),
+        NativeOwnerRelease::Boxed, "__rt_array_predicate_boxed_release_source",
     );
-    restore_boundary(emitter);
-    abi::emit_frame_restore(emitter, FRAME);
-    abi::emit_jump(emitter, "__rt_throw_current");
-
-    emitter.label("__rt_array_predicate_boxed_return");
-    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
-    restore_boundary(emitter);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(SOURCE), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CALLBACK), NativeOwnerRelease::Callable);
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore_or_throw(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(PREVIOUS), FRAME, "__rt_array_predicate_boxed_return",
+    );
     abi::load_at_offset(emitter, result, ANSWER);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
@@ -236,14 +228,14 @@ fn decide_match(emitter: &mut Emitter) {
     ins(emitter, "cmn x0, #1", "cmp rax, -1");
     ins(emitter, "b.eq __rt_array_predicate_boxed_key_match", "je __rt_array_predicate_boxed_key_match");
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_boolean_match");
-    release_slot(emitter, ANSWER, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(ANSWER), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, result, INPUT);
     clear_slot(emitter, INPUT);
     abi::store_at_offset(emitter, result, ANSWER);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_cleanup");
     // -- array_find_key: the boxed key owner becomes the answer --
     emitter.label("__rt_array_predicate_boxed_key_match");
-    release_slot(emitter, ANSWER, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(ANSWER), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, result, KEY);
     clear_slot(emitter, KEY);
     abi::store_at_offset(emitter, result, ANSWER);
@@ -252,7 +244,7 @@ fn decide_match(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, TRUTH);
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_next");
     emitter.label("__rt_array_predicate_boxed_boolean_match");
-    release_slot(emitter, ANSWER, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(ANSWER), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, mixed_boxing::payload_registers(emitter).low, TRUTH);
     abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
     elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
@@ -279,20 +271,11 @@ fn install_boundary(emitter: &mut Emitter) {
     );
 }
 
-/// Restores the caller's handler and diagnostic depth after predicate ownership cleanup.
-fn restore_boundary(emitter: &mut Emitter) {
-    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
-}
-
 /// Clears a slot without overwriting the current owner or callback ABI arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
     elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
-/// Retires an owner after clearing its slot so interrupted cleanup can resume safely.
-fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
 
 /// Emits equivalent predicate control flow for either supported native architecture.
 fn ins(emitter: &mut Emitter, arm: &str, x86: &str) {

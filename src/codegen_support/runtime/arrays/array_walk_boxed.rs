@@ -13,6 +13,7 @@
 //! - A hidden ABI argument is framed and forwarded unchanged through recursive callback visits.
 //! - Opaque descriptor kinds fail closed because their reference escapes cannot be audited.
 
+use elephc_memoir::{cleanup::NativeOwnerRelease, frame_owners};
 use elephc_memoir::values::array_walk_owners::{self, EntrySlots, VisitorArguments};
 use elephc_memoir::{callables::argument_storage::CallbackOwners, exception_state};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -107,22 +108,13 @@ fn emit_entry(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_walk_boxed_cleanup");
     restore_entry_borrow_head(emitter);
-    release_slot(emitter, ARGUMENTS, "__rt_decref_any");
-    release_slot(emitter, CALLBACK_RESULT, "__rt_decref_mixed");
-    release_slot(emitter, SOURCE, "__rt_decref_mixed");
-    release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_walk_boxed_return");
-    exception_state::emit_resume_with_previous(
-        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(ARGUMENTS), NativeOwnerRelease::Dynamic);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CALLBACK_RESULT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(SOURCE), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CALLBACK), NativeOwnerRelease::Callable);
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore_or_throw(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(PREVIOUS), FRAME, "__rt_array_walk_boxed_return",
     );
-    restore_boundary(emitter);
-    abi::emit_frame_restore(emitter, FRAME);
-    abi::emit_jump(emitter, "__rt_throw_current");
-
-    emitter.label("__rt_array_walk_boxed_return");
-    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
-    restore_boundary(emitter);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
@@ -310,20 +302,11 @@ fn install_boundary(emitter: &mut Emitter) {
     );
 }
 
-/// Restores the caller's handler and diagnostic depth after ownership cleanup.
-fn restore_boundary(emitter: &mut Emitter) {
-    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
-}
-
 /// Clears an owner slot without clobbering the result register.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
     elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
-/// Clears and releases one runtime owner so cleanup can safely resume after a destructor throw.
-fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
 
 /// Returns a scratch register suitable for one-word indirect loads and stores.
 fn scratch_reg(emitter: &Emitter) -> &'static str {

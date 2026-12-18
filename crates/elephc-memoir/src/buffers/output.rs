@@ -965,14 +965,36 @@ pub fn emit_handler_queries(emitter: &mut impl Emitter) {
 /// The output mapper keeps the cell at offset zero from SP or eight bytes below RBP.
 pub fn emit_persist_result_and_release_cell(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_str_persist");
-    crate::strings::owner_pair::emit_preserve_result_pair(emitter, 8, 16, "rdi", |emitter| {
-        if emitter.arch() == Arch::AArch64 {
-            emitter.instruction("ldr x0, [sp, #0]");                            // recover the owned handler result
-        } else {
-            emitter.load_at_offset("rax", 8);
-        }
-        emitter.emit_call_label("__rt_decref_any");
-    });
+    crate::strings::owner_pair::emit_preserve_result_pair(
+        emitter, 8, 16, "rdi", emit_retire_result_cell,
+    );
+}
+
+/// Retires the handler result in the mapper's private frame.
+pub fn emit_retire_result_cell(emitter: &mut impl Emitter) {
+    let slot = match emitter.arch() {
+        Arch::AArch64 => 0,
+        Arch::X86_64 => 8,
+    };
+    crate::frame_owners::emit_retire_runtime_slot(
+        emitter, slot, crate::cleanup::NativeOwnerRelease::Dynamic,
+    );
+}
+
+/// Drops the replacement bytes after the parent's write returns or records a throw.
+pub fn emit_retire_process_replacement(emitter: &mut impl Emitter, skip: &str) {
+    let result = emitter.int_result_reg();
+    let (frame, flag) = match emitter.arch() {
+        Arch::AArch64 => ("sp", "x9"),
+        Arch::X86_64 => ("rsp", "r9"),
+    };
+    emit_load_process_field(emitter, flag, frame, ProcessField::Replaced);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("cbz {flag}, {skip}")),   // pass-through bytes remain output-buffer owned
+        Arch::X86_64 => emitter.emit_branch_if_zero_wide(flag, skip),
+    }
+    emit_load_process_field(emitter, result, frame, ProcessField::ReplacementPointer);
+    emitter.emit_call_label(crate::cleanup::NativeOwnerRelease::Dynamic.entry());
 }
 
 /// Emits a request-boundary discard that releases every detached eval handler.

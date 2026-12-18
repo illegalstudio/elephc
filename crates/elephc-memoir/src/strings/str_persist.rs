@@ -469,6 +469,17 @@ pub fn emit_persist_from_frame(emitter: &mut impl Emitter, low: usize) {
     crate::abi::emit_call_label(emitter, "__rt_str_persist");
 }
 
+/// Protects a borrowed result pair across native cleanup, then acquires independent bytes.
+pub fn emit_persist_result_after<E: Emitter>(
+    emitter: &mut E,
+    arm_spill: usize,
+    x86_spill: usize,
+    cleanup: impl FnOnce(&mut E),
+) {
+    super::owner_pair::emit_preserve_result_pair(emitter, arm_spill, x86_spill, "rax", cleanup);
+    emitter.emit_call_label("__rt_str_persist");
+}
+
 
 /// Skips retirement when the exact base is scratch, borrowed, or already adopted.
 pub fn emit_branch_unless_transient(emitter: &mut impl crate::Emitter, pointer: &str, skip: &str) {
