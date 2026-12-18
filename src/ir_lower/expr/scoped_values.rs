@@ -73,10 +73,13 @@ pub(super) fn callable_profile_immediate() -> Option<Immediate> {
 }
 
 /// Returns the descriptor-invoke profile: bit 0 is strict PHP, bit 1 requests the
-/// `call_user_func*` by-reference temporary warning.
-pub(super) fn callable_invoke_immediate(warn_by_ref: bool) -> Option<Immediate> {
+/// `call_user_func*` by-reference temporary warning, and bits 2-3 name the calling surface the
+/// backend's unknown-name error is worded for.
+pub(super) fn callable_invoke_immediate(host: crate::ir::CallableInvokeHost) -> Option<Immediate> {
+    let warn_by_ref = host != crate::ir::CallableInvokeHost::Direct;
     let profile = i64::from(crate::strict_php::is_enabled())
-        | (i64::from(warn_by_ref) << 1);
+        | (i64::from(warn_by_ref) << 1)
+        | ((host as i64) << crate::ir::CALLABLE_INVOKE_HOST_SHIFT);
     Some(Immediate::I64(profile))
 }
 
