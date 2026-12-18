@@ -1277,6 +1277,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "production_forbidden": ('"__rt_str_persist"',),
     },
+    "src/codegen/lower_inst/builtins/io/fopen_core.rs": {
+        "required_regex": (
+            r"(?s)emit_literal_fopen_result\(ctx, inst, &resource\)\?;.*?store_if_result\(ctx, inst\)\?;.*?emit_php_filter_table_stamps\(ctx, mode_bits, filter_id\)",
+        ),
+    },
     "src/codegen/lower_inst/builtins/io/close_crypto_arch.rs": {
         "required": ("fd_tables::emit_reserve_fd_word(",),
         "required_before_each": (
