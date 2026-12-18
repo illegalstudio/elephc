@@ -180,7 +180,7 @@ fn emit_case_aarch64(emitter: &mut Emitter, name: &str, uppercase: bool) {
     emitter.instruction("ret");                                                 // return the directly written owned string
     emitter.label(&discard);
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the partially written result before discarding it
-    emitter.instruction("bl __rt_heap_free_safe");                              // release the abandoned fast-path allocation
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);                              // release the abandoned fast-path allocation
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the caller frame and return address
     emitter.instruction("add sp, sp, #48");                                     // release the conversion frame
     emitter.instruction(&format!("b {name}_fallback"));                         // let the caller run the Unicode bridge
@@ -475,7 +475,7 @@ fn emit_case_x86_64(emitter: &mut Emitter, name: &str, uppercase: bool) {
     emitter.instruction("ret");                                                 // return the directly written owned string
     emitter.label(&discard);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the partially written result before discarding it
-    emitter.instruction("call __rt_heap_free_safe");                            // release the abandoned fast-path allocation
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);                            // release the abandoned fast-path allocation
     emitter.instruction("leave");                                               // restore the caller frame pointer
     emitter.instruction(&format!("jmp {name}_fallback_x86"));                   // let the caller run the Unicode bridge
 }

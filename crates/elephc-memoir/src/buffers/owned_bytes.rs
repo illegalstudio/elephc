@@ -11,6 +11,9 @@
 use crate::activation_records::{GUARD_BYTES, GUARD_OWNER};
 use crate::{Arch, Emitter, RecordOffset, frame_owners, guarded_owners};
 
+/// Runtime target for releasing a possibly borrowed or null heap-backed byte owner.
+pub const SAFE_RELEASE_SYMBOL: &str = "__rt_heap_free_safe";
+
 /// Target registers used while replacing a byte buffer and preserving its initialized prefix.
 pub struct PrefixGrowth<'a> {
     pub base: &'a str,
@@ -91,7 +94,28 @@ pub fn emit_release_safe(emitter: &mut impl Emitter, pointer: &str) {
     if pointer != result {
         emitter.emit_reg_move(result, pointer);
     }
-    emitter.emit_call_label("__rt_heap_free_safe");
+    emitter.emit_call_label(SAFE_RELEASE_SYMBOL);
+}
+
+/// Releases the heap-backed byte owner already in the target integer result register.
+pub fn emit_release_safe_result(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    emit_release_safe(emitter, result);
+}
+
+/// Transfers control to the safe release routine for a byte owner.
+pub fn emit_tail_release_safe(emitter: &mut impl Emitter, pointer: &str) {
+    let result = emitter.int_result_reg();
+    if pointer != result {
+        emitter.emit_reg_move(result, pointer);
+    }
+    emitter.emit_jump(SAFE_RELEASE_SYMBOL);
+}
+
+/// Transfers control to the safe release routine for a result-register byte owner.
+pub fn emit_tail_release_safe_result(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    emit_tail_release_safe(emitter, result);
 }
 
 /// Allocates the requested replacement, copies the initialized prefix and retires the old block.

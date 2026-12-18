@@ -209,7 +209,7 @@ fn emit_capture_operand_cleanup_preserving_exception(emitter: &mut Emitter, oper
         let (pointer, _) = abi::string_result_regs(emitter);
         abi::emit_unary_cleanup_preserving_exception(
             emitter,
-            "__rt_heap_free_safe",
+            elephc_memoir::buffers::owned_bytes::SAFE_RELEASE_SYMBOL,
             pointer,
         );
     } else {

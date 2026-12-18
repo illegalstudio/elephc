@@ -191,7 +191,7 @@ fn emit_unwind(emitter: &mut Emitter) {
     a.note("-- the string form and the box of the long option being converted --");
     load_unwound(&mut a, ret, OWNED_TEXT);
     a.bri(Cond::Eq, ret, 0, "text_released");
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.label("text_released");
     load_unwound(&mut a, ret, BOX);
     a.bri(Cond::Eq, ret, 0, "box_released");
@@ -448,7 +448,7 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.note("-- release the string form and the box it was cast from --");
     a.note("-- a cast result is a heap block or scratch; the safe free skips scratch --");
     take_owner(a, ret, OWNED_TEXT);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     take_owner(a, ret, BOX);
     a.bri(Cond::Eq, ret, 0, "long_next");
     a.call("__rt_decref_mixed");

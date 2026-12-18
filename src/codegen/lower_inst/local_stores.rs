@@ -543,7 +543,7 @@ pub(in crate::codegen) fn retire_displaced_local_owner(
         return Ok(());
     }
     if *ty == PhpType::Str {
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         return Ok(());
     }
     let done = ctx.next_label("replace_local_owner_done");

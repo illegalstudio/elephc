@@ -131,7 +131,7 @@ fn emit_convert_uudecode_aarch64(e: &mut Emitter) {
     e.instruction("ret");                                                       // return the decoded bytes
     e.label("__rt_convert_uudecode_fail");
     e.instruction("mov x0, x10");                                               // the reservation was never published
-    e.instruction("bl __rt_heap_free_safe");                                    // release it when it is heap-backed; scratch is simply reused
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(e);                                    // release it when it is heap-backed; scratch is simply reused
     e.instruction("mov x0, #1");                                                // report the invalid input
     e.instruction("ldp x29, x30, [sp, #16]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #32");                                           // release the helper frame
@@ -242,7 +242,7 @@ fn emit_convert_uudecode_linux_x86_64(e: &mut Emitter) {
     e.instruction("ret");                                                       // return the decoded bytes
     e.label("__rt_convert_uudecode_fail_linux_x86_64");
     e.instruction("mov rax, QWORD PTR [rbp - 8]");                              // the reservation was never published
-    e.instruction("call __rt_heap_free_safe");                                  // release it when it is heap-backed; scratch is simply reused
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(e);                                  // release it when it is heap-backed; scratch is simply reused
     e.instruction("mov ecx, 1");                                                // report the invalid input
     e.instruction("add rsp, 32");                                               // release the spill slots
     e.instruction("pop rbp");                                                   // restore the caller frame pointer

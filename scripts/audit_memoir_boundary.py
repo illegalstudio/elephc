@@ -6005,6 +6005,7 @@ PRIVATE_HASH_LIFETIME_SYMBOLS = frozenset({
 RAW_HEAP_CALL_SYMBOLS = frozenset({
     "__rt_heap_alloc",
     "__rt_heap_free",
+    "__rt_heap_free_safe",
     "__rt_mixed_from_value",
     "__rt_concat_reserve",
     "__rt_concat_publish",
@@ -6012,12 +6013,13 @@ RAW_HEAP_CALL_SYMBOLS = frozenset({
 RAW_ARRAY_OWNER_CALLS = re.compile(
     r"__rt_(?:heap_(?:alloc|free)\w*|(?:incref|decref)\w*|str_persist|reference_cell_clone\w*)"
 )
-RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(")
+RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(", "frame_owners::emit_release(")
 RAW_MEMORY_TEMPLATE_CALL = re.compile(
     r"[ \t]*(?:bl|call|b|jmp)[ \t]+(?P<symbol>__rt_\w+)\b"
 )
 PRIVATE_MEMORY_TEMPLATE_CALLS = frozenset({
     "__rt_mixed_from_value", "__rt_concat_reserve", "__rt_concat_publish",
+    "__rt_heap_free_safe",
 })
 
 

@@ -50,7 +50,7 @@ pub(super) fn emit_owned_allow_concat(
     abi::emit_pop_call_operand_owner(ctx.emitter);
     abi::emit_push_result_value(ctx.emitter, &PhpType::Str);
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
