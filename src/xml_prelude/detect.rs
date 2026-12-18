@@ -96,12 +96,12 @@ pub(super) fn program_uses_xml(program: &[Stmt]) -> bool {
 /// Returns whether an XML function name is written as a literal where a user `callable`
 /// parameter or return keeps it (`apply("xml_parse_into_struct")`): invoking it runs the
 /// wrapper, which calls the prelude helpers exactly as a direct call does.
+///
+/// A literal in a builtin callback slot (`call_user_func('simplexml_load_string', ...)`) counts
+/// the same way, and a bare string literal does when the program also makes a dynamic call
+/// (`$f = 'simplexml_load_string'; $f(...)`), through `Usage::may_call_by_name` (issue #2389).
 pub(super) fn program_names_xml_callable(program: &[Stmt]) -> bool {
-    let literals = crate::prelude_prune::usage::collect(program).callable_slot_literals;
-    !literals.is_empty()
-        && literals
-            .iter()
-            .any(|name| xml_functions().iter().any(|candidate| name.eq_ignore_ascii_case(candidate)))
+    crate::prelude_prune::usage::collect(program).may_call_by_name(xml_functions())
 }
 
 /// Returns whether a resolved name is one of the xml global functions. Function names are
@@ -996,6 +996,36 @@ mod tests {
             "class Config {} $doc = new Config(); while ($argc) { try { while ($argc) { break; } $doc->loadXML('<r/>'); } finally { $doc = new DOMDocument(); } }",
         ] {
             assert!(program_uses_xml(&parse(&format!("<?php {source}"))), "{source}");
+        }
+    }
+
+    /// A name reached only through a callable counts (issue #2389): a literal callback slot, or
+    /// a bare literal in a program that also calls through a variable.
+    #[test]
+    fn names_xml_callable_through_callbacks_and_dynamic_calls() {
+        for source in [
+            "call_user_func('simplexml_load_string', '<a/>');",
+            "$f = 'simplexml_load_string'; $f('<a/>');",
+            "array_map('xml_parser_create', [1]);",
+        ] {
+            assert!(program_names_xml_callable(&parse(&format!("<?php {source}"))), "{source}");
+        }
+    }
+
+    /// A probe or a held string runs nothing, so neither links libxml2: `function_exists()` and
+    /// `is_callable()` subjects, a literal with no dynamic call, a namespaced user function
+    /// whose last segment is an XML name, and the callbacks of a literal `eval()` fragment,
+    /// which the interpreter runs against whatever the host linked.
+    #[test]
+    fn probes_and_held_names_do_not_name_an_xml_callable() {
+        for source in [
+            "if (function_exists('xml_parser_create')) { echo 1; }",
+            "var_dump(is_callable('simplexml_load_string'));",
+            "$name = 'xml_parse'; echo $name;",
+            "namespace App; function xml_parse() {} xml_parse();",
+            "eval('call_user_func(\"xml_parse_into_struct\", 1); $f = \"xml_parse\"; $f(1);');",
+        ] {
+            assert!(!program_names_xml_callable(&parse(&format!("<?php {source}"))), "{source}");
         }
     }
 }

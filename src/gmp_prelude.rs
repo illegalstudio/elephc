@@ -178,6 +178,15 @@ mod tests {
         assert!(uses("<?php var_dump($x instanceof GMP);"));
     }
 
+    /// Verifies a GMP name reached only through a callable pulls the prelude (issue #2389): a
+    /// literal callback slot, or a bare literal in a program that calls through a variable.
+    #[test]
+    fn detector_matches_names_reached_through_a_callable() {
+        assert!(uses("<?php echo call_user_func('gmp_add', 1, 2);"));
+        assert!(uses("<?php $f = 'gmp_mul'; echo $f(6, 7);"));
+        assert!(!uses("<?php $name = 'gmp_mul'; echo $name;"));
+    }
+
     /// Verifies unrelated names do not pull the prelude or the bridge in.
     #[test]
     fn detector_rejects_unrelated_programs() {
