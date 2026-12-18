@@ -15,6 +15,7 @@
 
 use crate::errors::EvalStatus;
 use crate::interpreter::RuntimeValueOps;
+use elephc_memoir::runtime_foreign_owner::ForeignHandleOwner;
 use elephc_memoir::runtime_owners::RuntimeOwnerBatch;
 
 use super::*;
@@ -39,7 +40,7 @@ impl EvalStreamResources {
         self.curl_easy_handles.insert(
             id,
             EvalCurlEasyHandle {
-                raw,
+                native: ForeignHandleOwner::new(raw),
                 return_transfer: false,
                 write_user: false,
                 private_value: RuntimeOwnerSlot::default(),
@@ -70,6 +71,7 @@ impl EvalStreamResources {
         private_value: Option<RuntimeCellHandle>,
         values: &mut impl RuntimeValueOps,
     ) -> Result<i64, EvalStatus> {
+        let native = ForeignHandleOwner::new(raw);
         let private_value = match private_value {
             Some(value) => RuntimeOwnerSlot::new(values.retain(value)?),
             None => RuntimeOwnerSlot::default(),
@@ -78,7 +80,7 @@ impl EvalStreamResources {
         self.curl_easy_handles.insert(
             id,
             EvalCurlEasyHandle {
-                raw,
+                native,
                 return_transfer,
                 write_user,
                 private_value,
@@ -96,7 +98,7 @@ impl EvalStreamResources {
 
     /// Returns the bridge's raw easy-handle id for an eval table key.
     pub(crate) fn curl_easy_raw(&self, id: i64) -> Option<i64> {
-        self.curl_easy_handles.get(&id).map(|handle| handle.raw)
+        self.curl_easy_handles.get(&id).map(|handle| handle.native.raw())
     }
 
     /// Reverse lookup: the EVAL TABLE KEY owning a given bridge raw easy-handle id.
@@ -112,7 +114,7 @@ impl EvalStreamResources {
     pub(crate) fn curl_easy_id_for_raw(&self, raw: i64) -> Option<i64> {
         self.curl_easy_handles
             .iter()
-            .find(|(_, handle)| handle.raw == raw)
+            .find(|(_, handle)| handle.native.raw() == raw)
             .map(|(&id, _)| id)
     }
 
@@ -244,8 +246,8 @@ impl EvalStreamResources {
     /// Drains the multi records before detaching easy PHP owners at context teardown.
     pub(super) fn take_curl_php_owners(&mut self, live: &HashSet<i64>) -> RuntimeOwnerBatch {
         let mut owners = RuntimeOwnerBatch::empty();
-        for (_, multi) in self.curl_multi_handles.extract_if(|id, _| !live.contains(id)) {
-            crate::curl_ffi::multi_free(multi.raw);
+        for (_, mut multi) in self.curl_multi_handles.extract_if(|id, _| !live.contains(id)) {
+            multi.native.retire();
             owners.append(multi.attached.into_owned());
         }
         owners.append(self.take_curl_easy_php_owners(live));
@@ -255,15 +257,14 @@ impl EvalStreamResources {
     /// Removes the native record before handing its PHP owners back for bounded release.
     pub(crate) fn retire_curl_handle(&mut self, id: i64) -> Option<RuntimeOwnerBatch> {
         if let Some(mut easy) = self.curl_easy_handles.remove(&id) {
-            crate::curl_ffi::easy_free(easy.raw);
+            easy.native.retire();
             return Some(Self::take_curl_easy_handle_php_owners(&mut easy));
         }
-        if let Some(multi) = self.curl_multi_handles.remove(&id) {
-            crate::curl_ffi::multi_free(multi.raw);
+        if let Some(mut multi) = self.curl_multi_handles.remove(&id) {
+            multi.native.retire();
             return Some(multi.attached.into_owned());
         }
-        let share = self.curl_share_handles.remove(&id)?;
-        crate::curl_ffi::share_free(share.raw);
+        drop(self.curl_share_handles.remove(&id)?);
         Some(RuntimeOwnerBatch::empty())
     }
 
@@ -445,7 +446,7 @@ impl EvalStreamResources {
         self.curl_multi_handles.insert(
             id,
             EvalCurlMultiHandle {
-                raw,
+                native: ForeignHandleOwner::new(raw),
                 attached: Default::default(),
             },
         );
@@ -454,7 +455,7 @@ impl EvalStreamResources {
 
     /// Returns the bridge's raw multi-handle id for an eval table key.
     pub(crate) fn curl_multi_raw(&self, id: i64) -> Option<i64> {
-        self.curl_multi_handles.get(&id).map(|handle| handle.raw)
+        self.curl_multi_handles.get(&id).map(|handle| handle.native.raw())
     }
 
     /// Records an easy handle's eval table key on a multi handle's add-order list, matching
@@ -492,13 +493,13 @@ impl EvalStreamResources {
     pub(crate) fn open_curl_share_handle(&mut self, raw: i64, persistent: bool) -> i64 {
         let id = reserve_eval_resource_payload();
         self.curl_share_handles
-            .insert(id, EvalCurlShareHandle { raw, persistent });
+            .insert(id, EvalCurlShareHandle { native: ForeignHandleOwner::new(raw), persistent });
         id
     }
 
     /// Returns the bridge's raw share-handle id for an eval table key.
     pub(crate) fn curl_share_raw(&self, id: i64) -> Option<i64> {
-        self.curl_share_handles.get(&id).map(|handle| handle.raw)
+        self.curl_share_handles.get(&id).map(|handle| handle.native.raw())
     }
 
     /// Returns whether an eval table key names a PERSISTENT share (PHP 8.5's

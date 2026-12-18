@@ -9,10 +9,9 @@
 //! - The params property publishes its replacement before its previous default is retired.
 //! - Each selected direction owns its instance; lifecycle cleanup deduplicates callbacks.
 
-use elephc_memoir::buffers::stream_tables;
+use elephc_memoir::buffers::{stream_tables, user_filter_owners};
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::runtime::exceptions::guards;
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// `__rt_stream_filter_attach_user`: end-to-end attach helper for a user
@@ -66,8 +65,7 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #24]");                                   // save the resolved id across __rt_new_by_name
 
     // -- protect transferred params while instantiation can enter PHP --
-    emitter.instruction("ldr x0, [sp, #16]");                                   // recover the boxed params owner
-    guards::guard(emitter, 48, 80);
+    user_filter_owners::emit_guard_params(emitter);
     emitter.instruction("ldr x0, [sp, #24]");                                   // restore the resolved filter id
 
     // -- look up class_name in the registry slot --
@@ -77,12 +75,7 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     stream_tables::emit_load_registration_field(emitter, "x2", "x10", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("bl __rt_new_by_name");                                 // x0 = obj or 0
     emitter.instruction("cbz x0, __rt_sfau_fail_guarded_params");               // class missing → fail and release params
-    emitter.instruction("str x0, [sp, #32]");                                   // save the obj pointer for the instances table
-
-    // -- guard the object while transferring params into its property --
-    guards::guard(emitter, 80, 112);
-    guards::unguard(emitter, 48, 80);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the guarded receiver before publishing params
+    user_filter_owners::emit_guard_receiver(emitter);
 
     // -- seed php_user_filter::$params before onCreate() observes $this --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x6", "x0");
@@ -94,31 +87,10 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
         "x7",
         stream_tables::UserFilterVtableField::ParamsOffset,
     );
-    emitter.instruction("cbz x9, __rt_sfau_params_no_slot");                    // no params slot → release the unused boxed value
-    emitter.instruction("ldr x10, [sp, #16]");                                  // reload boxed params for transfer into the object
-    elephc_memoir::values::object_storage::emit_slot_address(emitter, "x11", "x0", "x9"); // compute the params property slot address
-    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x12", "x11"); // preserve the initialized property's previous owner
-    elephc_memoir::values::object_storage::emit_store_slot_low(emitter, "x10", "x11"); // store params in the inherited public property slot
-    elephc_memoir::values::object_storage::emit_clear_slot_high(emitter, "x11"); // clear the high word for the Mixed pointer slot
-    emitter.instruction("mov x0, x12");                                         // release the displaced default after publishing its replacement
-    emitter.instruction("bl __rt_decref_any");                                  // the object guard owns the replacement if cleanup throws
-    emitter.instruction("ldr x0, [sp, #32]");                                   // restore the guarded receiver after property cleanup
-    emitter.instruction("b __rt_sfau_params_done");                             // skip unused-params release
-    emitter.label("__rt_sfau_params_no_slot");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload boxed params that no object slot will own
-    emitter.instruction("bl __rt_decref_any");                                  // release params when the filter class lacks the slot
-    emitter.instruction("ldr x0, [sp, #32]");                                   // restore obj pointer after the release call
-    emitter.label("__rt_sfau_params_done");
+    user_filter_owners::emit_publish_params_property(emitter, "x9");
 
     // -- transfer one owner per published direction before onCreate can throw --
-    guards::unguard(emitter, 80, 112);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // restore the object through the native retain convention
-    emitter.instruction("ldr x9, [sp, #8]");                                    // determine whether both directions share this instance
-    emitter.instruction("cmp x9, #3");                                          // STREAM_FILTER_ALL publishes two owning table entries
-    emitter.instruction("b.ne __rt_sfau_single_owner");                         // a single direction transfers the initial owner
-    emitter.instruction("bl __rt_incref");                                      // retain the second direction's independent reference
-    emitter.label("__rt_sfau_single_owner");
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload obj , prepare the provisional instance for direction publication
+    user_filter_owners::emit_prepare_direction_owners(emitter);
 
     // -- record state per direction bit --
     emitter.instruction("ldr x4, [sp, #0]");                                    // reload fd
@@ -180,10 +152,9 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the caller
 
     emitter.label("__rt_sfau_fail_guarded_params");
-    guards::unguard(emitter, 48, 80);
+    user_filter_owners::emit_detach_params(emitter);
     emitter.label("__rt_sfau_fail_release_params");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload boxed params that were never transferred
-    emitter.instruction("bl __rt_decref_any");                                  // release params before reporting attach failure
+    user_filter_owners::emit_retire_params(emitter);
     emitter.label("__rt_sfau_fail");
     emitter.instruction("mov x0, #0");                                          // failure: unknown name or instantiation failed
     emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
@@ -223,8 +194,7 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save resolved id
 
     // -- protect transferred params across filter construction --
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // recover the boxed params owner
-    guards::guard(emitter, 48, 80);
+    user_filter_owners::emit_guard_params(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // restore the resolved filter id
 
     // -- look up class_name in the registry slot --
@@ -236,12 +206,7 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_new_by_name");                               // rax = obj or 0
     emitter.instruction("test rax, rax");                                       // class missing?
     emitter.instruction("jz __rt_sfau_fail_guarded_params_x86");                // fail and release guarded params without touching state
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the obj pointer
-
-    // -- retain exceptional object cleanup while publishing params --
-    guards::guard(emitter, 80, 112);
-    guards::unguard(emitter, 48, 80);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the guarded receiver before publishing params
+    user_filter_owners::emit_guard_receiver(emitter);
 
     // -- seed php_user_filter::$params before onCreate() observes $this --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
@@ -253,31 +218,10 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
         "r11",
         stream_tables::UserFilterVtableField::ParamsOffset,
     );
-    emitter.instruction("test r9, r9");                                         // does the filter class expose params?
-    emitter.instruction("jz __rt_sfau_params_no_slot_x86");                     // no params slot → release the unused boxed value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload boxed params for transfer into the object
-    elephc_memoir::values::object_storage::emit_slot_address(emitter, "rcx", "rax", "r9"); // compute the params property slot address
-    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "r11", "rcx"); // preserve the initialized property's previous owner
-    elephc_memoir::values::object_storage::emit_store_slot_low(emitter, "r10", "rcx"); // store params in the inherited public property slot
-    elephc_memoir::values::object_storage::emit_clear_slot_high(emitter, "rcx"); // clear the high word for the Mixed pointer slot
-    emitter.instruction("mov rax, r11");                                        // release the displaced default after publishing its replacement
-    emitter.instruction("call __rt_decref_any");                                // the object guard owns the replacement if cleanup throws
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore the guarded receiver after property cleanup
-    emitter.instruction("jmp __rt_sfau_params_done_x86");                       // skip unused-params release
-    emitter.label("__rt_sfau_params_no_slot_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload boxed params that no object slot will own
-    emitter.instruction("call __rt_decref_any");                                // release params when the filter class lacks the slot
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore obj pointer after the release call
-    emitter.label("__rt_sfau_params_done_x86");
+    user_filter_owners::emit_publish_params_property(emitter, "r9");
 
     // -- give each selected direction an independent owner before invoking onCreate --
-    guards::unguard(emitter, 80, 112);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore the object through the native retain convention
-    emitter.instruction("cmp QWORD PTR [rbp - 16], 3");                         // STREAM_FILTER_ALL publishes two owning table entries
-    emitter.instruction("jne __rt_sfau_single_owner_x86");                      // one direction transfers the original reference
-    emitter.instruction("call __rt_incref");                                    // retain a second owner for the other direction
-    emitter.label("__rt_sfau_single_owner_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // prepare the provisional instance for direction publication
+    user_filter_owners::emit_prepare_direction_owners(emitter);
 
     // -- record state per direction bit --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload fd
@@ -339,10 +283,9 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the caller
 
     emitter.label("__rt_sfau_fail_guarded_params_x86");
-    guards::unguard(emitter, 48, 80);
+    user_filter_owners::emit_detach_params(emitter);
     emitter.label("__rt_sfau_fail_release_params_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload boxed params that were never transferred
-    emitter.instruction("call __rt_decref_any");                                // release params before reporting attach failure
+    user_filter_owners::emit_retire_params(emitter);
     emitter.label("__rt_sfau_fail_x86");
     emitter.instruction("xor eax, eax");                                        // failure
     emitter.instruction("add rsp, 112");                                        // release the helper frame

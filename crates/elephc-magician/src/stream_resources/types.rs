@@ -10,6 +10,44 @@
 
 use super::*;
 use elephc_memoir::runtime_foreign_owner::ForeignOpaqueOwner;
+#[cfg(feature = "curl")]
+use elephc_memoir::runtime_foreign_owner::{ForeignHandleOwner, ForeignHandleRelease};
+
+/// Selects native cleanup for easy handles.
+#[cfg(feature = "curl")]
+pub(super) struct CurlEasyRelease;
+
+#[cfg(feature = "curl")]
+impl ForeignHandleRelease for CurlEasyRelease {
+    /// Removes the easy handle from the bridge.
+    fn release(handle: i64) {
+        crate::curl_ffi::easy_free(handle);
+    }
+}
+
+/// Selects native cleanup for multi handles.
+#[cfg(feature = "curl")]
+pub(super) struct CurlMultiRelease;
+
+#[cfg(feature = "curl")]
+impl ForeignHandleRelease for CurlMultiRelease {
+    /// Detaches and releases the multi handle through the bridge.
+    fn release(handle: i64) {
+        crate::curl_ffi::multi_free(handle);
+    }
+}
+
+/// Selects native cleanup for share handles.
+#[cfg(feature = "curl")]
+pub(super) struct CurlShareRelease;
+
+#[cfg(feature = "curl")]
+impl ForeignHandleRelease for CurlShareRelease {
+    /// Requests release through the bridge, which observes its persistent-share policy.
+    fn release(handle: i64) {
+        crate::curl_ffi::share_free(handle);
+    }
+}
 
 #[cfg(feature = "curl")]
 impl Drop for EvalStreamResources {
@@ -35,15 +73,9 @@ impl Drop for EvalStreamResources {
     ///   choice, not a correctness cliff. Either way nothing is freed twice: the bridge
     ///   removes an entry from its table before cleaning it up, and this table drains.
     fn drop(&mut self) {
-        for handle in self.curl_multi_handles.drain().map(|(_, handle)| handle) {
-            crate::curl_ffi::multi_free(handle.raw);
-        }
-        for handle in self.curl_easy_handles.drain().map(|(_, handle)| handle) {
-            crate::curl_ffi::easy_free(handle.raw);
-        }
-        for handle in self.curl_share_handles.drain().map(|(_, handle)| handle) {
-            crate::curl_ffi::share_free(handle.raw);
-        }
+        self.curl_multi_handles.clear();
+        self.curl_easy_handles.clear();
+        self.curl_share_handles.clear();
     }
 }
 
@@ -314,7 +346,7 @@ pub(super) struct EvalCurlEasyHandle {
     /// The bridge's own easy-handle id (`elephc_curl_easy_init()`'s return value) —
     /// NOT the eval table key. Every `elephc_curl_easy_*` call needs this, not the
     /// `EvalStreamResources` key that boxes it into a runtime cell.
-    pub(super) raw: i64,
+    pub(super) native: ForeignHandleOwner<CurlEasyRelease>,
     /// Mirrors `CurlHandle::$__elephc_return_transfer`.
     pub(super) return_transfer: bool,
     /// Mirrors `CurlHandle::$__elephc_write_user`.
@@ -369,7 +401,7 @@ pub(crate) enum EvalCurlCallbackSlot {
 #[cfg(feature = "curl")]
 pub(super) struct EvalCurlMultiHandle {
     /// The bridge's own multi-handle id (`elephc_curl_multi_init()`'s return value).
-    pub(super) raw: i64,
+    pub(super) native: ForeignHandleOwner<CurlMultiRelease>,
     /// EVAL TABLE KEYS of the easy handles currently attached, in add order — what
     /// `curl_multi_get_handles()` lists and what `curl_multi_info_read()` resolves a
     /// completion message's easy handle through.
@@ -383,7 +415,7 @@ pub(super) struct EvalCurlMultiHandle {
 #[cfg(feature = "curl")]
 pub(super) struct EvalCurlShareHandle {
     /// The bridge's own share-handle id.
-    pub(super) raw: i64,
+    pub(super) native: ForeignHandleOwner<CurlShareRelease>,
     /// Set for a share minted by PHP 8.5's `curl_share_init_persistent()`. Recorded only so
     /// `curl_setopt($ch, CURLOPT_SHARE, $sh)`'s TypeError message and this table's own
     /// teardown can tell the two apart; the bridge independently refuses to free a

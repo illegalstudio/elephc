@@ -78,7 +78,7 @@ fn eval_curl_copy_handle_result(
         write_user,
         private_value,
         values,
-    ).inspect_err(|_| ffi::easy_free(new_raw))?;
+    )?;
     // CALLBACKS ARE RE-REGISTERED ONTO THE COPY, NEVER INHERITED — see
     // `eval_curl_copy_callbacks`'s own doc for why libcurl's `dupset` cannot be trusted here
     // and why the write slot's re-registration is decided by the ACTIVE-MODE mirror.

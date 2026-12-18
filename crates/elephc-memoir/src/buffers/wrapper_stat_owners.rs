@@ -9,7 +9,8 @@
 //! - Releasing the receiver first keeps the result visible to GC and exception cleanup.
 
 use crate::{
-    Arch, Emitter, RecordOffset, abi, exception_state, frame_owners, gc_frame_slots, owner_records,
+    Arch, Emitter, RecordOffset, abi, cleanup::NativeOwnerRelease, exception_state, frame_owners,
+    gc_frame_slots, layout, owner_records,
 };
 
 const CONTEXT: owner_records::Context<'static> = owner_records::Context {
@@ -81,4 +82,36 @@ impl WrapperStatOwners {
         ]);
         gc_frame_slots::emit_native_frame_owners(emitter, CONTEXT.visitor, &[self.receiver, self.result]);
     }
+}
+
+/// Discards a consumed stat result, including the boxed false path.
+pub fn emit_retire_stat_result(emitter: &mut impl Emitter) {
+    emitter.emit_call_label(NativeOwnerRelease::Dynamic.entry());
+}
+
+/// Retires the boxed array spilled by the scalar stat reader after it has read its fields.
+pub fn emit_retire_stat_array(emitter: &mut impl Emitter) {
+    let slot = match emitter.arch() {
+        Arch::AArch64 => 24,
+        Arch::X86_64 => 16,
+    };
+    frame_owners::emit_retire_runtime_slot(emitter, slot, NativeOwnerRelease::Dynamic);
+}
+
+/// Projects the stored tag and low word, discards the field box, then restores both scalars.
+pub fn emit_project_owned_field_words(emitter: &mut impl Emitter) {
+    let (owner, tag, low, tag_slot, low_slot) = match emitter.arch() {
+        Arch::AArch64 => ("x10", "x9", "x11", 24, 32),
+        Arch::X86_64 => ("r10", "r9", "r11", 16, 24),
+    };
+    let result = emitter.int_result_reg();
+    emitter.emit_reg_move(owner, result);
+    layout::emit_load_mixed_tag(emitter, tag, result);
+    layout::emit_load_mixed_low(emitter, low, result);
+    frame_owners::emit_store_runtime_slot(emitter, tag, tag_slot);
+    frame_owners::emit_store_runtime_slot(emitter, low, low_slot);
+    emitter.emit_reg_move(result, owner);
+    emit_retire_stat_result(emitter);
+    frame_owners::emit_load_runtime_slot(emitter, tag, tag_slot);
+    frame_owners::emit_load_runtime_slot(emitter, result, low_slot);
 }

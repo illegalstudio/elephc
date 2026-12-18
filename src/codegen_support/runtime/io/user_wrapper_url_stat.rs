@@ -26,7 +26,7 @@
 
 use elephc_memoir::buffers::{
     stream_tables::{self, UserWrapperMethod},
-    wrapper_stat_owners::WrapperStatOwners,
+    wrapper_stat_owners::{self, WrapperStatOwners},
 };
 
 use super::MIN_WRAPPER_SCHEME_LEN;
@@ -402,8 +402,7 @@ pub fn emit_user_wrapper_url_stat_field(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_uusf_read");                                   // x0 = integer field, x1 = 1 when present and integral
     emitter.instruction("str x0, [sp, #32]");                                   // stash the field across the array release
     emitter.instruction("str x1, [sp, #40]");                                   // stash whether it was readable at all
-    emitter.instruction("ldr x0, [sp, #24]");                                   // stat-array Mixed
-    emitter.instruction("bl __rt_decref_any");                                  // release the boxed stat array
+    wrapper_stat_owners::emit_retire_stat_array(emitter);
     emitter.instruction("ldr x1, [sp, #40]");                                   // reload the found flag
     emitter.instruction("cbz x1, __rt_uusf_fail");                              // missing/non-int field → sentinel
     emitter.instruction("ldr x0, [sp, #32]");                                   // load the integer result
@@ -428,8 +427,7 @@ pub fn emit_user_wrapper_url_stat_field(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // stat-array Mixed → reader receiver
     emitter.instruction("bl __rt_uusf_read");                                   // x0 = gid (0 when the wrapper omitted it)
     emitter.instruction("str x0, [sp, #56]");                                   // stash the reported owning gid
-    emitter.instruction("ldr x0, [sp, #24]");                                   // stat-array Mixed
-    emitter.instruction("bl __rt_decref_any");                                  // release the boxed stat array
+    wrapper_stat_owners::emit_retire_stat_array(emitter);
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload whether the mode was present
     emitter.instruction("cbz x9, __rt_uusf_fail");                              // no integer 'mode' → the predicate is false
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the selector to pick the permission bit
@@ -448,7 +446,7 @@ pub fn emit_user_wrapper_url_stat_field(emitter: &mut Emitter) {
     emitter.instruction("b __rt_uusf_ret");                                     // return the boolean
 
     emitter.label("__rt_uusf_fail_box");
-    emitter.instruction("bl __rt_decref_any");                                  // release the boxed-false stat result (x0)
+    wrapper_stat_owners::emit_retire_stat_result(emitter);
     emitter.label("__rt_uusf_fail");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the selector to choose the sentinel
     emitter.instruction("mov x0, #-1");                                         // integer selectors report -1
@@ -480,15 +478,7 @@ pub fn emit_user_wrapper_url_stat_field(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #16]");                                   // stat-array Mixed → reader receiver
     emitter.instruction("mov x3, xzr");                                         // optional stat fields are probed without PHP undefined-key warnings
     emitter.instruction("bl __rt_mixed_array_get");                             // x0 = boxed Mixed value at the key (Mixed null on miss)
-    emitter.instruction("mov x10, x0");                                         // keep the value box for release
-    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "x11", "x0");
-    emitter.instruction("str x9, [sp, #24]");                                   // stash the tag across the release
-    emitter.instruction("str x11, [sp, #32]");                                  // stash the payload across the release
-    emitter.instruction("mov x0, x10");                                         // value box
-    emitter.instruction("bl __rt_decref_any");                                  // release the boxed field value
-    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the tag
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the payload
+    wrapper_stat_owners::emit_project_owned_field_words(emitter);
     emitter.instruction("cmp x9, #0");                                          // was the field an integer?
     emitter.instruction("csel x0, x0, xzr, eq");                                // a non-integer field reads as 0
     emitter.instruction("cset x1, eq");                                         // and reports "absent" to the caller
@@ -543,8 +533,7 @@ fn emit_user_wrapper_url_stat_field_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_uusf_read_x86");                             // rax = integer field, rdx = 1 when present and integral
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // stash the field across the array release
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // stash whether it was readable at all
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // stat-array Mixed
-    emitter.instruction("call __rt_decref_any");                                // release the boxed stat array
+    wrapper_stat_owners::emit_retire_stat_array(emitter);
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // reload the found flag
     emitter.instruction("test rdx, rdx");                                       // was the field present and an integer?
     emitter.instruction("jz __rt_uusf_fail_x86");                               // missing/non-int field → sentinel
@@ -570,8 +559,7 @@ fn emit_user_wrapper_url_stat_field_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // stat-array Mixed → reader receiver
     emitter.instruction("call __rt_uusf_read_x86");                             // rax = gid (0 when the wrapper omitted it)
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // stash the reported owning gid
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // stat-array Mixed
-    emitter.instruction("call __rt_decref_any");                                // release the boxed stat array
+    wrapper_stat_owners::emit_retire_stat_array(emitter);
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload whether the mode was present
     emitter.instruction("test r9, r9");                                         // no integer 'mode'?
     emitter.instruction("jz __rt_uusf_fail_x86");                               // → the predicate is false
@@ -590,7 +578,7 @@ fn emit_user_wrapper_url_stat_field_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_uusf_ret_x86");                               // return the boolean
 
     emitter.label("__rt_uusf_fail_box_x86");
-    emitter.instruction("call __rt_decref_any");                                // release the boxed-false stat result (rax)
+    wrapper_stat_owners::emit_retire_stat_result(emitter);
     emitter.label("__rt_uusf_fail_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the selector to choose the sentinel
     emitter.instruction("mov rax, -1");                                         // integer selectors report -1
@@ -621,15 +609,7 @@ fn emit_user_wrapper_url_stat_field_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // stat-array Mixed → reader receiver
     emitter.instruction("xor ecx, ecx");                                        // optional stat fields are probed without PHP undefined-key warnings
     emitter.instruction("call __rt_mixed_array_get");                           // rax = boxed Mixed value at the key (Mixed null on miss)
-    emitter.instruction("mov r10, rax");                                        // keep the value box for release
-    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rax");
-    elephc_memoir::layout::emit_load_mixed_low(emitter, "r11", "rax");
-    emitter.instruction("mov QWORD PTR [rbp - 16], r9");                        // stash the tag across the release
-    emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // stash the payload across the release
-    emitter.instruction("mov rax, r10");                                        // value box
-    emitter.instruction("call __rt_decref_any");                                // release the boxed field value
-    emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the tag
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the payload
+    wrapper_stat_owners::emit_project_owned_field_words(emitter);
     emitter.instruction("xor edx, edx");                                        // zero source for the non-integer case
     emitter.instruction("test r9, r9");                                         // was the field an integer (tag 0)?
     emitter.instruction("cmovne rax, rdx");                                     // a non-integer field reads as 0
