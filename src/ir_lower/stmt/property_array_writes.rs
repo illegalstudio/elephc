@@ -981,15 +981,29 @@ fn lower_php_array_property_write(
     key_already_diagnosed: bool,
 ) {
     let data = ctx.intern_string(property);
+    // A `mixed` property may hold a scalar or `false`, which the boxed writers reject or
+    // convert as PHP does instead of dropping the write.
+    let mixed = object_property_type(ctx, object.value, property)
+        .is_some_and(|ty| ty == PhpType::Mixed);
     let array = ctx.emit_value(
         Op::PropGetForWrite,
         vec![object.value],
         Some(Immediate::Data(data)),
-        PhpType::php_array(),
+        if mixed { PhpType::Mixed } else { PhpType::php_array() },
         Op::PropGetForWrite.default_effects(),
         Some(span),
     );
     ctx.builder.set_value_ownership(array.value, Ownership::Borrowed);
+    if mixed {
+        let Some(index) = index else {
+            lower_mixed_property_append(ctx, array, value, span);
+            return;
+        };
+        array_write_core::lower_boxed_array_set_values(
+            ctx, array, index, value, span, key_already_diagnosed,
+        );
+        return;
+    }
     if let Some(index) = index {
         ctx.emit_void(
             Op::RuntimeCall,
@@ -1011,6 +1025,25 @@ fn lower_php_array_property_write(
     if ctx.value_is_owning_temporary(value) {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
+}
+
+/// Appends to a `mixed` property after rejecting scalars and converting `false`.
+fn lower_mixed_property_append(
+    ctx: &mut LoweringContext<'_, '_>, array: LoweredValue, value: LoweredValue, span: Span,
+) {
+    if !super::nested_write_guards::guard_array_push_parent(ctx, array, value, &[], span) {
+        return;
+    }
+    let append = |ctx: &mut LoweringContext<'_, '_>| {
+        ctx.emit_void(Op::MixedArrayAppend, vec![array.value, value.value], None,
+            Op::MixedArrayAppend.default_effects(), Some(span));
+        if ctx.value_is_owning_temporary(value) {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        }
+    };
+    let pending = super::nested_false_errors::capture(ctx, array, span);
+    super::nested_false_errors::handle_pending(ctx, pending, None, span, append);
+    append(ctx);
 }
 
 /// Mutates an erased array-or-Traversable property and publishes any COW replacement.
