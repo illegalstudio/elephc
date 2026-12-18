@@ -46,6 +46,39 @@ pub fn emit_allocate(emitter: &mut impl Emitter) {
     super::object_storage::emit_allocate_throwable(emitter);
 }
 
+/// Persists a rendered message and transfers it into a new active Throwable.
+pub fn emit_publish_string_throwable(
+    emitter: &mut impl Emitter, class_symbol: &str, message_slot: usize,
+) {
+    use crate::{exception_state::ACTIVE_EXCEPTION, frame_owners};
+
+    emitter.emit_call_label("__rt_str_persist");
+    let (pointer, length) = emitter.string_result_regs();
+    let result = emitter.int_result_reg();
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("stp {pointer}, {length}, [sp, #{message_slot}]")); // protect the owned message across allocation
+            emit_allocate(emitter);
+            emitter.emit_load_symbol_to_reg("x9", class_symbol, 0);
+            super::object_storage::emit_store_class_id(emitter, "x9", result);
+            emitter.instruction(&format!("ldp x10, x11, [sp, #{message_slot}]")); // recover the owned message
+            emit_store_message_pair(emitter, result, "x10", "x11");
+        }
+        Arch::X86_64 => {
+            frame_owners::emit_store_runtime_slot(emitter, pointer, message_slot);
+            frame_owners::emit_store_runtime_slot(emitter, length, message_slot + 8);
+            emit_allocate(emitter);
+            emitter.emit_load_symbol_to_reg("r10", class_symbol, 0);
+            super::object_storage::emit_store_class_id(emitter, "r10", result);
+            frame_owners::emit_load_runtime_slot(emitter, "r10", message_slot);
+            frame_owners::emit_load_runtime_slot(emitter, "r11", message_slot + 8);
+            emit_store_message_pair(emitter, result, "r10", "r11");
+        }
+    }
+    emit_default_fields(emitter, result);
+    ACTIVE_EXCEPTION.emit_publish(emitter, result);
+}
+
 /// Allocates a compact Throwable using the original x86-64 cold-path encoding.
 pub fn emit_allocate_cold(emitter: &mut impl Emitter, x86_size_register: &str) {
     match emitter.arch() {

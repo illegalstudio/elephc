@@ -387,6 +387,22 @@ pub fn emit_box_then_retire_original<E: Emitter>(
     emit_box_then_retire_register(emitter, result, box_value, retire_original);
 }
 
+/// Boxes an already-staged container and retires the raw owner without changing the stack shape.
+pub fn emit_box_then_retire_frame_container<E: Emitter>(
+    emitter: &mut E,
+    owner_slot: usize,
+    result_slot: usize,
+    box_value: impl FnOnce(&mut E),
+) {
+    use crate::{cleanup::NativeOwnerRelease, frame_owners};
+
+    box_value(emitter);
+    let result = emitter.int_result_reg();
+    frame_owners::emit_store_runtime_slot(emitter, result, result_slot);
+    frame_owners::emit_retire_runtime_slot(emitter, owner_slot, NativeOwnerRelease::Dynamic);
+    frame_owners::emit_load_runtime_slot(emitter, result, result_slot);
+}
+
 /// Boxes a value while preserving and retiring the owner held in `owner`.
 fn emit_box_then_retire_register<E: Emitter>(
     emitter: &mut E,

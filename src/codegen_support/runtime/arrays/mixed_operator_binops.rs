@@ -25,10 +25,9 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::UNSUPPORTED_OPERANDS_PREFIX;
-use elephc_memoir::{ValueTag, emit_compare_value_tag, emit_load_value_tag};
-use elephc_memoir::exception_state::ACTIVE_EXCEPTION;
+use elephc_memoir::{ValueTag, emit_compare_value_tag, heap_kind, layout::HASH_KIND};
 use elephc_memoir::strings::concat_owners;
-use elephc_memoir::values::{array_header, class_metadata, mixed_boxing, object_storage, throwable_storage};
+use elephc_memoir::values::{class_metadata, mixed_array_union, throwable_storage};
 
 /// The three operator entries and the opcode each one hands the shared body.
 const ENTRIES: [(&str, i64); 3] = [
@@ -150,14 +149,14 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the left storage kind
     emitter.instruction("ldr x0, [sp, #56]");                                   // union left operand
     emitter.instruction("ldr x1, [sp, #64]");                                   // union right operand
-    emitter.instruction("cmp x10, #3");                                         // is the left copy a hash?
+    heap_kind::emit_compare_kind(emitter, "x10", HASH_KIND);
     emitter.instruction("b.eq __rt_mixed_operator_left_hash");                  // hash-left unions have their own helpers
-    emitter.instruction("cmp x9, #3");                                          // is the right copy a hash?
+    heap_kind::emit_compare_kind(emitter, "x9", HASH_KIND);
     emitter.instruction("b.eq __rt_mixed_operator_array_hash");                 // indexed plus hash uses the cross-layout helper
     emitter.instruction("bl __rt_array_union");                                 // unite two indexed arrays
     emitter.instruction("b __rt_mixed_operator_united");                        // box the fresh union
     emitter.label("__rt_mixed_operator_left_hash");
-    emitter.instruction("cmp x9, #3");                                          // is the right copy a hash too?
+    heap_kind::emit_compare_kind(emitter, "x9", HASH_KIND);
     emitter.instruction("b.eq __rt_mixed_operator_hash_hash");                  // two hashes use the associative helper
     emitter.instruction("bl __rt_hash_array_union");                            // unite a hash with an indexed array
     emitter.instruction("b __rt_mixed_operator_united");                        // box the fresh union
@@ -167,24 +166,7 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_operator_hash_hash");
     emitter.instruction("bl __rt_hash_union");                                  // unite two hashes
     emitter.label("__rt_mixed_operator_united");
-    emitter.instruction("str x0, [sp, #72]");                                   // keep the fresh union result
-    emitter.instruction("ldr x0, [sp, #56]");                                   // the widened left copy
-    emitter.instruction("bl __rt_decref_any");                                  // release it; the union retained what it shares
-    emitter.instruction("ldr x0, [sp, #64]");                                   // the widened right copy
-    emitter.instruction("bl __rt_decref_any");                                  // release it; the union retained what it shares
-    emitter.instruction("ldr x0, [sp, #72]");                                   // classify the union's storage
-    emitter.instruction("bl __rt_heap_kind");                                   // heap kind 3 is a hash
-    emitter.instruction("cmp x0, #3");                                          // did the union produce a hash?
-    emit_load_value_tag(emitter, "x9", ValueTag::INDEXED_ARRAY);
-    emit_load_value_tag(emitter, "x10", ValueTag::ASSOC_ARRAY);
-    emitter.instruction("csel x0, x10, x9, eq");                                // choose the tag for the union's storage
-    emitter.instruction("ldr x1, [sp, #72]");                                   // the union is the payload
-    emitter.instruction("mov x2, xzr");                                         // containers use no high payload word
-    mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("str x0, [sp, #56]");                                   // keep the boxed result
-    emitter.instruction("ldr x0, [sp, #72]");                                   // the union's own reference
-    emitter.instruction("bl __rt_decref_any");                                  // hand the union to the box alone
-    emitter.instruction("ldr x0, [sp, #56]");                                   // return the boxed union
+    mixed_array_union::emit_finish(emitter, 56, 64, 72);
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the fresh boxed Mixed result
@@ -217,47 +199,13 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
         emitter.instruction("ldr x4, [sp, #16]");                               // the right name length
         emitter.instruction("bl __rt_concat");                                  // append the right name
     });
-    emitter.instruction("bl __rt_str_persist");                                 // give the Throwable stable message ownership
-    emitter.instruction("stp x1, x2, [sp]");                                    // preserve the message pair across the allocation
-    throwable_storage::emit_allocate(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_type_error_class_id", 0);
-    object_storage::emit_store_class_id(emitter, "x9", "x0");
-    emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
-    throwable_storage::emit_store_message_pair(emitter, "x0", "x10", "x11");
-    throwable_storage::emit_default_fields(emitter, "x0");
-    ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
+    throwable_storage::emit_publish_string_throwable(emitter, "_spl_type_error_class_id", 0);
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the helper frame
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
 
-    emit_widen_aarch64(emitter);
+    mixed_array_union::emit_widen(emitter);
     emit_type_name_aarch64(emitter);
-}
-
-/// Emits `__rt_mixed_operator_widen` for ARM64: `x0` = an array or hash the caller only borrows;
-/// returns in `x0` an owned shallow copy whose elements are boxed Mixed cells.
-fn emit_widen_aarch64(emitter: &mut Emitter) {
-    emitter.label_global("__rt_mixed_operator_widen");
-    emitter.instruction("sub sp, sp, #32");                                     // reserve the source slot and frame linkage
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #16");                                    // establish a stable helper frame pointer
-    emitter.instruction("str x0, [sp]");                                        // keep the borrowed source
-    emitter.instruction("bl __rt_heap_kind");                                   // heap kind 3 is a hash
-    emitter.instruction("cmp x0, #3");                                          // is the source a hash?
-    emitter.instruction("b.eq __rt_mixed_operator_widen_hash");                 // hashes widen through their own helpers
-    emitter.instruction("ldr x0, [sp]");                                        // the borrowed indexed array
-    emitter.instruction("bl __rt_array_clone_shallow");                         // an owned copy, so widening never writes the operand
-    array_header::emit_load_value_type_tag(emitter, "x0", "x1");
-    emitter.instruction("bl __rt_array_to_mixed");                              // box every element of the copy in place
-    emitter.instruction("b __rt_mixed_operator_widen_done");                    // return the widened copy
-    emitter.label("__rt_mixed_operator_widen_hash");
-    emitter.instruction("ldr x0, [sp]");                                        // the borrowed hash
-    emitter.instruction("bl __rt_hash_clone_shallow");                          // an owned copy, so widening never writes the operand
-    emitter.instruction("bl __rt_hash_to_mixed");                               // box every entry of the copy
-    emitter.label("__rt_mixed_operator_widen_done");
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the owned widened copy
 }
 
 /// Emits `__rt_mixed_operator_type_name` for ARM64: `x0` = a runtime tag, `x1` = its payload word;
@@ -364,12 +312,12 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // union right operand
     emitter.instruction("cmp QWORD PTR [rbp - 80], 3");                         // is the left copy a hash?
     emitter.instruction("je __rt_mixed_operator_left_hash_linux_x86_64");       // hash-left unions have their own helpers
-    emitter.instruction("cmp rax, 3");                                          // is the right copy a hash?
+    heap_kind::emit_compare_kind(emitter, "rax", HASH_KIND);
     emitter.instruction("je __rt_mixed_operator_array_hash_linux_x86_64");      // indexed plus hash uses the cross-layout helper
     emitter.instruction("call __rt_array_union");                               // unite two indexed arrays
     emitter.instruction("jmp __rt_mixed_operator_united_linux_x86_64");         // box the fresh union
     emitter.label("__rt_mixed_operator_left_hash_linux_x86_64");
-    emitter.instruction("cmp rax, 3");                                          // is the right copy a hash too?
+    heap_kind::emit_compare_kind(emitter, "rax", HASH_KIND);
     emitter.instruction("je __rt_mixed_operator_hash_hash_linux_x86_64");       // two hashes use the associative helper
     emitter.instruction("call __rt_hash_array_union");                          // unite a hash with an indexed array
     emitter.instruction("jmp __rt_mixed_operator_united_linux_x86_64");         // box the fresh union
@@ -379,25 +327,7 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_operator_hash_hash_linux_x86_64");
     emitter.instruction("call __rt_hash_union");                                // unite two hashes
     emitter.label("__rt_mixed_operator_united_linux_x86_64");
-    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // keep the fresh union result
-    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // the widened left copy
-    emitter.instruction("call __rt_decref_any");                                // release it; the union retained what it shares
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // the widened right copy
-    emitter.instruction("call __rt_decref_any");                                // release it; the union retained what it shares
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // classify the union's storage
-    emitter.instruction("call __rt_heap_kind");                                 // heap kind 3 is a hash
-    emit_load_value_tag(emitter, "r10", ValueTag::INDEXED_ARRAY);
-    emit_load_value_tag(emitter, "r11", ValueTag::ASSOC_ARRAY);
-    emitter.instruction("cmp rax, 3");                                          // did the union produce a hash?
-    emitter.instruction("cmove r10, r11");                                      // choose the tag for the union's storage
-    emitter.instruction("mov rax, r10");                                        // the chosen Mixed tag
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // the union is the payload
-    emitter.instruction("xor rsi, rsi");                                        // containers use no high payload word
-    mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // keep the boxed result
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // the union's own reference
-    emitter.instruction("call __rt_decref_any");                                // hand the union to the box alone
-    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // return the boxed union
+    mixed_array_union::emit_finish(emitter, 64, 72, 80);
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the fresh boxed Mixed result
@@ -432,51 +362,13 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
         emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                    // the right name length
         emitter.instruction("call __rt_concat");                                // append the right name
     });
-    emitter.instruction("call __rt_str_persist");                               // give the Throwable stable message ownership
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the message pointer across the allocation
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the message byte length
-    throwable_storage::emit_allocate(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_type_error_class_id", 0);
-    object_storage::emit_store_class_id(emitter, "r10", "rax");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the message pointer
-    emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
-    throwable_storage::emit_store_message_pair(emitter, "rax", "r10", "r11");
-    throwable_storage::emit_default_fields(emitter, "rax");
-    ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
+    throwable_storage::emit_publish_string_throwable(emitter, "_spl_type_error_class_id", 8);
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_throw_current");                              // unwind, or report it uncaught and exit like PHP
 
-    emit_widen_linux_x86_64(emitter);
+    mixed_array_union::emit_widen(emitter);
     emit_type_name_linux_x86_64(emitter);
-}
-
-/// Emits `__rt_mixed_operator_widen` for x86_64: `rax` = an array or hash the caller only borrows;
-/// returns in `rax` an owned shallow copy whose elements are boxed Mixed cells.
-fn emit_widen_linux_x86_64(emitter: &mut Emitter) {
-    emitter.label_global("__rt_mixed_operator_widen");
-    emitter.instruction("push rbp");                                            // save the caller frame pointer before nested runtime calls
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // reserve the source slot, keeping rsp aligned
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the borrowed source
-    emitter.instruction("call __rt_heap_kind");                                 // heap kind 3 is a hash
-    emitter.instruction("cmp rax, 3");                                          // is the source a hash?
-    emitter.instruction("je __rt_mixed_operator_widen_hash_linux_x86_64");      // hashes widen through their own helpers
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // the borrowed indexed array
-    emitter.instruction("call __rt_array_clone_shallow");                       // an owned copy, so widening never writes the operand
-    array_header::emit_load_value_type_tag(emitter, "rax", "rsi");
-    emitter.instruction("mov rdi, rax");                                        // the copy to widen
-    emitter.instruction("call __rt_array_to_mixed");                            // box every element of the copy in place
-    emitter.instruction("jmp __rt_mixed_operator_widen_done_linux_x86_64");     // return the widened copy
-    emitter.label("__rt_mixed_operator_widen_hash_linux_x86_64");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // the borrowed hash
-    emitter.instruction("call __rt_hash_clone_shallow");                        // an owned copy, so widening never writes the operand
-    emitter.instruction("mov rdi, rax");                                        // the copy to widen
-    emitter.instruction("call __rt_hash_to_mixed");                             // box every entry of the copy
-    emitter.label("__rt_mixed_operator_widen_done_linux_x86_64");
-    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the owned widened copy
 }
 
 /// Emits `__rt_mixed_operator_type_name` for x86_64: `rax` = a runtime tag, `rdi` = its payload

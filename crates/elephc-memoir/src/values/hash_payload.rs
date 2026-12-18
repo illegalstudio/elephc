@@ -362,6 +362,12 @@ pub fn emit_persist_indexed_pair_for_insert(emitter: &mut impl Emitter) {
     }
 }
 
+/// Copies a borrowed string result into storage owned by the destination hash.
+pub fn emit_persist_string_for_insert(emitter: &mut impl Emitter) {
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    emit_string_result_to_insert(emitter);
+}
+
 /// Moves the independent result pair into the native hash insertion arguments.
 fn emit_string_result_to_insert(emitter: &mut impl Emitter) {
     match emitter.arch() {

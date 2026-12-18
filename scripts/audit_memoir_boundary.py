@@ -3092,12 +3092,12 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_pad.rs": {
         "required": (
+            "array_pad_owners::emit_finish(",
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_entry_address_from_storage(",
             "hash_layout::emit_load_entry_field(",
             "packed_slots::emit_store_indexed_word(",
             "packed_slots::emit_publish_length(",
-            "emit_load_value_tag(",
         ),
         "forbidden": (
             "[r10 + 40]", "[r10 + 24]", "[rax + 24]", "[rax + 56]",
@@ -3211,8 +3211,33 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
     },
     "src/codegen_support/runtime/arrays/mixed_cast_array.rs": {
-        "required": ("incref::emit_retain_staged_pointer(",),
+        "required": (
+            "mixed_boxing::emit_box_then_retire_frame_container(",
+            "incref::emit_retain_staged_pointer(",
+        ),
         "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/mixed_operator_binops.rs": {
+        "required": (
+            "mixed_array_union::emit_finish(",
+            "mixed_array_union::emit_widen(",
+            "throwable_storage::emit_publish_string_throwable(",
+        ),
+    },
+    "src/codegen_support/runtime/arrays/hash_flip.rs": {
+        "required": (
+            "emit_persist_string_for_insert(",
+        ),
+    },
+    "src/codegen_support/runtime/arrays/hash_map.rs": {
+        "required": (
+            "emit_persist_string_for_insert(",
+        ),
+    },
+    "src/codegen_support/runtime/arrays/hash_to_hash_unique.rs": {
+        "required": (
+            "frame_owners::emit_retire_runtime_slot(",
+        ),
     },
     "src/codegen_support/runtime/arrays/hash_spread.rs": {
         "required": (
