@@ -104,7 +104,6 @@ sidebar:
 | [`posix_get_last_error()`](./misc/posix_get_last_error.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_geteuid()`](./misc/posix_geteuid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_getpgrp()`](./misc/posix_getpgrp.md) | `(): int` | `int` | ✓ | ✓ |
-| [`posix_getpid()`](./misc/posix_getpid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_isatty()`](./misc/posix_isatty.md) | `(mixed $file_descriptor): bool` | `bool` | ✓ | ✓ |
 | [`posix_kill()`](./misc/posix_kill.md) | `(int $process_id, int $signal): bool` | `bool` | ✓ | ✓ |
 | [`posix_setpgid()`](./misc/posix_setpgid.md) | `(int $process_id, int $process_group_id): bool` | `bool` | ✓ | ✓ |

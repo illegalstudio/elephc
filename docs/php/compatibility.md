@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1738 / 2175** (80%), classes **218 / 329** (66%), constants **2052 / 3189** (64%).
+Overall coverage: functions **1737 / 2175** (80%), classes **218 / 329** (66%), constants **2052 / 3189** (64%).
 
 ## Coverage by PHP module
 
@@ -57,7 +57,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`pdo_sqlite`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
 | [`pgsql`](./pgsql.md#functions) | 123 / 123 · 100% | 3 / 3 · 100% | 76 / 76 · 100% |
 | `phar` | - | 3 / 4 · 75% | - |
-| [`posix`](./pcntl.md#functions) | 10 / 41 · 24% | - | 0 / 43 · 0% |
+| [`posix`](./pcntl.md#functions) | 9 / 41 · 22% | - | 0 / 43 · 0% |
 | `random` | 9 / 9 · 100% | 11 / 11 · 100% | 2 / 2 · 100% |
 | [`readline`](./readline.md#functions) | 13 / 13 · 100% | - | 1 / 1 · 100% |
 | `reflection` | - | 16 / 26 · 62% | - |
