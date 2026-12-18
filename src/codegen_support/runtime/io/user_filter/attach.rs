@@ -89,6 +89,22 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     );
     user_filter_owners::emit_publish_params_property(emitter, "x9");
 
+    // -- reserve every selected fd slot while Memoir still guards the receiver --
+    emitter.instruction("ldr x4, [sp, #0]");                                    // reload the descriptor for the owner pair
+    fd_tables::emit_reserve_user_filter_instance(emitter, "x4", "x10");
+    emitter.instruction("ldr x5, [sp, #8]");                                    // reload the selected directions
+    emitter.instruction("tst x5, #1");                                          // does the read direction need a byte slot?
+    emitter.instruction("b.eq __rt_sfau_read_reserved");                        // skip the unselected read table
+    emitter.instruction("ldr x4, [sp, #0]");                                    // reload the descriptor after table growth
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::ReadFilters, "x4", "x10");
+    emitter.label("__rt_sfau_read_reserved");
+    emitter.instruction("ldr x5, [sp, #8]");                                    // reload the selected directions
+    emitter.instruction("tst x5, #2");                                          // does the write direction need a byte slot?
+    emitter.instruction("b.eq __rt_sfau_write_reserved");                       // skip the unselected write table
+    emitter.instruction("ldr x4, [sp, #0]");                                    // reload the descriptor after table growth
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "x4", "x10");
+    emitter.label("__rt_sfau_write_reserved");
+
     // -- transfer one owner per published direction before onCreate can throw --
     user_filter_owners::emit_prepare_direction_owners(emitter);
 
@@ -219,6 +235,20 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
         stream_tables::UserFilterVtableField::ParamsOffset,
     );
     user_filter_owners::emit_publish_params_property(emitter, "r9");
+
+    // -- reserve every selected fd slot while Memoir still guards the receiver --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the descriptor for the owner pair
+    fd_tables::emit_reserve_user_filter_instance(emitter, "rdi", "r10");
+    emitter.instruction("test QWORD PTR [rbp - 16], 1");                        // does the read direction need a byte slot?
+    emitter.instruction("jz __rt_sfau_read_reserved_x86");                      // skip the unselected read table
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the descriptor after table growth
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::ReadFilters, "rdi", "r10");
+    emitter.label("__rt_sfau_read_reserved_x86");
+    emitter.instruction("test QWORD PTR [rbp - 16], 2");                        // does the write direction need a byte slot?
+    emitter.instruction("jz __rt_sfau_write_reserved_x86");                     // skip the unselected write table
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the descriptor after table growth
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "rdi", "r10");
+    emitter.label("__rt_sfau_write_reserved_x86");
 
     // -- give each selected direction an independent owner before invoking onCreate --
     user_filter_owners::emit_prepare_direction_owners(emitter);
