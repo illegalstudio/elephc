@@ -369,3 +369,100 @@ echo count($m), ":", isset($m[$a]) ? "y" : "n", ":", $m[$b];
     );
     assert_eq!(out, "xy:2:yy:z:2:1:n:y");
 }
+
+/// `ArrayObject::__construct()` takes PHP's third `$iteratorClass` parameter: `getIterator()`
+/// and `foreach` use that class, a class that is not an `ArrayIterator` is a `TypeError`, and a
+/// surplus fourth argument to `new $c(...)` reports PHP's bound of 3.
+#[test]
+fn test_array_object_iterator_class_is_accepted_and_used() {
+    let out = compile_and_run(
+        r#"<?php
+class UpperIterator extends ArrayIterator {
+    public function current(): mixed { return strtoupper(parent::current()); }
+}
+class UpperBag extends ArrayObject {
+    public function __construct(array $items) { parent::__construct($items, 0, "UpperIterator"); }
+}
+function make(string $c) {
+    try { new $c([], 0, "ArrayIterator", "extra"); }
+    catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+}
+make("ArrayObject");
+$o = new ArrayObject(["a" => "x", "b" => "y"], 0, "UpperIterator");
+echo get_class($o->getIterator()), "\n";
+foreach ($o as $k => $v) { echo $k, "=", $v, "\n"; }
+foreach (new UpperBag(["z"]) as $v) { echo $v, "\n"; }
+$plain = new ArrayObject(["p"], 0, "ArrayIterator");
+echo get_class($plain->getIterator()), "\n";
+foreach ($plain as $v) { echo $v, "\n"; }
+echo get_class((new ArrayObject([]))->getIterator()), "\n";
+try { new ArrayObject([], 0, "stdClass"); }
+catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { new ArrayObject([], 0, "MissingIteratorClass"); }
+catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$data = $o->__serialize();
+var_dump($data[3], $plain->__serialize()[3]);
+$copy = new ArrayObject([]);
+$copy->__unserialize($data);
+echo get_class($copy->getIterator()), "\n";
+foreach (["MissingIteratorClass", "stdClass"] as $bad) {
+    try { (new ArrayObject([]))->__unserialize([0, [], [], $bad]); }
+    catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "ArrayObject::__construct() expects at most 3 arguments, 4 given\n",
+            "UpperIterator\n",
+            "a=X\n",
+            "b=Y\n",
+            "Z\n",
+            "ArrayIterator\n",
+            "p\n",
+            "ArrayIterator\n",
+            "ArrayObject::__construct(): Argument #3 ($iteratorClass) must be a class name derived from ArrayIterator, stdClass given\n",
+            "ArrayObject::__construct(): Argument #3 ($iteratorClass) must be a class name derived from ArrayIterator, MissingIteratorClass given\n",
+            "string(13) \"UpperIterator\"\n",
+            "NULL\n",
+            "UpperIterator\n",
+            "Cannot deserialize ArrayObject with iterator class 'MissingIteratorClass'; no such class exists\n",
+            "Cannot deserialize ArrayObject with iterator class 'stdClass'; this class does not implement the Iterator interface\n",
+        )
+    );
+}
+
+/// `foreach` over a receiver typed as a non-final iterator class calls the runtime class's
+/// overrides of `current()`, `key()`, `next()`, `rewind()` and `valid()`.
+#[test]
+fn test_foreach_over_class_typed_iterator_dispatches_overrides() {
+    let out = compile_and_run(
+        r#"<?php
+class BaseSteps implements Iterator {
+    protected int $i = 0;
+    public function current(): mixed { return "base"; }
+    public function key(): mixed { return $this->i; }
+    public function next(): void { $this->i++; }
+    public function rewind(): void { $this->i = 0; }
+    public function valid(): bool { return $this->i < 2; }
+}
+class ChildSteps extends BaseSteps {
+    public function current(): mixed { return "child"; }
+    public function key(): mixed { return "k" . $this->i; }
+    public function rewind(): void { $this->i = 1; }
+    public function valid(): bool { return $this->i < 3; }
+}
+class LoudIterator extends ArrayIterator {
+    public function current(): mixed { return strtoupper(parent::current()); }
+}
+function walk(BaseSteps $steps) { foreach ($steps as $k => $v) { echo $k, ":", $v, " "; } echo "\n"; }
+function walkArray(ArrayIterator $it) { foreach ($it as $v) { echo $v; } echo "\n"; }
+walk(new BaseSteps());
+walk(new ChildSteps());
+walkArray(new ArrayIterator(["a", "b"]));
+walkArray(new LoudIterator(["a", "b"]));
+"#,
+    );
+    assert_eq!(out, "0:base 1:base \nk1:child k2:child \nab\nAB\n");
+}

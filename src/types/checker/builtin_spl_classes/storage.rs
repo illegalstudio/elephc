@@ -112,6 +112,7 @@ fn array_object_properties() -> Vec<ClassProperty> {
         storage_property("keys", array_type()),
         storage_property("values", array_type()),
         storage_property("flags", TypeExpr::Int),
+        storage_property_default("iteratorClass", TypeExpr::Str, string_expr("ArrayIterator")),
     ]
 }
 
@@ -184,9 +185,10 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
             vec![
                 param_default("array", array_type(), empty_array_expr()),
                 param_default("flags", TypeExpr::Int, int_expr(0)),
+                param_default("iteratorClass", TypeExpr::Str, string_expr("ArrayIterator")),
             ],
             Some(TypeExpr::Void),
-            array_object_construct_body(),
+            array_object_with_iterator_class_body(),
         ),
         method_with_body("getIterator", Vec::new(), Some(named_type("ArrayIterator")), array_object_get_iterator_body()),
         method_with_body("count", Vec::new(), Some(TypeExpr::Int), array_count_body()),
@@ -245,7 +247,7 @@ fn array_serialization_methods(iterator: bool) -> Vec<ClassMethod> {
                 property_access(this_expr(), "flags"),
                 method_call(this_expr(), "getArrayCopy", Vec::new()),
                 empty_array_expr(),
-                null_expr(),
+                if iterator { null_expr() } else { serialized_iterator_class_expr() },
             ]))),
         ),
         method_with_body(
@@ -322,8 +324,71 @@ fn array_unserialize_body(iterator: bool) -> Vec<Stmt> {
     ];
     if iterator {
         body.push(property_assign_stmt(this_expr(), "position", int_expr(0)));
+    } else {
+        body.push(restore_iterator_class_stmt());
     }
     body
+}
+
+/// Builds `ArrayObject`'s fourth `__serialize()` member: `null` for the default
+/// `ArrayIterator`, otherwise the iterator class name, as `spl_array.c` writes it.
+fn serialized_iterator_class_expr() -> Expr {
+    let class = property_access(this_expr(), "iteratorClass");
+    expr(crate::parser::ast::ExprKind::Ternary {
+        condition: Box::new(binary_expr(
+            function_call("strcasecmp", vec![class.clone(), string_expr("ArrayIterator")]),
+            BinOp::StrictEq,
+            int_expr(0),
+        )),
+        then_expr: Box::new(null_expr()),
+        else_expr: Box::new(class),
+    })
+}
+
+/// Restores `ArrayObject`'s iterator class from a string fourth member, refusing a missing
+/// class or one that is not an `Iterator` with PHP's `UnexpectedValueException` messages.
+fn restore_iterator_class_stmt() -> Stmt {
+    let class = || array_access(var_expr("data"), int_expr(3));
+    let refusal = |reason: &str| {
+        vec![throw_stmt(new_object_expr(
+            "UnexpectedValueException",
+            vec![binary_expr(
+                binary_expr(
+                    string_expr("Cannot deserialize ArrayObject with iterator class '"),
+                    BinOp::Concat,
+                    class(),
+                ),
+                BinOp::Concat,
+                string_expr(reason),
+            )],
+        ))]
+    };
+    if_stmt(
+        binary_expr(
+            function_call("array_key_exists", vec![int_expr(3), var_expr("data")]),
+            BinOp::And,
+            function_call("is_string", vec![class()]),
+        ),
+        vec![
+            if_stmt(
+                not_expr(function_call("class_exists", vec![class()])),
+                refusal("'; no such class exists"),
+                None,
+            ),
+            if_stmt(
+                not_expr(function_call("is_a", vec![class(), string_expr("Iterator"), bool_expr(true)])),
+                refusal("'; this class does not implement the Iterator interface"),
+                None,
+            ),
+            // Only ArrayIterator and its subclasses can back `getIterator()` here.
+            if_stmt(
+                function_call("is_a", vec![class(), string_expr("ArrayIterator"), bool_expr(true)]),
+                vec![property_assign_stmt(this_expr(), "iteratorClass", class())],
+                None,
+            ),
+        ],
+        None,
+    )
 }
 
 /// Declares private storage selectors whose EIR returns an attached cell without PHP references.
@@ -399,6 +464,38 @@ fn array_object_construct_body() -> Vec<Stmt> {
         ),
         property_assign_stmt(this_expr(), "flags", var_expr("flags")),
     ]
+}
+
+/// Builds `ArrayObject::__construct()`: PHP's `C` parameter check refuses an `$iteratorClass`
+/// that is not `ArrayIterator` or one of its subclasses with a `TypeError`, before any storage
+/// is replaced, then stores the class `getIterator()` instantiates.
+fn array_object_with_iterator_class_body() -> Vec<Stmt> {
+    let mut body = vec![
+        if_stmt(
+            not_expr(function_call(
+                "is_a",
+                vec![var_expr("iteratorClass"), string_expr("ArrayIterator"), bool_expr(true)],
+            )),
+            vec![throw_stmt(new_object_expr(
+                "TypeError",
+                vec![binary_expr(
+                    binary_expr(
+                        string_expr(
+                            "ArrayObject::__construct(): Argument #3 ($iteratorClass) must be a class name derived from ArrayIterator, ",
+                        ),
+                        BinOp::Concat,
+                        var_expr("iteratorClass"),
+                    ),
+                    BinOp::Concat,
+                    string_expr(" given"),
+                )],
+            ))],
+            None,
+        ),
+    ];
+    body.extend(array_object_construct_body());
+    body.push(property_assign_stmt(this_expr(), "iteratorClass", var_expr("iteratorClass")));
+    body
 }
 
 /// Builds the synthetic method body for array current.
@@ -555,7 +652,15 @@ fn array_copy_body() -> Vec<Stmt> {
 /// Builds the synthetic method body for array object get iterator.
 fn array_object_get_iterator_body() -> Vec<Stmt> {
     vec![
-        assign_stmt("it", new_object_expr("ArrayIterator", vec![empty_array_expr()])),
+        assign_stmt(
+            "it",
+            new_dynamic_object_expr(
+                property_access(this_expr(), "iteratorClass"),
+                "ArrayIterator",
+                "ArrayIterator",
+                vec![empty_array_expr(), int_expr(0)],
+            ),
+        ),
         assign_stmt("i", int_expr(0)),
         assign_stmt("limit", count_expr(keys_expr())),
         while_stmt(
