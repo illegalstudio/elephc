@@ -1703,7 +1703,7 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | Routine | What it does |
 |---|---|
 | `__rt_cstr` | Convert PHP string (ptr+len) to null-terminated C string |
-| `__rt_fopen` | Open file via target-aware `open()` handling, or return `-1` after emitting a suppressible warning for open failures and invalid modes |
+| `__rt_fopen` | Open files with target-specific flags. Plain-file modes `x` and `x+` use `O_CREAT \| O_EXCL` in a single open. Failures and invalid modes emit a suppressible warning and return `-1`. |
 | `__rt_fgets` | Read line from file descriptor |
 | `__rt_fgets_max` | Bounded line read used by `fgetcsv()`'s `$length`; `__rt_fgets` branches to it with no budget |
 | `__rt_csv_controls` | Validate the `$separator`, `$enclosure`, and `$escape` controls of the CSV functions and pack them into one control word; an invalid control returns a negative code and the call-site lowering raises PHP's `ValueError` |
