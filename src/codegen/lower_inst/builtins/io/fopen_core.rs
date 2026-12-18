@@ -17,9 +17,16 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     let filename_literal = optional_const_string_operand(ctx, filename)?;
     if let Some(path) = filename_literal.as_deref() {
         // A php://filter open that only reads goes to the run-time filter reader below, which
-        // builds php's whole read chain; other modes keep the literal write-chain stamping.
-        if path.starts_with("php://filter/") && !literal_fopen_mode_only_reads(ctx, mode)? {
-            return lower_literal_php_filter_fopen(ctx, inst, path);
+        // builds php's whole read chain; other modes keep the literal write-chain stamping, and
+        // a mode known only at run time chooses between the two when the call runs.
+        if path.starts_with("php://filter/") {
+            match optional_const_string_operand(ctx, mode)? {
+                Some(literal_mode) if !fopen_mode_only_reads(&literal_mode) => {
+                    return lower_literal_php_filter_fopen(ctx, inst, path);
+                }
+                Some(_) => {}
+                None => return lower_literal_php_filter_fopen_runtime_mode(ctx, inst, path),
+            }
         }
         // Other literal php:// URLs (stdin, memory, fd/N, ...) take the generic path below,
         // whose `__rt_fopen_maybe_phar` routes them to `__rt_fopen_php_url`.
@@ -71,11 +78,43 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     store_if_result(ctx, inst)
 }
 
-/// Returns whether a literal `fopen()` mode only reads: it names 'r' and none of 'w', 'a', '+'.
-fn literal_fopen_mode_only_reads(ctx: &FunctionContext<'_>, mode: ValueId) -> Result<bool> {
-    Ok(optional_const_string_operand(ctx, mode)?.is_some_and(|mode| {
-        mode.contains('r') && !mode.contains(['w', 'a', '+'])
-    }))
+/// Returns whether an `fopen()` mode only reads: it names 'r' and none of 'w', 'a', '+'. The
+/// run-time twin is `__rt_fopen_mode_only_reads`.
+fn fopen_mode_only_reads(mode: &str) -> bool {
+    mode.contains('r') && !mode.contains(['w', 'a', '+'])
+}
+
+/// Lowers `fopen("php://filter/...", $mode)` when only the URL is literal: a mode that only
+/// reads takes the run-time filter reader, any other mode the literal write-chain stamping.
+fn lower_literal_php_filter_fopen_runtime_mode(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    path: &str,
+) -> Result<()> {
+    let mode = expect_operand(inst, 1)?;
+    let stamp = ctx.next_label("php_filter_fopen_stamp");
+    let done = ctx.next_label("php_filter_fopen_done");
+    publish_literal_stream_decoders(ctx, path);
+    load_string_to_result(ctx, mode, "fopen mode")?;
+    abi::emit_call_label(ctx.emitter, "__rt_fopen_mode_only_reads");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz x0, {stamp}"));               // a writing mode keeps the literal stamping
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // does the mode only read?
+            ctx.emitter.instruction(&format!("jz {stamp}"));                    // a writing mode keeps the literal stamping
+        }
+    }
+    emit_runtime_fopen_literal_result(ctx, path, mode)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction(&format!("b {done}")),         // skip the stamping open
+        Arch::X86_64 => ctx.emitter.instruction(&format!("jmp {done}")),       // skip the stamping open
+    }
+    ctx.emitter.label(&stamp);
+    emit_literal_php_filter_fopen_result(ctx, inst, path)?;
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
 }
 
 /// Emits the boxed `fopen()` result for a compile-time literal path without storing it.
@@ -143,16 +182,27 @@ pub(super) fn lower_literal_php_filter_fopen(
     inst: &Instruction,
     path: &str,
 ) -> Result<()> {
+    emit_literal_php_filter_fopen_result(ctx, inst, path)?;
+    store_if_result(ctx, inst)
+}
+
+/// Emits the boxed result of a literal `php://filter` open through compile-time filter stamping:
+/// opens `resource=` and stamps the first filter on the requested chains, without storing it.
+fn emit_literal_php_filter_fopen_result(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    path: &str,
+) -> Result<()> {
     let Some((mode_bits, filter_id, resource)) = parse_php_filter_url(path) else {
         emit_fd_result(ctx, -1);
         box_stream_fd_or_false_result(ctx, "fopen_php_filter");
-        return store_if_result(ctx, inst);
+        return Ok(());
     };
     emit_literal_fopen_result(ctx, inst, &resource)?;
     if mode_bits != 0 {
         emit_php_filter_table_stamps(ctx, mode_bits, filter_id);
     }
-    store_if_result(ctx, inst)
+    Ok(())
 }
 
 /// Parses `php://filter/[read=|write=]filter/resource=path` for literal `fopen`.

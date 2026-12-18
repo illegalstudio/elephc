@@ -394,16 +394,20 @@ pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'
     publish_phar_bridge_entries(ctx, &entries);
 }
 
-/// Publishes the decoder entry points a literal stream URL reads through; the builtin's link
-/// requirements (`literal_stream_url_libraries`) link the same libraries.
+/// Publishes the decoder and phar entry points a literal stream URL reads through; the
+/// builtin's link requirements (`literal_stream_url_needs`) link the same libraries, and the
+/// program prologue publishes the TLS bridge whenever a requirement links it.
 pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
-    let (zlib, bz2) = crate::codegen_support::stream_filters::catalog::literal_stream_url_libraries(url);
+    let needs = crate::codegen_support::stream_filters::catalog::literal_stream_url_needs(url);
     let mut entries = Vec::new();
-    if zlib {
+    if needs.zlib {
         entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
     }
-    if bz2 {
+    if needs.bz2 {
         entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    }
+    if needs.phar {
+        entries.push(("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"));
     }
     publish_phar_bridge_entries(ctx, &entries);
 }

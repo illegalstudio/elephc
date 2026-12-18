@@ -1897,7 +1897,7 @@ fn build_phar(entries: &[TestPharEntry]) -> Vec<u8> {
 }
 
 /// Convenience over [`build_phar`] for plain uncompressed entries (mode 0644).
-fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let raw: Vec<TestPharEntry> = entries
         .iter()
         .map(|(name, content)| TestPharEntry {
@@ -1914,7 +1914,7 @@ fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
 /// PHP-created phar carries. The default `phar.require_hash=1` policy rejects an
 /// unsigned native phar, so prebuilt byte fixtures must be signed before a
 /// `phar://` read.
-fn write_signed_phar_fixture(path: &std::path::Path, bytes: &[u8]) {
+pub(crate) fn write_signed_phar_fixture(path: &std::path::Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
     let path_bytes = path.to_string_lossy();
     let signed = unsafe {
@@ -4766,7 +4766,7 @@ MYQgldWOaXCRMQsHgapn+orK7iF89zA+4UDACVNiHEYS9q8CGynLckruklWdiyi3
 
 /// Minimal one-shot HTTPS server for deterministic `https://` wrapper tests.
 /// Binds an ephemeral port and returns it alongside the handle.
-fn spawn_https_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
+pub(crate) fn spawn_https_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
     use std::io::{Read, Write};
     use std::sync::Arc;
 

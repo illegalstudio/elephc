@@ -13,6 +13,8 @@
 
 use crate::support::*;
 
+use super::streams::{build_minimal_phar, spawn_https_server, write_signed_phar_fixture};
+
 /// `compress.zlib://` follows gzread(): gzip members decode in order, trailing bytes that are not
 /// gzip are ignored, plain input passes through, and literal and run-time URLs behave alike.
 #[test]
@@ -352,4 +354,95 @@ COMPRESS.ZLIB://A.GZ
 COMPRESS.ZLIB://B.GZ
 "##
     );
+}
+
+/// A literal `php://filter` URL opened with a mode known only at run time picks its route when the
+/// call runs: a reading mode builds php's whole read chain, a writing mode keeps the write chain.
+#[test]
+fn test_runtime_php_filter_literal_url_with_runtime_mode() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+function path(string $name): string { return strrev(strrev($name)); }
+set_error_handler(function (int $level, string $message): bool { echo "[$level] $message\n"; return true; });
+file_put_contents("plain.txt", "Hello wrapped world\n");
+file_put_contents("raw.deflate", gzdeflate("inflated through the filter\n"));
+$read = path("r");
+echo stream_get_contents(fopen("php://filter/read=string.toupper|string.rot13/resource=plain.txt", $read));
+echo stream_get_contents(fopen("php://filter/read=zlib.inflate/resource=raw.deflate", $read));
+$h = fopen("php://filter/write=string.toupper/resource=out.txt", path("w"));
+fwrite($h, "written through the chain\n");
+fclose($h);
+echo file_get_contents("out.txt");
+$h = fopen("php://filter/read=string.toupper/resource=plain.txt", path("r+"));
+echo fread($h, 5), "\n";
+fclose($h);
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"URYYB JENCCRQ JBEYQ
+inflated through the filter
+WRITTEN THROUGH THE CHAIN
+HELLO
+"##
+    );
+}
+
+/// A literal wrapper URL whose resource is a `phar://` entry links and publishes the phar reader:
+/// `php://filter` reads the entry, and the compress wrappers fail like php, which cannot cast a
+/// phar stream to a descriptor. The lowercase scheme is used because elephc does not yet match
+/// `PHAR://` (#2919).
+#[test]
+fn test_runtime_wrappers_over_inner_phar_entry() {
+    let phar = build_minimal_phar(&[("hello.txt", b"Hello from phar!\n")]);
+    let path = std::env::temp_dir().join(format!("elephc_rtw_inner_{}.phar", std::process::id()));
+    write_signed_phar_fixture(&path, &phar);
+    let out = compile_and_run(&format!(
+        r##"<?php
+set_error_handler(function (int $level, string $message): bool {{
+    echo "[$level] ", str_replace("{p}", "P", $message), "\n";
+    return true;
+}});
+echo file_get_contents("php://filter/read=string.toupper/resource=phar://{p}/hello.txt");
+$h = fopen("php://filter/read=string.rot13/resource=phar://{p}/hello.txt", "r");
+echo fgets($h);
+fclose($h);
+var_dump(file_get_contents("compress.zlib://phar://{p}/hello.txt"));
+var_dump(fopen("compress.zlib://phar://{p}/hello.txt", "r"));
+var_dump(file_get_contents("compress.zlib://phar://{p}/nope.txt"));
+"##,
+        p = path.display()
+    ));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(
+        out,
+        r##"HELLO FROM PHAR!
+Uryyb sebz cune!
+[2] file_get_contents(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] file_get_contents(compress.zlib://phar://P/hello.txt): Failed to open stream: operation failed
+bool(false)
+[2] fopen(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] fopen(compress.zlib://phar://P/hello.txt): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(compress.zlib://phar://P/nope.txt): Failed to open stream: operation failed
+bool(false)
+"##
+    );
+}
+
+/// A literal wrapper URL whose resource is `https://` links and publishes the TLS bridge, so the
+/// inner request runs with the default context's ssl options.
+#[test]
+fn test_runtime_wrappers_over_inner_https_resource() {
+    let (_filter_server, filter_port) = spawn_https_server(b"filtered over https");
+    let (_zlib_server, zlib_port) = spawn_https_server(b"plain bytes over https");
+    let out = compile_and_run(&format!(
+        r##"<?php
+stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer", "0");
+stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer_name", "0");
+echo file_get_contents("php://filter/read=string.toupper/resource=https://127.0.0.1:{filter_port}/a.txt"), "\n";
+echo file_get_contents("compress.zlib://https://127.0.0.1:{zlib_port}/a.txt"), "\n";
+"##
+    ));
+    assert_eq!(out, "FILTERED OVER HTTPS\nplain bytes over https\n");
 }

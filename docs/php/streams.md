@@ -279,7 +279,8 @@ its TLS 1.2/1.3 policy internally.
 `compress.bzip2://` and `php://filter/.../resource=...` URLs at run time, so the URL can
 come from a variable. The wrappers nest (`compress.zlib://php://filter/...` warns like PHP
 that a filtered stream cannot be cast) and a `php://filter` resource can be any path or
-URL these readers open.
+URL these readers open, `https://` and `phar://` included. Like PHP, the compress wrappers
+refuse an inner `phar://` entry, which cannot be cast to a descriptor.
 
 - `compress.zlib://` follows `gzread()`: gzip members decode one after another, trailing
   bytes that are not gzip are ignored, and input without a gzip header passes through. A
@@ -308,7 +309,9 @@ Differences from PHP:
   a run-time read chain: they warn "Unable to create filter" and are skipped.
 - Writing through `compress.zlib://` or `compress.bzip2://`, and a run-time
   `php://filter` URL opened for writing, fail to open. A literal `php://filter` URL
-  opened for writing (or with `+`) still attaches its filters at compile time.
+  opened for writing (or with `+`) still attaches its first filter at compile time; when
+  only the mode is a variable, the choice between the two routes is made when the call
+  runs.
 - `stream_get_meta_data()` does not report these wrappers, and `include` of these URLs
   is not supported.
 - Only `file_get_contents()` and `fopen()` read through this layer so far: `file()`,

@@ -83,15 +83,22 @@ pub fn file_get_contents_requirements(
     }
 }
 
-/// Resolves the decoder libraries a literal `compress.*://` or `php://filter` URL reads through.
+/// Resolves the decoder libraries and bridges a literal `compress.*://` or `php://filter` URL
+/// reads through, its inner resource included.
 fn stream_decoder_requirements(url: &str) -> Vec<BuiltinRequirement> {
-    let (zlib, bz2) = crate::codegen_support::stream_filters::catalog::literal_stream_url_libraries(url);
+    let needs = crate::codegen_support::stream_filters::catalog::literal_stream_url_needs(url);
     let mut requirements = Vec::new();
-    if zlib {
+    if needs.zlib {
         requirements.push(BuiltinRequirement::SystemLibrary("z"));
     }
-    if bz2 {
+    if needs.bz2 {
         requirements.push(BuiltinRequirement::SystemLibrary("bz2"));
+    }
+    if needs.tls {
+        requirements.push(BuiltinRequirement::Bridge("elephc_tls"));
+    }
+    if needs.phar {
+        requirements.push(BuiltinRequirement::Bridge("elephc_phar"));
     }
     requirements
 }
@@ -346,6 +353,20 @@ mod tests {
                 "php://filter/read=string.toupper/resource=a.txt"
             )))
             .is_empty()
+        );
+        // An inner https:// or phar:// resource needs its bridge as well.
+        assert_eq!(
+            file_get_contents_requirements(&input(&literal(
+                "php://filter/resource=https://example.test/a.txt"
+            ))),
+            vec![BuiltinRequirement::Bridge("elephc_tls")]
+        );
+        assert_eq!(
+            fopen_requirements(&input(&literal("compress.zlib://phar://app.phar/a.gz"))),
+            vec![
+                BuiltinRequirement::SystemLibrary("z"),
+                BuiltinRequirement::Bridge("elephc_phar")
+            ]
         );
         let dynamic = [Expr::new(
             ExprKind::Variable("path".to_string()),

@@ -37,6 +37,7 @@ pub(super) const STREAM_TEXTS: &[(&str, &str)] = &[
     ("_stream_diag_cast_zlib", "Cannot represent a stream of type ZLIB as a File Descriptor\n"),
     ("_stream_diag_cast_bzip2", "Cannot represent a stream of type BZip2 as a File Descriptor\n"),
     ("_stream_diag_cast_memory", "Cannot represent a stream of type MEMORY as a File Descriptor\n"),
+    ("_stream_diag_cast_phar", "Cannot represent a stream of type phar stream as a File Descriptor\n"),
     ("_stream_diag_cast_filtered", "Cannot cast a filtered stream on this system\n"),
     ("_stream_diag_locate", "Unable to locate filter \""),
     ("_stream_diag_create_or_locate", "Unable to create or locate filter \""),
@@ -168,6 +169,7 @@ fn emit_ci_prefix_test(emitter: &mut Emitter, ptr: &str, len: &str, offset: usiz
 /// Emits every routine of the run-time stream layer for the active target.
 pub fn emit_stream_url_contents(emitter: &mut Emitter) {
     emit_url_kind(emitter);
+    emit_mode_only_reads(emitter);
     emit_quiet_plain_read(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_url_contents_x86_64(emitter);
@@ -178,6 +180,60 @@ pub fn emit_stream_url_contents(emitter: &mut Emitter) {
         emit_inner_read_aarch64(emitter);
         emit_url_fopen_aarch64(emitter);
     }
+}
+
+/// Emits `__rt_fopen_mode_only_reads`: AArch64 `x1`/`x2` (x86_64 `rax`/`rdx`) = an `fopen()`
+/// mode, result in `x0` (x86_64 `rax`): 1 when the mode has an 'r' and none of 'w', 'a' or '+',
+/// the modes a `php://filter` URL opens with a read chain only. Lowering calls it for a literal
+/// `php://filter` URL whose mode is known only at run time. A leaf clobbering `x9`-`x11`
+/// (x86_64 `rcx`, `r9`-`r11`).
+fn emit_mode_only_reads(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: fopen_mode_only_reads ---");
+    emitter.label_global("__rt_fopen_mode_only_reads");
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.instruction("mov x0, #0");                                      // no 'r' seen yet
+        emitter.instruction("mov x9, #0");                                      // mode scan index
+        emitter.label("__rt_fmor_scan");
+        emitter.instruction("cmp x9, x2");                                      // scanned the whole mode?
+        emitter.instruction("b.hs __rt_fmor_done");                             // x0 says whether an 'r' was seen
+        emitter.instruction("ldrb w10, [x1, x9]");                              // mode byte
+        emitter.instruction("add x9, x9, #1");                                  // advance the scan index
+        for letter in [b'w', b'a', b'+'] {
+            emitter.instruction(&format!("cmp w10, #{letter}"));                // 'w', 'a' or '+' opens a write chain?
+            emitter.instruction("b.eq __rt_fmor_writes");                       // the mode writes
+        }
+        emitter.instruction("cmp w10, #0x72");                                  // 'r'?
+        emitter.instruction("cset x11, eq");                                    // 1 when this byte is 'r'
+        emitter.instruction("orr x0, x0, x11");                                 // remember an 'r'
+        emitter.instruction("b __rt_fmor_scan");                                // keep scanning
+        emitter.label("__rt_fmor_writes");
+        emitter.instruction("mov x0, #0");                                      // a writing mode does not only read
+        emitter.label("__rt_fmor_done");
+        emitter.instruction("ret");                                             // x0 = 1 for a reading-only mode
+        return;
+    }
+    emitter.instruction("mov r10, rax");                                        // mode pointer
+    emitter.instruction("xor eax, eax");                                        // no 'r' seen yet
+    emitter.instruction("xor r9d, r9d");                                        // mode scan index
+    emitter.label("__rt_fmor_scan_x86");
+    emitter.instruction("cmp r9, rdx");                                         // scanned the whole mode?
+    emitter.instruction("jae __rt_fmor_done_x86");                              // rax says whether an 'r' was seen
+    emitter.instruction("movzx ecx, BYTE PTR [r10 + r9]");                      // mode byte
+    emitter.instruction("inc r9");                                              // advance the scan index
+    for letter in [b'w', b'a', b'+'] {
+        emitter.instruction(&format!("cmp ecx, {letter}"));                     // 'w', 'a' or '+' opens a write chain?
+        emitter.instruction("je __rt_fmor_writes_x86");                         // the mode writes
+    }
+    emitter.instruction("xor r11d, r11d");                                      // assume this byte is not 'r'
+    emitter.instruction("cmp ecx, 0x72");                                       // 'r'?
+    emitter.instruction("sete r11b");                                           // 1 when this byte is 'r'
+    emitter.instruction("or rax, r11");                                         // remember an 'r'
+    emitter.instruction("jmp __rt_fmor_scan_x86");                              // keep scanning
+    emitter.label("__rt_fmor_writes_x86");
+    emitter.instruction("xor eax, eax");                                        // a writing mode does not only read
+    emitter.label("__rt_fmor_done_x86");
+    emitter.instruction("ret");                                                 // rax = 1 for a reading-only mode
 }
 
 /// Emits `__rt_stream_url_kind`: AArch64 `x1`/`x2` (x86_64 `rax`/`rdx`) in, kind out in `x0`
@@ -383,7 +439,7 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, #1");                                          // an inner zlib stream?
     emitter.instruction("b.eq __rt_suc_cast_zlib");                             // zlib streams never cast
     emitter.instruction("cmp x9, #2");                                          // an inner bzip2 stream?
-    emitter.instruction("b.ne __rt_suc_decode");                                // other inner streams decode
+    emitter.instruction("b.ne __rt_suc_not_bzip2");                             // no: check for an inner phar stream
     emitter.instruction(&format!("ldr x10, [sp, #{C_KIND}]"));                  // reload the outer wrapper kind
     emitter.instruction("cmp x10, #2");                                         // bzip2 over bzip2?
     emitter.instruction("b.ne __rt_suc_decode");                                // the zlib wrapper reads php's seekable copy
@@ -402,6 +458,16 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_zlib"),
     ]);
     emitter.instruction("b __rt_suc_fail");                                     // a zlib stream cannot be cast
+    emitter.label("__rt_suc_not_bzip2");
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // reload the inner path
+    emit_ci_prefix_test(emitter, "x1", "x2", 0, "phar://", "__rt_suc_decode");
+    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // inner bytes are not needed
+    emitter.instruction("bl __rt_heap_free_safe");                              // release them
+    emit_diag(emitter, &[
+        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_phar"),
+    ]);
+    emitter.instruction("b __rt_suc_fail");                                     // a phar stream cannot be cast
 
     // -- decode the inner bytes; a program without the library cannot open the wrapper --
     emitter.label("__rt_suc_decode");
@@ -563,7 +629,7 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r9, 1");                                           // an inner zlib stream?
     emitter.instruction("je __rt_suc_cast_zlib_x86");                           // zlib streams never cast
     emitter.instruction("cmp r9, 2");                                           // an inner bzip2 stream?
-    emitter.instruction("jne __rt_suc_decode_x86");                             // other inner streams decode
+    emitter.instruction("jne __rt_suc_not_bzip2_x86");                          // no: check for an inner phar stream
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_KIND}], 2"));         // bzip2 over bzip2?
     emitter.instruction("jne __rt_suc_decode_x86");                             // the zlib wrapper reads php's seekable copy
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // inner bytes are not needed
@@ -581,6 +647,17 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_zlib"),
     ]);
     emitter.instruction("jmp __rt_suc_fail_x86");                               // a zlib stream cannot be cast
+    emitter.label("__rt_suc_not_bzip2_x86");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // reload the inner path pointer
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // reload the inner path length
+    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "phar://", "__rt_suc_decode_x86");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // inner bytes are not needed
+    emitter.instruction("call __rt_heap_free_safe");                            // release them
+    emit_diag(emitter, &[
+        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_phar"),
+    ]);
+    emitter.instruction("jmp __rt_suc_fail_x86");                               // a phar stream cannot be cast
 
     // -- decode the inner bytes; a program without the library cannot open the wrapper --
     emitter.label("__rt_suc_decode_x86");
@@ -1110,11 +1187,11 @@ pub(crate) fn emit_fgc_url_hook(emitter: &mut Emitter) {
         emitter.label("__rt_fgc_url_hook_skip");
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame pointer and return address
     } else {
+        emitter.instruction("push rbp");                                        // preserve the caller frame pointer and align the calls
+        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
         emitter.instruction("call __rt_stream_url_kind");                       // r8 = wrapper kind of the path
         emitter.instruction("test r8, r8");                                     // a wrapped URL?
         emitter.instruction("jz __rt_fgc_url_hook_skip_x86");                   // no: the scheme dispatch below
-        emitter.instruction("push rbp");                                        // preserve the caller frame pointer and align the call
-        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
         abi::emit_symbol_address(emitter, "rdi", "_stream_fn_file_get_contents");
         abi::emit_load_int_immediate(emitter, "rsi", name_len);
         emitter.instruction("xor ecx, ecx");                                    // an outer open warns on failure
@@ -1122,6 +1199,7 @@ pub(crate) fn emit_fgc_url_hook(emitter: &mut Emitter) {
         emitter.instruction("pop rbp");                                         // restore the caller frame pointer
         emitter.instruction("ret");                                             // return the wrapper's bytes
         emitter.label("__rt_fgc_url_hook_skip_x86");
+        emitter.instruction("pop rbp");                                         // restore the caller frame pointer for the dispatch below
     }
 }
 
@@ -1141,7 +1219,9 @@ pub(crate) fn emit_fopen_url_hook(emitter: &mut Emitter) {
         emitter.instruction("b __rt_stream_url_fopen");                         // open the wrapper with x0 = kind
         emitter.label("__rt_fopen_url_hook_plain");
     } else {
+        emitter.instruction("push rbp");                                        // align the stack for the probe call
         emitter.instruction("call __rt_stream_url_kind");                       // r8 = wrapper kind of the path
+        emitter.instruction("pop rbp");                                         // restore the entry stack for both continuations
         emitter.instruction("test r8, r8");                                     // a wrapped URL?
         emitter.instruction("jnz __rt_stream_url_fopen");                       // open the wrapper with r8 = kind
     }
