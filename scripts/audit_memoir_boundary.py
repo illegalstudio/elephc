@@ -3181,8 +3181,14 @@ MIGRATED_SOURCE_CONTRACTS = {
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_load_entry_field(",
             "hash_payload::emit_classify_for_copy(",
+            "payload.emit_clone_reference_for_insert(emitter);",
         ),
+        "production_forbidden": ("__rt_reference_cell_clone",),
         "forbidden": ("[x0, #8]", "[x10, #16]", "[r10 + 8]", "[rcx + 16]"),
+    },
+    "src/codegen_support/runtime/arrays/hash_chunk.rs": {
+        "required": ("emit_acquire_staged_reference_aware_value(emitter,",),
+        "production_forbidden": ("__rt_reference_cell_clone", "__rt_incref"),
     },
     "src/codegen_support/runtime/arrays/array_hash_union.rs": {
         "required": ("hash_payload::emit_classify_for_copy(",),
@@ -3214,9 +3220,12 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_reverse_boxed.rs": {
         "required": (
+            "mixed_boxing::emit_acquire_prepared(",
+            "reference_cells::emit_clone_owner(",
             "container_header::emit_load_count(",
             "hash_layout::emit_order_edge(",
         ),
+        "production_forbidden": ("__rt_reference_cell_clone", "__rt_incref"),
         "forbidden": (
             'instruction("mov r10, QWORD PTR [rdi]")',
             'instruction("mov rdi, QWORD PTR [rdi]")',
@@ -3317,9 +3326,12 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_merge_boxed.rs": {
         "required": (
+            "mixed_boxing::emit_acquire_prepared(",
+            "reference_cells::emit_clone_owner(",
             "elephc_memoir::emit_compare_value_tag_range(",
             "elephc_memoir::ARRAY_VALUE_TAGS",
         ),
+        "production_forbidden": ("__rt_reference_cell_clone", "__rt_incref"),
     },
     "src/codegen_support/runtime/arrays/array_map_boxed.rs": {
         "required": (

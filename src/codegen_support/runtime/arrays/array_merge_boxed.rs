@@ -97,14 +97,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
 
     // -- preserve value ownership and PHP merge key rules --
     emitter.label("__rt_array_merge_boxed_value");
-    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // an existing Mixed cell already has the correct representation
-    emitter.instruction("b.ne __rt_array_merge_boxed_box");                     // raw values need an independently owned box
-    emitter.instruction("mov x0, x1");                                          // borrow the source Mixed cell
-    emitter.instruction("bl __rt_incref");                                      // acquire exactly one reference for the result
-    emitter.instruction("b __rt_array_merge_boxed_key");                        // avoid nesting a second Mixed wrapper
-    emitter.label("__rt_array_merge_boxed_box");
-    // Persist strings and retain other heap-backed payloads
-    mixed_boxing::emit_prepared(emitter);
+    mixed_boxing::emit_acquire_prepared(emitter, "__rt_array_merge_boxed_box", "__rt_array_merge_boxed_key");
     emitter.label("__rt_array_merge_boxed_key");
     emitter.instruction("mov x3, x0");                                          // transfer this owned cell to the result entry
     emitter.instruction("ldp x1, x2, [sp, #64]");                               // reload the source key
@@ -122,8 +115,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_merge_boxed_loop");                       // copy the next live source entry
 
     emitter.label("__rt_array_merge_boxed_reference");
-    emitter.instruction("mov x0, x1");                                          // pass the borrowed cell to the singleton-aware clone
-    emitter.instruction("bl __rt_reference_cell_clone");                        // separate an unaliased cell, share a live reference
+    elephc_memoir::reference_cells::emit_clone_owner(emitter, "x1");
     emitter.instruction("mov x3, x0");                                          // transfer the cloned or shared cell as the entry value
     emitter.instruction("ldp x1, x2, [sp, #64]");                               // reload the source key
     emitter.instruction("cmn x2, #1");                                          // integer keys are always renumbered
@@ -241,14 +233,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
 
     // -- acquire a value owner and apply PHP merge key rules --
     emitter.label("__rt_array_merge_boxed_value");
-    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED); // existing Mixed cells can be shared directly
-    emitter.instruction("jne __rt_array_merge_boxed_box");                      // raw values need a new tagged box
-    emitter.instruction("mov rax, rdi");                                        // use the retain helper's result-register input ABI
-    emitter.instruction("call __rt_incref");                                    // acquire exactly one result reference
-    emitter.instruction("jmp __rt_array_merge_boxed_key");                      // avoid creating a redundant nested wrapper
-    emitter.label("__rt_array_merge_boxed_box");
-    // Persist strings and retain heap-backed raw payloads
-    mixed_boxing::emit_prepared(emitter);
+    mixed_boxing::emit_acquire_prepared(emitter, "__rt_array_merge_boxed_box", "__rt_array_merge_boxed_key");
     emitter.label("__rt_array_merge_boxed_key");
     emitter.instruction("mov rcx, rax");                                        // transfer this owned cell into the result
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // reload the source key's low word
@@ -266,8 +251,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_merge_boxed_loop");                     // copy the next live source entry
 
     emitter.label("__rt_array_merge_boxed_reference");
-    emitter.instruction("mov rax, rdi");                                        // pass the borrowed cell to the singleton-aware clone
-    emitter.instruction("call __rt_reference_cell_clone");                      // separate an unaliased cell, share a live reference
+    elephc_memoir::reference_cells::emit_clone_owner(emitter, "rdi");
     emitter.instruction("mov rcx, rax");                                        // transfer the cloned or shared cell as the entry value
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // reload the source key's low word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 80]");                       // reload its integer marker or string length

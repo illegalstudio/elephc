@@ -25,6 +25,7 @@
 //!   same way the container its values came from is.
 
 use crate::codegen_support::emit::Emitter;
+use elephc_memoir::values::hash_payload::emit_acquire_staged_reference_aware_value;
 use crate::codegen_support::platform::Arch;
 
 /// hash_chunk: split an associative array into an indexed array of owned hash chunks.
@@ -91,35 +92,7 @@ pub fn emit_hash_chunk(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #40]");                                  // a fresh chunk holds no entries yet
 
     emitter.label("__rt_hash_chunk_have_chunk");
-    // -- the chunk becomes a new owner of this value, so take a reference for it --
-    emitter.instruction("ldr x9, [sp, #88]");                                   // reload the value runtime tag
-    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("b.eq __rt_hash_chunk_string");                         // strings need an independent heap copy
-    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
-    emitter.instruction("b.lt __rt_hash_chunk_insert");                         // scalar values need no retain
-    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
-    emitter.instruction("b.eq __rt_hash_chunk_value_ref");                      // runtime descriptors need retains; static descriptors are ignored by incref
-    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
-    emitter.instruction("b.eq __rt_hash_chunk_reference_cell");                 // singleton cells separate while externally aliased reference sets remain shared
-    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
-    emitter.instruction("b.gt __rt_hash_chunk_insert");                         // non-heap tags need no retain
-    emitter.label("__rt_hash_chunk_value_ref");
-    emitter.instruction("ldr x0, [sp, #72]");                                   // load the heap-backed value pointer
-    emitter.instruction("bl __rt_incref");                                      // retain the heap-backed value for this chunk
-    emitter.instruction("b __rt_hash_chunk_insert");                            // continue to insertion
-    emitter.label("__rt_hash_chunk_reference_cell");
-    emitter.instruction("ldr x0, [sp, #72]");                                   // pass the source managed cell to reference-aware cloning
-    emitter.instruction("bl __rt_reference_cell_clone");                        // copy a singleton cell or retain an externally aliased reference set
-    emitter.instruction("str x0, [sp, #72]");                                   // publish the owned cloned or retained cell
-    emitter.instruction("b __rt_hash_chunk_insert");                            // continue to insertion
-
-    emitter.label("__rt_hash_chunk_string");
-    emitter.instruction("ldr x1, [sp, #72]");                                   // load the string pointer
-    emitter.instruction("ldr x2, [sp, #80]");                                   // load the string length
-    emitter.instruction("bl __rt_str_persist");                                 // copy the string into an independent heap block, x1 = new pointer
-    emitter.instruction("str x1, [sp, #72]");                                   // save the persisted string pointer
-    emitter.instruction("str x2, [sp, #80]");                                   // save the string length
-
+    emit_acquire_staged_reference_aware_value(emitter, 72, "__rt_hash_chunk", "__rt_hash_chunk_insert");
     emitter.label("__rt_hash_chunk_insert");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the preserve_keys flag
     emitter.instruction("cbnz x9, __rt_hash_chunk_source_key");                 // keep the source key when the flag is set
@@ -222,35 +195,7 @@ fn emit_hash_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // a fresh chunk holds no entries yet
 
     emitter.label("__rt_hash_chunk_have_chunk");
-    // -- the chunk becomes a new owner of this value, so take a reference for it --
-    emitter.instruction("mov r10, QWORD PTR [rbp - 96]");                       // reload the value runtime tag
-    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("je __rt_hash_chunk_string");                           // strings need an independent heap copy
-    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
-    emitter.instruction("jl __rt_hash_chunk_insert");                           // scalar values need no retain
-    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
-    emitter.instruction("je __rt_hash_chunk_value_ref");                        // runtime descriptors need retains; static descriptors are ignored by incref
-    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
-    emitter.instruction("je __rt_hash_chunk_reference_cell");                   // singleton cells separate while externally aliased reference sets remain shared
-    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
-    emitter.instruction("jg __rt_hash_chunk_insert");                           // non-heap tags need no retain
-    emitter.label("__rt_hash_chunk_value_ref");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // load the heap-backed value pointer into the incref input register
-    emitter.instruction("call __rt_incref");                                    // retain the heap-backed value for this chunk
-    emitter.instruction("jmp __rt_hash_chunk_insert");                          // continue to insertion
-    emitter.label("__rt_hash_chunk_reference_cell");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // pass the source managed cell to reference-aware cloning
-    emitter.instruction("call __rt_reference_cell_clone");                      // copy a singleton cell or retain an externally aliased reference set
-    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // publish the owned cloned or retained cell
-    emitter.instruction("jmp __rt_hash_chunk_insert");                          // continue to insertion
-
-    emitter.label("__rt_hash_chunk_string");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // load the string pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // load the string length
-    emitter.instruction("call __rt_str_persist");                               // copy the string into an independent heap block, rax = new pointer
-    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save the persisted string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 88], rdx");                       // save the string length
-
+    emit_acquire_staged_reference_aware_value(emitter, 80, "__rt_hash_chunk", "__rt_hash_chunk_insert");
     emitter.label("__rt_hash_chunk_insert");
     emitter.instruction("cmp QWORD PTR [rbp - 24], 0");                         // reload the preserve_keys flag
     emitter.instruction("jne __rt_hash_chunk_source_key");                      // keep the source key when the flag is set

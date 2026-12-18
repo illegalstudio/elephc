@@ -144,12 +144,7 @@ pub fn emit_hash_spread(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_spread_insert");                           // scalars are ready to insert
 
     emitter.label("__rt_hash_spread_value_reference");
-    emitter.instruction("ldr x0, [sp, #48]");                                   // load the borrowed managed reference cell pointer
-    emitter.instruction("bl __rt_reference_cell_clone");                        // separate an unaliased cell, share a live reference
-    emitter.instruction("str xzr, [sp, #56]");                                  // reference entries carry no high payload word
-    emitter.instruction("mov x3, x0");                                          // use the cloned or shared cell as the entry value
-    emitter.instruction("mov x4, xzr");                                         // clear the reference entry's high payload word
-    emitter.instruction("ldr x5, [sp, #64]");                                   // reload the managed reference runtime tag
+    payload.emit_clone_reference_for_insert(emitter);
     emitter.instruction("b __rt_hash_spread_insert");                           // insert the retained reference cell
 
     emitter.label("__rt_hash_spread_value_str");
@@ -313,12 +308,7 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // scalars are ready to insert
 
     emitter.label("__rt_hash_spread_x86_value_reference");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the borrowed managed reference cell pointer
-    emitter.instruction("call __rt_reference_cell_clone");                      // separate an unaliased cell, share a live reference
-    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // reference entries carry no high payload word
-    emitter.instruction("mov rcx, rax");                                        // use the cloned or shared cell as the entry value
-    emitter.instruction("xor r8d, r8d");                                        // clear the reference entry's high payload word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the managed reference runtime tag
+    payload.emit_clone_reference_for_insert(emitter);
     emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // insert the retained reference cell
 
     emitter.label("__rt_hash_spread_x86_value_str");
