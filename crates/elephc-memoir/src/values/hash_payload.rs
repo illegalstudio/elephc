@@ -10,6 +10,8 @@
 
 use crate::{abi, Arch, Emitter};
 
+pub use crate::incref::emit_retain_staged_pointer;
+
 /// Encoding used by the source container's runtime payload tag.
 #[derive(Clone, Copy)]
 pub enum PayloadTagEncoding {
@@ -232,27 +234,9 @@ fn emit_writeback_string(emitter: &mut impl Emitter, low: usize, store: StringSl
     }
 }
 
-/// Retains a pointer in a staged frame slot without altering its physical payload.
-pub fn emit_retain_staged_pointer(emitter: &mut impl Emitter, low: usize) {
-    emit_load_staged_pointer(emitter, low);
-    abi::emit_call_label(emitter, "__rt_incref");
-}
-
-/// Loads the staged low word into the runtime's native owner argument register.
-fn emit_load_staged_pointer(emitter: &mut impl Emitter, low: usize) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x0, [sp, #{low}]"));              // load the borrowed ARM child
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {low}]"));  // load the borrowed x86 child
-        }
-    }
-}
-
 /// Clones the staged reference, leaving the acquired cell in the result register.
 fn emit_clone_staged_reference(emitter: &mut impl Emitter, low: usize) {
-    emit_load_staged_pointer(emitter, low);
+    crate::incref::load_staged_pointer(emitter, low);
     let result = emitter.int_result_reg();
     crate::reference_cells::emit_clone_owner(emitter, result);
 }

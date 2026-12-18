@@ -9,6 +9,7 @@
 //!   becomes empty; every other concrete tag becomes a one-element Mixed array.
 
 use elephc_memoir::values::mixed_boxing::{self, TagWidth};
+use elephc_memoir::incref;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -47,8 +48,7 @@ fn emit_mixed_cast_array_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate fresh COW indexed storage for the scalar cast
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the array pointer across source retention
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source Mixed cell that becomes element zero
-    emitter.instruction("bl __rt_incref");                                      // give the destination array its own Mixed-cell reference
+    incref::emit_retain_staged_pointer(emitter, 0);
     emitter.instruction("ldr x0, [sp, #32]");                                   // pass the fresh indexed array to its consuming writer
     emitter.instruction("mov x1, #0");                                          // scalar casts always use integer key zero
     emitter.instruction("ldr x2, [sp, #0]");                                    // transfer the retained source cell into element zero
@@ -120,8 +120,7 @@ fn emit_mixed_cast_array_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate fresh COW indexed storage for the scalar cast
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the array pointer across source retention
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source Mixed cell that becomes element zero
-    emitter.instruction("call __rt_incref");                                    // give the destination array its own Mixed-cell reference
+    incref::emit_retain_staged_pointer(emitter, 8);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass the fresh indexed array to its consuming writer
     emitter.instruction("xor esi, esi");                                        // scalar casts always use integer key zero
     emitter.instruction("mov rdx, QWORD PTR [rbp - 8]");                        // transfer the retained source cell into element zero

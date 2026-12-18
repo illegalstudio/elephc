@@ -380,6 +380,43 @@ pub fn emit_append_reserved_word(emitter: &mut impl Emitter) {
     }
 }
 
+/// Appends a borrowed word to a private, preallocated ARM64 result array.
+pub fn emit_append_borrowed_word_aarch64(
+    emitter: &mut impl Emitter, value: &str, array_slot: usize, value_slot: usize,
+) {
+    crate::incref::emit_stage_retained_pointer(emitter, value, value_slot);
+    emitter.emit_load_temporary_stack_slot("x1", value_slot);
+    emitter.emit_load_temporary_stack_slot("x0", array_slot);
+    emitter.emit_call_label("__rt_array_push_int");
+}
+
+/// Appends a prepared borrowed word and publishes the possibly replaced x86-64 result array.
+pub fn emit_append_refcounted_frame_word_x86_64(emitter: &mut impl Emitter, array_slot: usize) {
+    emitter.emit_call_label("__rt_array_push_refcounted");
+    emitter.store_at_offset("rax", array_slot);
+}
+
+/// Appends the borrowed refcounted value returned by a successful hash lookup.
+pub fn emit_append_refcounted_lookup_value(emitter: &mut impl Emitter, array_slot: usize) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_push_reg("x1");
+            emitter.emit_load_temporary_stack_slot("x0", 0);
+            crate::incref::emit_retain_pointer(emitter, "x0");
+            emitter.emit_load_temporary_stack_slot("x0", array_slot + 16);
+            emitter.emit_load_temporary_stack_slot("x1", 0);
+            emitter.emit_call_label("__rt_array_push_int");
+            emitter.emit_release_temporary_stack(16);
+        }
+        Arch::X86_64 => {
+            emitter.emit_reg_move("r10", "rdi");
+            emitter.load_at_offset("rdi", array_slot);
+            emitter.emit_reg_move("rsi", "r10");
+            emit_append_refcounted_frame_word_x86_64(emitter, array_slot);
+        }
+    }
+}
+
 /// Prepares a unique indexed array for a writable element address.
 pub fn emit_prepare_address_aarch64(
     emitter: &mut impl Emitter, wide: bool, labels: [&str; 5],

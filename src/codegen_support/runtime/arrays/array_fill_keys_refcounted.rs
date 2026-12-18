@@ -10,6 +10,7 @@
 
 use elephc_memoir::values::packed_slots;
 
+use elephc_memoir::incref;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -60,9 +61,7 @@ pub fn emit_array_fill_keys_refcounted(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #40]");                                   // preserve key pointer across incref
     emitter.instruction("str x2, [sp, #48]");                                   // preserve key length across incref
     emitter.instruction("ldr x3, [sp, #8]");                                    // reload borrowed fill payload
-    emitter.instruction("str x3, [sp, #56]");                                   // preserve borrowed fill payload across incref
-    emitter.instruction("mov x0, x3");                                          // move borrowed fill payload into incref argument register
-    emitter.instruction("bl __rt_incref");                                      // retain borrowed fill payload before hash_set takes ownership
+    incref::emit_stage_retained_pointer(emitter, "x3", 56);
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload result hash pointer
     emitter.instruction("ldr x1, [sp, #40]");                                   // restore key pointer
     emitter.instruction("ldr x2, [sp, #48]");                                   // restore key length
@@ -120,8 +119,7 @@ fn emit_array_fill_keys_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_normalize_key");                        // normalize numeric-string keys to PHP integer array keys
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the normalized key low word across the incref helper call
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // preserve the normalized key high word across the incref helper call
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // move the borrowed heap payload into the x86_64 incref input register
-    emitter.instruction("call __rt_incref");                                    // retain the borrowed heap payload before the associative-array insert helper becomes an owner
+    incref::emit_retain_staged_pointer(emitter, 16);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the destination associative-array pointer before inserting the current key/value pair
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // restore the current key pointer after the incref helper clobbered caller-saved registers
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // restore the current key length after the incref helper clobbered caller-saved registers
