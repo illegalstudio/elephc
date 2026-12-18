@@ -42,6 +42,7 @@ pub mod diagnostic_buffer;
 pub mod fd_tables;
 pub mod stream_scratch;
 pub mod stream_decode_buffer;
+pub mod stream_opened;
 pub mod ini_arena;
 pub mod stream_registry;
 pub mod stream_state;

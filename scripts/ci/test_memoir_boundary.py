@@ -996,6 +996,7 @@ for symbol in [
             "_user_wrapper_vtable_ptrs",
             "_user_wrapper_context_ptrs",
             "_user_filter_vtable_ptrs",
+            "_stream_opened",
         ):
             with self.subTest(symbol=symbol):
                 source = f'abi::emit_symbol_address(emitter, "x9", "{symbol}");'

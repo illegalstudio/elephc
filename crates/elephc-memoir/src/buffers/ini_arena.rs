@@ -40,6 +40,10 @@ pub enum IniArenaCond {
     Hi,
     /// Unsigned greater than or equal.
     Hs,
+    /// Unsigned less than.
+    Lo,
+    /// Unsigned less than or equal.
+    Ls,
 }
 
 /// The compiler's target-aware primitive assembler for an INI arena routine.
@@ -70,8 +74,14 @@ pub trait IniArenaAsm {
     fn add(&mut self, dst: &str, src: &str);
     /// Adds an immediate.
     fn addi(&mut self, dst: &str, amount: u32);
+    /// Shifts one register left by a constant number of bits.
+    fn shl(&mut self, dst: &str, bits: u32);
     /// Applies a bit mask.
     fn and(&mut self, dst: &str, src: &str);
+    /// Copies a byte span between already valid buffers.
+    fn append_bytes(&mut self, dst: &str, index: &str, src: &str, count: &str, scratch: [&str; 2]);
+    /// Writes one zero-padding byte to a buffer.
+    fn strb(&mut self, src: &str, base: &str, index: &str);
     /// Branches after comparing registers.
     fn br(&mut self, condition: IniArenaCond, left: &str, right: &str, label: &str);
     /// Branches after comparing an immediate.
@@ -105,6 +115,132 @@ const CHUNK_SLOT: usize = 24;
 const NEXT_SLOT: usize = 16;
 const CHUNK_HEADER: u32 = 16;
 const CHUNK_MIN: i64 = 4096;
+
+/// Allocates and zeros one complete parse context before it is exposed to parser actions.
+pub fn emit_allocate_context(a: &mut impl IniArenaAsm, bytes: usize) {
+    let [zero, ..] = a.temps();
+    let ret = a.result();
+    a.li(ret, bytes as i64);
+    a.host().emit_call_label("__rt_heap_alloc");
+    a.store(ret, CONTEXT_SLOT);
+    a.li(zero, 0);
+    for word in (0..bytes).step_by(8) {
+        a.store_word(zero, ret, word);
+    }
+}
+
+/// Allocates the requested byte count and publishes its owner in a context word.
+pub fn emit_allocate_into(a: &mut impl IniArenaAsm, word: usize) {
+    let [context, ..] = a.temps();
+    let ret = a.result();
+    a.host().emit_call_label("__rt_heap_alloc");
+    a.load(context, CONTEXT_SLOT);
+    a.store_word(ret, context, word);
+}
+
+/// Retires a transferred input byte owner once parsing no longer reads its original storage.
+pub fn emit_release_transferred_input(
+    a: &mut impl IniArenaAsm, input_slot: usize, owned_slot: usize, kept: &str,
+) {
+    let [scratch, ..] = a.temps();
+    let ret = a.result();
+    a.load(scratch, owned_slot);
+    a.bri(IniArenaCond::Eq, scratch, 0, kept);
+    a.load(ret, input_slot);
+    a.host().emit_call_label("__rt_heap_free_safe");
+    a.li(scratch, 0);
+    a.store(scratch, owned_slot);
+    a.label(kept);
+}
+
+/// Copies the source into an owned input buffer and clears the scanner's lookahead padding.
+pub fn emit_copy_padded_input(
+    a: &mut impl IniArenaAsm,
+    layout: IniArenaLayout,
+    input_slot: usize,
+    len_slot: usize,
+    owned_slot: usize,
+    padding: usize,
+) {
+    let [t0, t1, t2, t3, t4, t5] = a.temps();
+    let ret = a.result();
+    a.note("-- the input, then zero bytes the scanner may look at past its end --");
+    a.load(ret, len_slot);
+    a.addi(ret, padding as u32);
+    emit_allocate_into(a, layout.input);
+    a.load(t0, CONTEXT_SLOT);
+    a.load_word(t0, t0, layout.input);
+    a.li(t1, 0);
+    a.load(t3, input_slot);
+    a.load(t2, len_slot);
+    a.append_bytes(t0, t1, t3, t2, [t4, t5]);
+    a.li(t2, 0);
+    a.li(t3, 0);
+    a.label("pad");
+    a.strb(t2, t0, t1);
+    a.addi(t1, 1);
+    a.addi(t3, 1);
+    a.bri(IniArenaCond::Lo, t3, padding as i64, "pad");
+    a.note("-- the copy is made: an input handed over is not needed any more --");
+    emit_release_transferred_input(a, input_slot, owned_slot, "copied_input_kept");
+}
+
+/// Reserves the scanner's nested-state stack with its existing headroom.
+pub fn emit_allocate_scanner_stack(a: &mut impl IniArenaAsm, len_slot: usize, layout: IniArenaLayout) {
+    let ret = a.result();
+    a.note("-- the scanner's state stack: one byte per nested state --");
+    a.load(ret, len_slot);
+    a.addi(ret, 16);
+    emit_allocate_into(a, layout.scanner_stack);
+}
+
+/// Reserves both parser stacks from the grammar's maximum depth and its semantic-value width.
+pub fn emit_allocate_parser_stacks(
+    a: &mut impl IniArenaAsm,
+    layout: IniArenaLayout,
+    len_slot: usize,
+    capacity_slot: usize,
+    maximum_depth: i64,
+    value_shift: u32,
+) {
+    let [t0, t1, ..] = a.temps();
+    let ret = a.result();
+    a.note("-- the parser's stacks: min(YYMAXDEPTH, 4 * len + 16) entries --");
+    a.load(t0, len_slot);
+    a.shl(t0, 2);
+    a.addi(t0, 16);
+    a.li(t1, maximum_depth);
+    a.br(IniArenaCond::Ls, t0, t1, "capacity");
+    a.mov(t0, t1);
+    a.label("capacity");
+    a.store(t0, capacity_slot);
+    a.mov(ret, t0);
+    a.shl(ret, 3);
+    emit_allocate_into(a, layout.state_stack);
+    a.note("-- one more value entry: a reduction of an empty rule reads $1 past the top --");
+    a.load(ret, capacity_slot);
+    a.addi(ret, 1);
+    a.shl(ret, value_shift);
+    emit_allocate_into(a, layout.value_stack);
+}
+
+/// Publishes the newly allocated result hash as an owner of the parse context.
+pub fn emit_publish_result(a: &mut impl IniArenaAsm, layout: IniArenaLayout) {
+    let [context, ..] = a.temps();
+    let ret = a.result();
+    a.load(context, CONTEXT_SLOT);
+    a.store_word(ret, context, layout.result);
+}
+
+/// Transfers the completed result hash out of the parse context before releasing the context.
+pub fn emit_take_result(a: &mut impl IniArenaAsm, layout: IniArenaLayout, destination_slot: usize) {
+    let [context, value, zero, ..] = a.temps();
+    a.load(context, CONTEXT_SLOT);
+    a.load_word(value, context, layout.result);
+    a.store(value, destination_slot);
+    a.li(zero, 0);
+    a.store_word(zero, context, layout.result);
+}
 
 /// Emits the body of the arena's bump allocator.
 pub fn emit_alloc(a: &mut impl IniArenaAsm, layout: IniArenaLayout) {
