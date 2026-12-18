@@ -124,19 +124,21 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_meta_mode_rb");
     emitter.instruction("mov x10, #2");                                         // length of "rb"
     emitter.instruction("stp x9, x10, [sp, #16]");                              // record "rb" instead of the passed mode
-    emitter.instruction("b __rt_fopen_php_url_stdin");                          // then duplicate descriptor 0
+    emitter.instruction("mov x0, #0");                                          // php://input duplicates descriptor 0
+    emitter.instruction("b __rt_fopen_php_url_fixed_dup");                      // keep the fixed mode even for a socket
     emitter.label("__rt_fopen_php_url_output");
     abi::emit_symbol_address(emitter, "x9", "_meta_mode_wb");
     emitter.instruction("mov x10, #2");                                         // length of "wb"
     emitter.instruction("stp x9, x10, [sp, #16]");                              // record "wb" instead of the passed mode
-    emitter.instruction("b __rt_fopen_php_url_stdout");                         // then duplicate descriptor 1
+    emitter.instruction("mov x0, #1");                                          // php://output duplicates descriptor 1
+    emitter.instruction("b __rt_fopen_php_url_fixed_dup");                      // keep the fixed mode even for a socket
 
     // -- standard streams: duplicate the process descriptor --
     emitter.label("__rt_fopen_php_url_stdin");
-    emitter.instruction("mov x0, #0");                                          // php://stdin and php://input read descriptor 0
+    emitter.instruction("mov x0, #0");                                          // php://stdin reads descriptor 0
     emitter.instruction("b __rt_fopen_php_url_dup");                            // open an owned duplicate
     emitter.label("__rt_fopen_php_url_stdout");
-    emitter.instruction("mov x0, #1");                                          // php://stdout and php://output write descriptor 1
+    emitter.instruction("mov x0, #1");                                          // php://stdout writes descriptor 1
     emitter.instruction("b __rt_fopen_php_url_dup");                            // open an owned duplicate
     emitter.label("__rt_fopen_php_url_stderr");
     emitter.instruction("mov x0, #2");                                          // php://stderr writes descriptor 2
@@ -296,23 +298,8 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("b __rt_fopen_php_url_ret");                            // share the common epilogue
 
     // -- standard streams: an owned duplicate that carries no stale php:// origin --
-    emitter.label("__rt_fopen_php_url_dup");
-    emitter.bl_c("dup");                                                        // x0 = owned duplicate descriptor (-1 on failure)
-    emitter.instruction("sxtw x0, w0");                                         // preserve a negative C int failure for resource boxing
-    emitter.label("__rt_fopen_php_url_dup_ok");
-    emitter.instruction("cmp x0, #0");                                          // did the duplicate open?
-    emitter.instruction("b.lt __rt_fopen_php_url_ret");                         // failure returns -1 unchanged
-    // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
-    //    greedy fread(), so a short read must not set EOF --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "x0", "x9");
-    emitter.instruction("mov w10, #1");                                         // php:// wrapper marker value
-    emitter.instruction("strb w10, [x9]");                                      // _php_wrapper_fds[fd] = 1
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // a reused descriptor number must not inherit MEMORY/TEMP
-    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes (x0 = fd kept)
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // mode reported by stream_get_meta_data(): as passed, or rb / wb
-    emitter.instruction("bl __rt_fd_record_mode");                              // record it for this descriptor (x0 = fd kept)
-    emitter.instruction("b __rt_fopen_php_url_ret");                            // return the duplicate
+    emit_dup_aarch64(emitter, "__rt_fopen_php_url_dup", "__rt_fd_record_mode");
+    emit_dup_aarch64(emitter, "__rt_fopen_php_url_fixed_dup", "__rt_fd_record_mode_fixed");
 
     // -- php://filter with a runtime URL keeps the generic open path --
     emitter.label("__rt_fopen_php_url_filter");
@@ -423,19 +410,21 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "r10", "_meta_mode_rb");
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // record "rb" instead of the passed mode
     emitter.instruction("mov QWORD PTR [rbp - 32], 2");                         // length of "rb"
-    emitter.instruction("jmp __rt_fopen_php_url_stdin_x86");                    // then duplicate descriptor 0
+    emitter.instruction("xor eax, eax");                                        // php://input duplicates descriptor 0
+    emitter.instruction("jmp __rt_fopen_php_url_fixed_dup_x86");                // keep the fixed mode even for a socket
     emitter.label("__rt_fopen_php_url_output_x86");
     abi::emit_symbol_address(emitter, "r10", "_meta_mode_wb");
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // record "wb" instead of the passed mode
     emitter.instruction("mov QWORD PTR [rbp - 32], 2");                         // length of "wb"
-    emitter.instruction("jmp __rt_fopen_php_url_stdout_x86");                   // then duplicate descriptor 1
+    emitter.instruction("mov eax, 1");                                          // php://output duplicates descriptor 1
+    emitter.instruction("jmp __rt_fopen_php_url_fixed_dup_x86");                // keep the fixed mode even for a socket
 
     // -- standard streams: duplicate the process descriptor --
     emitter.label("__rt_fopen_php_url_stdin_x86");
-    emitter.instruction("xor eax, eax");                                        // php://stdin and php://input read descriptor 0
+    emitter.instruction("xor eax, eax");                                        // php://stdin reads descriptor 0
     emitter.instruction("jmp __rt_fopen_php_url_dup_x86");                      // open an owned duplicate
     emitter.label("__rt_fopen_php_url_stdout_x86");
-    emitter.instruction("mov eax, 1");                                          // php://stdout and php://output write descriptor 1
+    emitter.instruction("mov eax, 1");                                          // php://stdout writes descriptor 1
     emitter.instruction("jmp __rt_fopen_php_url_dup_x86");                      // open an owned duplicate
     emitter.label("__rt_fopen_php_url_stderr_x86");
     emitter.instruction("mov eax, 2");                                          // php://stderr writes descriptor 2
@@ -609,26 +598,8 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // share the common epilogue
 
     // -- standard streams: an owned duplicate that carries no stale php:// origin --
-    emitter.label("__rt_fopen_php_url_dup_x86");
-    emitter.instruction("mov rdi, rax");                                        // descriptor to duplicate
-    emitter.instruction("call dup");                                            // rax = owned duplicate descriptor (-1 on failure)
-    emitter.instruction("movsxd rax, eax");                                     // preserve a negative C int failure for resource boxing
-    emitter.label("__rt_fopen_php_url_dup_ok_x86");
-    emitter.instruction("test rax, rax");                                       // did the duplicate open?
-    emitter.instruction("js __rt_fopen_php_url_ret_x86");                       // failure returns -1 unchanged
-    // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
-    //    greedy fread(), so a short read must not set EOF --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "rax", "r9");
-    emitter.instruction("mov BYTE PTR [r9], 1");                                // _php_wrapper_fds[fd] = 1
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r10], 0");                               // a reused descriptor number must not inherit MEMORY/TEMP
-    emitter.instruction("mov rdi, rax");                                        // pass the duplicate to the retire helper
-    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes (rax = fd)
-    emitter.instruction("mov rdi, rax");                                        // descriptor whose mode is recorded
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // mode reported by stream_get_meta_data(): as passed, or rb / wb
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // its byte length
-    emitter.instruction("call __rt_fd_record_mode");                            // record it for this descriptor (rax = fd)
-    emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // return the duplicate
+    emit_dup_x86_64(emitter, "__rt_fopen_php_url_dup", "__rt_fd_record_mode");
+    emit_dup_x86_64(emitter, "__rt_fopen_php_url_fixed_dup", "__rt_fd_record_mode_fixed");
 
     // -- php://filter with a runtime URL keeps the generic open path --
     emitter.label("__rt_fopen_php_url_filter_x86");
@@ -701,4 +672,53 @@ fn emit_quiet_fd_failure_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r10", "_stream_open_quiet", 0);
     emitter.instruction("test r10, r10");                                       // is this a wrapper's quiet inner open?
     emitter.instruction("jnz __rt_fopen_php_url_quiet_fail_x86");               // yes: fail without the warning
+}
+
+/// Emits an AArch64 standard-stream duplicate path at `prefix`: `dup()` the descriptor in x0,
+/// tag the copy as a php:// wrapper stream with no php:// origin, and record its mode from the
+/// frame through `record` (`__rt_fd_record_mode`, or `__rt_fd_record_mode_fixed` for
+/// php://input and php://output). `{prefix}_ok` takes an already-owned descriptor.
+fn emit_dup_aarch64(emitter: &mut Emitter, prefix: &str, record: &str) {
+    emitter.label(prefix);
+    emitter.bl_c("dup");                                                        // x0 = owned duplicate descriptor (-1 on failure)
+    emitter.instruction("sxtw x0, w0");                                         // preserve a negative C int failure for resource boxing
+    emitter.label(&format!("{prefix}_ok"));
+    emitter.instruction("cmp x0, #0");                                          // did the duplicate open?
+    emitter.instruction("b.lt __rt_fopen_php_url_ret");                         // failure returns -1 unchanged
+    // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
+    //    greedy fread(), so a short read must not set EOF --
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "x0", "x9");
+    emitter.instruction("mov w10, #1");                                         // php:// wrapper marker value
+    emitter.instruction("strb w10, [x9]");                                      // _php_wrapper_fds[fd] = 1
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // a reused descriptor number must not inherit MEMORY/TEMP
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes (x0 = fd kept)
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // mode reported by stream_get_meta_data(): as passed, or the fixed rb / wb
+    emitter.instruction(&format!("bl {record}"));                               // record it for this descriptor (x0 = fd kept)
+    emitter.instruction("b __rt_fopen_php_url_ret");                            // return the duplicate
+}
+
+/// Emits the x86_64 variant of [`emit_dup_aarch64`] at `{prefix}_x86`, with the descriptor
+/// in rax and the mode pair at `[rbp - 24]` / `[rbp - 32]`.
+fn emit_dup_x86_64(emitter: &mut Emitter, prefix: &str, record: &str) {
+    emitter.label(&format!("{prefix}_x86"));
+    emitter.instruction("mov rdi, rax");                                        // descriptor to duplicate
+    emitter.instruction("call dup");                                            // rax = owned duplicate descriptor (-1 on failure)
+    emitter.instruction("movsxd rax, eax");                                     // preserve a negative C int failure for resource boxing
+    emitter.label(&format!("{prefix}_ok_x86"));
+    emitter.instruction("test rax, rax");                                       // did the duplicate open?
+    emitter.instruction("js __rt_fopen_php_url_ret_x86");                       // failure returns -1 unchanged
+    // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
+    //    greedy fread(), so a short read must not set EOF --
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "rax", "r9");
+    emitter.instruction("mov BYTE PTR [r9], 1");                                // _php_wrapper_fds[fd] = 1
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r10], 0");                               // a reused descriptor number must not inherit MEMORY/TEMP
+    emitter.instruction("mov rdi, rax");                                        // pass the duplicate to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes (rax = fd)
+    emitter.instruction("mov rdi, rax");                                        // descriptor whose mode is recorded
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // mode reported by stream_get_meta_data(): as passed, or the fixed rb / wb
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // its byte length
+    emitter.instruction(&format!("call {record}"));                             // record it for this descriptor (rax = fd)
+    emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // return the duplicate
 }
