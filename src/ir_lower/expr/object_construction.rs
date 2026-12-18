@@ -678,18 +678,31 @@ pub(super) fn lower_new_dynamic_object(
         return value;
     }
     let mut operands = vec![class_name.value];
-    operands.extend(lower_args(ctx, args));
+    // Constructors borrow their arguments, so fresh argument and class-name temporaries
+    // (such as a `[]` seed or a loaded class-name property) are released after the call.
+    let result_type = PhpType::Object(fallback_class.as_str().to_string());
+    begin_call_argument_evaluation(ctx);
+    let mut positional = lower_args(ctx, args);
+    let intermediates = finish_call_argument_evaluation(ctx, &mut positional);
+    let roots = root_user_call_operands(ctx, &mut positional, None, &ReturnArgAlias::None,
+        &result_type, expr.span);
+    operands.extend(positional.iter().copied());
     publish_call_strictness(ctx, expr.span);
     let name = format!("{}|{}", fallback_class.as_str(), required_parent.as_str());
     let data = ctx.intern_class_name(&name);
-    ctx.emit_value(
+    let result = ctx.emit_value(
         Op::DynamicObjectNew,
         operands,
         Some(Immediate::Data(data)),
-        PhpType::Object(fallback_class.as_str().to_string()),
+        result_type,
         Op::DynamicObjectNew.default_effects(),
         Some(expr.span),
-    )
+    );
+    release_owned_call_arg_temporaries_with_roots(ctx, &positional, None,
+        &ReturnArgAlias::None, None, &roots, expr.span);
+    retire_call_argument_intermediates(ctx, &intermediates);
+    crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
+    result
 }
 
 /// Reuses fixed-class argument binding for late-bound constructors with hidden collectors.
