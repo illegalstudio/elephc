@@ -21,7 +21,7 @@ use elephc_memoir::buffers::io_scratch;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
-use elephc_memoir::strings::str_persist;
+use elephc_memoir::{buffers::native_fd_owner::NativeFdOwner, strings::str_persist};
 
 /// Emits `__rt_file_get_contents_maybe_url`.
 ///
@@ -172,12 +172,12 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("bl __rt_http_open");                                   // open HTTP response-body fd
     emitter.instruction("cmp x0, #0");                                          // did the URL open fail?
     emitter.instruction("b.lt __rt_fgc_url_http_fail");                         // failed open returns PHP false
-    emitter.instruction("str x0, [sp, #56]");                                   // save response-body fd
+    abi::emit_reserve_temporary_stack(emitter, NativeFdOwner::BYTES);
+    NativeFdOwner::emit_adopt(emitter);
+    NativeFdOwner::emit_load_fd(emitter);
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the response fd into concat buffer
-    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
-        emitter.instruction("ldr x0, [sp, #56]");                               // reload response-body fd
-        emitter.syscall(6);                                                         // close the temporary response stream
-    });
+    str_persist::emit_persist_result_after(emitter, 64 + NativeFdOwner::BYTES, 72, NativeFdOwner::emit_close);
+    abi::emit_release_temporary_stack(emitter, NativeFdOwner::BYTES);
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release helper frame
     emitter.instruction("ret");                                                 // return owned response string
@@ -323,12 +323,12 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("bl __rt_https_open");                                  // open HTTPS response-body fd
     emitter.instruction("cmp x0, #0");                                          // did the URL open fail?
     emitter.instruction("b.lt __rt_fgc_url_https_fail");                        // failed open returns PHP false
-    emitter.instruction("str x0, [sp, #72]");                                   // save response-body fd
+    abi::emit_reserve_temporary_stack(emitter, NativeFdOwner::BYTES);
+    NativeFdOwner::emit_adopt(emitter);
+    NativeFdOwner::emit_load_fd(emitter);
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the response fd into concat buffer
-    str_persist::emit_persist_result_after(emitter, 80, 88, |emitter| {
-        emitter.instruction("ldr x0, [sp, #72]");                               // reload response-body fd
-        emitter.syscall(6);                                                         // close the temporary response stream
-    });
+    str_persist::emit_persist_result_after(emitter, 80 + NativeFdOwner::BYTES, 88, NativeFdOwner::emit_close);
+    abi::emit_release_temporary_stack(emitter, NativeFdOwner::BYTES);
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #112");                                    // release helper frame
     emitter.instruction("ret");                                                 // return owned HTTPS response string
@@ -694,13 +694,12 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("call __rt_http_open");                                 // open HTTP response-body fd
     emitter.instruction("cmp rax, 0");                                          // did the URL open fail?
     emitter.instruction("jl __rt_fgc_url_http_fail_x86");                       // failed open returns PHP false
-    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save response-body fd
-    emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
+    abi::emit_reserve_temporary_stack(emitter, NativeFdOwner::BYTES);
+    NativeFdOwner::emit_adopt(emitter);
+    NativeFdOwner::emit_load_fd(emitter);
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the response fd into concat buffer
-    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                   // reload response-body fd
-        emitter.instruction("call close");                                      // close the temporary response stream
-    });
+    str_persist::emit_persist_result_after(emitter, 64, 72, NativeFdOwner::emit_close);
+    abi::emit_release_temporary_stack(emitter, NativeFdOwner::BYTES);
     emitter.instruction("add rsp, 112");                                        // release helper locals
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return owned response string
@@ -835,13 +834,12 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("call __rt_https_open");                                // open HTTPS response-body fd
     emitter.instruction("cmp rax, 0");                                          // did the URL open fail?
     emitter.instruction("jl __rt_fgc_url_https_fail_x86");                      // failed open returns PHP false
-    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save response-body fd
-    emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
+    abi::emit_reserve_temporary_stack(emitter, NativeFdOwner::BYTES);
+    NativeFdOwner::emit_adopt(emitter);
+    NativeFdOwner::emit_load_fd(emitter);
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the response fd into concat buffer
-    str_persist::emit_persist_result_after(emitter, 80, 88, |emitter| {
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                   // reload response-body fd
-        emitter.instruction("call close");                                      // close the temporary response stream
-    });
+    str_persist::emit_persist_result_after(emitter, 80, 88, NativeFdOwner::emit_close);
+    abi::emit_release_temporary_stack(emitter, NativeFdOwner::BYTES);
     emitter.instruction("add rsp, 112");                                        // release helper locals
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return owned HTTPS response string
