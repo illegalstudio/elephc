@@ -25,6 +25,7 @@
 //! - The destination is allocated with `__rt_hash_new`, so it can never alias the source. That
 //!   is what makes `RuntimeFnId::ArrayMap`'s `Fresh` result ownership correct for this path too.
 
+use elephc_memoir::values::hash_payload::emit_persist_string_for_insert;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use elephc_memoir::hash_layout::{self, HeaderField};
@@ -148,9 +149,7 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_map_insert");                              // insert the scalar-shaped mapped entry
 
     emitter.label("__rt_hash_map_result_persist");
-    emitter.instruction("bl __rt_str_persist");                                 // copy the borrowed callback string so the destination owns its own bytes
-    emitter.instruction("mov x3, x1");                                          // x3 = owned mapped value pointer
-    emitter.instruction("mov x4, x2");                                          // x4 = owned mapped value length
+    emit_persist_string_for_insert(emitter);
     emitter.instruction("b __rt_hash_map_insert");                              // insert the owned string-valued entry
 
     emitter.label("__rt_hash_map_result_owned");
@@ -264,9 +263,7 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_map_insert_x86");                        // insert the scalar-shaped mapped entry
 
     emitter.label("__rt_hash_map_result_persist_x86");
-    emitter.instruction("call __rt_str_persist");                               // copy the borrowed callback string so the destination owns its own bytes
-    emitter.instruction("mov rcx, rax");                                        // rcx = owned mapped value pointer
-    emitter.instruction("mov r8, rdx");                                         // r8 = owned mapped value length
+    emit_persist_string_for_insert(emitter);
     emitter.instruction("jmp __rt_hash_map_insert_x86");                        // insert the owned string-valued entry
 
     emitter.label("__rt_hash_map_result_owned_x86");

@@ -20,6 +20,7 @@
 //! - String values become keys through `__rt_hash_normalize_key`, so PHP numeric-string values
 //!   collapse to integer keys exactly as php-src does (`array_flip(["a" => "5"]) === [5 => "a"]`).
 
+use elephc_memoir::values::hash_payload::emit_persist_string_for_insert;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use elephc_memoir::hash_layout::{self, HeaderField};
@@ -146,9 +147,7 @@ pub fn emit_hash_flip(emitter: &mut Emitter) {
     emitter.instruction("cmn x2, #1");                                          // does this entry store an inline integer key?
     emitter.instruction("b.eq __rt_hash_flip_value_int");                       // integer keys are copied inline without heap storage
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = source string key pointer
-    emitter.instruction("bl __rt_str_persist");                                 // copy the source key so the destination owns its own bytes
-    emitter.instruction("mov x3, x1");                                          // x3 = owned flipped value pointer
-    emitter.instruction("mov x4, x2");                                          // x4 = owned flipped value length
+    emit_persist_string_for_insert(emitter);
     elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 marks the flipped value as a string
     emitter.instruction("b __rt_hash_flip_insert");                             // insert the flipped string-valued entry
 
@@ -274,9 +273,7 @@ fn emit_hash_flip_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_hash_flip_value_int_x86");                     // integer keys are copied inline without heap storage
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // rax = source string key pointer (str_persist reads rax)
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // rdx = source string key length
-    emitter.instruction("call __rt_str_persist");                               // copy the source key so the destination owns its own bytes
-    emitter.instruction("mov rcx, rax");                                        // rcx = owned flipped value pointer
-    emitter.instruction("mov r8, rdx");                                         // r8 = owned flipped value length
+    emit_persist_string_for_insert(emitter);
     elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // runtime tag 1 marks the flipped value as a string
     emitter.instruction("jmp __rt_hash_flip_insert_x86");                       // insert the flipped string-valued entry
 

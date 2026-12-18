@@ -44,6 +44,42 @@ pub fn emit_release(emitter: &mut impl TargetAbi, offset: FrameOffset, entry: &s
     emitter.emit_call_label(entry);
 }
 
+/// Reads a slot in a runtime helper's physical frame.
+pub fn emit_load_runtime_slot(emitter: &mut impl TargetAbi, destination: &str, slot: usize) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.emit_load_temporary_stack_slot(destination, slot),
+        Arch::X86_64 => emitter.load_at_offset(destination, slot),
+    }
+}
+
+/// Saves a word in a runtime helper's physical frame.
+pub fn emit_store_runtime_slot(emitter: &mut impl TargetAbi, value: &str, slot: usize) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.emit_store_to_sp(value, slot),
+        Arch::X86_64 => emitter.store_at_offset(value, slot),
+    }
+}
+
+/// Retires the unique cleanup obligation in an unpublished runtime frame slot.
+pub fn emit_retire_runtime_slot(
+    emitter: &mut impl TargetAbi, slot: usize, release: crate::cleanup::NativeOwnerRelease,
+) {
+    let result = emitter.int_result_reg();
+    emit_load_runtime_slot(emitter, result, slot);
+    emitter.emit_call_label(release.entry());
+}
+
+/// Allocates the byte count in the result register plus one spare byte and publishes the owner.
+pub fn emit_allocate_bytes_with_spare(emitter: &mut impl Emitter, offset: FrameOffset) {
+    let result = emitter.int_result_reg();
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction("add x0, x0, #1"),                 // allow an empty payload without allocating zero bytes
+        Arch::X86_64 => emitter.instruction("add rax, 1"),                      // allow an empty payload without allocating zero bytes
+    }
+    emitter.emit_call_label("__rt_heap_alloc");
+    emitter.store_at_offset(result, offset.bytes());
+}
+
 /// Takes the owner before entering bounded cleanup with a caller-owned pending slot.
 pub fn emit_guarded_release(
     emitter: &mut impl Emitter,

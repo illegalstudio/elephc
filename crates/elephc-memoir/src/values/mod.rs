@@ -36,6 +36,7 @@ pub mod mixed_reference;
 
 pub mod mixed_unbox;
 pub mod mixed_boxing;
+pub mod mixed_array_union;
 pub mod mixed_transfer;
 pub mod result_projection;
 
@@ -75,6 +76,7 @@ pub mod stack_registry_snapshot;
 pub mod array_set_int;
 pub mod array_set_str;
 pub mod array_set_mixed;
+pub mod array_pad_owners;
 pub mod array_push_int;
 pub mod array_push_str;
 pub mod array_push_refcounted;

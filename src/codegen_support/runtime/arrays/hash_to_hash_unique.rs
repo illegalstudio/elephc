@@ -22,7 +22,7 @@
 //! - Payload handling mirrors `__rt_array_to_hash_unique`: strings are persisted into independent
 //!   copies and heap-backed values retained, so the result owns what it holds.
 
-use elephc_memoir::values::hash_payload::{self, StringSlotStore};
+use elephc_memoir::{cleanup::NativeOwnerRelease, frame_owners, values::hash_payload::{self, StringSlotStore}};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -139,8 +139,7 @@ fn emit_hash_to_hash_unique_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_h2h_uniq_loop");                                // process the next entry
 
     emitter.label("__rt_h2h_uniq_done");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // the seen table is scratch
-    emitter.instruction("bl __rt_decref_hash");                                 // release it before returning
+    frame_owners::emit_retire_runtime_slot(emitter, 16, NativeOwnerRelease::Hash);
     emitter.instruction("ldr x0, [sp, #8]");                                    // x0 = the result hash
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the frame
@@ -249,8 +248,7 @@ fn emit_hash_to_hash_unique_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_h2h_uniq_loop_x");                            // process the next entry
 
     emitter.label("__rt_h2h_uniq_done_x");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // the seen table is scratch
-    emitter.instruction("call __rt_decref_hash");                               // release it (this helper reads rax)
+    frame_owners::emit_retire_runtime_slot(emitter, 24, NativeOwnerRelease::Hash);
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // rax = the result hash
     emitter.instruction("mov rsp, rbp");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller's frame pointer
