@@ -385,20 +385,32 @@ pub(in crate::codegen) fn emit_invoker_refuse_argument_helper(ctx: &mut Function
         crate::codegen_support::callable_descriptor::CALLABLE_DESC_NAME_LENGTH_OFFSET,
     );
     let (anonymous, anonymous_len) = data.add_string(b"{closure}");
-    let fallback_ptr = abi::symbol_scratch_reg(emitter);
-    let fallback_len = abi::secondary_scratch_reg(emitter);
-    abi::emit_symbol_address(emitter, fallback_ptr, &anonymous);
-    abi::emit_load_int_immediate(emitter, fallback_len, anonymous_len as i64);
-    // -- anonymous descriptors still identify their closure in argument errors --
-    match target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {len}, #0"));                     // does the descriptor have a PHP name?
-            emitter.instruction(&format!(
-                "csel {ptr}, {fallback_ptr}, {ptr}, eq"
-            ));                                                                 // select the closure name when absent
-            emitter.instruction(&format!(
-                "csel {len}, {fallback_len}, {len}, eq"
-            ));                                                                 // select the matching byte length
+    elephc_memoir::strings::concat_owners::emit_replace_temporary_result(emitter, |emitter| {
+        abi::emit_reg_move(emitter, right_ptr, ptr);
+        abi::emit_reg_move(emitter, right_len, len);
+        crate::codegen_support::callable_descriptor::emit_load_name_pair_from_descriptor(
+            emitter, ptr, len, descriptor,
+        );
+        let fallback_ptr = abi::symbol_scratch_reg(emitter);
+        let fallback_len = abi::secondary_scratch_reg(emitter);
+        abi::emit_symbol_address(emitter, fallback_ptr, &anonymous);
+        abi::emit_load_int_immediate(emitter, fallback_len, anonymous_len as i64);
+        // -- anonymous descriptors still identify their closure in argument errors --
+        match target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("cmp {len}, #0"));                 // does the descriptor have a PHP name?
+                emitter.instruction(&format!(
+                    "csel {ptr}, {fallback_ptr}, {ptr}, eq"
+                ));                                                             // select the closure name when absent
+                emitter.instruction(&format!(
+                    "csel {len}, {fallback_len}, {len}, eq"
+                ));                                                             // select the matching byte length
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("test {len}, {len}"));             // does the descriptor have a PHP name?
+                emitter.instruction(&format!("cmovz {ptr}, {fallback_ptr}"));   // select the closure name when absent
+                emitter.instruction(&format!("cmovz {len}, {fallback_len}"));   // select the matching byte length
+            }
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("test {len}, {len}"));                 // does the descriptor have a PHP name?

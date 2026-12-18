@@ -316,7 +316,7 @@ pub fn emit_print_r_value(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_pr_val_hash");                               // recurse into the hash walker
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("b.eq __rt_pr_val_obj");                                // recurse into the object walker
-    emitter.instruction("cmp x0, #9");                                          // tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);
     emitter.instruction("b.eq __rt_pr_val_res");                                // render `Resource id #N`
     emitter.instruction("b __rt_pr_val_done");                                  // tag 8 null → render nothing
 
@@ -424,7 +424,7 @@ fn emit_print_r_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_pr_val_hash_x86");                             // recurse into the hash walker
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("je __rt_pr_val_obj_x86");                              // recurse into the object walker
-    emitter.instruction("cmp rax, 9");                                          // tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);
     emitter.instruction("je __rt_pr_val_res_x86");                              // render `Resource id #N`
     emitter.instruction("jmp __rt_pr_val_done_x86");                            // tag 8 null → render nothing
 

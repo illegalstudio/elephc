@@ -15,6 +15,11 @@ const INVENTORY_CONTEXT: StaticStorage = StaticStorage {
     bytes: 8,
 };
 
+/// Identifies the borrowed context load when the compiler captures registration rows.
+pub const fn symbol() -> &'static str {
+    INVENTORY_CONTEXT.symbol
+}
+
 /// Declares the borrowed inventory context slot in fixed runtime data.
 pub fn append_storage(out: &mut String, target: &impl crate::data::DataTarget) {
     INVENTORY_CONTEXT.append(out, target);

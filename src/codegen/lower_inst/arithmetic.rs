@@ -633,16 +633,13 @@ pub(super) fn lower_mixed_numeric_binop(
     store_if_result(ctx, inst)
 }
 
-/// Bytes of the Mixed-shaped stack cell (`[tag][low word][high word]`) lent for one raw operand.
-const LENT_CELL_BYTES: usize = 24;
-
 /// How an operand of a Mixed `+`, `-` or `*` reaches the operator runtime entry.
 #[derive(Clone, Copy)]
 enum OperandCell {
     /// The operand already is a boxed Mixed pointer.
     Boxed,
     /// One raw payload word under a static runtime tag.
-    Word(i64),
+    Word(elephc_memoir::ValueTag),
     /// A raw float under the float tag.
     Float,
     /// A string pointer and length under the string tag.
@@ -668,7 +665,7 @@ fn operand_cell(ty: &PhpType) -> Option<OperandCell> {
         | PhpType::AssocArray { .. }
         | PhpType::Object(_)
         | PhpType::Callable => {
-            OperandCell::Word(crate::codegen::runtime_value_tag(&ty) as i64)
+            OperandCell::Word(crate::codegen::runtime_value_tag(&ty))
         }
         PhpType::Float => OperandCell::Float,
         PhpType::Str => OperandCell::Str,
@@ -691,8 +688,8 @@ fn lower_lent_mixed_operator(
     (rhs, right): (ValueId, OperandCell),
 ) -> Result<()> {
     let lent = [left, right].iter().filter(|cell| !matches!(cell, OperandCell::Boxed)).count();
-    let staging = (lent * LENT_CELL_BYTES + 15) & !15;
-    let right_offset = if matches!(left, OperandCell::Boxed) { 0 } else { LENT_CELL_BYTES };
+    let staging = (lent * elephc_memoir::layout::BORROWED_MIXED_CELL_BYTES + 15) & !15;
+    let right_offset = if matches!(left, OperandCell::Boxed) { 0 } else { elephc_memoir::layout::BORROWED_MIXED_CELL_BYTES };
     let (left_reg, right_reg) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x0", "x1"),
         Arch::X86_64 => ("rax", "rdi"),
@@ -743,13 +740,13 @@ fn stage_lent_operand(
     }
     // -- lend the raw operand to the operator entry as a Mixed-shaped stack cell --
     abi::emit_temporary_stack_address(ctx.emitter, address, offset);
+    use elephc_memoir::{ValueTag, layout};
     let tag = match cell {
         OperandCell::Boxed => return Ok(()),
         OperandCell::Str => {
-            abi::emit_store_to_address(ctx.emitter, string_ptr, address, 8);
-            abi::emit_store_to_address(ctx.emitter, string_len, address, 16);
-            abi::emit_load_int_immediate(ctx.emitter, result, 1);
-            abi::emit_store_to_address(ctx.emitter, result, address, 0);
+            layout::emit_store_borrowed_mixed_pair(
+                ctx.emitter, address, ValueTag::STRING, string_ptr, string_len,
+            );
             return Ok(());
         }
         OperandCell::Tagged => {
@@ -757,21 +754,14 @@ fn stage_lent_operand(
                 Arch::AArch64 => "x1",
                 Arch::X86_64 => "rdx",
             };
-            abi::emit_store_to_address(ctx.emitter, result, address, 8);
-            abi::emit_store_to_address(ctx.emitter, tag_reg, address, 0);
-            None
+            layout::emit_store_borrowed_mixed_tagged_word(ctx.emitter, address, tag_reg, result);
+            return Ok(());
         }
-        OperandCell::Word(tag) => Some(tag),
-        OperandCell::Float => Some(2),
-        OperandCell::Null => Some(8),
+        OperandCell::Word(tag) => tag,
+        OperandCell::Float => ValueTag::FLOAT,
+        OperandCell::Null => ValueTag::NULL,
     };
-    if let Some(tag) = tag {
-        abi::emit_store_to_address(ctx.emitter, result, address, 8);
-        abi::emit_load_int_immediate(ctx.emitter, result, tag);
-        abi::emit_store_to_address(ctx.emitter, result, address, 0);
-    }
-    abi::emit_load_int_immediate(ctx.emitter, result, 0);
-    abi::emit_store_to_address(ctx.emitter, result, address, 16);
+    layout::emit_store_borrowed_mixed_word(ctx.emitter, address, tag, result);
     Ok(())
 }
 
