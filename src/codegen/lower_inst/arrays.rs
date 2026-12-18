@@ -4083,9 +4083,12 @@ fn box_value_for_mixed_container(
     } else {
         false
     };
-    // A `?ptr<T>` boxes by its declared type, so address 0 is stored as PHP null.
+    // A resource keeps its tag, and a `?ptr<T>` boxes by its declared type, so address 0 is
+    // stored as PHP null.
     let raw_ty = ctx.raw_value_php_type(value)?;
-    let box_ty = if crate::types::is_nullable_pointer_type(&raw_ty) {
+    let box_ty = if matches!(raw_ty, PhpType::Resource(_))
+        || crate::types::is_nullable_pointer_type(&raw_ty)
+    {
         raw_ty
     } else {
         value_ty.codegen_repr()

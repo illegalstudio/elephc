@@ -1769,10 +1769,12 @@ fn materialize_hash_mixed_value_aarch64(
         return Ok(());
     }
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable)
-        && (value_ty == &PhpType::TaggedScalar || crate::types::is_nullable_pointer_type(value_ty))
+        && (value_ty == &PhpType::TaggedScalar
+            || matches!(value_ty, PhpType::Resource(_))
+            || crate::types::is_nullable_pointer_type(value_ty))
     {
         box_hash_value_for_mixed_storage(ctx, value, value_ty)?;
-        ctx.emitter.instruction("mov x3, x0");                                  // pass the boxed tagged-scalar or ?ptr Mixed cell as the hash value low word
+        ctx.emitter.instruction("mov x3, x0");                                  // pass the boxed tagged-scalar, resource or ?ptr Mixed cell as the hash value low word
         ctx.emitter.instruction("mov x4, xzr");                                 // boxed Mixed cells do not use the high payload word
         return Ok(());
     }
@@ -1800,10 +1802,12 @@ fn materialize_hash_mixed_value_x86_64(
         return Ok(());
     }
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable)
-        && (value_ty == &PhpType::TaggedScalar || crate::types::is_nullable_pointer_type(value_ty))
+        && (value_ty == &PhpType::TaggedScalar
+            || matches!(value_ty, PhpType::Resource(_))
+            || crate::types::is_nullable_pointer_type(value_ty))
     {
         box_hash_value_for_mixed_storage(ctx, value, value_ty)?;
-        ctx.emitter.instruction("mov rcx, rax");                                // pass the boxed tagged-scalar or ?ptr Mixed cell as the hash value low word
+        ctx.emitter.instruction("mov rcx, rax");                                // pass the boxed tagged-scalar, resource or ?ptr Mixed cell as the hash value low word
         ctx.emitter.instruction("xor r8, r8");                                  // boxed Mixed cells do not use the high payload word
         return Ok(());
     }
@@ -1817,8 +1821,10 @@ fn box_hash_value_for_mixed_storage(
     value_ty: &PhpType,
 ) -> Result<()> {
     ctx.load_value_to_result(value)?;
-    // A `?ptr<T>` keeps its declared union, so address 0 boxes as PHP null.
-    let box_ty = if crate::types::is_nullable_pointer_type(value_ty) {
+    // A resource keeps its tag, and a `?ptr<T>` its declared union, so address 0 boxes as null.
+    let box_ty = if matches!(value_ty, PhpType::Resource(_))
+        || crate::types::is_nullable_pointer_type(value_ty)
+    {
         value_ty.clone()
     } else {
         value_ty.codegen_repr()
@@ -1843,7 +1849,9 @@ fn hash_payload_value_type(
 ) -> Result<PhpType> {
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable) {
         let raw_ty = ctx.raw_value_php_type(value)?;
-        if crate::types::is_nullable_pointer_type(&raw_ty) {
+        if matches!(raw_ty, PhpType::Resource(_))
+            || crate::types::is_nullable_pointer_type(&raw_ty)
+        {
             return Ok(raw_ty);
         }
     }
@@ -1854,6 +1862,7 @@ fn hash_payload_value_type(
 fn hash_set_value_tag(value_ty: &PhpType, storage_value_ty: &PhpType) -> i64 {
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable) {
         if value_ty.codegen_repr() == PhpType::TaggedScalar
+            || matches!(value_ty, PhpType::Resource(_))
             || crate::types::is_nullable_pointer_type(value_ty)
         {
             return crate::codegen::runtime_value_tag(&PhpType::Mixed) as i64;
@@ -2476,8 +2485,10 @@ fn require_supported_hash_value(
     storage_value_ty: &PhpType,
     inst: &Instruction,
 ) -> Result<PhpType> {
-    // A `?ptr<T>` reaches `mixed` storage as its declared union and is boxed there.
-    if crate::types::is_nullable_pointer_type(&value_ty)
+    // A `?ptr<T>` reaches `mixed` storage as its declared union, and a resource as its own
+    // type, and both are boxed there.
+    if (matches!(value_ty, PhpType::Resource(_))
+        || crate::types::is_nullable_pointer_type(&value_ty))
         && matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable)
     {
         return Ok(value_ty);
