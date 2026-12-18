@@ -334,6 +334,10 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::sysv_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = crate::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // Mirrors `pipeline::compile`: `pack()` is declared by its prelude, injected ahead of the
+    // locale and Intl preludes, so an example that calls it type-checks here as in the CLI.
+    let pack_used = crate::pack_prelude::program_uses_pack(&ast);
+    let ast = crate::pack_prelude::inject_if_used(ast, pack_used);
     // Mirrors `pipeline::compile`: `setlocale()` and `nl_langinfo()` are declared by the locale
     // prelude ahead of Intl, so an example that calls them type-checks here as in the CLI.
     let locale_used = crate::locale_prelude::program_uses_locale(&ast);
