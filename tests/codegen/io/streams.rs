@@ -7194,6 +7194,61 @@ echo "|" . $m;
     assert_eq!(out, "HELLO|5|abc|3");
 }
 
+/// A throwing read or output retires temporary owners and keeps a caller's borrowed stream open.
+#[test]
+fn test_wrapper_output_drain_retires_owners_across_throwing_callbacks() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowSinkSource {
+    public $context;
+    public static int $closed = 0;
+    public static int $destroyed = 0;
+    public int $pos = 0;
+    public string $path = "";
+    public function stream_open(string $path, string $_m, int $_o, &$opened): bool { $this->path = $path; return true; }
+    public function stream_read(int $_count): string {
+        if ($this->path === "throwsink://read") { throw new RuntimeException("read"); }
+        if ($this->pos > 0) { return ""; }
+        $this->pos = 64;
+        return str_repeat("q", 64);
+    }
+    public function stream_eof(): bool {
+        if ($this->path === "throwsink://eof") { throw new RuntimeException("eof"); }
+        return $this->pos > 0;
+    }
+    public function stream_stat(): array { return []; }
+    public function stream_close(): void { self::$closed++; }
+    public function __destruct() { self::$destroyed++; }
+}
+function throwFromReadfileOutput(string $_text, int $_phase): string {
+    throw new RuntimeException("sink");
+}
+stream_wrapper_register("throwsink", ThrowSinkSource::class);
+ob_start(throwFromReadfileOutput(...), 1);
+try { readfile("throwsink://sink"); }
+catch (RuntimeException $error) { ob_end_clean(); echo $error->getMessage(), "|"; unset($error); }
+echo ThrowSinkSource::$closed, ":", ThrowSinkSource::$destroyed, "|";
+try { readfile("throwsink://read"); }
+catch (RuntimeException $error) { echo $error->getMessage(), "|"; unset($error); }
+echo ThrowSinkSource::$closed, ":", ThrowSinkSource::$destroyed, "|";
+try { readfile("throwsink://eof"); }
+catch (RuntimeException $error) { echo $error->getMessage(), "|"; unset($error); }
+echo ThrowSinkSource::$closed, ":", ThrowSinkSource::$destroyed, "|";
+echo readfile("throwsink://normal"), "|";
+echo ThrowSinkSource::$closed, ":", ThrowSinkSource::$destroyed, "|";
+$stream = fopen("throwsink://normal", "r");
+ob_start(throwFromReadfileOutput(...), 1);
+try { fpassthru($stream); }
+catch (RuntimeException $error) { ob_end_clean(); echo $error->getMessage(), "|"; unset($error); }
+echo ThrowSinkSource::$closed, ":", ThrowSinkSource::$destroyed, ":", (int) feof($stream), "|";
+fclose($stream);
+echo ThrowSinkSource::$closed, ":", ThrowSinkSource::$destroyed, "|";
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    let chunk = "q".repeat(64);
+    assert_eq!(out.stdout, format!("{chunk}sink|0:1|read|0:2|eof|0:3|{chunk}64|1:4|{chunk}sink|1:4:1|2:5|"));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies compiled PHP output for fgetcsv and stream get line on wrapper.
 #[test]
 fn test_fgetcsv_and_stream_get_line_on_wrapper() {
