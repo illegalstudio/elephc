@@ -1221,6 +1221,38 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
     },
+    "src/codegen_support/runtime/io/popen.rs": {
+        "required": (
+            "NativeHandleOwner::emit_adopt_at(",
+            "NativeHandleOwner::emit_close_at(",
+            "NativeHandleOwner::emit_transfer_at(",
+            "NativeHandleOwner::emit_cleanup(",
+        ),
+        "required_before_each": (
+            ("NativeHandleOwner::emit_adopt_at(", "fd_tables::emit_publish_fd_word("),
+        ),
+    },
+    "src/codegen_support/runtime/io/opendir.rs": {
+        "required": (
+            "NativeHandleOwner::emit_adopt_at(",
+            "NativeHandleOwner::emit_close_at(",
+            "NativeHandleOwner::emit_transfer_at(",
+            "NativeHandleOwner::emit_cleanup(",
+        ),
+        "required_before_each": (
+            ("NativeHandleOwner::emit_adopt_at(", "fd_tables::emit_publish_fd_word("),
+        ),
+    },
+    "src/codegen_support/runtime/io/opendir_glob.rs": {
+        "required": (
+            "NativeFdOwner::emit_adopt_at(",
+            "NativeFdOwner::emit_close_at(",
+            "NativeFdOwner::emit_transfer_at(",
+        ),
+        "required_before_each": (
+            ("fd_tables::emit_reserve_fd_word(emitter, FdTable::GlobHandles", "glob_storage::emit_allocate("),
+        ),
+    },
     "src/codegen/lower_inst/builtins/io/close_crypto_arch.rs": {
         "required": ("fd_tables::emit_reserve_fd_word(",),
         "required_before_each": (

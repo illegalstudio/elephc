@@ -163,6 +163,62 @@ impl NativeTlsFdOwner {
     }
 }
 
+/// A libc handle that owns a descriptor through a `FILE*` or `DIR*`.
+pub struct NativeHandleOwner;
+
+/// Selects the libc function that retires a native handle.
+#[derive(Clone, Copy)]
+pub enum NativeHandleKind {
+    /// A process pipe returned by `popen`.
+    PopenFile,
+    /// A directory stream returned by `opendir`.
+    DirectoryStream,
+}
+
+impl NativeHandleKind {
+    /// Returns the unwind cleanup label and libc release function.
+    fn cleanup(self) -> (&'static str, &'static str) {
+        match self {
+            Self::PopenFile => ("__rt_native_popen_owner_cleanup", "pclose"),
+            Self::DirectoryStream => ("__rt_native_dir_owner_cleanup", "closedir"),
+        }
+    }
+}
+
+impl NativeHandleOwner {
+    /// Stack bytes occupied by the pointer and unwind activation.
+    pub const BYTES: usize = NativeFdOwner::BYTES;
+
+    /// Owns the successful libc handle until its descriptor is published.
+    pub fn emit_adopt_at(emitter: &mut impl Emitter, slot: usize, kind: NativeHandleKind) {
+        emit_adopt_with_cleanup(emitter, slot, kind.cleanup().0);
+    }
+
+    /// Releases an unpublished handle after descriptor discovery fails.
+    pub fn emit_close_at(emitter: &mut impl Emitter, slot: usize, kind: NativeHandleKind) {
+        emit_unlink(emitter, slot);
+        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), slot);
+        emitter.bl_c(kind.cleanup().1);
+    }
+
+    /// Transfers a handle to its descriptor-indexed table after publication.
+    pub fn emit_transfer_at(emitter: &mut impl Emitter, slot: usize) {
+        emit_unlink(emitter, slot);
+    }
+
+    /// Emits unwind cleanup for a detached `FILE*` or `DIR*` activation.
+    pub fn emit_cleanup(emitter: &mut impl Emitter, kind: NativeHandleKind) {
+        let (label, release) = kind.cleanup();
+        let arg = emitter.int_arg_reg_name(0);
+        emitter.label_global(label);
+        emitter.emit_frame_prologue(16);
+        emitter.emit_load_from_address(arg, arg, 0);
+        emitter.bl_c(release);
+        emitter.emit_frame_restore(16);
+        emitter.emit_return();
+    }
+}
+
 /// Stores a successful descriptor and links its selected unwind cleanup.
 fn emit_adopt_with_cleanup(emitter: &mut impl Emitter, slot: usize, cleanup: &str) {
     emitter.emit_store_to_sp(emitter.int_result_reg(), slot);
